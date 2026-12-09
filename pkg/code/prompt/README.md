@@ -8,8 +8,9 @@ come from skills. See [customization](../../../README.md#customize-your-workflow
 ## Working on templates
 
 Model-specific instructions live in `models/<variant>/mode_agent.txt`. Routing
-uses the longest normalized model-name prefix, with shared instructions as the
-fallback. Shared Plan and unattended templates control those modes. Prefix
+uses the longest normalized model-name prefix. `variantRoutes` in `prompt.go`
+also maps models with the same adapted instructions to one directory.
+Shared Plan and unattended templates control those modes. Prefix
 routing gives a new minor version an older sibling's prompt without any error,
 so `routing_test.go` lists the directory every Claude and GPT catalog model
 must use; a new catalog model fails that test until its routing is decided.
@@ -64,11 +65,8 @@ tool contracts, identity, authorization, and mode handling to Wingman.
 
 ### GPT / Codex and Claude / Claude Code
 
-The GPT templates were refreshed from local request captures on 2026-10-16;
-GPT-6.1 Terra was added from a capture on 2026-11-10 and the other GPT
-templates were not re-adapted then. The Claude templates were adapted on
-2026-10-16, and on 2026-11-10 all eleven Claude models in the command below
-were captured again and each template was compared with its capture:
+The latest comparison on 2026-12-10 covers 18 published Claude model IDs and 12 GPT
+model IDs, including the legacy GPT-5.4 catalog entry.
 
 | CLI | Version | Executable SHA-256 | Captured | Templates |
 | --- | --- | --- | --- | --- |
@@ -78,18 +76,60 @@ were captured again and each template was compared with its capture:
 | Claude Code | `2.1.301` | `1f04c69e1c24e4d0a716a863af0aad8fc64d49a499334c29701f073700276b99` | 2026-10-16 | Claude, first adaptation |
 | Claude Code | `2.1.319` | `1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd` | 2026-11-10 | Claude, second comparison; Fable 5.2 added |
 | Codex | `0.171.0` | `fc8d77cf7585aded2b9bc487dad29c4ee2f066123e4e76dd3b17653a8322ce42` | 2026-11-22 | GPT-6 templates re-adapted from the unchanged catalog text |
-| Claude Code | `2.1.330` | `f7c5093b9dd6560d08af28bc27b123fb55091deae3180ac39df199522da86815` | 2026-11-22 | Claude, current |
+| Claude Code | `2.1.330` | `f7c5093b9dd6560d08af28bc27b123fb55091deae3180ac39df199522da86815` | 2026-11-22 | Claude, including Fable 5.2's finishing and memory guidance |
+| Codex | `0.175.0` | `6cfdeff82cf52e5495ccb87d4a319c212f8e1f547c80eb085fba5845598a28b8` | 2026-12-10 | GPT startup prompts compared with 0.171.0 |
+| Claude Code | `2.1.340` | `20acc3551e32efebaca0a3baba9902a3215545fe0b50fa692de593b3fb31b91f` | 2026-12-10 | All 17 Claude models in Wingman's catalog and the Mythos 5.2 variant compared with 2.1.330 |
+
+#### December 10 comparison
+
+Anthropic first reported its over-80% system prompt reduction for models such
+as Opus 5 and Fable 5 in July. Its December 8 article refers back to that
+work. Across the 18 published models, each model's top-level `system` text
+was byte-identical in Claude Code 2.1.330 and 2.1.340. [July 24 report](https://claude.dev/blog/the-new-rules-of-context-engineering-for-claude-5-generation-models/) · [December 8 article](https://claude.dev/blog/unhobbling-agent-harnesses/)
+
+In a separate comparison on 2.1.340, we captured the same model with the full
+prompt forced and with its own default. Sizes are UTF-8 bytes of the joined
+top-level system text. Tool schemas, message history and separately delivered
+session context are outside this measurement. [Claude Code prompt selection](https://code.claude.com/docs/en/env-vars)
+
+| Model | Forced full | Default | Default selection |
+| --- | ---: | ---: | --- |
+| Opus 5 | 18,752 | 8,201 | Short |
+| Fable 5 | 18,314 | 9,115 | Short |
+| Opus 5.5 | 15,576 | 5,025 | Short |
+| Fable 5.2 | 20,102 | 9,551 | Short, with finishing and memory guidance |
+| Haiku 5.5 | 18,152 | 7,601 | Short, with guidance on finishing work and asking questions |
+| Sonnet 5 | 15,420 | 15,420 | Full |
+| Haiku 4.5 | 15,522 | 15,522 | Full |
+
+Wingman shares `models/claude-lean` across Sonnet 5.5, Opus 5.5 and Opus 4.8.
+Haiku 5.5 uses its own template. The Opus 5 template now describes how
+Wingman delivers session updates.
+
+With Wingman's embedded catalogs, all 12 GPT base texts matched across
+Codex 0.171.0 and 0.175.0. The current `models.json` also matches the
+0.175.0 release file byte for byte. On a fresh `codex exec` turn, 0.175.0
+omits the collaboration-mode block that 0.171.0 sent to GPT-6. The catalog
+still supplies a preference for acting on reasonable assumptions when
+Default mode is explicitly selected for GPT-6.2 or GPT-6.1 Terra. Wingman
+removed that mode-specific sentence from their startup prompts. Terra now
+shares GPT-6 Astra's template. [Codex 0.175.0 catalog](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/models-manager/models.json) · [Mode selection in Codex](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/core/src/context/world_state/collaboration_mode.rs)
+
+#### Reproducing the captures
 
 `scripts/capture-code-prompts.py` points each CLI's API provider at a localhost
 mock with dummy credentials and returns synthetic text without tool calls.
+Claude Code can construct a request for an arbitrary model ID. We checked the
+Claude IDs against Anthropic's published model status table, including retired
+entries such as Sonnet 4.5 for the historical comparison. [Claude model status](https://platform.claude.com/docs/en/about-claude/model-deprecations#model-status)
+
 Codex uses a [custom Responses provider](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server#using-codex-app-server),
 the catalog selected by `--codex-catalog` (by default the CLI's bundled metadata),
 and flags that exclude user configuration and rules.
 Claude uses [`ANTHROPIC_BASE_URL` and a temporary `CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars),
-safe mode, and an empty MCP configuration. It deliberately does not use bare
-mode or force the simplified prompt: either would change the prompt being
-measured. Both run in temporary workspaces with telemetry disabled. The mock
-never forwards requests, and request headers are not saved.
+safe mode, and an empty MCP configuration. By default Claude Code chooses the
+prompt for the model. Both run in temporary workspaces with telemetry disabled.
+The mock never forwards requests, and request headers are not saved.
 
 Reproduce from the repository root (Python standard library and the CLI required):
 
@@ -100,12 +140,23 @@ python3 scripts/capture-code-prompts.py codex --codex-catalog pkg/external/codex
   --model gpt-6-sol --model gpt-6-luna --model gpt-5.6-sol \
   --model gpt-5.6-terra --model gpt-5.6-luna --model gpt-5.5
 
+python3 scripts/capture-code-prompts.py codex --codex-catalog pkg/external/codex/models_legacy.json \
+  --model gpt-5.4
+
 python3 scripts/capture-code-prompts.py claude \
   --model claude-sonnet-5-5 --model claude-haiku-5-5 \
   --model claude-opus-5-5 --model claude-opus-5 --model claude-opus-4-8 \
   --model claude-fable-5-2 --model claude-fable-5-1 --model claude-fable-5 \
-  --model claude-mythos-5-1 --model claude-mythos-5 --model claude-sonnet-5
+  --model claude-mythos-5-2 --model claude-mythos-5-1 --model claude-mythos-5 \
+  --model claude-sonnet-5 --model claude-opus-4-7 --model claude-sonnet-4-6 \
+  --model claude-opus-4-6 --model claude-sonnet-4-5 \
+  --model claude-opus-4-5 --model claude-haiku-4-5
 ```
+
+To compare prompt choices within one Claude Code version, repeat the same
+command with `--claude-system-prompt full` or `--claude-system-prompt short`.
+The selection is recorded in `source.json`. Each request's manifest entry
+contains `base_bytes` and `base_sha256` for comparison across runs.
 
 The printed directory contains executable provenance, per-run manifests, request
 JSON, extracted base/system/developer text, tool schemas, and CLI logs. `--output`
@@ -113,6 +164,8 @@ accepts a new directory and `--binary` selects a specific installed executable.
 Localhost listening is required. Isolation flags are version-specific; inspect
 CLI errors when a future release changes them. Raw captures stay outside the
 repository because they include transient paths and CLI-specific context.
+
+#### Earlier comparisons
 
 The newer Codex request format puts the base prompt in the first developer
 message and tool schemas in `additional_tools` input items. The script extracts
@@ -142,9 +195,8 @@ GPT-6.1 Terra entered the Codex catalog in `126a0ee92e` (2026-10-26) with an
 instruction template byte-identical to GPT-6 Astra's. The 0.167.0 capture
 completed without fallback metadata and confirmed identical base instructions,
 so `models/gpt-6-1-terra` started as a copy of the Astra template. The
-capture's only Terra-specific runtime text prefers reasonable assumptions over
-questions in the default mode; the template has carried that sentence since
-2026-11-22.
+capture supplied a Terra-specific default-mode preference for reasonable
+assumptions. Wingman included it in Terra's startup prompt on 2026-11-22.
 
 Codex 0.167.0 reports fallback metadata for GPT-5.4, GPT-5.4 Mini, GPT-5.2,
 and GPT-5.1. The script marks those runs unsuccessful even when the mock response
@@ -198,10 +250,8 @@ list and image-generation advice of the frontend guidance; Mermaid and
 interactive visuals. The templates before GPT-6.2 keep Wingman's short
 `Destructive actions` section and its two rules on long-running commands.
 
-Codex sends GPT-6.2 and GPT-6.1 Terra one more sentence in its default
-collaboration mode: strongly prefer reasonable assumptions and executing the
-request over stopping to ask. Those two templates carry it and the others do
-not, so `models/gpt-6-1-terra` is the Astra template plus that sentence.
+At the time of the November capture, the extra default-mode sentence was the
+only difference between Wingman's GPT-6.1 Terra and GPT-6 Astra templates.
 `TestGPT6TemplatesCarryUpstreamAutonomyGuidance` keeps the sentences that
 decide between working and handing back a proposal in each template.
 

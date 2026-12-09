@@ -35,7 +35,7 @@ func TestVariantFor(t *testing.T) {
 
 	for _, id := range []string{
 		"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2", "gpt-5.1", "gpt-4o",
-		"claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-6", "claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-1", "claude-mythos-5",
+		"claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-1", "claude-mythos-5",
 	} {
 		v := VariantFor(id)
 
@@ -69,13 +69,8 @@ func TestVariantFor(t *testing.T) {
 		}
 	}
 	terra := VariantFor("gpt-6.1-terra")
-	if own, ok := variants["gpt-6-1-terra"]; !ok || terra != own {
-		t.Error("GPT-6.1 Terra should resolve to its own prompt directory")
-	}
-	// Terra's base prompt is Astra's; Codex's default mode adds one sentence for Terra only.
-	const terraDefaultMode = "Strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions.\n\n"
-	if !strings.Contains(terra.Agent, terraDefaultMode) || strings.Replace(terra.Agent, terraDefaultMode, "", 1) != VariantFor("gpt-6-astra").Agent {
-		t.Error("GPT-6.1 Terra should be the GPT-6 Astra reference prompt plus its default-mode preference for assumptions")
+	if terra != VariantFor("gpt-6-astra") {
+		t.Error("GPT-6.1 Terra and GPT-6 Astra should share their captured startup prompt")
 	}
 	if terra.Agent == VariantFor("gpt-6.1-sol").Agent {
 		t.Error("GPT-6.1 Terra should not inherit the GPT-6.1 Sol prompt")
@@ -100,9 +95,12 @@ func TestVariantFor(t *testing.T) {
 		t.Error("GPT-5.1 variants should share the GPT-5.1 prompt")
 	}
 
-	for _, id := range []string{"claude-haiku-4-5", "claude-haiku-4-6"} {
-		if VariantFor("claude-sonnet-5").Agent != VariantFor(id).Agent {
-			t.Errorf("%s should share the default Claude prompt", id)
+	if VariantFor("claude-haiku-4-5") != VariantFor("claude") {
+		t.Error("Haiku 4.5 should use the full Claude prompt")
+	}
+	for _, id := range []string{"claude-opus-4-8", "~anthropic/CLAUDE-OPUS-4.8:latest", "claude-opus-5-5"} {
+		if VariantFor(id) != VariantFor("claude-sonnet-5-5") {
+			t.Errorf("%s should use the lean Claude prompt", id)
 		}
 	}
 	haiku55 := VariantFor("claude-haiku-5-5")
@@ -323,6 +321,7 @@ func TestClaudePromptFamilies(t *testing.T) {
 
 func TestBuildInstructionsRendersModelTemplate(t *testing.T) {
 	for _, id := range []string{
+		"claude-haiku-4-5",
 		"claude-haiku-5-5",
 		"claude-sonnet-5-5",
 		"claude-sonnet-5",
@@ -777,7 +776,6 @@ func TestGPT6TemplatesCarryUpstreamAutonomyGuidance(t *testing.T) {
 			"Do not second guess yourself, stop after describing what you could do, offer to do it, or provide a partial answer",
 			"The user gets very frustrated when you stop and ask for confirmation or permission",
 			"You MUST complete work that is already authorized before asking the user for permission as a final step.",
-			"Strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions.",
 			"Do not invent requirements, rules or policies that block or delay work",
 			// Restored after a shorter rewrite dropped them.
 			"Keep questions and final answers out of progress updates.",
@@ -794,7 +792,6 @@ func TestGPT6TemplatesCarryUpstreamAutonomyGuidance(t *testing.T) {
 		},
 		"gpt-6.1-terra": {
 			"Do not stop at acknowledging capability (e.g. \"Yes…\"), proposing a plan, or offering to continue.",
-			"Strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions.",
 		},
 		"gpt-6-astra": {"Do not stop at acknowledging capability (e.g. \"Yes…\"), proposing a plan, or offering to continue."},
 		"gpt-6-sol":   {"Your job is to bias towards action and carry the user's intended task to completion.", "Do not settle for a partial or \"helpful enough\" solution"},
@@ -809,8 +806,8 @@ func TestGPT6TemplatesCarryUpstreamAutonomyGuidance(t *testing.T) {
 		if strings.Contains(agent, "Introduce a branch, helper, or abstraction") {
 			t.Errorf("%s prompt invites the abstractions Codex's coding rules warn against", id)
 		}
-		if id != "gpt-6.2-sol" && id != "gpt-6.1-terra" && strings.Contains(agent, "Strongly prefer making reasonable assumptions") {
-			t.Errorf("%s prompt carries a default-mode sentence Codex sends only to GPT-6.2 and GPT-6.1 Terra", id)
+		if strings.Contains(agent, "Strongly prefer making reasonable assumptions") {
+			t.Errorf("%s startup prompt contains Codex's explicit Default-mode instruction", id)
 		}
 		for _, vendorOnly := range []string{"Codex", "commentary", "functions.", "apply_patch", "CODEX_HOME", "`rg`", "SKILL.md", "plugin", "Mermaid", "ImageGen"} {
 			if strings.Contains(agent, vendorOnly) {
@@ -840,7 +837,7 @@ func TestClaudeTemplatesCarryCurrentCapture(t *testing.T) {
 			t.Errorf("%s should keep Claude Code's hook rule", name)
 		}
 		// Claude Code mechanisms Wingman does not have.
-		for _, vendorOnly := range []string{"<pasted_content>", "The Edit tool's description", "Claude Code", "anthropic.com"} {
+		for _, vendorOnly := range []string{"<pasted_content>", "The Edit tool's description", "mid-conversation system turns", "Claude Code", "anthropic.com"} {
 			if strings.Contains(variant.Agent, vendorOnly) {
 				t.Errorf("%s prompt contains unadapted Claude Code instruction %q", name, vendorOnly)
 			}

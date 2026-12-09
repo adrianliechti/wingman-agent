@@ -437,6 +437,7 @@ func TestCurrentProviderModelClassification(t *testing.T) {
 
 func TestRemovedModelsAreNotInCatalog(t *testing.T) {
 	for _, id := range []string{
+		"claude-haiku-4-6",
 		"gpt-5.4-nano",
 		"glm-5",
 		"glm-5.1",

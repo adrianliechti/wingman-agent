@@ -551,15 +551,6 @@ var Models = []Model{
 		Output:  128000,
 		Context: 1000000,
 	},
-	{
-		ID:        "claude-haiku-4-6",
-		Namespace: "anthropic",
-		Name:      "Claude Haiku 4.6",
-		Class:     ClassSmall,
-
-		Output:  64000,
-		Context: 200000,
-	},
 
 	{
 		ID:        "claude-opus-4-5",

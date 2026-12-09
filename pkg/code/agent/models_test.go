@@ -65,7 +65,7 @@ func TestModelSelectionByRole(t *testing.T) {
 }
 
 func TestUtilityPrefersHaiku55(t *testing.T) {
-	a := upstreamAgent("claude-sonnet-5-5", "claude-haiku-4-5", "claude-haiku-4-6", "anthropic/claude-haiku-5-5")
+	a := upstreamAgent("claude-sonnet-5-5", "claude-haiku-4-5", "anthropic/claude-haiku-5-5")
 	if got := roleModelID(t, a, nil, "utility"); got != "anthropic/claude-haiku-5-5" {
 		t.Fatalf("utility model = %q, want anthropic/claude-haiku-5-5", got)
 	}

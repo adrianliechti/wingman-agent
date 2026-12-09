@@ -24,7 +24,7 @@ func TestConfigPrefersLatestAvailableModels(t *testing.T) {
 			name: "latest alongside older models",
 			ids: []string{
 				"claude-haiku-4-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5",
-				"claude-haiku-4-6", "anthropic/claude-haiku-5-5",
+				"anthropic/claude-haiku-5-5",
 				"anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5", "anthropic/claude-fable-5-1",
 				"anthropic/claude-fable-5-2",
 			},

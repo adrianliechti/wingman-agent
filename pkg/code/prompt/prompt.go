@@ -36,6 +36,21 @@ type Variant struct {
 
 var variants = loadVariants()
 
+// Model prefixes with the same adapted instructions share one template.
+// A dedicated directory takes precedence if a later capture diverges.
+var variantRoutes = func() map[string]string {
+	routes := map[string]string{
+		"claude-opus-4-8":   "claude-lean",
+		"claude-opus-5-5":   "claude-lean",
+		"claude-sonnet-5-5": "claude-lean",
+		"gpt-6-1-terra":     "gpt-6-astra",
+	}
+	for name := range variants {
+		routes[name] = name
+	}
+	return routes
+}()
+
 func loadVariants() map[string]Variant {
 	result := map[string]Variant{}
 
@@ -98,15 +113,16 @@ func variantKey(id string) string {
 	if _, suffix, ok := strings.Cut(id, "/"); ok {
 		id = suffix
 	}
+	id, _, _ = strings.Cut(id, ":")
 
 	match := ""
-	for prefix := range variants {
+	for prefix := range variantRoutes {
 		if hasVariantPrefix(id, prefix) && len(prefix) > len(match) {
 			match = prefix
 		}
 	}
 
-	return match
+	return variantRoutes[match]
 }
 
 func hasVariantPrefix(id, prefix string) bool {
