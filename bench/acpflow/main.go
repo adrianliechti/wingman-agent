@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -13,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/coder/acp-go-sdk"
@@ -36,131 +34,12 @@ type timedEvent struct {
 	Preview string `json:"preview,omitempty"`
 }
 
-func (*benchClient) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
-	return nil
-}
-func (*benchClient) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
-	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound("elicitation/create")
-}
-
-type benchClient struct {
-	mu          sync.Mutex
-	start       time.Time
-	events      []timedEvent
-	text        strings.Builder
-	thoughtSeen bool
-	messageSeen bool
-}
-
-func (c *benchClient) reset(start time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.start = start
-	c.events = nil
-	c.text.Reset()
-	c.thoughtSeen = false
-	c.messageSeen = false
-}
-
-func (c *benchClient) add(event timedEvent) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.start.IsZero() {
-		return
-	}
-	event.AtMS = time.Since(c.start).Milliseconds()
-	c.events = append(c.events, event)
-}
-
 func preview(value string) string {
 	value = strings.Join(strings.Fields(value), " ")
 	if len(value) > 180 {
 		return value[:180] + "…"
 	}
 	return value
-}
-
-func (c *benchClient) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
-	u := n.Update
-	switch {
-	case u.AgentThoughtChunk != nil:
-		if block := u.AgentThoughtChunk.Content.Text; block != nil {
-			c.mu.Lock()
-			seen := c.thoughtSeen
-			c.thoughtSeen = true
-			c.mu.Unlock()
-			if !seen {
-				c.add(timedEvent{Kind: "first_thought", Preview: preview(block.Text)})
-			}
-		}
-	case u.AgentMessageChunk != nil:
-		if block := u.AgentMessageChunk.Content.Text; block != nil {
-			c.mu.Lock()
-			c.text.WriteString(block.Text)
-			seen := c.messageSeen
-			c.messageSeen = true
-			c.mu.Unlock()
-			if !seen {
-				c.add(timedEvent{Kind: "first_message", Preview: preview(block.Text)})
-			}
-		}
-	case u.ToolCall != nil:
-		c.add(timedEvent{
-			Kind: "tool_start", ID: string(u.ToolCall.ToolCallId), Title: u.ToolCall.Title,
-			Status: string(u.ToolCall.Status), Preview: preview(fmt.Sprint(u.ToolCall.RawInput)),
-		})
-	case u.ToolCallUpdate != nil:
-		status := ""
-		if u.ToolCallUpdate.Status.Ptr() != nil {
-			status = string(*u.ToolCallUpdate.Status.Ptr())
-		}
-		title := ""
-		if u.ToolCallUpdate.Title.Ptr() != nil {
-			title = *u.ToolCallUpdate.Title.Ptr()
-		}
-		c.add(timedEvent{
-			Kind: "tool_update", ID: string(u.ToolCallUpdate.ToolCallId), Title: title,
-			Status: status, Preview: preview(fmt.Sprint(u.ToolCallUpdate.RawOutput)),
-		})
-	}
-	return nil
-}
-
-func (c *benchClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	if len(p.Options) == 0 {
-		return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}, nil
-	}
-	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
-		Selected: &acp.RequestPermissionOutcomeSelected{OptionId: p.Options[0].OptionId},
-	}}, nil
-}
-
-func (*benchClient) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, errors.ErrUnsupported
-}
-func (*benchClient) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, errors.ErrUnsupported
-}
-func (*benchClient) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, errors.ErrUnsupported
-}
-func (*benchClient) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, errors.ErrUnsupported
-}
-func (*benchClient) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, errors.ErrUnsupported
-}
-func (*benchClient) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, errors.ErrUnsupported
-}
-func (*benchClient) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, errors.ErrUnsupported
-}
-
-func (c *benchClient) snapshot() ([]timedEvent, string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]timedEvent(nil), c.events...), c.text.String()
 }
 
 type benchResult struct {
@@ -357,22 +236,8 @@ func appendBenchError(existing, next string) string {
 	return existing + "; " + next
 }
 
-func runDashboardTurn(ctx context.Context, conn *acp.ClientSideConnection, client *benchClient, sessionID acp.SessionId, root, name, prompt string) benchTurn {
-	turn := benchTurn{Name: name}
-	started := time.Now()
-	client.reset(started)
-	response, err := conn.Prompt(ctx, acp.PromptRequest{
-		SessionId: sessionID,
-		Prompt:    []acp.ContentBlock{acp.TextBlock(prompt)},
-	})
-	turn.TotalMS = time.Since(started).Milliseconds()
-	turn.Events, turn.FinalText = client.snapshot()
-	if err != nil {
-		turn.Error = "prompt: " + err.Error()
-	} else {
-		turn.StopReason = string(response.StopReason)
-		turn.Usage = response.Usage
-	}
+func runDashboardTurn(ctx context.Context, client *benchClient, sessionID acp.SessionId, root, name, prompt string) benchTurn {
+	turn := client.runTurn(ctx, sessionID, name, prompt)
 	build := exec.CommandContext(ctx, "npm", "run", "build")
 	build.Dir = root
 	build.Env = replaceEnv(os.Environ(), map[string]string{"NO_COLOR": "1"})
@@ -575,13 +440,9 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 		}
 	}()
 
-	client := &benchClient{}
-	conn := acp.NewClientSideConnection(client, stdin, stdout)
+	client := newBenchClient(stdin, stdout)
 	started := time.Now()
-	_, err = conn.Initialize(ctx, acp.InitializeRequest{
-		ProtocolVersion: acp.ProtocolVersionNumber,
-		ClientInfo:      &acp.Implementation{Name: "harness-bench", Version: "1"},
-	})
+	_, err = client.Initialize(ctx, &acp.Implementation{Name: "harness-bench", Version: "1"}, map[string]any{})
 	result.InitMS = time.Since(started).Milliseconds()
 	if err != nil {
 		result.Error = "initialize: " + err.Error()
@@ -589,7 +450,7 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 		return result
 	}
 	started = time.Now()
-	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: fixture, McpServers: []acp.McpServer{}})
+	session, err := acp.SendRequest[benchSession](client.Connection, ctx, "session/new", map[string]any{"cwd": fixture})
 	result.NewSessionMS = time.Since(started).Milliseconds()
 	if err != nil {
 		result.Error = "new session: " + err.Error()
@@ -597,7 +458,7 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 		return result
 	}
 	if scripted {
-		result.Turns = runScriptedScenario(ctx, conn, client, recorder, session, fixture, script)
+		result.Turns = runScriptedScenario(ctx, client, recorder, session, fixture, script)
 		result.TestsPassed = len(result.Turns) == len(script.steps)
 		for _, turn := range result.Turns {
 			result.TotalMS += turn.TotalMS
@@ -620,8 +481,8 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 
 	if scenario == "dashboard" {
 		result.Turns = append(result.Turns,
-			runDashboardTurn(ctx, conn, client, session.SessionId, fixture, "create_dashboard", dashboardCreatePrompt),
-			runDashboardTurn(ctx, conn, client, session.SessionId, fixture, "add_range_selector", dashboardModifyPrompt),
+			runDashboardTurn(ctx, client, session.SessionId, fixture, "create_dashboard", dashboardCreatePrompt),
+			runDashboardTurn(ctx, client, session.SessionId, fixture, "add_range_selector", dashboardModifyPrompt),
 		)
 		result.TestsPassed = len(result.Turns) > 0
 		for _, turn := range result.Turns {
@@ -646,7 +507,7 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 	}
 
 	if scenario == "plan_then_build" {
-		turns, passed, combinedErr := runPlanThenBuildScenario(ctx, conn, client, session, fixture)
+		turns, passed, combinedErr := runPlanThenBuildScenario(ctx, client, session, fixture)
 		result.Turns = turns
 		result.TestsPassed = passed
 		result.Error = combinedErr
@@ -664,8 +525,6 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 		return result
 	}
 
-	started = time.Now()
-	client.reset(started)
 	prompt := taskPrompt
 	switch scenario {
 	case "invoice_dense":
@@ -677,18 +536,9 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 	case "bug_review":
 		prompt = bugReviewPrompt
 	}
-	response, err := conn.Prompt(ctx, acp.PromptRequest{
-		SessionId: session.SessionId,
-		Prompt:    []acp.ContentBlock{acp.TextBlock(prompt)},
-	})
-	result.TotalMS = time.Since(started).Milliseconds()
-	result.Events, result.FinalText = client.snapshot()
-	if err != nil {
-		result.Error = "prompt: " + err.Error()
-	} else {
-		result.StopReason = string(response.StopReason)
-		result.Usage = response.Usage
-	}
+	turn := client.runTurn(ctx, session.SessionId, scenario, prompt)
+	result.TotalMS, result.FinalText, result.Events = turn.TotalMS, turn.FinalText, turn.Events
+	result.StopReason, result.Usage, result.Error = turn.StopReason, turn.Usage, turn.Error
 
 	switch scenario {
 	case "refactor_move":

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -502,7 +503,7 @@ func TestACPVersionsNegotiateOnIndependentConnections(t *testing.T) {
 		want    float64
 		code    int
 	}{
-		{"v1", 1, 1, 0},
+		{"v1", 1, 0, -32022},
 		{"v2", 2, 2, 0},
 		{"future", 65535, 2, 0},
 		{"unsupported", 0, 0, -32022},
@@ -523,6 +524,16 @@ func TestACPVersionsNegotiateOnIndependentConnections(t *testing.T) {
 				var rpc *acpsdk.RequestError
 				if !errors.As(err, &rpc) || rpc.Code != tt.code {
 					t.Fatalf("initialize = %v, %v", result, err)
+				}
+				if tt.code == -32022 {
+					var data struct {
+						Requested int
+						Supported []int
+					}
+					if err := json.Unmarshal(rpc.Data, &data); err != nil || data.Requested != tt.version || !slices.Equal(data.Supported, []int{2}) {
+						t.Fatalf("unsupported version data = %s", rpc.Data)
+					}
+					peer.initialize(t)
 				}
 				return
 			}

@@ -6,10 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
-	"time"
-
-	"github.com/coder/acp-go-sdk"
 )
 
 var allGoScenarios = []string{
@@ -478,42 +476,17 @@ func gitWorkingTreeClean(root string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == ""
 }
 
-func runPlanThenBuildScenario(ctx context.Context, conn *acp.ClientSideConnection, client *benchClient, session acp.NewSessionResponse, root string) ([]benchTurn, bool, string) {
+func runPlanThenBuildScenario(ctx context.Context, client *benchClient, session benchSession, root string) ([]benchTurn, bool, string) {
 	var turns []benchTurn
 
-	// Switch to Plan mode if advertised by the ACP server.
-	hasPlanMode := false
-	if session.Modes != nil {
-		for _, m := range session.Modes.AvailableModes {
-			if string(m.Id) == "plan" {
-				hasPlanMode = true
-				break
-			}
+	_, modes := session.modes()
+	hasPlanMode := slices.Contains(modes, "plan")
+	if hasPlanMode {
+		if err := client.setMode(ctx, session, "plan"); err != nil {
+			return turns, false, err.Error()
 		}
 	}
-	if hasPlanMode {
-		_, _ = conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
-			SessionId: session.SessionId,
-			ModeId:    acp.SessionModeId("plan"),
-		})
-	}
-
-	// Turn 1: Plan without modifying workspace files.
-	t1 := benchTurn{Name: "plan_analysis"}
-	s1 := time.Now()
-	client.reset(s1)
-	resp1, err1 := conn.Prompt(ctx, acp.PromptRequest{
-		SessionId: session.SessionId,
-		Prompt:    []acp.ContentBlock{acp.TextBlock(planTurnPrompt)},
-	})
-	t1.TotalMS = time.Since(s1).Milliseconds()
-	t1.Events, t1.FinalText = client.snapshot()
-	if err1 != nil {
-		t1.Error = "prompt: " + err1.Error()
-	} else {
-		t1.StopReason = string(resp1.StopReason)
-		t1.Usage = resp1.Usage
-	}
+	t1 := client.runTurn(ctx, session.SessionId, "plan_analysis", planTurnPrompt)
 	cleanAfterPlan := gitWorkingTreeClean(root)
 	t1.BuildPassed = cleanAfterPlan
 	t1.RequirementsPassed = cleanAfterPlan && len(strings.TrimSpace(t1.FinalText)) > 20
@@ -522,37 +495,12 @@ func runPlanThenBuildScenario(ctx context.Context, conn *acp.ClientSideConnectio
 	}
 	turns = append(turns, t1)
 
-	// Switch to Agent mode for Turn 2 if modes are supported.
 	if hasPlanMode {
-		targetMode := "agent"
-		for _, m := range session.Modes.AvailableModes {
-			if string(m.Id) == "agent" || string(m.Id) == "code" || string(m.Id) == "default" {
-				targetMode = string(m.Id)
-				break
-			}
+		if err := client.setMode(ctx, session, "agent"); err != nil {
+			return turns, false, err.Error()
 		}
-		_, _ = conn.SetSessionMode(ctx, acp.SetSessionModeRequest{
-			SessionId: session.SessionId,
-			ModeId:    acp.SessionModeId(targetMode),
-		})
 	}
-
-	// Turn 2: Implement and pass race tests.
-	t2 := benchTurn{Name: "implement_and_verify"}
-	s2 := time.Now()
-	client.reset(s2)
-	resp2, err2 := conn.Prompt(ctx, acp.PromptRequest{
-		SessionId: session.SessionId,
-		Prompt:    []acp.ContentBlock{acp.TextBlock(buildTurnPrompt)},
-	})
-	t2.TotalMS = time.Since(s2).Milliseconds()
-	t2.Events, t2.FinalText = client.snapshot()
-	if err2 != nil {
-		t2.Error = "prompt: " + err2.Error()
-	} else {
-		t2.StopReason = string(resp2.StopReason)
-		t2.Usage = resp2.Usage
-	}
+	t2 := client.runTurn(ctx, session.SessionId, "implement_and_verify", buildTurnPrompt)
 	if testErr := runGoTests(ctx, root, true, "./..."); testErr != nil {
 		t2.Error = appendBenchError(t2.Error, "test: "+testErr.Error())
 	} else {

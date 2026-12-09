@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"slices"
@@ -206,55 +205,34 @@ func TestHistoryReplaySurfacesStalledClientWrite(t *testing.T) {
 	})
 }
 
-// Read the actual response and notification from an unbuffered connection.
-// Even when the response write blocks, commands cannot overtake the session ID.
-func TestNewSessionAnnouncesCommandsAfterResponse(t *testing.T) {
-	for _, version := range []int{1, 2} {
-		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			s := newContractServer(t).(*contractServer)
-			server, peer := net.Pipe()
-			conn := acp.NewAgentConnection(s, server, server)
-			t.Cleanup(func() { _ = peer.Close(); _ = server.Close(); <-conn.Done(); _ = s.Close() })
-			_ = peer.SetDeadline(time.Now().Add(5 * time.Second))
-			enc, dec := json.NewEncoder(peer), json.NewDecoder(peer)
-			call := func(id int, method string, params any) map[string]json.RawMessage {
-				t.Helper()
-				if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
-					t.Fatal(err)
-				}
-				var frame struct {
-					ID     int
-					Result map[string]json.RawMessage
-				}
-				if err := dec.Decode(&frame); err != nil || frame.ID != id || frame.Result == nil {
-					t.Fatalf("%s response out of order: %+v, err %v", method, frame, err)
-				}
-				return frame.Result
-			}
-			call(1, "initialize", map[string]any{"protocolVersion": version, "info": map[string]string{"name": "test", "version": "1"}})
-			result := call(2, "session/new", map[string]any{"cwd": t.TempDir(), "mcpServers": []any{}})
-			var commands []acpsdk.AvailableCommand
-			if version == 2 {
-				if err := json.Unmarshal(result["availableCommands"], &commands); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				var frame struct {
-					Method string
-					Params acpsdk.SessionNotification
-				}
-				if err := dec.Decode(&frame); err != nil || frame.Method != "session/update" || frame.Params.Update.AvailableCommandsUpdate == nil {
-					t.Fatalf("command notification = %+v, err %v", frame, err)
-				}
-				var sid acpsdk.SessionId
-				if err := json.Unmarshal(result["sessionId"], &sid); err != nil || sid != frame.Params.SessionId {
-					t.Fatalf("command notification session = %q, want %q", frame.Params.SessionId, sid)
-				}
-				commands = frame.Params.Update.AvailableCommandsUpdate.AvailableCommands
-			}
-			if !slices.ContainsFunc(commands, func(command acpsdk.AvailableCommand) bool { return command.Name == "review" }) {
-				t.Fatalf("missing review command in %v", commands)
-			}
-		})
+func TestNewSessionIncludesAvailableCommands(t *testing.T) {
+	s := newContractServer(t).(*contractServer)
+	server, peer := net.Pipe()
+	conn := acp.NewAgentConnection(s, server, server)
+	t.Cleanup(func() { _ = peer.Close(); _ = server.Close(); <-conn.Done(); _ = s.Close() })
+	_ = peer.SetDeadline(time.Now().Add(5 * time.Second))
+	enc, dec := json.NewEncoder(peer), json.NewDecoder(peer)
+	call := func(id int, method string, params any) map[string]json.RawMessage {
+		t.Helper()
+		if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+		var frame struct {
+			ID     int
+			Result map[string]json.RawMessage
+		}
+		if err := dec.Decode(&frame); err != nil || frame.ID != id || frame.Result == nil {
+			t.Fatalf("%s response out of order: %+v, err %v", method, frame, err)
+		}
+		return frame.Result
+	}
+	call(1, "initialize", map[string]any{"protocolVersion": 2, "info": map[string]string{"name": "test", "version": "1"}})
+	result := call(2, "session/new", map[string]any{"cwd": t.TempDir(), "mcpServers": []any{}})
+	var commands []acpsdk.AvailableCommand
+	if err := json.Unmarshal(result["availableCommands"], &commands); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(commands, func(command acpsdk.AvailableCommand) bool { return command.Name == "review" }) {
+		t.Fatalf("missing review command in %v", commands)
 	}
 }

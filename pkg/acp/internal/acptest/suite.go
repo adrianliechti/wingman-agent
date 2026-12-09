@@ -70,7 +70,7 @@ func newHarness(t *testing.T, factory Factory) *harness {
 	t.Helper()
 	agentSide, clientSide := net.Pipe()
 	agent := factory(t)
-	protocol.NewAgentConnection(agent, agentSide, agentSide)
+	agent.SetClientConnection(acp.NewAgentSideConnection(agent, agentSide, agentSide))
 	client := newRecordingClient()
 	clientConn := acp.NewClientSideConnection(client, clientSide, clientSide)
 	t.Cleanup(func() {

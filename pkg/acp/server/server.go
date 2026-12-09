@@ -428,7 +428,7 @@ func (s *Server) NewSession(ctx context.Context, params acpsdk.NewSessionRequest
 		return acpsdk.NewSessionResponse{}, err
 	}
 
-	s.pushAvailableCommandsAfterResponse(ctx, acpSid, w.agent)
+	s.pushAvailableCommands(ctx, acpSid, w.agent)
 	return acpsdk.NewSessionResponse{
 		SessionId:     acpSid,
 		Modes:         modeState(w.agent, sid),
@@ -808,24 +808,6 @@ func (s *Server) Cancel(_ context.Context, params acpsdk.CancelNotification) err
 	return nil
 }
 
-// V1 needs a follow-up notification once the client knows the new ID. V2
-// collects this update synchronously into its session/new or session/fork result.
-func (s *Server) pushAvailableCommandsAfterResponse(ctx context.Context, sid acpsdk.SessionId, ag *agent.Agent) {
-	announce := func() {
-		s.mu.Lock()
-		_, live := s.sessions[sid]
-		live = live && !s.closing
-		s.mu.Unlock()
-		if live {
-			s.pushAvailableCommands(ctx, sid, ag)
-		}
-	}
-	if conn, ok := s.conn.(*acp.AgentConnection); ok && conn.AfterV1SessionResponse(sid, announce) {
-		return
-	}
-	announce()
-}
-
 func (s *Server) pushAvailableCommands(ctx context.Context, sid acpsdk.SessionId, ag *agent.Agent) {
 	if s.conn == nil || ag == nil {
 		return
@@ -1088,7 +1070,7 @@ func (s *Server) UnstableForkSession(ctx context.Context, params acpsdk.Unstable
 		s.releaseWorkspace(w)
 		return acpsdk.UnstableForkSessionResponse{}, err
 	}
-	s.pushAvailableCommandsAfterResponse(ctx, acpSid, w.agent)
+	s.pushAvailableCommands(ctx, acpSid, w.agent)
 	return acpsdk.UnstableForkSessionResponse{
 		SessionId:     acpSid,
 		Modes:         modeState(w.agent, sid),

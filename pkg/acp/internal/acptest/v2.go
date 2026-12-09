@@ -113,7 +113,8 @@ func RunV2(t *testing.T, factory Factory) {
 				prompt = CancelPrompt
 			}
 			send("prompt", "session/prompt", map[string]any{"sessionId": id, "prompt": []any{map[string]any{"type": "text", "text": prompt}}})
-			var acknowledged, user, running, tools, text, cancelled bool
+			var acceptedID, userID string
+			var running, tools, text, cancelled bool
 			for {
 				f := next()
 				if f["id"] == "prompt" {
@@ -121,10 +122,10 @@ func RunV2(t *testing.T, factory Factory) {
 						t.Fatalf("prompt: %v", f["error"])
 					}
 					r := f["result"].(map[string]any)
-					if r["messageId"] == nil || r["stopReason"] != nil || !user {
-						t.Fatalf("prompt acknowledgement: %v, user=%v", r, user)
+					acceptedID, _ = r["messageId"].(string)
+					if acceptedID == "" || r["stopReason"] != nil {
+						t.Fatalf("prompt acknowledgement: %v", r)
 					}
-					acknowledged = true
 				}
 				if f["method"] == "session/request_permission" {
 					sendReply := map[string]any{"jsonrpc": "2.0", "id": f["id"], "result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": "allow-once"}}}
@@ -139,9 +140,9 @@ func RunV2(t *testing.T, factory Factory) {
 				u := p["update"].(map[string]any)
 				switch u["sessionUpdate"] {
 				case "user_message":
-					user = true
+					userID, _ = u["messageId"].(string)
 				case "agent_message_chunk", "agent_thought_chunk":
-					if u["messageId"] == nil || !user {
+					if u["messageId"] == nil || userID == "" {
 						t.Fatalf("message before acceptance or without id: %v", u)
 					}
 					b, _ := u["content"].(map[string]any)
@@ -163,16 +164,19 @@ func RunV2(t *testing.T, factory Factory) {
 						if cancelTurn {
 							want = "cancelled"
 						}
-						if u["stopReason"] != want || !user || !running || !text || (!cancelTurn && !tools) {
-							t.Fatalf("idle = %v; user=%v running=%v text=%v tools=%v", u, user, running, text, tools)
+						if u["stopReason"] != want || userID == "" || !running || !text || (!cancelTurn && !tools) {
+							t.Fatalf("idle = %v; user=%v running=%v text=%v tools=%v", u, userID, running, text, tools)
 						}
-						if !acknowledged {
-							_ = response("prompt")
+						if acceptedID == "" {
+							acceptedID, _ = response("prompt")["messageId"].(string)
+						}
+						if acceptedID == "" || userID != acceptedID {
+							t.Fatalf("prompt acknowledged %q, user message ID %q", acceptedID, userID)
 						}
 						return
 					}
 				}
-				if cancelTurn && acknowledged && text && !cancelled {
+				if cancelTurn && acceptedID != "" && text && !cancelled {
 					send("", "session/cancel", map[string]any{"sessionId": id})
 					cancelled = true
 				}

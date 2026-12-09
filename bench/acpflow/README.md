@@ -1,6 +1,6 @@
 # ACP coding-flow benchmark
 
-Compare Wingman, Codex, and Claude on the same coding task through ACP. The
+Compare Wingman, Codex, and Claude on the same coding task through ACP v2. The
 runner saves task outcomes, timings, token usage, and telemetry for each run.
 
 ## Prepare

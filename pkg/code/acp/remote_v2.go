@@ -3,91 +3,45 @@ package acp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
-	"sync"
-	"unicode/utf8"
 
 	sdk "github.com/coder/acp-go-sdk"
-	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
-// remoteV2 uses the SDK's ordered notification worker and request barriers.
-// A prompt response confirms insertion. A separate idle notification settles
-// the Wingman turn, even when it arrives before the insertion response.
 type remoteV2 struct {
-	*sdk.Connection
-	host  *Agent
-	mu    sync.Mutex
-	turns map[sdk.SessionId]chan remoteIdle
-}
-type remoteIdle struct {
-	response sdk.PromptResponse
-	err      error
+	acp.SessionClient
+	host *Agent
 }
 
 func newRemoteV2(host *Agent, out io.Writer, in io.Reader) *remoteV2 {
-	r := &remoteV2{host: host, turns: map[sdk.SessionId]chan remoteIdle{}}
-	r.Connection = sdk.NewConnection(r.handle, out, in)
+	r := &remoteV2{host: host}
+	r.Connect(r.handle, out, in)
 	return r
 }
 
 func (r *remoteV2) Prompt(ctx context.Context, p sdk.PromptRequest) (sdk.PromptResponse, error) {
-	idle := make(chan remoteIdle, 1)
-	r.mu.Lock()
-	if r.turns[p.SessionId] != nil {
-		r.mu.Unlock()
-		return sdk.PromptResponse{}, errors.New("ACP prompt already pending")
-	}
-	r.turns[p.SessionId] = idle
-	r.mu.Unlock()
-	defer func() { r.mu.Lock(); delete(r.turns, p.SessionId); r.mu.Unlock() }()
-	key := harness.InputIDFromContext(ctx)
-	if key == "" {
-		key = uuid.NewString()
-	} else if utf8.RuneCountInString(key) > 255 {
-		key = uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String()
-	}
-	ack, err := sdk.SendRequest[struct{ MessageId *string }](r.Connection, ctx, "session/prompt", map[string]any{"sessionId": p.SessionId, "prompt": p.Prompt, "idempotencyKey": key})
-	if err != nil {
-		return sdk.PromptResponse{}, err
-	}
-	if ack.MessageId == nil {
-		return sdk.PromptResponse{}, errors.New("missing ACP v2 prompt messageId")
-	}
-	// Associate a late user-message echo with the optimistic local message.
-	if session := r.host.session(string(p.SessionId)); session != nil {
-		session.mu.Lock()
-		if session.v2Messages == nil {
-			session.v2Messages = map[string]int{}
-		}
-		for i := len(session.messages) - 1; i >= 0; i-- {
-			if session.messages[i].Role == harness.RoleUser {
-				session.v2Messages["user_message/"+*ack.MessageId] = i
-				break
+	return r.SessionClient.Prompt(ctx, p, harness.InputIDFromContext(ctx), func(messageID string) {
+		// Associate a late user-message echo with the optimistic local message.
+		if session := r.host.session(string(p.SessionId)); session != nil {
+			session.mu.Lock()
+			if session.v2Messages == nil {
+				session.v2Messages = map[string]int{}
 			}
+			for i := len(session.messages) - 1; i >= 0; i-- {
+				if session.messages[i].Role == harness.RoleUser {
+					session.v2Messages["user_message/"+messageID] = i
+					break
+				}
+			}
+			session.mu.Unlock()
 		}
-		session.mu.Unlock()
-	}
-	select {
-	case result := <-idle:
-		return result.response, result.err
-	case <-ctx.Done():
-		return sdk.PromptResponse{}, ctx.Err()
-	case <-r.Done():
-		select {
-		case result := <-idle:
-			return result.response, result.err
-		default:
-			return sdk.PromptResponse{}, io.ErrUnexpectedEOF
-		}
-	}
+	})
 }
 
 type remoteSetup struct {
@@ -271,39 +225,16 @@ func (r *remoteV2) handle(ctx context.Context, method string, raw json.RawMessag
 
 func (r *remoteV2) update(ctx context.Context, id sdk.SessionId, raw json.RawMessage) error {
 	var u struct {
-		SessionUpdate, State, MessageId string
-		Content                         json.RawMessage
-		Error                           *sdk.RequestError
-		StopReason                      sdk.StopReason
-		Usage                           *sdk.Usage
+		acp.StateUpdate
+		SessionUpdate, MessageId string
+		Content                  json.RawMessage
 	}
 	if err := json.Unmarshal(raw, &u); err != nil {
 		return err
 	}
 	switch u.SessionUpdate {
 	case "state_update":
-		if u.State == "idle" {
-			result := remoteIdle{response: sdk.PromptResponse{StopReason: u.StopReason, Usage: u.Usage}}
-			if u.StopReason == "error" {
-				if u.Error != nil {
-					result.err = u.Error
-				} else {
-					result.err = errors.New("ACP agent reported a turn error")
-				}
-			}
-			if result.response.StopReason == "" {
-				result.response.StopReason = sdk.StopReasonEndTurn
-			}
-			r.mu.Lock()
-			idle := r.turns[id]
-			if idle != nil {
-				select {
-				case idle <- result:
-				default:
-				}
-			}
-			r.mu.Unlock()
-		}
+		r.UpdateState(id, u.StateUpdate)
 		return nil
 	case "agent_message", "user_message", "agent_thought", "agent_message_chunk", "user_message_chunk", "agent_thought_chunk":
 		var blocks []sdk.ContentBlock
@@ -339,7 +270,16 @@ func (r *remoteV2) update(ctx context.Context, id sdk.SessionId, raw json.RawMes
 			return err
 		}
 		return r.host.SessionUpdate(ctx, remoteCommands(id, update.AvailableCommands))
-	case "tool_call_update", "session_info_update", "usage_update", "notice":
+	case "usage_update":
+		var patch usagePatch
+		if err := json.Unmarshal(raw, &patch); err != nil {
+			return err
+		}
+		if patch.Used.IsUnset() && patch.Size.IsUnset() {
+			return nil
+		}
+		return r.host.handleSessionUpdate(string(id), sessionUpdate{usage: &patch})
+	case "tool_call_update", "session_info_update", "notice":
 		// These entities share their ID, content, and patch fields with the SDK.
 	case "plan_update":
 		var plan struct {

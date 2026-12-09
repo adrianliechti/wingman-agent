@@ -135,7 +135,7 @@ func v2Config(options []acp.SessionConfigOption, modes *acp.SessionModeState) []
 	return result
 }
 
-func (c *v2Connection) sendLocked(ctx context.Context, id string, update map[string]any) error {
+func (c *AgentConnection) sendLocked(ctx context.Context, id string, update map[string]any) error {
 	if s := c.sessions[id]; s != nil {
 		if s.closed && !(update["sessionUpdate"] == "state_update" && update["state"] == "idle" && update["stopReason"] == "cancelled") {
 			return nil
@@ -154,7 +154,7 @@ func (c *v2Connection) sendLocked(ctx context.Context, id string, update map[str
 	return c.rpc.SendNotification(ctx, "session/update", map[string]any{"sessionId": id, "update": update})
 }
 
-func (c *v2Connection) SessionUpdate(ctx context.Context, p acp.SessionNotification) error {
+func (c *AgentConnection) SessionUpdate(ctx context.Context, p acp.SessionNotification) error {
 	if p.Update.AgentMessageChunk != nil || p.Update.AgentThoughtChunk != nil || p.Update.ToolCall != nil {
 		c.mu.Lock()
 		s := c.sessions[string(p.SessionId)]
@@ -200,7 +200,7 @@ func (c *v2Connection) SessionUpdate(ctx context.Context, p acp.SessionNotificat
 	return c.updateLocked(ctx, id, s, p.Update)
 }
 
-func (c *v2Connection) updateLocked(ctx context.Context, id string, s *v2Session, update acp.SessionUpdate) error {
+func (c *AgentConnection) updateLocked(ctx context.Context, id string, s *v2Session, update acp.SessionUpdate) error {
 	u := object(update)
 	kind, _ := u["sessionUpdate"].(string)
 	if kind == "tool_call" || kind == "tool_call_update" {
@@ -444,7 +444,7 @@ func gitPatchPath(path string) string {
 	return quoted.String()
 }
 
-func (c *v2Connection) interaction(ctx context.Context, id string, async bool) (context.Context, func()) {
+func (c *AgentConnection) interaction(ctx context.Context, id string, async bool) (context.Context, func()) {
 	c.mu.Lock()
 	s := c.sessionLocked(id)
 	combined, cancel := context.WithCancel(ctx)
@@ -485,7 +485,7 @@ func (c *v2Connection) interaction(ctx context.Context, id string, async bool) (
 	}
 }
 
-func (c *v2Connection) RequestPermission(ctx context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+func (c *AgentConnection) RequestPermission(ctx context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	ctx, finish := c.interaction(ctx, string(p.SessionId), false)
 	defer finish()
 	c.mu.Lock()
@@ -525,7 +525,7 @@ func (c *v2Connection) RequestPermission(ctx context.Context, p acp.RequestPermi
 	return result, nil
 }
 
-func (c *v2Connection) CreateElicitation(ctx context.Context, p acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+func (c *AgentConnection) CreateElicitation(ctx context.Context, p acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	var session *acp.ElicitationSessionScope
 	if p.Form != nil {
 		session = p.Form.Session

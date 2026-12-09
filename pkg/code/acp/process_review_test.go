@@ -39,7 +39,7 @@ func TestACPClientProcessHelper(t *testing.T) {
 		var result any
 		switch req.Method {
 		case "initialize":
-			result = map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}}
+			result = map[string]any{"protocolVersion": 2, "info": map[string]any{"name": "process", "version": "1"}, "capabilities": map[string]any{"session": map[string]any{}}}
 		case "session/new":
 			result = map[string]any{"sessionId": "session"}
 		case "session/prompt":
@@ -53,7 +53,7 @@ func TestACPClientProcessHelper(t *testing.T) {
 				}
 				os.Exit(0)
 			}
-			result = map[string]any{"stopReason": "end_turn"}
+			result = map[string]any{"messageId": "inserted"}
 		default:
 			continue
 		}
@@ -61,6 +61,7 @@ func TestACPClientProcessHelper(t *testing.T) {
 			os.Exit(4)
 		}
 		if req.Method == "session/prompt" {
+			_ = encoder.Encode(map[string]any{"jsonrpc": "2.0", "method": "session/update", "params": map[string]any{"sessionId": "session", "update": map[string]any{"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}}})
 			os.Exit(0)
 		}
 	}

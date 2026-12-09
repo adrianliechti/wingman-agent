@@ -394,9 +394,10 @@ test(
 				option: "once",
 			});
 			assert.deepEqual(await (await response).json(), { accepted: true });
-			const confirmed = chat.actions.find(
-				(a) => a.action.type === "chat/toolCallConfirmed",
-			);
+			const confirmation = () =>
+				chat.actions.find((a) => a.action.type === "chat/toolCallConfirmed");
+			await until(confirmation, "SDK client received the approval");
+			const confirmed = confirmation();
 			assert.equal(confirmed?.action.selectedOptionId, "once");
 			assert.equal(confirmed?.action._meta, undefined);
 			await until(

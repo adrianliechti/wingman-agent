@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
-	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 )
 
@@ -52,8 +51,9 @@ func TestAHPUpstreamConformance(t *testing.T) {
 	t.Setenv("WINGMAN_MODEL", "fixture-model")
 	t.Setenv("WINGMAN_MODEL_COMPLEX", "fixture-model")
 	t.Setenv("WINGMAN_MODEL_UTILITY", "fixture-model")
-	root := canonicalPath(t.TempDir())
-	host, err := NewHost(t.Context(), hostTestOptions(t, root, ""))
+	home := canonicalPath(t.TempDir())
+	root, workspaceURI := hostTestProject(t, home, "workspace")
+	host, err := NewHost(t.Context(), hostTestOptions(t, home, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestAHPUpstreamConformance(t *testing.T) {
 	client := protocolTestClient(t, endpoint, "conformance-fixture")
 	if err := client.Request(t.Context(), "createSession", types.CreateSessionParams{
 		Channel: "ahp-session:/conformance-workspace", Provider: new("wingman"),
-		WorkingDirectories: []string{fileuri.FromPath(root)},
+		WorkingDirectories: []string{workspaceURI},
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -19,9 +19,8 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
-// ACP v2 is the experimental draft shipped by ACP SDK 2.8. Its session
-// operations reuse the v1 agents; requests and entities are converted here.
-type v2Connection struct {
+// AgentConnection serves ACP v2 using the shared adapter implementations.
+type AgentConnection struct {
 	agent        acp.Agent
 	rpc          *acp.Connection
 	ctx          context.Context
@@ -81,11 +80,14 @@ type v2Turn struct {
 	err          error
 }
 
-func newV2Connection(agent acp.Agent, out io.Writer, in io.Reader) *v2Connection {
+func NewAgentConnection(agent connectedAgent, out io.Writer, in io.Reader) *AgentConnection {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &v2Connection{agent: agent, ctx: ctx, sessions: map[string]*v2Session{}}
+	c := &AgentConnection{agent: agent, ctx: ctx, sessions: map[string]*v2Session{}}
+	// The SDK starts reading immediately. Publish the connection before dispatching requests.
+	ready := make(chan struct{})
 	wire := newV2Wire(out, in)
 	c.rpc = acp.NewConnection(func(ctx context.Context, method string, raw json.RawMessage) (any, *acp.RequestError) {
+		<-ready
 		method, request := wire.request(method)
 		if request.registered != nil {
 			if request.previousPrompt != nil {
@@ -100,11 +102,15 @@ func newV2Connection(agent acp.Agent, out io.Writer, in io.Reader) *v2Connection
 		result, err := c.handle(context.WithValue(ctx, v2RequestKey{}, request), method, raw)
 		return result, protocolError(err)
 	}, wire, wire)
+	agent.SetClientConnection(c)
+	close(ready)
 	go func() { <-c.rpc.Done(); cancel() }()
 	return c
 }
 
-func (c *v2Connection) Done() <-chan struct{} { return c.rpc.Done() }
+func (c *AgentConnection) Done() <-chan struct{} { return c.rpc.Done() }
+
+func (c *AgentConnection) SetLogger(logger *slog.Logger) { c.rpc.SetLogger(logger) }
 
 func protocolError(err error) *acp.RequestError {
 	if err == nil {
@@ -151,7 +157,7 @@ func IsV2Request(ctx context.Context) bool {
 	return v2
 }
 
-func (c *v2Connection) handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+func (c *AgentConnection) handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	c.mu.Lock()
 	initialized := c.initialized && !c.initializing
 	if initialized && method != "initialize" {
@@ -186,11 +192,11 @@ func (c *v2Connection) handle(ctx context.Context, method string, raw json.RawMe
 		if err := json.Unmarshal(raw, &version); err != nil || version.ProtocolVersion == nil {
 			return nil, acp.NewInvalidParams(nil)
 		}
-		if err := json.Unmarshal(raw, &p); err != nil && *version.ProtocolVersion <= 2 {
-			return nil, acp.NewInvalidParams(nil)
-		}
 		if *version.ProtocolVersion < 2 {
-			return nil, acp.NewRequestError(-32022, "Unsupported protocol version", map[string]any{"requested": *version.ProtocolVersion, "supported": []int{1, 2}})
+			return nil, acp.NewRequestError(-32022, "Unsupported protocol version", map[string]any{"requested": *version.ProtocolVersion, "supported": []int{2}})
+		}
+		if err := json.Unmarshal(raw, &p); err != nil && *version.ProtocolVersion == 2 {
+			return nil, acp.NewInvalidParams(nil)
 		}
 		if *version.ProtocolVersion == 2 && (p.Info == nil || p.Info.Name == "" || p.Info.Version == "") {
 			return nil, acp.NewInvalidParams(map[string]any{"reason": "info.name and info.version are required"})
@@ -308,7 +314,7 @@ func (c *v2Connection) handle(ctx context.Context, method string, raw json.RawMe
 
 // Mark the session closed under the registration lock before waiting for
 // prompts and interactions. The backend is released after the last idle update.
-func (c *v2Connection) closeSession(ctx context.Context, id acp.SessionId, remove func() error) error {
+func (c *AgentConnection) closeSession(ctx context.Context, id acp.SessionId, remove func() error) error {
 	request, _ := ctx.Value(v2RequestKey{}).(v2Request)
 	c.mu.Lock()
 	s := c.sessionLocked(string(id))
@@ -349,7 +355,7 @@ func (c *v2Connection) closeSession(ctx context.Context, id acp.SessionId, remov
 	return err
 }
 
-func (c *v2Connection) sendSnapshot(ctx context.Context, id string, s *v2Session) error {
+func (c *AgentConnection) sendSnapshot(ctx context.Context, id string, s *v2Session) error {
 	if err := c.sendLocked(ctx, id, s.info); err != nil {
 		return err
 	}
@@ -363,7 +369,7 @@ func (c *v2Connection) sendSnapshot(ctx context.Context, id string, s *v2Session
 	return c.sendLocked(ctx, id, map[string]any{"sessionUpdate": "state_update", "state": state})
 }
 
-func (c *v2Connection) sessionLocked(id string) *v2Session {
+func (c *AgentConnection) sessionLocked(id string) *v2Session {
 	s := c.sessions[id]
 	if s == nil {
 		ctx, cancel := context.WithCancel(c.ctx)
@@ -380,7 +386,7 @@ func (c *v2Connection) sessionLocked(id string) *v2Session {
 	return s
 }
 
-func (c *v2Connection) setup(ctx context.Context, method string, raw json.RawMessage) (resultValue any, err error) {
+func (c *AgentConnection) setup(ctx context.Context, method string, raw json.RawMessage) (resultValue any, err error) {
 	request, _ := ctx.Value(v2RequestKey{}).(v2Request)
 	p, err := v1Setup(raw, c.capabilities.McpCapabilities)
 	if err != nil {
@@ -577,7 +583,7 @@ func (s *v2Session) setupResult() map[string]any {
 	return result
 }
 
-func (c *v2Connection) openSession(ctx context.Context, method string, raw json.RawMessage, replay bool) (acp.NewSessionResponse, error) {
+func (c *AgentConnection) openSession(ctx context.Context, method string, raw json.RawMessage, replay bool) (acp.NewSessionResponse, error) {
 	switch method {
 	case "session/new":
 		return callRequest(ctx, raw, c.agent.NewSession)
@@ -604,14 +610,14 @@ func (c *v2Connection) openSession(ctx context.Context, method string, raw json.
 	return acp.NewSessionResponse{}, acp.NewMethodNotFound(method)
 }
 
-func (c *v2Connection) flushSetupLocked(s *v2Session, id string) {
+func (c *AgentConnection) flushSetupLocked(s *v2Session, id string) {
 	s.setup = nil
 	for _, update := range s.deferred {
 		_ = c.sendLocked(c.ctx, id, update)
 	}
 	s.deferred = nil
 }
-func (c *v2Connection) prompt(ctx context.Context, p acp.PromptRequest, key string) (any, error) {
+func (c *AgentConnection) prompt(ctx context.Context, p acp.PromptRequest, key string) (any, error) {
 	id := string(p.SessionId)
 	request, _ := ctx.Value(v2RequestKey{}).(v2Request)
 	c.mu.Lock()
@@ -813,7 +819,7 @@ func (s *v2Session) acceptsConfig(option *acp.SetSessionConfigOptionValueId) boo
 	return false
 }
 
-func (c *v2Connection) setConfig(ctx context.Context, raw json.RawMessage) (any, error) {
+func (c *AgentConnection) setConfig(ctx context.Context, raw json.RawMessage) (any, error) {
 	request, err := decodeRequest[acp.SetSessionConfigOptionRequest](raw)
 	if err != nil {
 		return nil, err

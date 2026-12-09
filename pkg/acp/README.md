@@ -50,13 +50,12 @@ directory.
 
 ## Compatibility and troubleshooting
 
-All four commands support ACP v1 and experimental ACP v2 on the same executable.
-The initial `initialize.protocolVersion` selects the highest supported version
-at or below the client's version: `1` selects v1; `2` or later selects v2.
-Different connections can use different versions concurrently. A connection
-keeps its negotiated version for its lifetime.
+All four commands speak ACP v2 over stdio. Send `initialize` with
+`protocolVersion: 2` and an `info` object containing the client's name and
+version. A higher offer selects v2. A v1 offer receives error `-32022` with
+`supported: [2]`.
 
-The four servers implement the [ACP v2 draft](https://agentclientprotocol.com/protocol/v2/overview).
+The wire tests use the [ACP v2.0.0-beta.6 preview schema](https://github.com/agentclientprotocol/agent-client-protocol/releases/tag/schema-v2.0.0-beta.6).
 A prompt response acknowledges insertion. A later `state_update` reports
 foreground completion or cancellation. Clients can submit another prompt during
 a turn and use an `idempotencyKey` to retry after reconnecting. Wingman stores
@@ -73,14 +72,19 @@ returns `-32602`, since the adapters do not issue session cursors.
 
 Claude receives session MCP configuration through a private temporary file so
 headers and environment values stay out of process arguments. Codex reports a
-hook that blocks work or stops a turn as a live notice on v2 and on v1 clients
-that advertise `session.notices`. Other v1 clients receive the reason as text.
+hook that blocks work or stops a turn as a live notice.
 
-Wingman's UI also negotiates v2 with external ACP servers. It accepts a v1
-selection and supports older servers that require a v1 initialization request.
+Wingman's UI requires ACP v2 when launching an external ACP agent.
 Installed Copilot CLI and OpenCode are detected automatically and run as
-`copilot --acp --stdio` and `opencode acp`. Custom ACP agents can be registered
-in `agents.json`. In-process adapters use the Go SDK's v1 interface.
+`copilot --acp --stdio` and `opencode acp`. Their installed versions must support
+v2. Custom ACP agents can be registered in `agents.json`.
+
+In the December 10, 2026 compatibility check, the upstream Codex and Claude
+adapters both selected v2. The standalone Pi adapter at v0.0.36 selected v1.
+Use `wingman acp pi` for Pi over v2. The in-process adapters use the Go SDK's
+v1 interface. [Codex adapter](https://github.com/agentclientprotocol/codex-acp/tree/c3d7d7c40eeae74d94f41688c415f2ac1cd3818c),
+[Claude adapter](https://github.com/agentclientprotocol/claude-agent-acp/tree/ab30ab98227ef607afdbd74f6269addeb534bf21),
+[Pi adapter](https://github.com/svkozak/pi-acp/tree/v0.0.36).
 
 With Wingman's built-in agent, results of background subagents, background
 commands, and scheduled tasks reach the model inside a prompt. One that arrives
@@ -105,7 +109,7 @@ go test ./pkg/acp/... ./pkg/code/... ./pkg/external/... ./server
 
 The [official ACP TCK](https://github.com/agentclientprotocol/acp-tck) exercises
 stdio framing, negotiation, sessions, streaming, cancellation, and replay. The
-runner pins the TCK revision and runs both versions against all four bridges:
+runner pins the TCK revision and exercises v2 against all four bridges.
 
 ```bash
 # Real bridges with deterministic backend fixtures; requires Go, uv, curl, tar.
@@ -122,9 +126,7 @@ WINGMAN_URL=http://localhost:4242 ACP_TCK_BACKEND=wingman \
 
 Append `claude`, `codex`, `pi`, or `server` to select bridges. Set
 `ACP_TCK_REPORT_DIR` to retain JSON reports and logs at a chosen path, or
-`ACP_TCK_DIR` to use an existing TCK checkout. `ACP_TCK_VERSIONS=2` selects
-just v2; the default is `1 2`. Live runs inherit model and
+`ACP_TCK_DIR` to use an existing TCK checkout. Live runs inherit model and
 provider settings, including `WINGMAN_MODEL` and the `WINGMAN_*_PATH` CLI
 overrides. The TCK is experimental; its reports describe the checks exercised,
-not an official certification. Fixture backends do not launch external MCP
-servers, so their advisory MCP-connection check requires the live runs.
+not an official certification. The fixture backends simulate MCP connections.

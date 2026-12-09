@@ -73,7 +73,17 @@ type Agent struct {
 
 	mu       sync.Mutex
 	sessions map[string]*sessionState
-	pending  map[string][]acpsdk.SessionUpdate
+	pending  map[string][]sessionUpdate
+}
+
+type sessionUpdate struct {
+	acpsdk.SessionUpdate
+	usage *usagePatch
+}
+
+type usagePatch struct {
+	Used acpsdk.Patch[int64] `json:"used"`
+	Size acpsdk.Patch[int64] `json:"size"`
 }
 
 var (
@@ -297,7 +307,7 @@ func New(ctx context.Context, ws *code.Workspace, def code.AgentDef) (*Agent, er
 		stdin:     acp.NewConnectionWriter(stdin, 0),
 		stdout:    stdout,
 		sessions:  map[string]*sessionState{},
-		pending:   map[string][]acpsdk.SessionUpdate{},
+		pending:   map[string][]sessionUpdate{},
 	}
 	a.processDone = make(chan struct{})
 	connected := make(chan struct{})
@@ -348,7 +358,7 @@ func NewInProcess(
 		stdin:     acp.NewConnectionWriter(clientW, 0),
 		stdout:    clientR,
 		sessions:  map[string]*sessionState{},
-		pending:   map[string][]acpsdk.SessionUpdate{},
+		pending:   map[string][]sessionUpdate{},
 		cleanup:   cleanup,
 	}
 	if s, ok := serverAgent.(interface {
@@ -1278,19 +1288,28 @@ func (a *Agent) shutdown() {
 }
 
 func (a *Agent) SessionUpdate(_ context.Context, n acpsdk.SessionNotification) error {
-	sess := a.sessionOrDefer(string(n.SessionId), n.Update)
+	update := sessionUpdate{SessionUpdate: n.Update}
+	if usage := n.Update.UsageUpdate; usage != nil {
+		// ACP v1 always sends both counters.
+		update.usage = &usagePatch{Used: acpsdk.PatchSet(usage.Used), Size: acpsdk.PatchSet(usage.Size)}
+	}
+	return a.handleSessionUpdate(string(n.SessionId), update)
+}
+
+func (a *Agent) handleSessionUpdate(id string, update sessionUpdate) error {
+	sess := a.sessionOrDefer(id, update)
 	if sess == nil {
 		return nil
 	}
-	if notice := n.Update.Notice; notice != nil {
+	if notice := update.Notice; notice != nil {
 		if sess.initialNotices != nil {
 			sess.initialNotices()
 		}
-		a.showNotice(string(n.SessionId), notice)
+		a.showNotice(id, notice)
 		return nil
 	}
-	if a.applySessionStateUpdate(sess, n.Update) {
-		a.notifySessionChange(string(n.SessionId))
+	if a.applySessionStateUpdate(sess, update) {
+		a.notifySessionChange(id)
 		return nil
 	}
 	sess.mu.Lock()
@@ -1308,7 +1327,7 @@ func (a *Agent) SessionUpdate(_ context.Context, n acpsdk.SessionNotification) e
 		return nil
 	default:
 	}
-	msg, ok := a.translateUpdate(sess, t, n.Update)
+	msg, ok := a.translateUpdate(sess, t, update.SessionUpdate)
 	if !ok {
 		return nil
 	}
@@ -1329,13 +1348,13 @@ func (a *Agent) showNotice(id string, notice *acpsdk.SessionUpdateNotice) {
 	}
 }
 
-func isSessionStateUpdate(update acpsdk.SessionUpdate) bool {
+func isSessionStateUpdate(update sessionUpdate) bool {
 	return update.ConfigOptionUpdate != nil || update.CurrentModeUpdate != nil ||
-		update.AvailableCommandsUpdate != nil || update.SessionInfoUpdate != nil || update.UsageUpdate != nil
+		update.AvailableCommandsUpdate != nil || update.SessionInfoUpdate != nil || update.usage != nil
 }
 
 // sessionOrDefer looks up and defers under one lock so a concurrent registration cannot strand the update.
-func (a *Agent) sessionOrDefer(id string, update acpsdk.SessionUpdate) *sessionState {
+func (a *Agent) sessionOrDefer(id string, update sessionUpdate) *sessionState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if sess := a.sessions[id]; sess != nil {
@@ -1350,7 +1369,7 @@ func (a *Agent) sessionOrDefer(id string, update acpsdk.SessionUpdate) *sessionS
 	}
 	if len(updates) < 32 {
 		if a.pending == nil {
-			a.pending = make(map[string][]acpsdk.SessionUpdate)
+			a.pending = make(map[string][]sessionUpdate)
 		}
 		a.pending[id] = append(updates, update)
 	}
@@ -1379,7 +1398,7 @@ func (a *Agent) applyPendingLocked(id string, sess *sessionState) {
 	delete(a.pending, id)
 }
 
-func (a *Agent) applySessionStateUpdate(sess *sessionState, update acpsdk.SessionUpdate) bool {
+func (a *Agent) applySessionStateUpdate(sess *sessionState, update sessionUpdate) bool {
 	if config := update.ConfigOptionUpdate; config != nil {
 		a.refreshConfig(sess, config.ConfigOptions)
 		return true
@@ -1419,10 +1438,14 @@ func (a *Agent) applySessionStateUpdate(sess *sessionState, update acpsdk.Sessio
 		sess.mu.Unlock()
 		return true
 	}
-	if usage := update.UsageUpdate; usage != nil {
+	if usage := update.usage; usage != nil {
 		sess.mu.Lock()
-		sess.usage.LastInputTokens = int64(usage.Used)
-		sess.usage.ContextWindow = int64(usage.Size)
+		if !usage.Used.IsUnset() {
+			sess.usage.LastInputTokens, _ = usage.Used.Value()
+		}
+		if !usage.Size.IsUnset() {
+			sess.usage.ContextWindow, _ = usage.Size.Value()
+		}
 		sess.mu.Unlock()
 		return true
 	}

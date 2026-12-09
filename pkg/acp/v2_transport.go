@@ -65,6 +65,9 @@ func (w *v2Wire) Read(p []byte) (int, error) {
 		}
 		var method string
 		_ = json.Unmarshal(frame["method"], &method)
+		if method == "initialize" && frame["id"] == nil {
+			continue
+		}
 		if method != "" && method != "$/cancel_request" {
 			w.sequence++
 			w.mu.Lock()
