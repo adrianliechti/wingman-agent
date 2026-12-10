@@ -2,7 +2,6 @@ package codex
 
 import (
 	"context"
-	"errors"
 	"net"
 	"os"
 	"os/exec"
@@ -11,9 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
@@ -23,28 +20,6 @@ type liveClient struct {
 	mu         sync.Mutex
 	text       strings.Builder
 	toolTitles []string
-}
-
-func (c *liveClient) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, nil
-}
-func (c *liveClient) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, errors.ErrUnsupported
 }
 
 func (c *liveClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
@@ -65,6 +40,12 @@ func (c *liveClient) SessionUpdate(_ context.Context, n acp.SessionNotification)
 	if u := n.Update.ToolCall; u != nil {
 		c.toolTitles = append(c.toolTitles, u.Title)
 	}
+	// Over a connection a tool call arrives as the update that sets its fields.
+	if u := n.Update.ToolCallUpdate; u != nil {
+		if title, ok := u.Title.Value(); ok {
+			c.toolTitles = append(c.toolTitles, title)
+		}
+	}
 	return nil
 }
 
@@ -73,6 +54,9 @@ func (c *liveClient) snapshot() (string, []string) {
 	defer c.mu.Unlock()
 	return c.text.String(), append([]string(nil), c.toolTitles...)
 }
+
+// liveClientInfo identifies the test client in initialize requests.
+var liveClientInfo = acp.Implementation{Name: "codex-acp-test", Version: "1"}
 
 func startLiveCodex(t *testing.T, client acp.Client, timeout time.Duration) (*acp.ClientSideConnection, context.Context, string) {
 	t.Helper()
@@ -106,11 +90,10 @@ func startLiveCodexAgent(t *testing.T, client acp.Client, timeout time.Duration)
 
 	agentSide, clientSide := net.Pipe()
 	t.Cleanup(func() { _ = agentSide.Close(); _ = clientSide.Close() })
-	conn := acp.NewAgentSideConnection(agent, agentSide, agentSide)
-	agent.SetAgentConnection(conn)
+	acp.NewAgentConnection(agent, agentSide, agentSide)
 	cc := acp.NewClientSideConnection(client, clientSide, clientSide)
 
-	if _, err := cc.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+	if _, err := cc.Initialize(ctx, acp.InitializeRequest{Info: liveClientInfo}); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	return cc, ctx, cwd, agent
@@ -127,7 +110,7 @@ func TestLiveCodexSession(t *testing.T) {
 	r, err := cc.Prompt(ctx, acp.PromptRequest{
 		SessionId: ns.SessionId,
 		Prompt:    []acp.ContentBlock{acp.TextBlock("Reply with exactly: OK")},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
@@ -152,7 +135,7 @@ func TestLiveCodexSubagentActivity(t *testing.T) {
 		SessionId: ns.SessionId,
 		Prompt: []acp.ContentBlock{acp.TextBlock(
 			"Use your multi-agent collaboration tools: spawn exactly one subagent with the prompt \"Reply with the word hi\". Wait for it to finish, close it, then reply with exactly: DONE")},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
 	text, titles := client.snapshot()
@@ -185,8 +168,8 @@ func TestLiveCodexUnpromptedSessionLifecycle(t *testing.T) {
 	if _, err := cc.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: ns.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
 		t.Fatalf("resume unprompted session: %v", err)
 	}
-	if _, err := cc.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
-		t.Fatalf("load unprompted session: %v", err)
+	if _, err := cc.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: ns.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}, ReplayFrom: replayFromStart()}); err != nil {
+		t.Fatalf("replay unprompted session: %v", err)
 	}
 	for range 2 {
 		if _, err := cc.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: ns.SessionId}); err != nil {
@@ -209,7 +192,7 @@ func TestLiveCodexMCPStartupAwait(t *testing.T) {
 			Name: "acplive", Command: helper, Args: []string{},
 			Env: []acp.EnvVariable{{Name: helperEnv, Value: "1"}},
 		}}},
-		Meta: acpjson.Metadata(map[string]any{"mcpStartupAwaitTimeoutMs": 30000}),
+		Meta: acp.Meta{"mcpStartupAwaitTimeoutMs": 30000},
 	})
 	if err != nil {
 		t.Fatalf("new session awaiting MCP startup: %v", err)

@@ -9,9 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
@@ -58,7 +57,8 @@ func TestCancelInterruptsTurnThatStartsAfterCancellation(t *testing.T) {
 	}
 	done := make(chan promptResult, 1)
 	go func() {
-		reason, _, err := sess.runTurn(context.Background(), nil, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+		turn, err := sess.runTurn(context.Background(), nil, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+		reason := turn.StopReason
 		done <- promptResult{reason: reason, err: err}
 	}()
 

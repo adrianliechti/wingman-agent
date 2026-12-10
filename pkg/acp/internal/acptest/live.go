@@ -5,11 +5,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 // LiveConfig drives RunLive, the end-to-end counterpart of Run: the same
@@ -81,62 +82,52 @@ func RunLive(t *testing.T, cfg LiveConfig) {
 	t.Run("subagents", func(t *testing.T) { liveSubagents(t, factory, cfg.Timeout, cfg.Subagents) })
 }
 
-// liveSessionTree exercises the advertised session-graph operations with
-// semantic checks: list must contain the session, resume and fork must carry
-// the conversation context forward.
+// liveSessionTree exercises the session-graph operations with semantic
+// checks: list must contain the session, resume and, when advertised, fork
+// must carry the conversation context forward.
 func liveSessionTree(t *testing.T, factory Factory, timeout time.Duration) {
 	h := newHarness(t, factory)
-	init := initialize(t, h)
-	caps := init.AgentCapabilities.SessionCapabilities
-	if caps.List == nil && caps.Resume == nil && caps.Fork == nil {
-		t.Skip("agent advertises none of session/list, session/resume, session/fork")
-	}
+	caps := sessionCapabilities(initialize(t, h))
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	cwd := t.TempDir()
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
 	livePrompt(t, h, ctx, session.SessionId, "Remember this codeword: PERISCOPE. Reply with exactly: SAVED")
 
-	if caps.List != nil {
-		list, err := h.conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &cwd})
-		if err != nil {
-			t.Fatalf("session/list advertised but failed: %v", err)
-		}
-		found := false
-		for _, info := range list.Sessions {
-			if info.SessionId == session.SessionId {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("session/list did not contain the just-created session %s", session.SessionId)
+	list, err := h.conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &cwd})
+	if err != nil {
+		t.Fatalf("session/list: %v", err)
+	}
+	found := false
+	for _, info := range list.Sessions {
+		if info.SessionId == session.SessionId {
+			found = true
 		}
 	}
+	if !found {
+		t.Errorf("session/list did not contain the just-created session %s", session.SessionId)
+	}
 
-	if caps.Resume != nil {
-		if caps.Close != nil {
-			if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-				t.Fatalf("session/close: %v", err)
-			}
-		}
-		if _, err := h.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
-			SessionId: session.SessionId, Cwd: cwd, McpServers: []acp.McpServer{},
-		}); err != nil {
-			t.Fatalf("session/resume advertised but failed: %v", err)
-		}
-		before := len(h.client.snapshot())
-		livePrompt(t, h, ctx, session.SessionId, "What codeword did I ask you to remember? Reply with only the codeword.")
-		if !containsText(h.client.snapshot()[before:], "PERISCOPE") {
-			t.Error("resumed session lost conversation context")
-		}
+	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("session/close: %v", err)
+	}
+	if _, err := h.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+		SessionId: session.SessionId, Cwd: cwd,
+	}); err != nil {
+		t.Fatalf("session/resume: %v", err)
+	}
+	beforeResumed := len(h.client.snapshot())
+	livePrompt(t, h, ctx, session.SessionId, "What codeword did I ask you to remember? Reply with only the codeword.")
+	if !containsText(h.client.snapshot()[beforeResumed:], "PERISCOPE") {
+		t.Error("resumed session lost conversation context")
 	}
 
 	if caps.Fork != nil {
-		forked, err := h.conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
+		forked, err := h.conn.ForkSession(ctx, acp.ForkSessionRequest{
 			SessionId: session.SessionId, Cwd: cwd,
 		})
 		if err != nil {
@@ -149,7 +140,7 @@ func liveSessionTree(t *testing.T, factory Factory, timeout time.Duration) {
 		resp, err := h.conn.Prompt(ctx, acp.PromptRequest{
 			SessionId: forked.SessionId,
 			Prompt:    []acp.ContentBlock{acp.TextBlock("What codeword did I ask you to remember? Reply with only the codeword.")},
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("prompt in forked session: %v", err)
 		}
@@ -172,8 +163,7 @@ func liveSessionTree(t *testing.T, factory Factory, timeout time.Duration) {
 
 func liveAdditionalDirectories(t *testing.T, factory Factory, timeout time.Duration) {
 	h := newHarness(t, factory)
-	init := initialize(t, h)
-	if init.AgentCapabilities.SessionCapabilities.AdditionalDirectories == nil {
+	if sessionCapabilities(initialize(t, h)).AdditionalDirectories == nil {
 		t.Skip("agent does not advertise additionalDirectories")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -181,7 +171,7 @@ func liveAdditionalDirectories(t *testing.T, factory Factory, timeout time.Durat
 
 	extra := t.TempDir()
 	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{
-		Cwd: t.TempDir(), AdditionalDirectories: []string{extra}, McpServers: []acp.McpServer{},
+		Cwd: t.TempDir(), AdditionalDirectories: []string{extra},
 	})
 	if err != nil {
 		t.Fatalf("session/new with additional directory: %v", err)
@@ -212,7 +202,6 @@ func liveMCPTool(t *testing.T, factory Factory, timeout time.Duration, helperTes
 		McpServers: []acp.McpServer{{Stdio: &acp.McpServerStdio{
 			Name:    "acplive",
 			Command: serverPath,
-			Args:    []string{},
 			Env:     []acp.EnvVariable{{Name: mcpHelperEnv, Value: "1"}},
 		}}},
 	})
@@ -230,7 +219,7 @@ func liveMCPTool(t *testing.T, factory Factory, timeout time.Duration, helperTes
 		t.Errorf("agent output did not contain %q — MCP server may not be wired through", MCPSecretWord)
 	}
 	if !containsToolCall(updates) {
-		t.Error("MCP tool call produced no tool_call updates")
+		t.Error("MCP tool call produced no tool_call_update")
 	}
 }
 
@@ -243,7 +232,7 @@ func liveSubagents(t *testing.T, factory Factory, timeout time.Duration, sub Liv
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
@@ -264,10 +253,7 @@ func liveSubagents(t *testing.T, factory Factory, timeout time.Duration, sub Liv
 	if sub.WantToolTitle != "" {
 		found := false
 		for _, n := range updates {
-			if n.Update.ToolCall != nil && strings.Contains(n.Update.ToolCall.Title, sub.WantToolTitle) {
-				found = true
-			}
-			if u := n.Update.ToolCallUpdate; u != nil && u.Title.Ptr() != nil && strings.Contains(*u.Title.Ptr(), sub.WantToolTitle) {
+			if u := n.Update.ToolCallUpdate; u != nil && strings.Contains(Value(u.Title), sub.WantToolTitle) {
 				found = true
 			}
 		}
@@ -281,12 +267,12 @@ func liveSubagents(t *testing.T, factory Factory, timeout time.Duration, sub Liv
 // survive the round trip without asserting on model vision output.
 const tinyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
-func livePrompt(t *testing.T, h *harness, ctx context.Context, id acp.SessionId, text string) acp.PromptResponse {
+func livePrompt(t *testing.T, h *harness, ctx context.Context, id acp.SessionId, text string) acp.TurnResult {
 	t.Helper()
 	resp, err := h.conn.Prompt(ctx, acp.PromptRequest{
 		SessionId: id,
 		Prompt:    []acp.ContentBlock{acp.TextBlock(text)},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("session/prompt: %v", err)
 	}
@@ -302,23 +288,32 @@ func liveBasicTurn(t *testing.T, factory Factory, cfg LiveConfig) {
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
 
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
-	validateModes(t, session.Modes)
 	validateConfigOptions(t, session.ConfigOptions)
 
-	if session.Modes != nil {
-		for _, mode := range session.Modes.AvailableModes {
-			if _, err := h.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: session.SessionId, ModeId: mode.Id}); err != nil {
-				t.Fatalf("set advertised mode %q: %v", mode.Id, err)
+	// The modes of a session are the values of its mode option.
+	for _, option := range session.ConfigOptions {
+		if option.ID() != acp.ModeConfigID || option.Select == nil {
+			continue
+		}
+		setMode := func(value acp.SessionConfigValueId) error {
+			_, err := h.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+				SessionId: session.SessionId, ConfigId: acp.ModeConfigID, Value: value,
+			}})
+			return err
+		}
+		for _, mode := range acp.ConfigValues(option.Select.Options) {
+			if err := setMode(mode.Value); err != nil {
+				t.Fatalf("set advertised mode %q: %v", mode.Value, err)
 			}
 		}
-		if _, err := h.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: session.SessionId, ModeId: session.Modes.CurrentModeId}); err != nil {
+		if err := setMode(option.Select.CurrentValue); err != nil {
 			t.Fatalf("restore current mode: %v", err)
 		}
-		if _, err := h.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: session.SessionId, ModeId: "acp-live-bogus-mode"}); err == nil {
+		if err := setMode("acp-live-bogus-mode"); err == nil {
 			t.Error("setting an unknown session mode did not error")
 		}
 	}
@@ -327,10 +322,10 @@ func liveBasicTurn(t *testing.T, factory Factory, cfg LiveConfig) {
 			continue
 		}
 		resp, err := h.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
-			SessionId: session.SessionId, ConfigId: option.Select.Id, Value: option.Select.CurrentValue,
+			SessionId: session.SessionId, ConfigId: option.Select.ConfigId, Value: option.Select.CurrentValue,
 		}})
 		if err != nil {
-			t.Fatalf("round-trip config option %q: %v", option.Select.Id, err)
+			t.Fatalf("round-trip config option %q: %v", option.Select.ConfigId, err)
 		}
 		validateConfigOptions(t, resp.ConfigOptions)
 	}
@@ -338,7 +333,7 @@ func liveBasicTurn(t *testing.T, factory Factory, cfg LiveConfig) {
 	if _, err := h.conn.Prompt(ctx, acp.PromptRequest{
 		SessionId: "acp-live-unknown-session",
 		Prompt:    []acp.ContentBlock{acp.TextBlock("hello")},
-	}); err == nil {
+	}, nil); err == nil {
 		t.Error("prompt against an unknown session did not error")
 	}
 
@@ -360,10 +355,8 @@ func liveBasicTurn(t *testing.T, factory Factory, cfg LiveConfig) {
 		t.Error("no available_commands_update notification arrived")
 	}
 
-	if init.AgentCapabilities.SessionCapabilities.Close != nil {
-		if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-			t.Fatalf("session/close advertised but failed: %v", err)
-		}
+	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("session/close: %v", err)
 	}
 }
 
@@ -390,22 +383,21 @@ func containsCommandsUpdate(updates []acp.SessionNotification) bool {
 // a resource link, and an image block (asserted as accepted, not described).
 func livePromptContent(t *testing.T, factory Factory, timeout time.Duration) {
 	h := newHarness(t, factory)
-	init := initialize(t, h)
-	pc := init.AgentCapabilities.PromptCapabilities
-	if !pc.Image && !pc.EmbeddedContext {
+	pc := sessionCapabilities(initialize(t, h)).Prompt
+	if pc.Image == nil && pc.EmbeddedContext == nil {
 		t.Skip("agent advertises neither image nor embeddedContext prompt capabilities")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
 
 	var prompt []acp.ContentBlock
 	want := "OK"
-	if pc.EmbeddedContext {
+	if pc.EmbeddedContext != nil {
 		mime := "text/plain"
 		prompt = append(prompt, acp.ResourceBlock(acp.EmbeddedResourceResource{
 			TextResourceContents: &acp.TextResourceContents{
@@ -417,11 +409,11 @@ func livePromptContent(t *testing.T, factory Factory, timeout time.Duration) {
 	} else {
 		prompt = append(prompt, acp.TextBlock("Reply with exactly: OK"))
 	}
-	if pc.Image {
+	if pc.Image != nil {
 		prompt = append(prompt, acp.ImageBlock(tinyPNG, "image/png"))
 	}
 
-	resp, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: prompt})
+	resp, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: prompt}, nil)
 	if err != nil {
 		t.Fatalf("session/prompt with rich content: %v", err)
 	}
@@ -441,7 +433,7 @@ func liveMultiTurn(t *testing.T, factory Factory, timeout time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
@@ -465,7 +457,7 @@ func liveFileToolTurn(t *testing.T, factory Factory, timeout time.Duration) {
 	defer cancel()
 
 	cwd := t.TempDir()
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
@@ -486,7 +478,7 @@ func liveFileToolTurn(t *testing.T, factory Factory, timeout time.Duration) {
 	updates := h.client.snapshot()
 	validateLiveUpdates(t, session.SessionId, updates)
 	if !containsToolCall(updates) {
-		t.Error("file write produced no tool_call updates")
+		t.Error("file write produced no tool_call_update")
 	}
 	if !containsText(updates, "DONE") {
 		t.Errorf("agent output did not contain DONE")
@@ -499,13 +491,13 @@ func liveCancel(t *testing.T, factory Factory, timeout time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
 
 	type outcome struct {
-		resp acp.PromptResponse
+		resp acp.TurnResult
 		err  error
 	}
 	done := make(chan outcome, 1)
@@ -513,7 +505,7 @@ func liveCancel(t *testing.T, factory Factory, timeout time.Duration) {
 		resp, err := h.conn.Prompt(ctx, acp.PromptRequest{
 			SessionId: session.SessionId,
 			Prompt:    []acp.ContentBlock{acp.TextBlock("Count from 1 to 200, one number per line. Do not use any tools.")},
-		})
+		}, nil)
 		done <- outcome{resp: resp, err: err}
 	}()
 
@@ -539,47 +531,41 @@ func liveCancel(t *testing.T, factory Factory, timeout time.Duration) {
 
 func liveSessionLifecycle(t *testing.T, factory Factory, timeout time.Duration) {
 	h := newHarness(t, factory)
-	init := initialize(t, h)
-	caps := init.AgentCapabilities.SessionCapabilities
-	if !init.AgentCapabilities.LoadSession && caps.Delete == nil {
-		t.Skip("agent advertises neither session/load nor session/delete")
-	}
+	caps := sessionCapabilities(initialize(t, h))
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	cwd := t.TempDir()
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
 	livePrompt(t, h, ctx, session.SessionId, "Reply with exactly: LIFEMARK")
 
-	if caps.Close != nil {
-		if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-			t.Fatalf("session/close: %v", err)
-		}
+	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("session/close: %v", err)
 	}
 
-	if init.AgentCapabilities.LoadSession {
-		beforeLoad := len(h.client.snapshot())
-		loaded, err := h.conn.LoadSession(ctx, acp.LoadSessionRequest{
-			SessionId:  session.SessionId,
-			Cwd:        cwd,
-			McpServers: []acp.McpServer{},
-		})
-		if err != nil {
-			t.Fatalf("session/load advertised but failed: %v", err)
-		}
-		validateModes(t, loaded.Modes)
-		validateConfigOptions(t, loaded.ConfigOptions)
-		if !containsText(h.client.snapshot()[beforeLoad:], "LIFEMARK") {
-			t.Error("session/load did not replay the prior turn's history")
-		}
-		if caps.Close != nil {
-			if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-				t.Fatalf("close loaded session: %v", err)
-			}
-		}
+	beforeReplay := len(h.client.snapshot())
+	replayed, err := h.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+		SessionId:  session.SessionId,
+		Cwd:        cwd,
+		ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}},
+	})
+	if err != nil {
+		t.Fatalf("session/resume with replayFrom: %v", err)
+	}
+	validateConfigOptions(t, replayed.ConfigOptions)
+	history := h.client.snapshot()[beforeReplay:]
+	complete := slices.IndexFunc(history, func(n acp.SessionNotification) bool { return n.Update.ReplayComplete != nil })
+	if complete < 0 {
+		t.Fatal("session/resume with replayFrom did not send replay_complete before its response")
+	}
+	if !containsText(history[:complete], "LIFEMARK") {
+		t.Error("session/resume with replayFrom did not replay the prior turn's history")
+	}
+	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("close replayed session: %v", err)
 	}
 
 	if caps.Delete != nil {
@@ -596,7 +582,7 @@ func liveSessionLifecycle(t *testing.T, factory Factory, timeout time.Duration) 
 // check: real backends use their own item-id schemes, which ACP permits.
 func validateLiveUpdates(t *testing.T, sessionID acp.SessionId, updates []acp.SessionNotification) {
 	t.Helper()
-	seenTools := map[acp.ToolCallId]bool{}
+	createdTools := map[acp.ToolCallId]bool{}
 	for _, notification := range updates {
 		if notification.SessionId != sessionID {
 			t.Fatalf("notification sessionId = %q, want %q", notification.SessionId, sessionID)
@@ -608,11 +594,16 @@ func validateLiveUpdates(t *testing.T, sessionID acp.SessionId, updates []acp.Se
 		if u.AgentThoughtChunk != nil && u.AgentThoughtChunk.Content.Text != nil && u.AgentThoughtChunk.Content.Text.Text == "" {
 			t.Fatal("empty agent_thought_chunk")
 		}
-		if u.ToolCall != nil {
-			seenTools[u.ToolCall.ToolCallId] = true
+		for _, chunk := range []*acp.ContentChunk{u.UserMessageChunk, u.AgentMessageChunk, u.AgentThoughtChunk} {
+			if chunk != nil && chunk.MessageId == "" {
+				t.Fatalf("%s without a messageId", u.Kind())
+			}
 		}
-		if u.ToolCallUpdate != nil && !seenTools[u.ToolCallUpdate.ToolCallId] {
-			t.Fatalf("tool_call_update %q arrived before tool_call", u.ToolCallUpdate.ToolCallId)
+		if call := u.ToolCallUpdate; call != nil && !createdTools[call.ToolCallId] {
+			if Value(call.Title) == "" {
+				t.Fatalf("tool call %q was not created with a title", call.ToolCallId)
+			}
+			createdTools[call.ToolCallId] = true
 		}
 	}
 }

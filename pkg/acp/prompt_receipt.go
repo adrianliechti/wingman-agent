@@ -3,10 +3,14 @@ package acp
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	"github.com/rogpeppe/go-internal/lockedfile"
 
@@ -35,14 +39,22 @@ func recordedPrompt(path string) string {
 }
 
 func openPromptReceipt(path string) (*lockedfile.File, string, error) {
+	cleanPromptReceipts()
 	dir := filepath.Dir(path)
 
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, "", err
-	}
-	f, err := lockedfile.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
-		return nil, "", err
+	var f *lockedfile.File
+	// The cleanup may remove an emptied directory between these two steps.
+	for attempt := 0; ; attempt++ {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return nil, "", err
+		}
+		var err error
+		if f, err = lockedfile.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600); err == nil {
+			break
+		}
+		if attempt > 0 || !errors.Is(err, fs.ErrNotExist) {
+			return nil, "", err
+		}
 	}
 	data, err := io.ReadAll(f)
 	var messageID string
@@ -83,4 +95,53 @@ func finishPromptReceipt(f *lockedfile.File, messageID string) error {
 		return err
 	}
 	return f.Sync()
+}
+
+// promptReceiptMaxAge is how long a receipt can answer a retry. A client
+// retries a prompt it has no answer for right after it reconnects.
+const promptReceiptMaxAge = 7 * 24 * time.Hour
+
+var promptReceiptCleanup sync.Once
+
+// cleanPromptReceipts removes, once per process and in the background, the
+// receipts that are too old to be asked for again. Every prompt with an
+// idempotency key leaves one behind.
+func cleanPromptReceipts() {
+	promptReceiptCleanup.Do(func() {
+		root, err := layout.WingmanPath("acp", "receipts")
+		if err != nil {
+			return
+		}
+		go removePromptReceipts(root, time.Now().Add(-promptReceiptMaxAge))
+	})
+}
+
+// removePromptReceipts deletes the receipts under root last written before
+// cutoff, and the directories that this leaves empty.
+func removePromptReceipts(root string, cutoff time.Time) {
+	var dirs []string
+	_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			return nil
+		}
+		switch {
+		case entry.IsDir():
+			// Only a directory nothing was added to lately is a candidate.
+			if path != root {
+				dirs = append(dirs, path)
+			}
+		case info.Mode().IsRegular():
+			_ = os.Remove(path)
+		}
+		return nil
+	})
+	// Children come after their parents in the walk. Removing a directory
+	// that still has entries fails, which keeps it.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i])
+	}
 }

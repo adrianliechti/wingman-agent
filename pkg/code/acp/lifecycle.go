@@ -5,14 +5,14 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
-	acpsdk "github.com/coder/acp-go-sdk"
 )
 
 const turnDrainTimeout = 2 * time.Second
 
-// Host callbacks can issue ACP requests themselves. Run them outside the SDK's
-// notification worker, since RPC responses wait for prior notifications to
-// finish. Coalesce repeated state changes while a callback is busy.
+// Host callbacks can issue ACP requests themselves. Run them outside the
+// connection's notification worker, since RPC responses wait for prior
+// notifications to finish. Coalesce repeated state changes while a callback
+// is busy.
 func (a *Agent) notifySessionChange(id string) {
 	a.updateMu.Lock()
 	if a.updateHandler == nil {
@@ -72,9 +72,10 @@ func (a *Agent) abortTransport() {
 }
 
 // A cancelled iterator stops rendering immediately, but the session remains
-// occupied until the peer's response has drained its preceding notifications.
-// A peer that never settles is disconnected before another turn can start.
-func (a *Agent) drainTurn(t *turn, sid acpsdk.SessionId, responseDone <-chan struct{}, cancelRPC context.CancelFunc, prompt bool) <-chan struct{} {
+// occupied until the peer has ended the turn and the notifications before
+// that are handled. A peer that never settles is disconnected before another
+// turn can start.
+func (a *Agent) drainTurn(t *turn, sid acp.SessionId, responseDone <-chan struct{}, cancelRPC context.CancelFunc, prompt bool) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

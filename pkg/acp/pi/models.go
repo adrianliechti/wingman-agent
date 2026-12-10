@@ -5,8 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
@@ -119,8 +117,8 @@ func findModel(models []modelEntry, id string) *modelEntry {
 	return nil
 }
 
-func buildConfigOptions(models []modelEntry, currentModel string, thinkingLevels []string, thinking string) []acpsdk.SessionConfigOption {
-	opts := make([]acpsdk.SessionConfigOption, 0, 2)
+func buildConfigOptions(models []modelEntry, currentModel string, thinkingLevels []string, thinking string) []acp.SessionConfigOption {
+	opts := make([]acp.SessionConfigOption, 0, 2)
 	if len(models) > 0 {
 		opts = append(opts, modelConfigOption(models, currentModel))
 	}
@@ -130,11 +128,11 @@ func buildConfigOptions(models []modelEntry, currentModel string, thinkingLevels
 	return opts
 }
 
-func modelConfigOption(models []modelEntry, currentID string) acpsdk.SessionConfigOption {
-	ungrouped := make(acpsdk.SessionConfigSelectOptionsUngrouped, 0, len(models))
+func modelConfigOption(models []modelEntry, currentID string) acp.SessionConfigOption {
+	ungrouped := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(models))
 	for _, m := range models {
-		ungrouped = append(ungrouped, acpsdk.SessionConfigSelectOption{
-			Value: acpsdk.SessionConfigValueId(m.ID),
+		ungrouped = append(ungrouped, acp.SessionConfigSelectOption{
+			Value: acp.SessionConfigValueId(m.ID),
 			Name:  m.Name,
 		})
 	}
@@ -144,20 +142,20 @@ func modelConfigOption(models []modelEntry, currentID string) acpsdk.SessionConf
 	return acp.SelectConfigOption(modelConfigID, "Model", currentID, ungrouped)
 }
 
-func effortConfigOption(levels []string, thinking string) acpsdk.SessionConfigOption {
+func effortConfigOption(levels []string, thinking string) acp.SessionConfigOption {
 	if !isThinkingLevel(levels, thinking) {
 		thinking = levels[0]
 	}
-	ungrouped := make(acpsdk.SessionConfigSelectOptionsUngrouped, 0, len(levels))
+	ungrouped := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(levels))
 	for _, l := range levels {
-		ungrouped = append(ungrouped, acpsdk.SessionConfigSelectOption{
-			Value: acpsdk.SessionConfigValueId(l),
+		ungrouped = append(ungrouped, acp.SessionConfigSelectOption{
+			Value: acp.SessionConfigValueId(l),
 			Name:  acp.TitleCase(l),
 		})
 	}
 	opt := acp.SelectConfigOption(effortConfigID, "Thinking", thinking, ungrouped)
 	desc := "Reasoning effort for this session"
-	cat := acpsdk.SessionConfigOptionCategoryThoughtLevel
+	cat := acp.SessionConfigOptionCategoryThoughtLevel
 	opt.Select.Description = &desc
 	opt.Select.Category = &cat
 	return opt

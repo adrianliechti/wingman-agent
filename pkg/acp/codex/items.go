@@ -6,9 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 // imageView -------------------------------------------------------------------
@@ -28,7 +27,7 @@ func imageViewToolCall(raw json.RawMessage) (acp.SessionUpdate, bool) {
 		acp.WithStartStatus(acp.ToolCallStatusCompleted),
 	}
 	if it.Path != "" {
-		opts = appendDisplayLocations(opts, []acp.ToolCallLocation{{Path: it.Path}})
+		opts = append(opts, acp.WithStartLocations([]acp.ToolCallLocation{{Path: it.Path}}))
 	}
 	u := acp.StartToolCall(acp.ToolCallId(it.ID), "View image", opts...)
 	u.ToolCall.Name = new("view_image")
@@ -108,7 +107,7 @@ func imageGenToolCall(raw json.RawMessage) (acp.SessionUpdate, bool) {
 		opts = append(opts, acp.WithStartContent(content))
 	}
 	if it.SavedPath != "" {
-		opts = appendDisplayLocations(opts, []acp.ToolCallLocation{{Path: it.SavedPath}})
+		opts = append(opts, acp.WithStartLocations([]acp.ToolCallLocation{{Path: it.SavedPath}}))
 	}
 	return acp.StartToolCall(acp.ToolCallId(it.ID), "Image generation", opts...), true
 }
@@ -521,7 +520,7 @@ func itemToolCallStart(raw json.RawMessage, id string, kind string, status acp.T
 				acp.WithStartKind(toolKind),
 				acp.WithStartStatus(status),
 			}
-			opts = appendDisplayLocations(opts, locs)
+			opts = append(opts, acp.WithStartLocations(locs))
 			if input != nil {
 				opts = append(opts, acp.WithStartRawInput(input))
 			}

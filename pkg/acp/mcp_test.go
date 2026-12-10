@@ -1,37 +1,41 @@
 package acp
 
 import (
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
-
-	acpsdk "github.com/coder/acp-go-sdk"
 )
 
 func TestValidateMCPServers(t *testing.T) {
-	stdio := func(name, command string, env ...acpsdk.EnvVariable) acpsdk.McpServer {
-		return acpsdk.McpServer{Stdio: &acpsdk.McpServerStdio{Name: name, Command: command, Env: env}}
+	stdio := func(name, command string, env ...EnvVariable) McpServer {
+		return McpServer{Stdio: &McpServerStdio{Name: name, Command: command, Env: env}}
 	}
-	http := func(name, url string, headers ...acpsdk.HttpHeader) acpsdk.McpServer {
-		return acpsdk.McpServer{Http: &acpsdk.McpServerHttpInline{Name: name, Url: url, Headers: headers}}
+	http := func(name, url string, headers ...HttpHeader) McpServer {
+		return McpServer{Http: &McpServerHttp{Name: name, Url: url, Headers: headers}}
 	}
-	sse := func(name, url string, headers ...acpsdk.HttpHeader) acpsdk.McpServer {
-		return acpsdk.McpServer{Sse: &acpsdk.McpServerSseInline{Name: name, Url: url, Headers: headers}}
+	// A transport this package does not model arrives as raw JSON.
+	other := func(transport, name string) McpServer {
+		var server McpServer
+		data, _ := json.Marshal(map[string]string{"type": transport, "name": name, "url": "https://example.test"})
+		if err := json.Unmarshal(data, &server); err != nil {
+			t.Fatal(err)
+		}
+		return server
 	}
-	proxied := func(name, id string) acpsdk.McpServer {
-		return acpsdk.McpServer{Acp: &acpsdk.McpServerAcpInline{Name: name, ServerId: acpsdk.McpServerAcpId(id)}}
-	}
-	local := stdio("local", "server", acpsdk.EnvVariable{Name: "TOKEN", Value: "secret"})
+	local := stdio("local", "server", EnvVariable{Name: "TOKEN", Value: "secret"})
+	withHTTP := McpCapabilities{Http: &Capability{}}
 
 	valid := []struct {
 		name    string
-		servers []acpsdk.McpServer
-		caps    acpsdk.McpCapabilities
+		servers []McpServer
+		caps    McpCapabilities
 	}{
 		{name: "empty"},
-		{name: "stdio", servers: []acpsdk.McpServer{local}},
-		{name: "http", servers: []acpsdk.McpServer{http("remote", "https://example.test", acpsdk.HttpHeader{Name: "Authorization", Value: "secret"})}, caps: acpsdk.McpCapabilities{Http: true}},
-		{name: "sse", servers: []acpsdk.McpServer{sse("events", "https://example.test/sse")}, caps: acpsdk.McpCapabilities{Sse: true}},
-		{name: "acp", servers: []acpsdk.McpServer{proxied("proxied", "mcp-1")}, caps: acpsdk.McpCapabilities{Acp: true}},
+		{name: "stdio", servers: []McpServer{local}},
+		{name: "stdio without args and env", servers: []McpServer{stdio("bare", "server")}},
+		{name: "http", servers: []McpServer{http("remote", "https://example.test", HttpHeader{Name: "Authorization", Value: "secret"})}, caps: withHTTP},
+		{name: "stdio and http", servers: []McpServer{local, http("remote", "https://example.test")}, caps: withHTTP},
 	}
 	for _, tc := range valid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -43,37 +47,36 @@ func TestValidateMCPServers(t *testing.T) {
 
 	invalid := []struct {
 		name    string
-		servers []acpsdk.McpServer
-		caps    acpsdk.McpCapabilities
+		servers []McpServer
+		caps    McpCapabilities
 		want    string
 	}{
-		{name: "no transport", servers: []acpsdk.McpServer{{}}, want: "exactly one transport"},
-		{name: "two transports", servers: []acpsdk.McpServer{{Stdio: local.Stdio, Http: &acpsdk.McpServerHttpInline{}}}, want: "exactly one transport"},
-		{name: "blank name", servers: []acpsdk.McpServer{stdio(" ", "server")}, want: "has no name"},
-		{name: "duplicate name", servers: []acpsdk.McpServer{local, local}, want: "duplicate MCP server name"},
-		{name: "blank command", servers: []acpsdk.McpServer{stdio("local", " ")}, want: "stdio command is required"},
-		{name: "blank env name", servers: []acpsdk.McpServer{stdio("local", "server", acpsdk.EnvVariable{Name: " "})}, want: "environment variable name is required"},
-		{name: "duplicate env", servers: []acpsdk.McpServer{stdio("local", "server", acpsdk.EnvVariable{Name: "TOKEN"}, acpsdk.EnvVariable{Name: "TOKEN"})}, want: "duplicate environment variable"},
-		{name: "http unsupported", servers: []acpsdk.McpServer{http("remote", "https://example.test")}, want: "HTTP transport is not supported"},
-		{name: "blank http URL", servers: []acpsdk.McpServer{http("remote", " ")}, caps: acpsdk.McpCapabilities{Http: true}, want: "HTTP URL is required"},
-		{name: "blank header", servers: []acpsdk.McpServer{http("remote", "https://example.test", acpsdk.HttpHeader{Name: " "})}, caps: acpsdk.McpCapabilities{Http: true}, want: "HTTP header name is required"},
-		{name: "duplicate header case insensitive", servers: []acpsdk.McpServer{http("remote", "https://example.test", acpsdk.HttpHeader{Name: "Authorization"}, acpsdk.HttpHeader{Name: "authorization"})}, caps: acpsdk.McpCapabilities{Http: true}, want: "duplicate HTTP header"},
-		{name: "sse unsupported", servers: []acpsdk.McpServer{sse("events", "https://example.test")}, want: "SSE transport is not supported"},
-		{name: "blank sse URL", servers: []acpsdk.McpServer{sse("events", " ")}, caps: acpsdk.McpCapabilities{Sse: true}, want: "SSE URL is required"},
-		{name: "acp unsupported", servers: []acpsdk.McpServer{proxied("proxied", "mcp-1")}, want: "ACP transport is not supported"},
-		{name: "blank acp id", servers: []acpsdk.McpServer{proxied("proxied", "")}, caps: acpsdk.McpCapabilities{Acp: true}, want: "ACP id is required"},
-		{
-			name:    "duplicate acp id",
-			servers: []acpsdk.McpServer{proxied("one", "same"), proxied("two", "same")},
-			caps:    acpsdk.McpCapabilities{Acp: true},
-			want:    "duplicate ACP MCP server id",
-		},
+		{name: "no transport", servers: []McpServer{{}}, want: "exactly one transport"},
+		{name: "two transports", servers: []McpServer{{Stdio: local.Stdio, Http: &McpServerHttp{}}}, want: "exactly one transport"},
+		{name: "blank name", servers: []McpServer{stdio(" ", "server")}, want: "has no name"},
+		{name: "duplicate name", servers: []McpServer{local, local}, want: "duplicate MCP server name"},
+		{name: "duplicate name across transports", servers: []McpServer{local, http("local", "https://example.test")}, caps: withHTTP, want: "duplicate MCP server name"},
+		{name: "blank command", servers: []McpServer{stdio("local", " ")}, want: "stdio command is required"},
+		{name: "blank env name", servers: []McpServer{stdio("local", "server", EnvVariable{Name: " "})}, want: "environment variable name is required"},
+		{name: "duplicate env", servers: []McpServer{stdio("local", "server", EnvVariable{Name: "TOKEN"}, EnvVariable{Name: "TOKEN"})}, want: "duplicate environment variable"},
+		{name: "http unsupported", servers: []McpServer{http("remote", "https://example.test")}, want: "HTTP transport is not supported"},
+		{name: "blank http URL", servers: []McpServer{http("remote", " ")}, caps: withHTTP, want: "HTTP URL is required"},
+		{name: "blank header", servers: []McpServer{http("remote", "https://example.test", HttpHeader{Name: " "})}, caps: withHTTP, want: "HTTP header name is required"},
+		{name: "duplicate header case insensitive", servers: []McpServer{http("remote", "https://example.test", HttpHeader{Name: "Authorization"}, HttpHeader{Name: "authorization"})}, caps: withHTTP, want: "duplicate HTTP header"},
+		// The protocol has no other transports. One a client sends anyway is
+		// refused whatever the agent advertises.
+		{name: "sse unsupported", servers: []McpServer{other("sse", "events")}, caps: withHTTP, want: "sse transport is not supported"},
+		{name: "acp unsupported", servers: []McpServer{other("acp", "proxied")}, caps: withHTTP, want: "acp transport is not supported"},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
 			err := ValidateMCPServers(tc.servers, tc.caps)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error = %v, want substring %q", err, tc.want)
+			}
+			var rpc *RequestError
+			if !errors.As(err, &rpc) || rpc.Code != CodeInvalidParams {
+				t.Fatalf("error = %v, want invalid params", err)
 			}
 		})
 	}

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,9 +38,13 @@ const (
 	maxHostCalls = 1000
 	maxSleep     = time.Minute
 
+	// An idle interpreter holds about 100 MB; reloading it from the cache takes about 0.2 s.
+	maxIdle = time.Minute
+
 	maxProgressBytes = 120
 	// maxSignatureBytes bounds the return types listed in the description.
 	maxSignatureBytes = 6 * 1024
+	maxFindings       = 5
 
 	// prelude runs before every script, so the modules scripts reach for
 	// need no import.
@@ -150,12 +155,17 @@ func callable(t tool.Tool) bool {
 	return t.Name != Name && !t.Hidden && !t.Interactive && t.Execute != nil
 }
 
-// sandbox is the compiled interpreter, built on first use.
+// sandbox is the compiled interpreter, built on first use and released when idle.
 type sandbox struct {
 	cacheDir string
+	linger   time.Duration
 
-	mu sync.Mutex
-	rt *monty.Runtime
+	mu      sync.Mutex
+	rt      *monty.Runtime
+	running int
+	idle    *time.Timer
+	// generation tells an idle timer that fired late whether it is still current.
+	generation int
 }
 
 var (
@@ -163,24 +173,61 @@ var (
 	sandboxes   = map[string]*sandbox{}
 )
 
-// shared returns the process's sandbox for a cache directory. The compiled
-// interpreter is tens of megabytes and serves any number of scripts at once,
-// so every session uses the same one, for the life of the process.
+// shared returns the process's sandbox for a cache directory, which serves every session.
 func shared(cacheDir string) *sandbox {
 	sandboxesMu.Lock()
 	defer sandboxesMu.Unlock()
 	if sandboxes[cacheDir] == nil {
-		sandboxes[cacheDir] = &sandbox{cacheDir: cacheDir}
+		sandboxes[cacheDir] = &sandbox{cacheDir: cacheDir, linger: maxIdle}
 	}
 	return sandboxes[cacheDir]
 }
 
-func (s *sandbox) runtime(ctx context.Context) (*monty.Runtime, error) {
+// acquire returns the runtime for one script, which calls release when done.
+func (s *sandbox) acquire(ctx context.Context) (*monty.Runtime, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.rt != nil {
-		return s.rt, nil
+	if s.idle != nil {
+		s.idle.Stop()
+		s.idle = nil
 	}
+	if s.rt == nil {
+		rt, err := s.load(ctx)
+		if err != nil {
+			return nil, err
+		}
+		s.rt = rt
+	}
+	s.running++
+	return s.rt, nil
+}
+
+func (s *sandbox) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running--
+	s.retire()
+}
+
+// retire starts the idle timer once no script runs. Caller holds mu.
+func (s *sandbox) retire() {
+	if s.running > 0 || s.rt == nil {
+		return
+	}
+	s.generation++
+	generation := s.generation
+	s.idle = time.AfterFunc(s.linger, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.generation != generation || s.running > 0 || s.rt == nil {
+			return
+		}
+		s.rt.Close(context.Background())
+		s.rt, s.idle = nil, nil
+	})
+}
+
+func (s *sandbox) load(ctx context.Context) (*monty.Runtime, error) {
 	if report := tool.Progress(ctx); report != nil {
 		report("Preparing the Python sandbox")
 	}
@@ -199,15 +246,15 @@ func (s *sandbox) runtime(ctx context.Context) (*monty.Runtime, error) {
 	if err != nil {
 		return nil, fmt.Errorf("start Python sandbox: %w", err)
 	}
-	s.rt = rt
 	return rt, nil
 }
 
 func run(ctx context.Context, sandbox *sandbox, toolbox tool.Toolbox, code string) (tool.Result, error) {
-	rt, err := sandbox.runtime(ctx)
+	rt, err := sandbox.acquire(ctx)
 	if err != nil {
 		return tool.Result{}, err
 	}
+	defer sandbox.release()
 
 	parent := ctx
 	ctx, cancel := context.WithCancel(ctx)
@@ -248,7 +295,9 @@ func run(ctx context.Context, sandbox *sandbox, toolbox tool.Toolbox, code strin
 	var printed bytes.Buffer
 	options := registry.Options(monty.RunOptions{Stdout: &printed, Stderr: &printed})
 	value, err := session.Run(ctx, code, options)
-	if rejected := new(monty.TypingError); errors.As(err, &rejected) && !blocking(rejected.Diagnostics) {
+	var findings string
+	if rejected := new(monty.TypingError); errors.As(err, &rejected) && !blocking(withoutDictVariables(rejected.Diagnostics, code, typedDicts(registry, code))) {
+		findings = rejected.Diagnostics
 		options.SkipTypeCheck = true
 		value, err = session.Run(ctx, code, options)
 	}
@@ -276,6 +325,9 @@ func run(ctx context.Context, sandbox *sandbox, toolbox tool.Toolbox, code strin
 		out := join(printed.String(), strings.TrimSpace(exception.Traceback))
 		if strings.Contains(exception.Message, "suspension limit") {
 			out = join(out, fmt.Sprintf("The script made too many tool calls (the limit is about %d). A loop probably never ends: check its exit condition against what the tool returns.", maxHostCalls))
+		} else if exception.Type != "RuntimeError" {
+			// A tool's failure is a RuntimeError that explains itself.
+			out = join(out, hints(registry, code, exception.Traceback, findings))
 		}
 		return tool.Error(out), nil
 	default:
@@ -300,9 +352,48 @@ func run(ctx context.Context, sandbox *sandbox, toolbox tool.Toolbox, code strin
 // values of several types); the interpreter is the judge of those.
 var blockingRules = []string{
 	"missing-argument", "unknown-argument", "too-many-positional-arguments", "invalid-argument-type",
-	"parameter-already-assigned", "no-matching-overload", "call-non-callable",
+	"missing-typed-dict-key", "parameter-already-assigned", "no-matching-overload", "call-non-callable",
 	"unresolved-reference", "unresolved-import", "invalid-syntax",
 	"unused-awaitable",
+}
+
+var (
+	dictArgument   = regexp.MustCompile("^[^:]+:(\\d+):(\\d+): .*\\[invalid-argument-type\\].* Expected `([^`]+)`, found `dict\\[")
+	typedDictClass = regexp.MustCompile(`class (\w+)\(TypedDict\)`)
+	keywordPrefix  = regexp.MustCompile(`^\w+\s*=\s*`)
+)
+
+// withoutDictVariables lets a dict passed by name reach a TypedDict parameter: the checker types it dict[str, ...], which never fits.
+func withoutDictVariables(diagnostics, code string, typedDicts map[string]bool) string {
+	source := strings.Split(code, "\n")
+	var kept []string
+	for _, line := range strings.Split(diagnostics, "\n") {
+		match := dictArgument.FindStringSubmatch(line)
+		if match == nil || !expectsTypedDict(match[3], typedDicts) {
+			kept = append(kept, line)
+			continue
+		}
+		row, _ := strconv.Atoi(match[1])
+		column, _ := strconv.Atoi(match[2])
+		if row < 1 || row > len(source) {
+			kept = append(kept, line)
+			continue
+		}
+		text := []rune(source[row-1])
+		if column < 1 || column > len(text) || strings.HasPrefix(keywordPrefix.ReplaceAllString(string(text[column-1:]), ""), "{") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "\n")
+}
+
+// typedDicts names the TypedDicts in the signatures of the tools a script calls.
+func typedDicts(registry *tools.Registry, code string) map[string]bool {
+	names := map[string]bool{}
+	for _, match := range typedDictClass.FindAllStringSubmatch(registry.Signatures(called(registry, code)...), -1) {
+		names[match[1]] = true
+	}
+	return names
 }
 
 // blocking reports whether diagnostics, one per line in the concise format,
@@ -320,6 +411,45 @@ func blocking(diagnostics string) bool {
 		}
 	}
 	return false
+}
+
+func expectsTypedDict(expected string, typedDicts map[string]bool) bool {
+	found := false
+	for _, part := range strings.Split(expected, " | ") {
+		switch {
+		case typedDicts[part]:
+			found = true
+		case part != "None":
+			return false
+		}
+	}
+	return found
+}
+
+var tracebackLine = regexp.MustCompile(`line (\d+)`)
+
+// hints keeps to the failing lines: elsewhere the checker often misjudges valid Python.
+func hints(registry *tools.Registry, code, traceback, findings string) string {
+	lines := map[string]bool{}
+	for _, match := range tracebackLine.FindAllStringSubmatch(traceback, -1) {
+		lines[match[1]] = true
+	}
+	var flagged []string
+	for _, finding := range strings.Split(findings, "\n") {
+		// script.py:LINE:COLUMN: severity[rule] message
+		parts := strings.SplitN(finding, ":", 3)
+		if len(parts) == 3 && lines[parts[1]] && len(flagged) < maxFindings {
+			flagged = append(flagged, strings.TrimSpace(finding))
+		}
+	}
+	var out []string
+	if len(flagged) > 0 {
+		out = append(out, "The type check had flagged:\n"+strings.Join(flagged, "\n"))
+	}
+	if signatures := strings.TrimSpace(registry.Signatures(called(registry, code)...)); signatures != "" && len(signatures) <= maxSignatureBytes {
+		out = append(out, "Signatures of the tools it calls:\n"+signatures)
+	}
+	return strings.Join(out, "\n\n")
 }
 
 // called names the tools a script calls, so a rejected script can be shown

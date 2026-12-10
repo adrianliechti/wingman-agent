@@ -10,20 +10,17 @@ import (
 	"strings"
 	"sync"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 const (
-	optionAllowOnce   acpsdk.PermissionOptionId = "allow-once"
-	optionAllowAlways acpsdk.PermissionOptionId = "allow-always"
-	optionRejectOnce  acpsdk.PermissionOptionId = "reject-once"
+	optionAllowOnce   acp.PermissionOptionId = "allow-once"
+	optionAllowAlways acp.PermissionOptionId = "allow-always"
+	optionRejectOnce  acp.PermissionOptionId = "reject-once"
 
-	optionExitPlanAuto   acpsdk.PermissionOptionId = "exit-plan-auto"
-	optionExitPlanBypass acpsdk.PermissionOptionId = "exit-plan-bypass"
-	optionExitPlanReject acpsdk.PermissionOptionId = "exit-plan-reject"
+	optionExitPlanAuto   acp.PermissionOptionId = "exit-plan-auto"
+	optionExitPlanBypass acp.PermissionOptionId = "exit-plan-bypass"
+	optionExitPlanReject acp.PermissionOptionId = "exit-plan-reject"
 )
 
 // toolCallTracker decides, for a given tool_use id, whether the next sighting
@@ -118,37 +115,46 @@ func (t *toolCallTracker) complete(id string) bool {
 	return true
 }
 
-func permissionOptions(req controlRequestBody) []acpsdk.PermissionOption {
-	allowOnce := acpsdk.PermissionOption{OptionId: optionAllowOnce, Name: "Allow Once", Kind: acpsdk.PermissionOptionKindAllowOnce}
-	reject := acpsdk.PermissionOption{OptionId: optionRejectOnce, Name: "Deny", Kind: acpsdk.PermissionOptionKindRejectOnce}
-	options := []acpsdk.PermissionOption{allowOnce}
+func permissionOptions(req controlRequestBody) []acp.PermissionOption {
+	allowOnce := acp.PermissionOption{OptionId: optionAllowOnce, Name: "Allow Once", Kind: acp.PermissionOptionKindAllowOnce}
+	reject := acp.PermissionOption{OptionId: optionRejectOnce, Name: "Deny", Kind: acp.PermissionOptionKindRejectOnce}
+	options := []acp.PermissionOption{allowOnce}
 	// A rule the user's own ask forced, or one broader than this ask, must not be persisted.
 	if !req.SuppressAlwaysAllowRule && !hasJSONValue(req.MatchedAskRule) {
-		options = append(options, acpsdk.PermissionOption{
-			OptionId: optionAllowAlways, Name: "Always Allow", Kind: acpsdk.PermissionOptionKindAllowAlways,
-			Meta: acpjson.Metadata(map[string]any{"permission": permissionMetadataForAlwaysAllow(req)}),
+		options = append(options, acp.PermissionOption{
+			OptionId: optionAllowAlways, Name: "Always Allow", Kind: acp.PermissionOptionKindAllowAlways,
+			Meta: acp.Meta{acp.MetaKey("permission"): permissionMetadataForAlwaysAllow(req)},
 		})
 	}
 	// ACP has no pre-selected option, so order is the only way to honor default_to_no.
 	if req.DefaultToNo {
-		return append([]acpsdk.PermissionOption{reject}, options...)
+		return append([]acp.PermissionOption{reject}, options...)
 	}
 	return append(options, reject)
 }
 
 // Bypass leads only when the session was in bypass before it entered plan mode.
-func exitPlanOptions(allowBypass bool, prePlanMode string) []acpsdk.PermissionOption {
-	auto := acpsdk.PermissionOption{OptionId: optionExitPlanAuto, Name: "Yes, and use auto mode", Kind: acpsdk.PermissionOptionKindAllowAlways}
-	bypass := acpsdk.PermissionOption{OptionId: optionExitPlanBypass, Name: "Yes, and bypass permissions", Kind: acpsdk.PermissionOptionKindAllowAlways}
-	options := []acpsdk.PermissionOption{auto}
+func exitPlanOptions(allowBypass bool, prePlanMode string) []acp.PermissionOption {
+	auto := acp.PermissionOption{OptionId: optionExitPlanAuto, Name: "Yes, and use auto mode", Kind: acp.PermissionOptionKindAllowAlways}
+	bypass := acp.PermissionOption{OptionId: optionExitPlanBypass, Name: "Yes, and bypass permissions", Kind: acp.PermissionOptionKindAllowAlways}
+	options := []acp.PermissionOption{auto}
 	if allowBypass {
 		if prePlanMode == bypassModeID {
-			options = []acpsdk.PermissionOption{bypass, auto}
+			options = []acp.PermissionOption{bypass, auto}
 		} else {
 			options = append(options, bypass)
 		}
 	}
-	return append(options, acpsdk.PermissionOption{OptionId: optionExitPlanReject, Name: "No, keep planning", Kind: acpsdk.PermissionOptionKindRejectOnce})
+	return append(options, acp.PermissionOption{OptionId: optionExitPlanReject, Name: "No, keep planning", Kind: acp.PermissionOptionKindRejectOnce})
+}
+
+// rawJSON encodes a display value, leaving a missing one out.
+func rawJSON(value any) json.RawMessage {
+	if value == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(value)
+	return raw
 }
 
 func hasJSONValue(raw json.RawMessage) bool {
@@ -159,7 +165,7 @@ func hasJSONValue(raw json.RawMessage) bool {
 type approver struct {
 	ctx            context.Context
 	conn           acp.ClientConnection
-	sid            acpsdk.SessionId
+	sid            acp.SessionId
 	out            *streamWriter
 	cwd            string
 	emitted        *toolCallTracker
@@ -170,9 +176,9 @@ type approver struct {
 	prePlanMode    func() string
 }
 
-func pendingToolCall(id string, kind acpsdk.ToolKind) acpsdk.ToolCallUpdate {
-	status := acpsdk.ToolCallStatusPending
-	return acpsdk.ToolCallUpdate{ToolCallId: acpsdk.ToolCallId(id), Kind: acpsdk.PatchSet(kind), Status: acpsdk.PatchSet(status)}
+func pendingToolCall(id string, kind acp.ToolKind) acp.ToolCallUpdate {
+	status := acp.ToolCallStatusPending
+	return acp.ToolCallUpdate{ToolCallId: acp.ToolCallId(id), Kind: acp.PatchSet(kind), Status: acp.PatchSet(status)}
 }
 
 func (a *approver) handle(req controlRequest) {
@@ -223,15 +229,15 @@ func (a *approver) handle(req controlRequest) {
 	if server := req.Request.MCPServer; server != nil && server.Name != "" {
 		claudeMeta["mcpServer"] = map[string]any{"name": server.Name, "source": server.Source}
 	}
-	tc.Meta = acpsdk.PatchSet(acpjson.Metadata(map[string]any{"claudeCode": claudeMeta}))
-	tc.Title = acpsdk.PatchSet(info.title)
-	tc.RawInput = acpsdk.PatchSet(acpjson.Raw(info.rawInput))
-	tc.Locations = acpsdk.PatchSet(info.locations)
+	tc.Meta = acp.PatchSet(acp.Meta{"claudeCode": claudeMeta})
+	tc.Title = acp.PatchSet(info.title)
+	tc.RawInput = acp.PatchSet(rawJSON(info.rawInput))
+	tc.Locations = acp.PatchSet(info.locations)
 	if req.Request.Description != "" {
-		tc.Content = acpsdk.PatchSet([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(req.Request.Description))})
+		tc.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(req.Request.Description))})
 	}
 
-	var options []acpsdk.PermissionOption
+	var options []acp.PermissionOption
 	if name == "ExitPlanMode" {
 		prePlan := ""
 		if a.prePlanMode != nil {
@@ -241,14 +247,14 @@ func (a *approver) handle(req controlRequest) {
 	} else {
 		options = permissionOptions(req.Request)
 	}
-	resp, err := acp.Call(a.ctx, func() (acpsdk.RequestPermissionResponse, error) {
-		return a.conn.RequestPermission(a.ctx, acpsdk.RequestPermissionRequest{
+	resp, err := acp.Call(a.ctx, func() (acp.RequestPermissionResponse, error) {
+		return a.conn.RequestPermission(a.ctx, acp.RequestPermissionRequest{
 			SessionId: a.sid,
-			ToolCall:  tc,
+			Subject:   acp.ToolCallSubject(tc),
 			Options:   options,
 		})
 	})
-	var selected acpsdk.PermissionOptionId
+	var selected acp.PermissionOptionId
 	if err == nil && resp.Outcome.Cancelled == nil && resp.Outcome.Selected != nil {
 		selected = resp.Outcome.Selected.OptionId
 	}
@@ -466,8 +472,8 @@ func parseAskQuestions(raw json.RawMessage) []askQuestion {
 	return out
 }
 
-func askOptionID(i int) acpsdk.PermissionOptionId {
-	return acpsdk.PermissionOptionId("ask-" + strconv.Itoa(i))
+func askOptionID(i int) acp.PermissionOptionId {
+	return acp.PermissionOptionId("ask-" + strconv.Itoa(i))
 }
 
 func askFieldKey(i int) string {
@@ -485,9 +491,9 @@ func askMessage(questions []askQuestion) string {
 	return "Please answer the following questions."
 }
 
-func askElicitationSchema(questions []askQuestion) acpsdk.ElicitationSchema {
+func askElicitationSchema(questions []askQuestion) acp.ElicitationSchema {
 	single := len(questions) == 1
-	props := map[string]acpsdk.ElicitationPropertySchema{}
+	props := map[string]acp.ElicitationPropertySchema{}
 	for i, q := range questions {
 		var title, desc *string
 		if q.Header != "" {
@@ -496,9 +502,9 @@ func askElicitationSchema(questions []askQuestion) acpsdk.ElicitationSchema {
 		if !single {
 			desc = &q.Question
 		}
-		options := make([]acpsdk.EnumOption, 0, len(q.Options))
+		options := make([]acp.EnumOption, 0, len(q.Options))
 		for _, value := range q.Options {
-			option := acpsdk.EnumOption{Const: value.Label, Title: value.Label}
+			option := acp.EnumOption{Const: value.Label, Title: value.Label}
 			if value.Description != "" {
 				option.Description = &value.Description
 			}
@@ -506,14 +512,27 @@ func askElicitationSchema(questions []askQuestion) acpsdk.ElicitationSchema {
 		}
 		custom := "Type your own answer, or add a note to the option you chose above (optional)."
 		if q.MultiSelect {
-			props[askFieldKey(i)] = acpsdk.ElicitationPropertySchema{Array: &acpsdk.ElicitationPropertySchemaArray{Title: title, Description: desc, Items: acpsdk.MultiSelectItems{Titled: &acpsdk.TitledMultiSelectItems{AnyOf: options}}}}
+			props[askFieldKey(i)] = acp.ElicitationPropertySchema{Array: &acp.ElicitationPropertySchemaArray{Title: title, Description: desc, Items: acp.MultiSelectItems{Titled: &acp.TitledMultiSelectItems{AnyOf: options}}}}
 			custom = "Type your own answer to add to your selection above (optional)."
 		} else {
-			props[askFieldKey(i)] = acpsdk.ElicitationPropertySchema{String: &acpsdk.ElicitationPropertySchemaString{Title: title, Description: desc, OneOf: options}}
+			props[askFieldKey(i)] = acp.ElicitationPropertySchema{String: &acp.ElicitationPropertySchemaString{Title: title, Description: desc, OneOf: options}}
 		}
-		props[askCustomKey(i)] = acpsdk.ElicitationPropertySchema{String: &acpsdk.ElicitationPropertySchemaString{Title: new("Other"), Description: &custom, Meta: acpjson.Metadata(map[string]any{"wingman": map[string]any{"customAnswerFor": askFieldKey(i)}})}}
+		props[askCustomKey(i)] = acp.ElicitationPropertySchema{String: &acp.ElicitationPropertySchemaString{Title: new("Other"), Description: &custom, Meta: acp.Meta{acp.MetaKey("customAnswerFor"): askFieldKey(i)}}}
 	}
-	return acpsdk.ElicitationSchema{Type: acpsdk.ElicitationSchemaTypeObject, Properties: props}
+	return acp.ElicitationSchema{Type: acp.ElicitationSchemaTypeObject, Properties: props}
+}
+
+// formContent reads an accepted form as the plain values its answers are picked from.
+func formContent(content map[string]acp.ElicitationContentValue) map[string]any {
+	data, err := json.Marshal(content)
+	if err != nil {
+		return nil
+	}
+	var fields map[string]any
+	if json.Unmarshal(data, &fields) != nil {
+		return nil
+	}
+	return fields
 }
 
 // A single-select's custom text rides along as notes when an option was also picked.
@@ -592,25 +611,25 @@ func (a *approver) handleAskUserQuestion(req controlRequest, parentToolUseID str
 	answers := map[string]any{}
 	presented := false
 	for _, q := range questions {
-		tc := pendingToolCall(req.Request.ToolUseID, acpsdk.ToolKindOther)
+		tc := pendingToolCall(req.Request.ToolUseID, acp.ToolKindOther)
 		title := q.Question
-		tc.Title = acpsdk.PatchSet(title)
+		tc.Title = acp.PatchSet(title)
 		claudeMeta := map[string]any{"toolName": req.Request.ToolName}
 		if parentToolUseID != "" {
 			claudeMeta["parentToolUseId"] = parentToolUseID
 		}
-		tc.Meta = acpsdk.PatchSet(acpjson.Metadata(map[string]any{"claudeCode": claudeMeta}))
+		tc.Meta = acp.PatchSet(acp.Meta{"claudeCode": claudeMeta})
 
-		opts := make([]acpsdk.PermissionOption, 0, len(q.Options)+1)
+		opts := make([]acp.PermissionOption, 0, len(q.Options)+1)
 		for i, o := range q.Options {
-			opts = append(opts, acpsdk.PermissionOption{OptionId: askOptionID(i), Name: o.Label, Kind: acpsdk.PermissionOptionKindAllowOnce})
+			opts = append(opts, acp.PermissionOption{OptionId: askOptionID(i), Name: o.Label, Kind: acp.PermissionOptionKindAllowOnce})
 		}
-		opts = append(opts, acpsdk.PermissionOption{OptionId: "ask-skip", Name: "Skip", Kind: acpsdk.PermissionOptionKindRejectOnce})
+		opts = append(opts, acp.PermissionOption{OptionId: "ask-skip", Name: "Skip", Kind: acp.PermissionOptionKindRejectOnce})
 
-		resp, err := acp.Call(a.ctx, func() (acpsdk.RequestPermissionResponse, error) {
-			return a.conn.RequestPermission(a.ctx, acpsdk.RequestPermissionRequest{
+		resp, err := acp.Call(a.ctx, func() (acp.RequestPermissionResponse, error) {
+			return a.conn.RequestPermission(a.ctx, acp.RequestPermissionRequest{
 				SessionId: a.sid,
-				ToolCall:  tc,
+				Subject:   acp.ToolCallSubject(tc),
 				Options:   opts,
 			})
 		})
@@ -638,13 +657,12 @@ func (a *approver) handleAskUserQuestion(req controlRequest, parentToolUseID str
 // return means the client failed the elicitation call despite advertising it,
 // and the caller should fall back to the permission flow.
 func (a *approver) askViaElicitation(req controlRequest, questions []askQuestion) bool {
-	resp, err := acp.Call(a.ctx, func() (acpsdk.CreateElicitationResponse, error) {
-		return a.conn.CreateElicitation(a.ctx, acpsdk.CreateElicitationRequest{
-			Form: &acpsdk.CreateElicitationForm{
+	resp, err := acp.Call(a.ctx, func() (acp.CreateElicitationResponse, error) {
+		return a.conn.CreateElicitation(a.ctx, acp.CreateElicitationRequest{
+			Form: &acp.CreateElicitationForm{
 				Message:         askMessage(questions),
-				Mode:            "form",
 				RequestedSchema: askElicitationSchema(questions),
-				Session:         &acpsdk.ElicitationSessionScope{SessionId: a.sid},
+				Session:         &acp.ElicitationSessionScope{SessionId: a.sid},
 			},
 		})
 	})
@@ -657,7 +675,7 @@ func (a *approver) askViaElicitation(req controlRequest, questions []askQuestion
 	}
 	switch {
 	case resp.Accept != nil:
-		answers, annotations := askAnswersFromContent(questions, acpjson.Object(resp.Accept.Content))
+		answers, annotations := askAnswersFromContent(questions, formContent(resp.Accept.Content))
 		a.respondAskAnswers(req, answers, annotations)
 	case resp.Decline != nil:
 		a.respondAskAnswers(req, map[string]any{}, nil)
@@ -684,9 +702,9 @@ func (a *approver) respondAskAnswers(req controlRequest, answers, annotations ma
 }
 
 func (a *approver) emitToolCallStart(id, name string, rawInput json.RawMessage, parentToolUseID string) error {
-	u := toolCallStartUpdate(id, name, rawInput, a.cwd, acpsdk.ToolCallStatusPending)
+	u := toolCallStartUpdate(id, name, rawInput, a.cwd, acp.ToolCallStatusPending)
 	withClaudeToolMeta(&u, name, parentToolUseID)
-	return a.conn.SessionUpdate(a.ctx, acpsdk.SessionNotification{
+	return a.conn.SessionUpdate(a.ctx, acp.SessionNotification{
 		SessionId: a.sid,
 		Update:    u,
 	})

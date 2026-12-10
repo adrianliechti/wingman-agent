@@ -6,12 +6,12 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestCancelIgnoresLateAssistantAfterEagerToolStart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p, conn, wire := newTranscriptProcess(t)
+		p, conn, rec := newTranscriptProcess(t)
 		// A permission request announced this call before its assistant block.
 		if err := p.emitted.emit("tool", "Bash", "", func() error {
 			return emitToolUseCall(context.Background(), conn, "s", cliMsgBlock{ID: "tool", Name: "Bash", Input: json.RawMessage(`{}`)}, p.cwd, nil, "")
@@ -26,7 +26,7 @@ func TestCancelIgnoresLateAssistantAfterEagerToolStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		updates := readTranscriptUpdates(t, wire.Bytes())
+		updates := rec.snapshot()
 		if len(updates) != 2 || updates[0].ToolCall == nil || updates[1].ToolCallUpdate == nil || updates[1].ToolCallUpdate.Status.Ptr() == nil || *updates[1].ToolCallUpdate.Status.Ptr() != acp.ToolCallStatusFailed {
 			t.Fatalf("updates = %+v, want one start and one cancellation failure", updates)
 		}
@@ -42,9 +42,9 @@ func TestCancelClosesBackgroundCallsWhenResultAndEOFReady(t *testing.T) {
 		// Both select cases are ready. Every choice must end the call, including
 		// when the result wins and EOF would previously have been overlooked.
 		for i := range 40 {
-			p, conn, wire := newTranscriptProcess(t)
+			p, conn, rec := newTranscriptProcess(t)
 			s := p.session
-			s.agent.SetAgentConnection(conn)
+			s.agent.SetClientConnection(conn)
 			s.proc = p
 			p.sig = s.spawnSigLocked()
 			p.subagentParents["task"] = "agent-bg"
@@ -70,7 +70,7 @@ func TestCancelClosesBackgroundCallsWhenResultAndEOFReady(t *testing.T) {
 				t.Fatalf("iteration %d: stop = %q, error = %v", i, stop, err)
 			}
 			synctest.Wait()
-			updates := readTranscriptUpdates(t, wire.Bytes())
+			updates := rec.snapshot()
 			if p.emitted.has("bg-bash") || len(updates) != 2 || updates[1].ToolCallUpdate == nil || updates[1].ToolCallUpdate.Status.Ptr() == nil || *updates[1].ToolCallUpdate.Status.Ptr() != acp.ToolCallStatusFailed {
 				t.Fatalf("iteration %d: background call did not end exactly once: %+v", i, updates)
 			}
@@ -80,7 +80,7 @@ func TestCancelClosesBackgroundCallsWhenResultAndEOFReady(t *testing.T) {
 
 func TestCancelClosesBackgroundCallsDuringSessionClose(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p, conn, wire := newTranscriptProcess(t)
+		p, conn, rec := newTranscriptProcess(t)
 		p.subagentParents["task"] = "agent-bg"
 		p.backgroundTasks = map[string]bool{"task": true}
 		if err := emitToolUseCall(context.Background(), conn, "s", cliMsgBlock{ID: "bg-bash", Name: "Bash", Input: json.RawMessage(`{}`)}, p.cwd, p.emitted, "agent-bg"); err != nil {
@@ -92,7 +92,7 @@ func TestCancelClosesBackgroundCallsDuringSessionClose(t *testing.T) {
 		// The process has not reported EOF yet, but session close is stopping it.
 		p.closeCancelledToolCalls(context.Background(), conn, "s", true)
 		synctest.Wait()
-		updates := readTranscriptUpdates(t, wire.Bytes())
+		updates := rec.snapshot()
 		if p.emitted.has("bg-bash") || len(updates) != 2 || updates[1].ToolCallUpdate == nil {
 			t.Fatalf("closing session kept a background call open: %+v", updates)
 		}

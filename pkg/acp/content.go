@@ -4,23 +4,21 @@ import (
 	"fmt"
 	"strings"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
 // ContentToBlocks converts Wingman prompt content to ACP wire blocks.
-func ContentToBlocks(input []harness.Content) []acpsdk.ContentBlock {
-	out := make([]acpsdk.ContentBlock, 0, len(input))
+func ContentToBlocks(input []harness.Content) []ContentBlock {
+	out := make([]ContentBlock, 0, len(input))
 	for _, c := range input {
 		// harness.Content is not a tagged union: text and an attachment may be
 		// carried by the same value. Preserve both when that happens.
 		if c.Text != "" {
-			out = append(out, acpsdk.TextBlock(c.Text))
+			out = append(out, TextBlock(c.Text))
 		}
 		if c.File != nil && c.File.Data != "" {
 			if mime, data, ok := splitDataURL(c.File.Data); ok {
-				out = append(out, acpsdk.ImageBlock(data, mime))
+				out = append(out, ImageBlock(data, mime))
 			}
 		}
 	}
@@ -28,7 +26,7 @@ func ContentToBlocks(input []harness.Content) []acpsdk.ContentBlock {
 }
 
 // ContentFromBlocks converts supported ACP prompt blocks to Wingman content.
-func ContentFromBlocks(blocks []acpsdk.ContentBlock) []harness.Content {
+func ContentFromBlocks(blocks []ContentBlock) []harness.Content {
 	out := make([]harness.Content, 0, len(blocks))
 	for _, b := range blocks {
 		switch {

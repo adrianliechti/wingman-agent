@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"os"
 	"slices"
@@ -13,14 +12,13 @@ import (
 	"testing/synctest"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/session"
 )
 
 type scopedFormClient struct {
@@ -34,13 +32,13 @@ type scopedFormCall struct {
 	ctx context.Context
 }
 
-func (c *scopedFormClient) CreateElicitation(ctx context.Context, req acpsdk.CreateElicitationRequest) (acpsdk.CreateElicitationResponse, error) {
+func (c *scopedFormClient) CreateElicitation(ctx context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	sid := string(req.Form.Session.SessionId)
 	c.entered <- scopedFormCall{sid, ctx}
 	if release := c.release[sid]; release != nil {
 		<-release
 	}
-	return acpsdk.CreateElicitationResponse{Accept: &acpsdk.CreateElicitationAccept{Action: "accept", Content: acptest.Answers(map[string]any{"ok": true})}}, nil
+	return acp.CreateElicitationResponse{Accept: &acp.CreateElicitationAccept{Content: acptest.Answers(map[string]any{"ok": true})}}, nil
 }
 
 func TestConcurrentFormsPreserveSessionScopeAndCancellation(t *testing.T) {
@@ -51,9 +49,9 @@ func TestConcurrentFormsPreserveSessionScopeAndCancellation(t *testing.T) {
 		defer clientIO.Close()
 		s := &Server{}
 		s.formElicitation.Store(true)
-		s.conn = acpsdk.NewAgentSideConnection(s, serverIO, serverIO)
+		acp.NewAgentConnection(s, serverIO, serverIO)
 		client := &scopedFormClient{entered: make(chan scopedFormCall, 2), release: map[string]chan struct{}{"a": make(chan struct{}), "b": make(chan struct{})}}
-		_ = acpsdk.NewClientSideConnection(client, clientIO, clientIO)
+		_ = acp.NewClientSideConnection(client, clientIO, clientIO)
 		ctx, cancel := context.WithCancel(code.WithSessionID(context.Background(), "a"))
 		defer cancel()
 		first, second := make(chan tool.ElicitResult, 1), make(chan tool.ElicitResult, 1)
@@ -85,10 +83,10 @@ func TestConcurrentFormsPreserveSessionScopeAndCancellation(t *testing.T) {
 }
 
 func TestConcurrentClosePreservesRetainedWorkspaceUntilPromptEnds(t *testing.T) {
-	const id = acpsdk.SessionId("session")
+	const id = acp.SessionId("session")
 	// One independent reference keeps the zero-resource workspace usable here.
 	w := &workspaceEntry{refs: 2, key: "workspace"}
-	s := &Server{sessions: map[acpsdk.SessionId]*sessionEntry{id: {id: id, workspace: w}}}
+	s := &Server{sessions: map[acp.SessionId]*sessionEntry{id: {id: id, workspace: w}}}
 	s.workspaceRefs.Add(w.refs)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -98,7 +96,7 @@ func TestConcurrentClosePreservesRetainedWorkspaceUntilPromptEnds(t *testing.T) 
 	}
 	var wg sync.WaitGroup
 	for range 32 {
-		wg.Go(func() { _, _ = s.CloseSession(context.Background(), acpsdk.CloseSessionRequest{SessionId: id}) })
+		wg.Go(func() { _, _ = s.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: id}) })
 	}
 	wg.Wait()
 	if ctx.Err() == nil {
@@ -119,7 +117,7 @@ func TestConcurrentClosePreservesRetainedWorkspaceUntilPromptEnds(t *testing.T) 
 
 func TestCancelledPromptCannotAcquireIdleSession(t *testing.T) {
 	w := &workspaceEntry{refs: 1}
-	s := &Server{sessions: map[acpsdk.SessionId]*sessionEntry{"s": {workspace: w}}}
+	s := &Server{sessions: map[acp.SessionId]*sessionEntry{"s": {workspace: w}}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, _, err := s.retainSession(ctx, "s", func() {}); !errors.Is(err, context.Canceled) {
@@ -133,7 +131,7 @@ func TestCancelledPromptCannotAcquireIdleSession(t *testing.T) {
 func TestCloseWaitsForPromptWorkspaceRelease(t *testing.T) {
 	s := newContractServer(t).(*contractServer)
 	t.Cleanup(func() { _ = s.Close() })
-	response, err := s.NewSession(t.Context(), acpsdk.NewSessionRequest{Cwd: t.TempDir()})
+	response, err := s.NewSession(t.Context(), acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +162,7 @@ func TestCloseWaitsForPromptWorkspaceRelease(t *testing.T) {
 
 func TestClosingServerRejectsPromptAdmission(t *testing.T) {
 	w := &workspaceEntry{refs: 1}
-	s := &Server{closing: true, sessions: map[acpsdk.SessionId]*sessionEntry{"s": {workspace: w}}}
+	s := &Server{closing: true, sessions: map[acp.SessionId]*sessionEntry{"s": {workspace: w}}}
 	if _, _, err := s.retainSession(t.Context(), "s", func() {}); err == nil {
 		t.Fatal("closing server accepted a prompt")
 	}
@@ -174,7 +172,7 @@ func TestClosingServerRejectsPromptAdmission(t *testing.T) {
 }
 
 func TestClosingServerRejectsLateSessionRegistration(t *testing.T) {
-	s := &Server{closing: true, sessions: map[acpsdk.SessionId]*sessionEntry{}}
+	s := &Server{closing: true, sessions: map[acp.SessionId]*sessionEntry{}}
 	w := &workspaceEntry{agent: &agent.Agent{}, refs: 1}
 	if err := s.registerSession("new", w); err == nil {
 		t.Fatal("registered session after shutdown")
@@ -187,74 +185,89 @@ func TestClosingServerRejectsLateSessionRegistration(t *testing.T) {
 	}
 }
 
+// resumeRecorder reports how the server's own ResumeSession ended. A client
+// that stopped reading cannot be asked.
+type resumeRecorder struct {
+	*contractServer
+	resumed chan error
+}
+
+func (r *resumeRecorder) ResumeSession(ctx context.Context, params acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	response, err := r.contractServer.ResumeSession(ctx, params)
+	r.resumed <- err
+	return response, err
+}
+
 func TestHistoryReplaySurfacesStalledClientWrite(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		local, peer := net.Pipe()
-		defer local.Close()
-		defer peer.Close()
-		writer := acp.NewConnectionWriter(local, time.Second)
-		defer writer.Close()
-		s := &Server{}
-		s.conn = acpsdk.NewAgentSideConnection(s, writer, local)
-		err := s.replayMessages(context.Background(), "s", []harness.Message{{Role: harness.RoleAssistant, Content: []harness.Content{{Text: "history"}}}})
+	s := &resumeRecorder{contractServer: newContractServer(t).(*contractServer), resumed: make(chan error, 1)}
+	cwd := t.TempDir()
+	const id = "stored-session"
+	if err := session.Save(code.SessionsDir(cwd), id, harness.State{Messages: []harness.Message{
+		{Role: harness.RoleUser, Content: []harness.Content{{Text: "question"}}},
+		{Role: harness.RoleAssistant, Content: []harness.Content{{Text: "history"}}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	local, peer := net.Pipe()
+	writer := acp.NewConnectionWriter(local, 200*time.Millisecond)
+	conn := acp.NewAgentConnection(s, writer, local)
+	t.Cleanup(func() { _ = peer.Close(); _ = writer.Close(); <-conn.Done(); _ = s.Close() })
+	_ = peer.SetDeadline(time.Now().Add(10 * time.Second))
+	enc, dec := json.NewEncoder(peer), json.NewDecoder(peer)
+	if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": 2, "info": map[string]string{"name": "test", "version": "1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var initialized struct{ Result json.RawMessage }
+	if err := dec.Decode(&initialized); err != nil || initialized.Result == nil {
+		t.Fatalf("initialize: %+v, err %v", initialized, err)
+	}
+
+	// The client asks for the history and then reads none of it.
+	if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "session/resume", "params": map[string]any{"sessionId": id, "cwd": cwd, "replayFrom": map[string]string{"type": "start"}}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-s.resumed:
 		if err == nil {
 			t.Fatal("history replay reported success after a failed write")
 		}
-		if writer.Err() == nil {
-			t.Fatal("stalled transport remained open")
-		}
-	})
+	case <-time.After(10 * time.Second):
+		t.Fatal("history replay is stuck behind a client that does not read")
+	}
+	if writer.Err() == nil {
+		t.Fatal("stalled transport remained open")
+	}
 }
 
-// Read the actual response and notification from an unbuffered connection.
-// Even when the response write blocks, commands cannot overtake the session ID.
-func TestNewSessionAnnouncesCommandsAfterResponse(t *testing.T) {
-	for _, version := range []int{1, 2} {
-		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) {
-			s := newContractServer(t).(*contractServer)
-			server, peer := net.Pipe()
-			conn := acp.NewAgentConnection(s, server, server)
-			t.Cleanup(func() { _ = peer.Close(); _ = server.Close(); <-conn.Done(); _ = s.Close() })
-			_ = peer.SetDeadline(time.Now().Add(5 * time.Second))
-			enc, dec := json.NewEncoder(peer), json.NewDecoder(peer)
-			call := func(id int, method string, params any) map[string]json.RawMessage {
-				t.Helper()
-				if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
-					t.Fatal(err)
-				}
-				var frame struct {
-					ID     int
-					Result map[string]json.RawMessage
-				}
-				if err := dec.Decode(&frame); err != nil || frame.ID != id || frame.Result == nil {
-					t.Fatalf("%s response out of order: %+v, err %v", method, frame, err)
-				}
-				return frame.Result
-			}
-			call(1, "initialize", map[string]any{"protocolVersion": version, "info": map[string]string{"name": "test", "version": "1"}})
-			result := call(2, "session/new", map[string]any{"cwd": t.TempDir(), "mcpServers": []any{}})
-			var commands []acpsdk.AvailableCommand
-			if version == 2 {
-				if err := json.Unmarshal(result["availableCommands"], &commands); err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				var frame struct {
-					Method string
-					Params acpsdk.SessionNotification
-				}
-				if err := dec.Decode(&frame); err != nil || frame.Method != "session/update" || frame.Params.Update.AvailableCommandsUpdate == nil {
-					t.Fatalf("command notification = %+v, err %v", frame, err)
-				}
-				var sid acpsdk.SessionId
-				if err := json.Unmarshal(result["sessionId"], &sid); err != nil || sid != frame.Params.SessionId {
-					t.Fatalf("command notification session = %q, want %q", frame.Params.SessionId, sid)
-				}
-				commands = frame.Params.Update.AvailableCommandsUpdate.AvailableCommands
-			}
-			if !slices.ContainsFunc(commands, func(command acpsdk.AvailableCommand) bool { return command.Name == "review" }) {
-				t.Fatalf("missing review command in %v", commands)
-			}
-		})
+func TestNewSessionIncludesAvailableCommands(t *testing.T) {
+	s := newContractServer(t).(*contractServer)
+	server, peer := net.Pipe()
+	conn := acp.NewAgentConnection(s, server, server)
+	t.Cleanup(func() { _ = peer.Close(); _ = server.Close(); <-conn.Done(); _ = s.Close() })
+	_ = peer.SetDeadline(time.Now().Add(5 * time.Second))
+	enc, dec := json.NewEncoder(peer), json.NewDecoder(peer)
+	call := func(id int, method string, params any) map[string]json.RawMessage {
+		t.Helper()
+		if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+		var frame struct {
+			ID     int
+			Result map[string]json.RawMessage
+		}
+		if err := dec.Decode(&frame); err != nil || frame.ID != id || frame.Result == nil {
+			t.Fatalf("%s response out of order: %+v, err %v", method, frame, err)
+		}
+		return frame.Result
+	}
+	call(1, "initialize", map[string]any{"protocolVersion": 2, "info": map[string]string{"name": "test", "version": "1"}})
+	result := call(2, "session/new", map[string]any{"cwd": t.TempDir(), "mcpServers": []any{}})
+	var commands []acp.AvailableCommand
+	if err := json.Unmarshal(result["availableCommands"], &commands); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(commands, func(command acp.AvailableCommand) bool { return command.Name == "review" }) {
+		t.Fatalf("missing review command in %v", commands)
 	}
 }

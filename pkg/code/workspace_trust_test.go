@@ -221,20 +221,12 @@ func TestMCPInitializationRacingCloseLeavesNoSessions(t *testing.T) {
 	manager.TrustRequired = map[string]string{"first": "mcp.json", "second": "mcp.json"}
 	ws := &Workspace{RootPath: t.TempDir(), MCP: manager}
 
-	_ = ws.InitMCP(t.Context(), closingTrustUI{ws})
-
-	sessions := manager.Sessions()
-	if len(sessions) == 0 {
-		t.Fatal("approved servers did not connect")
+	err := ws.InitMCP(t.Context(), closingTrustUI{ws})
+	if err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("initialization after close = %v", err)
 	}
-	for name, session := range sessions {
-		done := make(chan struct{})
-		go func() { _ = session.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatalf("MCP session %s outlived the closed workspace", name)
-		}
+	if sessions := manager.Sessions(); len(sessions) != 0 {
+		t.Fatalf("closed workspace kept %d MCP sessions", len(sessions))
 	}
 }
 

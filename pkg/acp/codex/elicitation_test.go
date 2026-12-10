@@ -2,14 +2,12 @@ package codex
 
 import (
 	"context"
-	"net"
 	"sync"
 	"testing"
 	"testing/synctest"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 type mcpPermissionClient struct {
@@ -39,12 +37,8 @@ func (c *mcpPermissionClient) SessionUpdate(_ context.Context, n acp.SessionNoti
 
 func TestStandaloneMCPPermissionsCompleteWithDistinctIDs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		agentIO, clientIO := net.Pipe()
-		defer agentIO.Close()
-		defer clientIO.Close()
-		conn := acp.NewAgentSideConnection(&Agent{}, agentIO, agentIO)
 		client := &mcpPermissionClient{}
-		_ = acp.NewClientSideConnection(client, clientIO, clientIO)
+		conn := newDirectConn(client)
 		app := newApprover(context.Background(), conn, "s", acp.ClientCapabilities{})
 		seen := map[acp.ToolCallId]bool{}
 		for _, tt := range []struct {
@@ -69,7 +63,7 @@ func TestStandaloneMCPPermissionsCompleteWithDistinctIDs(t *testing.T) {
 			if len(requests) != 1 || len(updates) != 1 {
 				t.Fatalf("requests=%d updates=%d", len(requests), len(updates))
 			}
-			id := requests[0].ToolCall.ToolCallId
+			id := requests[0].Subject.ToolCall.ToolCall.ToolCallId
 			if id == "" || seen[id] {
 				t.Fatalf("reused or missing tool ID %q", id)
 			}

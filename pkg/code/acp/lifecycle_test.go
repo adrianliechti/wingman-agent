@@ -8,54 +8,30 @@ import (
 	"testing"
 	"testing/synctest"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
-type lifecyclePeer struct {
-	adapterProtocolAgent
-	conn       *acpsdk.AgentSideConnection
-	cancelled  chan struct{}
-	cancelSeen atomic.Int32
-}
-
-func (p *lifecyclePeer) Cancel(context.Context, acpsdk.CancelNotification) error {
-	if p.cancelSeen.Add(1) == 1 && p.cancelled != nil {
-		close(p.cancelled)
-	}
-	return nil
-}
-
-func newLifecycleClient(t *testing.T, peer *lifecyclePeer) *Agent {
-	t.Helper()
-	a, err := NewInProcess(context.Background(), &code.Workspace{RootPath: t.TempDir()}, code.AgentDef{Name: "test"}, peer,
-		func(conn *acpsdk.AgentSideConnection) { peer.conn = conn }, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = a.Close() })
-	return a
-}
-
 func TestCancelledTurnDrainsLateUpdatesBeforeNextPrompt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		peer := &lifecyclePeer{cancelled: make(chan struct{})}
-		started, finish := make(chan struct{}), make(chan struct{})
-		peer.promptFn = func(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
+		peer := &adapterProtocolAgent{}
+		started, cancelled, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		peer.promptFn = func(ctx context.Context, p acp.PromptRequest) (acp.TurnResult, error) {
 			if p.Prompt[0].Text.Text == "first" {
 				close(started)
-				<-peer.cancelled
-				_ = peer.conn.SessionUpdate(context.WithoutCancel(ctx), acpsdk.SessionNotification{SessionId: p.SessionId, Update: acpsdk.UpdateAgentMessageText("stale")})
+				// The host's cancellation ends the context of the turn.
+				<-ctx.Done()
+				close(cancelled)
+				_ = peer.update(context.WithoutCancel(ctx), p.SessionId, acp.UpdateAgentMessageText("stale"))
 				<-finish
-				return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
+				return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 			}
-			_ = peer.conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: p.SessionId, Update: acpsdk.UpdateAgentMessageText("fresh")})
-			return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
+			_ = peer.update(ctx, p.SessionId, acp.UpdateAgentMessageText("fresh"))
+			return acp.TurnResult{StopReason: acp.StopReasonEndTurn}, nil
 		}
-		a := newLifecycleClient(t, peer)
+		a, tap := newTappedAdapterForTest(t, peer)
 		id, err := a.NewSession(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -75,7 +51,7 @@ func TestCancelledTurnDrainsLateUpdatesBeforeNextPrompt(t *testing.T) {
 		}()
 		<-started
 		cancel()
-		<-peer.cancelled
+		<-cancelled
 		synctest.Wait()
 		if _, err := a.Send(context.Background(), id, []harness.Content{{Text: "too soon"}}); !errors.Is(err, code.ErrTurnInProgress) {
 			t.Fatalf("next prompt started before cancellation drained: %v", err)
@@ -107,8 +83,9 @@ func TestCancelledTurnDrainsLateUpdatesBeforeNextPrompt(t *testing.T) {
 				}
 			}
 		}
-		if peer.cancelSeen.Load() != 1 {
-			t.Fatalf("cancel count = %d", peer.cancelSeen.Load())
+		// The agent read the cancellation before the prompt it answered next.
+		if cancels := tap.sent(acp.MethodSessionCancel); cancels != 1 {
+			t.Fatalf("cancel count = %d", cancels)
 		}
 	})
 }
@@ -116,18 +93,18 @@ func TestCancelledTurnDrainsLateUpdatesBeforeNextPrompt(t *testing.T) {
 func TestReaderThatStartsLateReceivesTheWholeBurst(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const chunks = 5000
-		peer := &lifecyclePeer{}
+		peer := &adapterProtocolAgent{}
 		sent := make(chan struct{})
-		peer.promptFn = func(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
+		peer.promptFn = func(ctx context.Context, p acp.PromptRequest) (acp.TurnResult, error) {
 			defer close(sent)
 			for range chunks {
-				if err := peer.conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: p.SessionId, Update: acpsdk.UpdateAgentMessageText("x")}); err != nil {
-					return acpsdk.PromptResponse{}, err
+				if err := peer.update(ctx, p.SessionId, acp.UpdateAgentMessageText("x")); err != nil {
+					return acp.TurnResult{}, err
 				}
 			}
-			return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
+			return acp.TurnResult{StopReason: acp.StopReasonEndTurn}, nil
 		}
-		a := newLifecycleClient(t, peer)
+		a := newAdapterForTest(t, peer)
 		id, err := a.NewSession(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -155,22 +132,22 @@ func TestReaderThatStartsLateReceivesTheWholeBurst(t *testing.T) {
 
 func TestUnreadTurnCannotBlockAnotherSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		peer := &lifecyclePeer{}
+		peer := &adapterProtocolAgent{}
 		flooded := make(chan struct{})
-		peer.promptFn = func(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
+		peer.promptFn = func(ctx context.Context, p acp.PromptRequest) (acp.TurnResult, error) {
 			if p.Prompt[0].Text.Text == "flood" {
 				defer close(flooded)
 				for range turnEventBacklog + 100 {
-					if err := peer.conn.SessionUpdate(context.WithoutCancel(ctx), acpsdk.SessionNotification{SessionId: p.SessionId, Update: acpsdk.UpdateAgentMessageText("x")}); err != nil {
-						return acpsdk.PromptResponse{}, err
+					if err := peer.update(context.WithoutCancel(ctx), p.SessionId, acp.UpdateAgentMessageText("x")); err != nil {
+						return acp.TurnResult{}, err
 					}
 				}
 			} else {
-				_ = peer.conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: p.SessionId, Update: acpsdk.UpdateAgentMessageText("ok")})
+				_ = peer.update(ctx, p.SessionId, acp.UpdateAgentMessageText("ok"))
 			}
-			return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
+			return acp.TurnResult{StopReason: acp.StopReasonEndTurn}, nil
 		}
-		a := newLifecycleClient(t, peer)
+		a := newAdapterForTest(t, peer)
 		id, err := a.NewSession(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -242,12 +219,14 @@ func TestCancelledInteractionsDiscardLateAnswersAndStaySessionScoped(t *testing.
 				result := make(chan bool, 1)
 				go func() {
 					if form {
-						req := acpsdk.CreateElicitationRequest{Form: &acpsdk.CreateElicitationForm{Mode: "form", RequestedSchema: acpsdk.ElicitationSchema{Type: "object", Properties: map[string]acpsdk.ElicitationPropertySchema{}}}}
-						req.Form.Session = &acpsdk.ElicitationSessionScope{SessionId: "a"}
+						req := acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{
+							RequestedSchema: acp.ElicitationSchema{Type: acp.ElicitationSchemaTypeObject, Properties: map[string]acp.ElicitationPropertySchema{}},
+							Session:         &acp.ElicitationSessionScope{SessionId: "a"},
+						}}
 						r, _ := a.CreateElicitation(context.Background(), req)
 						result <- r.Cancel != nil
 					} else {
-						r, _ := a.RequestPermission(context.Background(), acpsdk.RequestPermissionRequest{SessionId: "a", Options: []acpsdk.PermissionOption{{OptionId: "allow", Name: "Allow", Kind: acpsdk.PermissionOptionKindAllowOnce}}})
+						r, _ := a.RequestPermission(context.Background(), acp.RequestPermissionRequest{SessionId: "a", Options: []acp.PermissionOption{{OptionId: "allow", Name: "Allow", Kind: acp.PermissionOptionKindAllowOnce}}})
 						result <- r.Outcome.Cancelled != nil
 					}
 				}()
@@ -273,7 +252,7 @@ func TestCancelledInteractionsDiscardLateAnswersAndStaySessionScoped(t *testing.
 }
 
 func TestPreparedLoadsDoNotReplayHistoryTwice(t *testing.T) {
-	peer := &adapterProtocolAgent{caps: acpsdk.AgentCapabilities{LoadSession: true}}
+	peer := &adapterProtocolAgent{}
 	a := newAdapterForTest(t, peer)
 	first := a.LoadSessionStream(context.Background(), "saved")
 	second := a.LoadSessionStream(context.Background(), "saved")
@@ -287,25 +266,21 @@ func TestPreparedLoadsDoNotReplayHistoryTwice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	peer.mu.Lock()
-	defer peer.mu.Unlock()
-	if peer.loadCalls != 1 {
-		t.Fatalf("history replayed %d times", peer.loadCalls)
+	if calls := len(peer.resumeCalls()); calls != 1 {
+		t.Fatalf("history replayed %d times", calls)
 	}
 }
 
 func TestSessionUpdateCallbackCanIssueACPRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		peer := &lifecyclePeer{}
-		peer.caps.SessionCapabilities.List = &acpsdk.SessionListCapabilities{}
-		peer.promptFn = func(ctx context.Context, req acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
-			title := "Updated"
-			err := peer.conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: req.SessionId, Update: acpsdk.SessionUpdate{
-				SessionInfoUpdate: &acpsdk.SessionSessionInfoUpdate{SessionUpdate: "session_info_update", Title: acpsdk.PatchSet(title)},
-			}})
-			return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, err
+		peer := &adapterProtocolAgent{}
+		peer.promptFn = func(ctx context.Context, req acp.PromptRequest) (acp.TurnResult, error) {
+			err := peer.update(ctx, req.SessionId, acp.SessionUpdate{
+				SessionInfoUpdate: &acp.SessionInfoUpdate{Title: acp.PatchSet("Updated")},
+			})
+			return acp.TurnResult{StopReason: acp.StopReasonEndTurn}, err
 		}
-		a := newLifecycleClient(t, peer)
+		a := newAdapterForTest(t, peer)
 		id, err := a.NewSession(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -329,15 +304,16 @@ func TestSessionUpdateCallbackCanIssueACPRequest(t *testing.T) {
 
 func TestUnsettledCancellationRetiresConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		peer := &lifecyclePeer{cancelled: make(chan struct{})}
+		peer := &adapterProtocolAgent{}
 		started, release := make(chan struct{}), make(chan struct{})
 		defer close(release)
-		peer.promptFn = func(context.Context, acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
+		// An agent that does not end its turn when the turn is cancelled.
+		peer.promptFn = func(context.Context, acp.PromptRequest) (acp.TurnResult, error) {
 			close(started)
 			<-release
-			return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, nil
+			return acp.TurnResult{StopReason: acp.StopReasonEndTurn}, nil
 		}
-		a := newLifecycleClient(t, peer)
+		a := newAdapterForTest(t, peer)
 		id, err := a.NewSession(context.Background())
 		if err != nil {
 			t.Fatal(err)
@@ -365,19 +341,15 @@ func TestUnsettledCancellationRetiresConnection(t *testing.T) {
 	})
 }
 
-type zeroVersionPeer struct{ adapterProtocolAgent }
-
-func (*zeroVersionPeer) Initialize(context.Context, acpsdk.InitializeRequest) (acpsdk.InitializeResponse, error) {
-	return acpsdk.InitializeResponse{ProtocolVersion: 0}, nil
-}
-
 func TestInitializeRejectsUnimplementedOlderMajorVersion(t *testing.T) {
-	a, err := NewInProcess(context.Background(), &code.Workspace{RootPath: t.TempDir()}, code.AgentDef{Name: "old"}, &zeroVersionPeer{}, nil, nil)
-	if a != nil {
-		_ = a.Close()
-	}
-	if err == nil {
-		t.Fatal("accepted an unsupported older major protocol version")
+	for _, version := range []acp.ProtocolVersion{0, acp.ProtocolVersionNumber - 1} {
+		a, err := newPeerForTest(t, version)
+		if a != nil {
+			_ = a.Close()
+		}
+		if err == nil {
+			t.Fatalf("accepted the unsupported older major protocol version %d", version)
+		}
 	}
 }
 
@@ -388,8 +360,10 @@ func TestInvalidElicitationScopeDoesNotFallBackToAnotherSession(t *testing.T) {
 		calls.Add(1)
 		return tool.ElicitResult{Action: tool.ElicitAccept}, nil
 	}})
-	req := acpsdk.CreateElicitationRequest{Form: &acpsdk.CreateElicitationForm{Mode: "form", RequestedSchema: acpsdk.ElicitationSchema{Type: "object", Properties: map[string]acpsdk.ElicitationPropertySchema{}}}}
-	req.Form.Session = &acpsdk.ElicitationSessionScope{SessionId: "deleted"}
+	req := acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{
+		RequestedSchema: acp.ElicitationSchema{Type: acp.ElicitationSchemaTypeObject, Properties: map[string]acp.ElicitationPropertySchema{}},
+		Session:         &acp.ElicitationSessionScope{SessionId: "deleted"},
+	}}
 	r, err := a.CreateElicitation(context.Background(), req)
 	if err != nil || r.Cancel == nil || calls.Load() != 0 {
 		t.Fatalf("invalid session form = %#v, %v; UI calls=%d", r, err, calls.Load())
@@ -397,30 +371,28 @@ func TestInvalidElicitationScopeDoesNotFallBackToAnotherSession(t *testing.T) {
 }
 
 func TestReasoningDeltasDoNotShareMutableHistory(t *testing.T) {
-	a := &Agent{}
-	sess, turn := &sessionState{}, &turn{}
-	update := func(text string) acpsdk.SessionUpdate {
-		return acpsdk.SessionUpdate{AgentThoughtChunk: &acpsdk.SessionUpdateAgentThoughtChunk{Content: acpsdk.TextBlock(text)}}
-	}
-	first, ok := a.translateUpdate(sess, turn, update("first"))
-	if !ok {
+	f := newTurnFixture(t)
+	first := f.apply(acp.UpdateAgentThoughtText("first"))
+	if len(first) != 1 {
 		t.Fatal("first reasoning chunk was dropped")
 	}
-	_, _ = a.translateUpdate(sess, turn, update(" second"))
-	if got := first.Content[0].Reasoning.Summary; got != "first" {
+	f.apply(acp.UpdateAgentThoughtText(" second"))
+	if got := first[0].Content[0].Reasoning.Summary; got != "first" {
 		t.Fatalf("previously emitted delta changed to %q", got)
 	}
-	first.Content[0].Reasoning.Summary = "client-owned"
-	if got := turn.messages()[0].Content[0].Reasoning.Summary; got != "first second" {
+	first[0].Content[0].Reasoning.Summary = "client-owned"
+	if got := f.emitted()[0].Content[0].Reasoning.Summary; got != "first second" {
 		t.Fatalf("client mutation changed history to %q", got)
 	}
 }
 
+// A turn ends with one of the protocol's stop reasons. An agent that gives
+// none ended the turn normally.
 func TestMalformedPromptStopReasonIsNotSuccess(t *testing.T) {
-	for _, reason := range []acpsdk.StopReason{"", "unknown"} {
+	for reason, valid := range map[acp.StopReason]bool{"": true, "unknown": false} {
 		t.Run(string(reason), func(t *testing.T) {
-			peer := &adapterProtocolAgent{promptFn: func(context.Context, acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
-				return acpsdk.PromptResponse{StopReason: reason}, nil
+			peer := &adapterProtocolAgent{promptFn: func(context.Context, acp.PromptRequest) (acp.TurnResult, error) {
+				return acp.TurnResult{StopReason: reason}, nil
 			}}
 			a := newAdapterForTest(t, peer)
 			id, err := a.NewSession(context.Background())
@@ -437,7 +409,10 @@ func TestMalformedPromptStopReasonIsNotSuccess(t *testing.T) {
 					failure = err
 				}
 			}
-			if failure == nil {
+			if valid && failure != nil {
+				t.Fatalf("a turn without a stop reason failed: %v", failure)
+			}
+			if !valid && failure == nil {
 				t.Fatalf("invalid stop reason %q was reported as success", reason)
 			}
 		})

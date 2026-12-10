@@ -23,8 +23,9 @@ type toolbox struct {
 	tools  []tool.Tool
 	calls  atomic.Int64
 
-	mu      sync.Mutex
-	results []NestedToolResult
+	mu          sync.Mutex
+	results     []NestedToolResult
+	hookContext []string
 }
 
 // NestedResultsMetadata lists, on a composite tool's result, the calls it
@@ -51,6 +52,20 @@ func (b *toolbox) record(call ToolCall, result tool.Result) {
 	b.mu.Lock()
 	b.results = append(b.results, nested)
 	b.mu.Unlock()
+}
+
+func (b *toolbox) addHookContext(lines []string) {
+	b.mu.Lock()
+	b.hookContext = append(b.hookContext, lines...)
+	b.mu.Unlock()
+}
+
+func (b *toolbox) takeHookContext() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	lines := b.hookContext
+	b.hookContext = nil
+	return lines
 }
 
 // nested returns the calls made so far, in the order they finished.
@@ -82,7 +97,7 @@ func (b *toolbox) Call(ctx context.Context, name string, args map[string]any) to
 
 	request := toolTelemetryRequest(call, b.tools)
 	ctx, execution := b.agent.Telemetry.StartTool(ctx, request)
-	result := b.agent.executeSingleToolCall(context.WithValue(ctx, nestedCallKey{}, true), call, b.tools)
+	result := b.agent.executeSingleToolCall(context.WithValue(ctx, nestedCallKey{}, b), call, b.tools)
 	if request.MCPMethod == "" {
 		execution.SetResult(genericToolResultTelemetryValue(result.Content.Text()))
 	}

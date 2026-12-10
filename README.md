@@ -6,7 +6,7 @@ run commands, and help you review changes.
 
 - Work in a terminal UI or a browser with an editor, Git diffs, and terminals.
 - Use an OpenAI-compatible API, OpenRouter, Ollama, or a Wingman gateway.
-- Connect installed coding agents such as Claude, Codex, Copilot, OpenCode, and Pi.
+- Connect the installed Claude, Codex, and Pi CLIs, or an external agent that speaks ACP v2.
 - Get code navigation from the language servers you have installed.
 - Extend your workflow with skills, plugins, and MCP servers.
 

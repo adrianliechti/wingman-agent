@@ -8,9 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 type bufferWriteCloser struct{ bytes.Buffer }
@@ -88,14 +86,19 @@ func TestFailedLoadKeepsExistingLiveSession(t *testing.T) {
 	a.storeSession(old)
 	t.Cleanup(func() { _ = a.Close() })
 
-	_, err := a.LoadSession(context.Background(), acp.LoadSessionRequest{
-		SessionId: id, Cwd: t.TempDir(), McpServers: []acp.McpServer{},
-	})
-	if err == nil {
-		t.Fatal("load with a missing Pi executable succeeded")
-	}
-	if got := a.lookup(id); got != old || old.isClosed() {
-		t.Fatalf("failed load replaced or closed the live session: got=%p old=%p", got, old)
+	for name, replayFrom := range map[string]*acp.ReplayFrom{
+		"with history":    {Start: &acp.ReplayFromStart{}},
+		"without history": nil,
+	} {
+		_, err := a.ResumeSession(context.Background(), acp.ResumeSessionRequest{
+			SessionId: id, Cwd: t.TempDir(), ReplayFrom: replayFrom,
+		})
+		if err == nil {
+			t.Fatalf("resume %s with a missing Pi executable succeeded", name)
+		}
+		if got := a.lookup(id); got != old || old.isClosed() {
+			t.Fatalf("failed resume %s replaced or closed the live session: got=%p old=%p", name, got, old)
+		}
 	}
 }
 
@@ -134,8 +137,12 @@ func TestPresentToolKeepsPathOnlyAsLocation(t *testing.T) {
 	}
 
 	update := acp.StartToolCall("read-1", presentation.title, startToolOptions(presentation, acp.ToolCallStatusPending)...)
-	if _, duplicated := acpjson.Object(update.ToolCall.RawInput)["path"]; duplicated {
-		t.Fatalf("SDK mirrored path into input: %#v", update.ToolCall.RawInput)
+	var input map[string]any
+	if err := json.Unmarshal(update.ToolCall.RawInput, &input); err != nil {
+		t.Fatal(err)
+	}
+	if _, duplicated := input["path"]; duplicated || input["limit"] != float64(4) {
+		t.Fatalf("tool call input = %s", update.ToolCall.RawInput)
 	}
 }
 

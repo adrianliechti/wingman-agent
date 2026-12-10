@@ -10,21 +10,12 @@ import (
 	"testing"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
-
-type requestIDAgent struct{ *versionedAgent }
-
-func (*requestIDAgent) ListSessions(context.Context, acpsdk.ListSessionsRequest) (acpsdk.ListSessionsResponse, error) {
-	return acpsdk.ListSessionsResponse{Sessions: []acpsdk.SessionInfo{}}, nil
-}
 
 // JSON-RPC string IDs are compared by value, regardless of their escape
 // spelling. Numeric IDs must keep their precision and remain distinct from strings.
 func TestV2PromptCompletesWithRequestIDs(t *testing.T) {
-
 	for _, id := range []any{"prompt", "<prompt>", "prompt&reply", "line\u2028separator", "1", json.Number("1"), json.Number("9007199254740993")} {
 		t.Run(fmt.Sprintf("%T=%v", id, id), func(t *testing.T) {
 			testV2PromptRequestID(t, id)
@@ -34,11 +25,11 @@ func TestV2PromptCompletesWithRequestIDs(t *testing.T) {
 
 func testV2PromptRequestID(t *testing.T, id any) {
 	t.Helper()
-	agent := &requestIDAgent{versionedAgent: &versionedAgent{model: "one"}}
-	agent.prompt = func(ctx context.Context, p acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
+	agent := &versionedAgent{model: "one"}
+	agent.prompt = func(ctx context.Context, p acp.PromptRequest) (acp.TurnResult, error) {
 		acp.PromptAccepted(ctx, "message")
-		err := agent.conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: p.SessionId, Update: acpsdk.UpdateAgentMessageText("answer")})
-		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonEndTurn}, err
+		err := agent.conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: p.SessionId, Update: acp.UpdateAgentMessageText("answer")})
+		return acp.TurnResult{StopReason: acp.StopReasonEndTurn}, err
 	}
 	server, client := net.Pipe()
 	connection := acp.NewAgentConnection(agent, server, server)

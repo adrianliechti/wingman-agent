@@ -6,11 +6,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
-	bridge "github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 type asyncQuestion struct {
@@ -42,10 +41,10 @@ func (a *approver) askAsyncQuestions(cc *codexClient, turnID, itemID string, que
 	}
 	schema := userInputSchema(form)
 	schema.Required = nil // Each question can be answered independently.
-	ctx := bridge.WithBackgroundInteraction(a.ctx)
+	ctx := acp.WithBackgroundInteraction(a.ctx)
 	response, err := callClient(ctx, a.conn, func() (acp.CreateElicitationResponse, error) {
 		return a.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{
-			Mode: "form", Session: &acp.ElicitationSessionScope{SessionId: a.sessionID, ToolCallId: new(acp.ToolCallId(itemID))}, Message: "Codex keeps working while you answer. Answers are delivered only while this turn is running.", RequestedSchema: schema,
+			Session: &acp.ElicitationSessionScope{SessionId: a.sessionID, ToolCallId: new(acp.ToolCallId(itemID))}, Message: "Codex keeps working while you answer. Answers are delivered only while this turn is running.", RequestedSchema: schema,
 		}})
 	})
 	if err != nil || a.ctx.Err() != nil || response.Accept == nil {

@@ -7,9 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 const (
@@ -37,7 +36,6 @@ func (a *approver) handleUserInput(p userInputParams) userInputResponse {
 			Form: &acp.CreateElicitationForm{
 				Session: &acp.ElicitationSessionScope{SessionId: a.sessionID, ToolCallId: new(acp.ToolCallId(p.ItemID))}, Meta: acpjson.Metadata(meta),
 				Message:         "Codex needs your input to continue.",
-				Mode:            "form",
 				RequestedSchema: userInputSchema(p.Questions),
 			},
 		})

@@ -1,9 +1,8 @@
 package codex
 
 import (
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func userMessageUpdate(content acp.ContentBlock, id string) acp.SessionUpdate {
@@ -14,7 +13,7 @@ func userMessageUpdate(content acp.ContentBlock, id string) acp.SessionUpdate {
 	}
 	u := acp.UpdateUserMessage(content)
 	if id != "" {
-		u.UserMessageChunk.MessageId = new(acp.MessageId(id))
+		u.UserMessageChunk.MessageId = acp.MessageId(id)
 	}
 	return u
 }
@@ -22,7 +21,7 @@ func userMessageUpdate(content acp.ContentBlock, id string) acp.SessionUpdate {
 func agentMessageUpdate(text, id, phase string) acp.SessionUpdate {
 	u := acp.UpdateAgentMessageText(text)
 	if id != "" {
-		u.AgentMessageChunk.MessageId = new(acp.MessageId(id))
+		u.AgentMessageChunk.MessageId = acp.MessageId(id)
 	}
 	if phase != "" {
 		u.AgentMessageChunk.Meta = acpjson.Metadata(map[string]any{"codex": map[string]any{"phase": phase}})
@@ -33,14 +32,13 @@ func agentMessageUpdate(text, id, phase string) acp.SessionUpdate {
 func agentThoughtUpdate(text, id string) acp.SessionUpdate {
 	u := acp.UpdateAgentThoughtText(text)
 	if id != "" {
-		u.AgentThoughtChunk.MessageId = new(acp.MessageId(id))
+		u.AgentThoughtChunk.MessageId = acp.MessageId(id)
 	}
 	return u
 }
 
 func sessionTitleUpdate(title string) acp.SessionUpdate {
-	return acp.SessionUpdate{SessionInfoUpdate: &acp.SessionSessionInfoUpdate{
-		SessionUpdate: "session_info_update",
-		Title:         acp.PatchSet(title),
+	return acp.SessionUpdate{SessionInfoUpdate: &acp.SessionInfoUpdate{
+		Title: acp.PatchSet(title),
 	}}
 }

@@ -16,7 +16,7 @@ import (
 func TestExecSessionPollReturnsWhenOutputArrives(t *testing.T) {
 	m := NewExecManager(nil)
 	defer m.Close()
-	s := &execSession{done: make(chan struct{}), cancel: func() {}}
+	s := &execSession{done: make(chan struct{}), cancel: func(error) {}}
 	id, err := m.add(s)
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func TestExecSessionPollReturnsWhenOutputArrives(t *testing.T) {
 func TestExecKillKeepsSessionUntilExit(t *testing.T) {
 	m := NewExecManager(nil)
 	defer m.Close()
-	s := &execSession{done: make(chan struct{}), cancel: func() {}}
+	s := &execSession{done: make(chan struct{}), cancel: func(error) {}}
 	id, err := m.add(s)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func TestExecSessionRejectsMalformedOptionsWithoutWriting(t *testing.T) {
 	m := NewExecManager(nil)
 	defer m.Close()
 	writer := &reviewWriteCloser{}
-	s := &execSession{stdin: writer, done: make(chan struct{}), cancel: func() {}}
+	s := &execSession{stdin: writer, done: make(chan struct{}), cancel: func(error) {}}
 	id, err := m.add(s)
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +192,7 @@ func TestExecSessionBlockedInputCanBeCancelled(t *testing.T) {
 	defer r.Close()
 	defer w.Close()
 	killed := make(chan struct{}, 1)
-	s := &execSession{stdin: w, done: make(chan struct{}), cancel: func() {
+	s := &execSession{stdin: w, done: make(chan struct{}), cancel: func(error) {
 		select {
 		case killed <- struct{}{}:
 		default:

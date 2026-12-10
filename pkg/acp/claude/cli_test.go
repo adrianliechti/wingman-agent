@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestCLIScannerAcceptsLargeDocumentRecord(t *testing.T) {

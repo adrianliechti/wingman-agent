@@ -11,8 +11,6 @@ import (
 	"sync"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
@@ -20,7 +18,7 @@ import (
 )
 
 type session struct {
-	id  acpsdk.SessionId
+	id  acp.SessionId
 	cwd string
 
 	promptGate            chan struct{}
@@ -46,6 +44,13 @@ func (s *session) isClosed() bool {
 	return s.closed
 }
 
+// configOptions lists the session's options as the client sees them.
+func (s *session) configOptions(models []modelEntry) []acp.SessionConfigOption {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return buildConfigOptions(models, s.modelID, s.effort, s.collaborationMode, s.mode)
+}
+
 func (s *session) markClosed() {
 	s.mu.Lock()
 	if !s.closed {
@@ -64,7 +69,7 @@ type turnStartResult struct {
 	err      error
 }
 
-func newSession(id acpsdk.SessionId, model, effort string, additionalDirectories []string) *session {
+func newSession(id acp.SessionId, model, effort string, additionalDirectories []string) *session {
 	return &session{
 		id: id, modelID: model, effort: effort, mode: defaultModeID,
 		promptGate: make(chan struct{}, 1), closedCh: make(chan struct{}),
@@ -99,7 +104,7 @@ func (s *session) interrupt(ctx context.Context, cc *codexClient) {
 	}
 }
 
-func (s *session) steer(ctx context.Context, cc *codexClient, prompt []acpsdk.ContentBlock, messageID string) error {
+func (s *session) steer(ctx context.Context, cc *codexClient, prompt []acp.ContentBlock, messageID string) error {
 	s.mu.Lock()
 	turnID := s.currentTurnID
 	s.mu.Unlock()
@@ -132,7 +137,7 @@ func classifySteerError(err error) error {
 	}
 }
 
-func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *codexClient, clientCapabilities acpsdk.ClientCapabilities, models []modelEntry, prompt []acpsdk.ContentBlock) (acpsdk.StopReason, *acpsdk.Usage, error) {
+func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *codexClient, clientCapabilities acp.ClientCapabilities, models []modelEntry, prompt []acp.ContentBlock) (acp.TurnResult, error) {
 	turnCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -141,7 +146,7 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return acpsdk.StopReasonCancelled, nil, nil
+		return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 	}
 	s.cancelTurn = cancel
 	s.unprompted = false
@@ -190,7 +195,6 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 		}
 		stream := newTurnStream(runCtx)
 		disp = newEventDispatcher(runCtx, conn, s.id)
-		disp.supportsNotices = clientCapabilities.Session != nil && clientCapabilities.Session.Notices != nil
 		disp.messageID = messageID
 		disp.tokens = tokens
 		disp.cwd = s.cwd
@@ -370,55 +374,55 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 	tc, err := run(promptToInput(prompt))
 	if err != nil {
 		if turnCtx.Err() != nil {
-			return acpsdk.StopReasonCancelled, disp.getUsage(), nil
+			return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage()}, nil
 		}
-		return "", nil, err
+		return acp.TurnResult{}, err
 	}
 	if err := disp.getFailure(); err != nil {
-		return "", nil, err
+		return acp.TurnResult{}, err
 	}
-	if stopReasonFor(tc.Turn.Status) != acpsdk.StopReasonEndTurn || collaborationMode != planCollaborationMode {
-		return stopReasonFor(tc.Turn.Status), disp.getUsage(), nil
+	if stopReasonFor(tc.Turn.Status) != acp.StopReasonEndTurn || collaborationMode != planCollaborationMode {
+		return acp.TurnResult{StopReason: stopReasonFor(tc.Turn.Status), Usage: disp.getUsage()}, nil
 	}
 
 	plan := disp.takeCompletedPlan()
 	if plan == nil {
-		return acpsdk.StopReasonEndTurn, disp.getUsage(), nil
+		return acp.TurnResult{StopReason: acp.StopReasonEndTurn, Usage: disp.getUsage()}, nil
 	}
 	approved, err := requestPlanImplementation(turnCtx, conn, s.id, plan)
 	if turnCtx.Err() != nil {
-		return acpsdk.StopReasonCancelled, disp.getUsage(), nil
+		return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage()}, nil
 	}
 	if err != nil {
-		return "", nil, err
+		return acp.TurnResult{}, err
 	}
 	if !approved {
-		return acpsdk.StopReasonEndTurn, disp.getUsage(), nil
+		return acp.TurnResult{StopReason: acp.StopReasonEndTurn, Usage: disp.getUsage()}, nil
 	}
 	if err := cc.threadSettingsUpdate(turnCtx, newThreadSettingsUpdate(threadID, model, effort, defaultCollaborationMode)); err != nil {
-		return "", nil, fmt.Errorf("thread/settings/update: %w", err)
+		return acp.TurnResult{}, fmt.Errorf("thread/settings/update: %w", err)
 	}
 	s.mu.Lock()
 	s.collaborationMode = defaultCollaborationMode
+	currentMode := s.mode
 	s.mu.Unlock()
-	if err := notifyClient(turnCtx, conn, s.id, acpsdk.SessionUpdate{ConfigOptionUpdate: &acpsdk.SessionConfigOptionUpdate{
-		SessionUpdate: "config_option_update",
-		ConfigOptions: buildConfigOptions(models, model, effort, defaultCollaborationMode),
+	if err := notifyClient(turnCtx, conn, s.id, acp.SessionUpdate{ConfigOptionUpdate: &acp.ConfigOptionUpdate{
+		ConfigOptions: buildConfigOptions(models, model, effort, defaultCollaborationMode, currentMode),
 	}}); err != nil {
-		return "", nil, err
+		return acp.TurnResult{}, err
 	}
 
-	tc, err = run(promptToInput([]acpsdk.ContentBlock{acpsdk.TextBlock("Implement the approved plan.")}))
+	tc, err = run(promptToInput([]acp.ContentBlock{acp.TextBlock("Implement the approved plan.")}))
 	if err != nil {
 		if turnCtx.Err() != nil {
-			return acpsdk.StopReasonCancelled, disp.getUsage(), nil
+			return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage()}, nil
 		}
-		return "", nil, err
+		return acp.TurnResult{}, err
 	}
 	if err := disp.getFailure(); err != nil {
-		return "", nil, err
+		return acp.TurnResult{}, err
 	}
-	return stopReasonFor(tc.Turn.Status), disp.getUsage(), nil
+	return acp.TurnResult{StopReason: stopReasonFor(tc.Turn.Status), Usage: disp.getUsage()}, nil
 }
 
 func interruptLateStartedTurn(cc *codexClient, threadID string, started <-chan turnStartResult, cancelStart context.CancelFunc) {
@@ -468,35 +472,35 @@ func requestTurnInterrupt(ctx context.Context, cc *codexClient, threadID, turnID
 	}
 }
 
-func requestPlanImplementation(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, plan *completedPlan) (bool, error) {
+func requestPlanImplementation(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, plan *completedPlan) (bool, error) {
 	const (
-		implement = acpsdk.PermissionOptionId("implement_plan")
-		revise    = acpsdk.PermissionOptionId("revise_plan")
+		implement = acp.PermissionOptionId("implement_plan")
+		revise    = acp.PermissionOptionId("revise_plan")
 	)
-	id := acpsdk.ToolCallId("plan-review:" + plan.itemID)
-	start := acpsdk.StartToolCall(
+	id := acp.ToolCallId("plan-review:" + plan.itemID)
+	start := acp.StartToolCall(
 		id,
 		"Implement this plan?",
-		acpsdk.WithStartKind(acpsdk.ToolKindSwitchMode),
-		acpsdk.WithStartStatus(acpsdk.ToolCallStatusPending),
-		acpsdk.WithStartRawInput(map[string]any{"plan": plan.text}),
+		acp.WithStartKind(acp.ToolKindSwitchMode),
+		acp.WithStartStatus(acp.ToolCallStatusPending),
+		acp.WithStartRawInput(map[string]any{"plan": plan.text}),
 	)
 	if err := notifyClient(ctx, conn, sid, start); err != nil {
 		return false, err
 	}
-	response, err := callClient(ctx, conn, func() (acpsdk.RequestPermissionResponse, error) {
-		return conn.RequestPermission(ctx, acpsdk.RequestPermissionRequest{
+	response, err := callClient(ctx, conn, func() (acp.RequestPermissionResponse, error) {
+		return conn.RequestPermission(ctx, acp.RequestPermissionRequest{
 			SessionId: sid,
-			ToolCall: acpsdk.ToolCallUpdate{
+			Subject: acp.ToolCallSubject(acp.ToolCallUpdate{
 				ToolCallId: id,
-				Title:      acpsdk.PatchSet("Implement this plan?"),
-				Kind:       acpsdk.PatchSet(acpsdk.ToolKindSwitchMode),
-				Status:     acpsdk.PatchSet(acpsdk.ToolCallStatusPending),
-				RawInput:   acpsdk.PatchSet(acpjson.Raw(map[string]any{"plan": plan.text})),
-			},
-			Options: []acpsdk.PermissionOption{
-				{OptionId: implement, Name: "Yes, implement this plan", Kind: acpsdk.PermissionOptionKindAllowOnce},
-				{OptionId: revise, Name: "No, and tell Codex what to do differently", Kind: acpsdk.PermissionOptionKindRejectOnce},
+				Title:      acp.PatchSet("Implement this plan?"),
+				Kind:       acp.PatchSet(acp.ToolKindSwitchMode),
+				Status:     acp.PatchSet(acp.ToolCallStatusPending),
+				RawInput:   acp.PatchSet(acpjson.Raw(map[string]any{"plan": plan.text})),
+			}),
+			Options: []acp.PermissionOption{
+				{OptionId: implement, Name: "Yes, implement this plan", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: revise, Name: "No, and tell Codex what to do differently", Kind: acp.PermissionOptionKindRejectOnce},
 			},
 		})
 	})
@@ -513,10 +517,10 @@ func requestPlanImplementation(ctx context.Context, conn acp.ClientConnection, s
 	}
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	err = notifyClient(finishCtx, conn, sid, acpsdk.UpdateToolCall(
+	err = notifyClient(finishCtx, conn, sid, acp.UpdateToolCall(
 		id,
-		acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusCompleted),
-		acpsdk.WithUpdateRawOutput(output),
+		acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+		acp.WithUpdateRawOutput(output),
 	))
 	return approved, err
 }
@@ -535,9 +539,9 @@ func sandboxPolicyWithRoots(policy any, roots []string) any {
 	return copy
 }
 
-func streamThreadHistory(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, cwd string, turns []rawTurn, toolOutputs map[string]string) error {
+func streamThreadHistory(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, cwd string, turns []rawTurn, toolOutputs map[string]string) error {
 	var sendErr error
-	send := func(u acpsdk.SessionUpdate) {
+	send := func(u acp.SessionUpdate) {
 		if sendErr != nil {
 			return
 		}
@@ -557,19 +561,19 @@ func streamThreadHistory(ctx context.Context, conn acp.ClientConnection, sid acp
 	return nil
 }
 
-func replayToolResult(send func(acpsdk.SessionUpdate), id, status string, content []acpsdk.ToolCallContent) {
+func replayToolResult(send func(acp.SessionUpdate), id, status string, content []acp.ToolCallContent) {
 	st := toolStatusFor(status)
-	if st != acpsdk.ToolCallStatusCompleted && st != acpsdk.ToolCallStatusFailed {
+	if st != acp.ToolCallStatusCompleted && st != acp.ToolCallStatusFailed {
 		return
 	}
-	opts := []acpsdk.ToolCallUpdateOpt{acpsdk.WithUpdateStatus(st)}
+	opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(st)}
 	if len(content) > 0 {
-		opts = append(opts, acpsdk.WithUpdateContent(content))
+		opts = append(opts, acp.WithUpdateContent(content))
 	}
-	send(acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), opts...))
+	send(acp.UpdateToolCall(acp.ToolCallId(id), opts...))
 }
 
-func replayToolText(send func(acpsdk.SessionUpdate), id, status string, outputs map[string]string, fallbacks ...string) {
+func replayToolText(send func(acp.SessionUpdate), id, status string, outputs map[string]string, fallbacks ...string) {
 	out := outputs[id]
 	if out == "" {
 		for _, fallback := range fallbacks {
@@ -582,10 +586,10 @@ func replayToolText(send func(acpsdk.SessionUpdate), id, status string, outputs 
 	if out == "" {
 		return
 	}
-	replayToolResult(send, id, status, []acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(boundedToolOutput(out)))})
+	replayToolResult(send, id, status, []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(boundedToolOutput(out)))})
 }
 
-func replayItem(send func(acpsdk.SessionUpdate), raw json.RawMessage, toolOutputs map[string]string) {
+func replayItem(send func(acp.SessionUpdate), raw json.RawMessage, toolOutputs map[string]string) {
 	var probe struct {
 		Type string `json:"type"`
 		ID   string `json:"id"`
@@ -633,7 +637,7 @@ func replayItem(send func(acpsdk.SessionUpdate), raw json.RawMessage, toolOutput
 		}
 		_ = json.Unmarshal(raw, &it)
 		if it.Text != "" {
-			send(acpsdk.UpdateAgentMessageText("Plan:\n" + it.Text))
+			send(acp.UpdateAgentMessageText("Plan:\n" + it.Text))
 		}
 
 	case "commandExecution":
@@ -652,12 +656,12 @@ func replayItem(send func(acpsdk.SessionUpdate), raw json.RawMessage, toolOutput
 			Status string `json:"status"`
 		}
 		_ = json.Unmarshal(raw, &it)
-		opts := []acpsdk.ToolCallStartOpt{
-			acpsdk.WithStartKind(acpsdk.ToolKindEdit),
-			acpsdk.WithStartStatus(toolStatusFor(it.Status)),
+		opts := []acp.ToolCallStartOpt{
+			acp.WithStartKind(acp.ToolKindEdit),
+			acp.WithStartStatus(toolStatusFor(it.Status)),
 		}
-		opts = appendDisplayLocations(opts, fileChangeLocations(raw))
-		send(acpsdk.StartToolCall(acpsdk.ToolCallId(probe.ID), "Edit files", opts...))
+		opts = append(opts, acp.WithStartLocations(fileChangeLocations(raw)))
+		send(acp.StartToolCall(acp.ToolCallId(probe.ID), "Edit files", opts...))
 		if content := fileChangeContent(raw); len(content) > 0 {
 			replayToolResult(send, probe.ID, it.Status, content)
 		}
@@ -673,7 +677,7 @@ func replayItem(send func(acpsdk.SessionUpdate), raw json.RawMessage, toolOutput
 		}
 
 	case "webSearch":
-		send(webSearchStartToolCall(raw, acpsdk.ToolCallStatusCompleted))
+		send(webSearchStartToolCall(raw, acp.ToolCallStatusCompleted))
 		replayToolText(send, probe.ID, "completed", toolOutputs)
 
 	case "imageView":
@@ -692,7 +696,7 @@ func replayItem(send func(acpsdk.SessionUpdate), raw json.RawMessage, toolOutput
 		}
 
 	case "subAgentActivity":
-		if u, ok := subAgentStartToolCall(raw, acpsdk.ToolCallStatusCompleted); ok {
+		if u, ok := subAgentStartToolCall(raw, acp.ToolCallStatusCompleted); ok {
 			send(u)
 		}
 
@@ -705,17 +709,17 @@ func replayItem(send func(acpsdk.SessionUpdate), raw json.RawMessage, toolOutput
 		}
 		_ = json.Unmarshal(raw, &it)
 		if text := strings.TrimSpace(it.Review); text != "" {
-			send(acpsdk.UpdateAgentMessageText(text + "\n\n"))
+			send(acp.UpdateAgentMessageText(text + "\n\n"))
 		}
 	}
 }
 
-func userInputToBlock(raw json.RawMessage) (acpsdk.ContentBlock, bool) {
+func userInputToBlock(raw json.RawMessage) (acp.ContentBlock, bool) {
 	var probe struct {
 		Type string `json:"type"`
 	}
 	if json.Unmarshal(raw, &probe) != nil {
-		return acpsdk.ContentBlock{}, false
+		return acp.ContentBlock{}, false
 	}
 	switch probe.Type {
 	case "text":
@@ -724,9 +728,9 @@ func userInputToBlock(raw json.RawMessage) (acpsdk.ContentBlock, bool) {
 		}
 		_ = json.Unmarshal(raw, &it)
 		if it.Text == "" {
-			return acpsdk.ContentBlock{}, false
+			return acp.ContentBlock{}, false
 		}
-		return acpsdk.TextBlock(it.Text), true
+		return acp.TextBlock(it.Text), true
 	case "image":
 		var it struct {
 			URL    string `json:"url"`
@@ -734,12 +738,12 @@ func userInputToBlock(raw json.RawMessage) (acpsdk.ContentBlock, bool) {
 			Detail string `json:"detail"`
 		}
 		if json.Unmarshal(raw, &it) != nil {
-			return acpsdk.ContentBlock{}, false
+			return acp.ContentBlock{}, false
 		}
 		if it.FileID != "" {
 			// File IDs are opaque provider references, not downloadable URLs.
 			// Keep the attachment visible and retain its identity for clients.
-			block := acpsdk.TextBlock("Image attachment (preview unavailable): " + it.FileID)
+			block := acp.TextBlock("Image attachment (preview unavailable): " + it.FileID)
 			metadata := map[string]any{"fileId": it.FileID}
 			if it.Detail != "" {
 				metadata["detail"] = it.Detail
@@ -748,54 +752,54 @@ func userInputToBlock(raw json.RawMessage) (acpsdk.ContentBlock, bool) {
 			return block, true
 		}
 		if it.URL != "" {
-			return acpsdk.TextBlock(formatURIAsLink("image", it.URL)), true
+			return acp.TextBlock(formatURIAsLink("image", it.URL)), true
 		}
-		return acpsdk.ContentBlock{}, false
+		return acp.ContentBlock{}, false
 	case "localImage", "localAudio", "mention":
 		var it struct {
 			Path string `json:"path"`
 			Name string `json:"name"`
 		}
 		if json.Unmarshal(raw, &it) != nil || it.Path == "" {
-			return acpsdk.ContentBlock{}, false
+			return acp.ContentBlock{}, false
 		}
 		name := path.Base(strings.ReplaceAll(it.Path, `\`, "/"))
 		if probe.Type == "mention" && strings.TrimSpace(it.Name) != "" {
 			name = it.Name
 		}
 		if uri, ok := attachmentFileURI(it.Path); ok {
-			return acpsdk.ResourceLinkBlock(name, uri), true
+			return acp.ResourceLinkBlock(name, uri), true
 		}
-		return acpsdk.TextBlock(formatURIAsLink(name, it.Path)), true
+		return acp.TextBlock(formatURIAsLink(name, it.Path)), true
 	case "audio":
 		var it struct {
 			URL string `json:"url"`
 		}
 		if json.Unmarshal(raw, &it) != nil || it.URL == "" {
-			return acpsdk.ContentBlock{}, false
+			return acp.ContentBlock{}, false
 		}
-		return acpsdk.TextBlock(formatURIAsLink("audio", it.URL)), true
+		return acp.TextBlock(formatURIAsLink("audio", it.URL)), true
 	case "skill":
 		var it struct {
 			Name string `json:"name"`
 			Path string `json:"path"`
 		}
 		_ = json.Unmarshal(raw, &it)
-		return acpsdk.TextBlock(fmt.Sprintf("skill:%s (%s)", it.Name, it.Path)), true
+		return acp.TextBlock(fmt.Sprintf("skill:%s (%s)", it.Name, it.Path)), true
 	}
-	return acpsdk.ContentBlock{}, false
+	return acp.ContentBlock{}, false
 }
 
-func stopReasonFor(status string) acpsdk.StopReason {
+func stopReasonFor(status string) acp.StopReason {
 	switch status {
 	case "interrupted":
-		return acpsdk.StopReasonCancelled
+		return acp.StopReasonCancelled
 	default:
-		return acpsdk.StopReasonEndTurn
+		return acp.StopReasonEndTurn
 	}
 }
 
-func promptToInput(blocks []acpsdk.ContentBlock) []any {
+func promptToInput(blocks []acp.ContentBlock) []any {
 	out := make([]any, 0, len(blocks))
 	for _, b := range blocks {
 		switch {

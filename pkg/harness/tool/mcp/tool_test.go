@@ -13,6 +13,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 )
 
 func TestToolsForServerCollectsAllPages(t *testing.T) {
@@ -42,7 +43,7 @@ func TestToolsForServerCollectsAllPages(t *testing.T) {
 	}
 	defer clientSession.Close()
 
-	tools, err := ToolsForServer(ctx, "remote", clientSession, nil)
+	tools, err := ToolsForServer(ctx, manage(t, "remote", clientSession), "remote", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func TestMutatingToolsRequireApprovalBeforeCalling(t *testing.T) {
 				return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "ok"}}}, nil, nil
 			})
 	}
-	clientSession := connect(t, server)
+	manager := manage(t, "db", connect(t, server))
 
 	var approvals []tool.Approval
 	allow := false
@@ -119,7 +120,7 @@ func TestMutatingToolsRequireApprovalBeforeCalling(t *testing.T) {
 		}
 		return tool.Verdict{Reason: "rejected by review"}, nil
 	}}
-	tools, err := ToolsForServer(t.Context(), "db", clientSession, elicit)
+	tools, err := ToolsForServer(t.Context(), manager, "db", elicit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestMutatingToolsRequireApprovalBeforeCalling(t *testing.T) {
 		t.Fatalf("server calls after approval = %v", calls)
 	}
 
-	unapproved, err := ToolsForServer(t.Context(), "db", clientSession, nil)
+	unapproved, err := ToolsForServer(t.Context(), manager, "db", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +195,14 @@ func connect(t *testing.T, server *sdkmcp.Server) *sdkmcp.ClientSession {
 	return clientSession
 }
 
+func manage(t *testing.T, name string, session *sdkmcp.ClientSession) *mcp.Manager {
+	t.Helper()
+	manager := mcp.NewManager(&mcp.Config{Servers: map[string]mcp.ServerConfig{}})
+	manager.AddSession(name, session)
+	t.Cleanup(manager.Close)
+	return manager
+}
+
 func TestCallToolPreservesImageAttachments(t *testing.T) {
 	bitmap := image.NewNRGBA(image.Rect(0, 0, 8, 8))
 	var pngBytes bytes.Buffer
@@ -225,9 +234,9 @@ func TestCallToolPreservesImageAttachments(t *testing.T) {
 			},
 		}, nil
 	})
-	session := connect(t, server)
+	manager := manage(t, "srv", connect(t, server))
 
-	single, err := callTool(t.Context(), session, "screenshot", nil)
+	single, err := callTool(t.Context(), manager, "srv", "screenshot", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +244,7 @@ func TestCallToolPreservesImageAttachments(t *testing.T) {
 		t.Fatalf("expected direct image data URL for image-only MCP result, got %+v", single)
 	}
 
-	mixed, err := callTool(t.Context(), session, "annotated_screenshot", nil)
+	mixed, err := callTool(t.Context(), manager, "srv", "annotated_screenshot", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,7 +265,7 @@ func TestMCPErrorPreservesOrderedContent(t *testing.T) {
 	server.AddTool(&sdkmcp.Tool{Name: "failure", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *sdkmcp.CallToolRequest) (*sdkmcp.CallToolResult, error) {
 		return &sdkmcp.CallToolResult{IsError: true, Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "before"}, &sdkmcp.ImageContent{MIMEType: "image/png", Data: buf.Bytes()}, &sdkmcp.TextContent{Text: "after"}}}, nil
 	})
-	result, err := callTool(t.Context(), connect(t, server), "failure", nil)
+	result, err := callTool(t.Context(), manage(t, "srv", connect(t, server)), "srv", "failure", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,10 +303,10 @@ func TestCallToolMapsEveryContentKind(t *testing.T) {
 			return result, nil
 		})
 	}
-	session := connect(t, server)
+	manager := manage(t, "srv", connect(t, server))
 	call := func(name string) tool.Result {
 		t.Helper()
-		result, err := callTool(t.Context(), session, name, nil)
+		result, err := callTool(t.Context(), manager, "srv", name, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}

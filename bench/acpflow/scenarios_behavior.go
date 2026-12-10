@@ -15,10 +15,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
-	"github.com/coder/acp-go-sdk"
 	"golang.org/x/image/draw"
+
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 // Prompts never name a tool or a mode rule; checks look only at the resulting workspace and answer.
@@ -71,44 +71,32 @@ var scriptedScenarios = map[string]scriptedScenario{
 	}},
 }
 
-func runScriptedScenario(ctx context.Context, conn *acp.ClientSideConnection, client *benchClient, recorder *requestRecorder, session acp.NewSessionResponse, root string, script scriptedScenario) []benchTurn {
+func runScriptedScenario(ctx context.Context, client *benchClient, recorder *requestRecorder, session acp.NewSessionResponse, root string, script scriptedScenario) []benchTurn {
 	var turns []benchTurn
 	for _, step := range script.steps {
 		turn := benchTurn{Name: step.name}
-		if err := selectSessionMode(ctx, conn, session, step.mode); err != nil {
+		if err := client.setMode(ctx, session, step.mode); err != nil {
 			turn.Error = "mode: " + err.Error()
 			return append(turns, turn)
 		}
 		if step.unattended {
-			if _, err := conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
-				SessionId: session.SessionId, ConfigId: "unattended", Value: "on",
-			}}); err != nil {
+			if err := client.setOption(ctx, session.SessionId, "unattended", "on"); err != nil {
 				turn.Error = "unattended: " + err.Error()
 				return append(turns, turn)
 			}
 		}
 		state := stepState{root: root, treeBefore: treeDigest(root)}
 		firstExchange := recorder.count()
-		started := time.Now()
-		client.reset(started)
-		response, err := conn.Prompt(ctx, acp.PromptRequest{
-			SessionId: session.SessionId,
-			Prompt:    []acp.ContentBlock{acp.TextBlock(scenarioPrompt(step.prompt, root))},
-		})
-		turn.TotalMS = time.Since(started).Milliseconds()
-		turn.Events, turn.FinalText = client.snapshot()
+		turn = client.runTurn(ctx, session.SessionId, step.name, scenarioPrompt(step.prompt, root))
 		exchanges := recorder.snapshot()
 		summary := analyzeBehavior(exchanges[firstExchange:], leadConversation(exchanges))
 		if asksBack(turn.FinalText) {
 			summary.Signals["asks_back"]++
 		}
 		turn.Behavior = &summary
-		if err != nil {
-			turn.Error = "prompt: " + err.Error()
+		if turn.Error != "" {
 			return append(turns, turn)
 		}
-		turn.StopReason = string(response.StopReason)
-		turn.Usage = response.Usage
 		state.finalText = turn.FinalText
 		if checkErr := step.check(ctx, state); checkErr != nil {
 			turn.Error = "verification: " + checkErr.Error()
@@ -118,30 +106,6 @@ func runScriptedScenario(ctx context.Context, conn *acp.ClientSideConnection, cl
 		turns = append(turns, turn)
 	}
 	return turns
-}
-
-// Agents name their default working mode differently.
-func selectSessionMode(ctx context.Context, conn *acp.ClientSideConnection, session acp.NewSessionResponse, want string) error {
-	if want == "" {
-		return nil
-	}
-	if session.Modes == nil {
-		return fmt.Errorf("agent advertises no session modes")
-	}
-	candidates := []string{want}
-	if want == "agent" {
-		candidates = append(candidates, "code", "default", "auto")
-	}
-	for _, candidate := range candidates {
-		for _, mode := range session.Modes.AvailableModes {
-			if string(mode.Id) != candidate {
-				continue
-			}
-			_, err := conn.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: session.SessionId, ModeId: mode.Id})
-			return err
-		}
-	}
-	return fmt.Errorf("agent does not advertise mode %q", want)
 }
 
 // Ignores Git state and build caches, so equal digests mean the files were left alone.

@@ -1,52 +1,53 @@
 package claude
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 
-	"github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
 const rootUsageFrame = `{"type":"assistant","parent_tool_use_id":null,"message":{"id":"root","model":"claude-sonnet-5","usage":{"input_tokens":100,"cache_read_input_tokens":900,"output_tokens":50},"content":[{"type":"text","text":"done"}]}}`
 const cumulativeResultFrame = `{"type":"result","subtype":"success","total_cost_usd":0.25,"usage":{"input_tokens":100000,"cache_read_input_tokens":200000,"output_tokens":20000},"modelUsage":{"claude-sonnet-5":{"contextWindow":200000},"claude-opus-5":{"contextWindow":1000000}}}`
 
-func readTranscriptUpdates(t *testing.T, wire []byte) []acp.SessionUpdate {
-	t.Helper()
-	var updates []acp.SessionUpdate
-	scanner := bufio.NewScanner(bytes.NewReader(wire))
-	for scanner.Scan() {
-		var frame struct {
-			Method string                  `json:"method"`
-			Params acp.SessionNotification `json:"params"`
-		}
-		if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
-			t.Fatal(err)
-		}
-		if frame.Method == "session/update" {
-			updates = append(updates, frame.Params.Update)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		t.Fatal(err)
-	}
-	return updates
+// updateRecorder is a client that keeps the session updates it is sent.
+type updateRecorder struct {
+	stubClient
+	mu      sync.Mutex
+	updates []acp.SessionUpdate
 }
 
-func newTranscriptProcess(t *testing.T) (*claudeProc, *acp.AgentSideConnection, *bytes.Buffer) {
+func (r *updateRecorder) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updates = append(r.updates, n.Update)
+	return nil
+}
+
+func (r *updateRecorder) snapshot() []acp.SessionUpdate {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.updates)
+}
+
+// recordUpdates returns a connection for the adapter and the recorder its
+// updates end up in, as the adapter sent them.
+func recordUpdates() (acp.ClientConnection, *updateRecorder) {
+	rec := &updateRecorder{}
+	return newDirectConn(rec), rec
+}
+
+func newTranscriptProcess(t *testing.T) (*claudeProc, acp.ClientConnection, *updateRecorder) {
 	t.Helper()
-	reader, writer := io.Pipe()
-	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
-	wire := &bytes.Buffer{}
 	a := New(Options{Stderr: io.Discard})
-	conn := acp.NewAgentSideConnection(a, wire, reader)
+	conn, rec := recordUpdates()
 	p := &claudeProc{
 		session: a.newSession("s", t.TempDir(), "sonnet", "", nil),
 		models:  []ModelEntry{{ID: "sonnet", ResolvedModel: "claude-sonnet-5"}},
@@ -55,12 +56,12 @@ func newTranscriptProcess(t *testing.T) (*claudeProc, *acp.AgentSideConnection, 
 		subagentParents: map[string]string{},
 		streamedContent: &streamedBlockTracker{},
 	}
-	return p, conn, wire
+	return p, conn, rec
 }
 
 func captureCLITranscript(t *testing.T, ctx context.Context, lines ...string) ([]acp.SessionUpdate, turnResult) {
 	t.Helper()
-	p, conn, wire := newTranscriptProcess(t)
+	p, conn, rec := newTranscriptProcess(t)
 	p.beginTurn(ctx)
 	p.read(context.Background(), conn, "s", strings.NewReader(strings.Join(lines, "\n")+"\n"))
 	var result turnResult
@@ -68,7 +69,7 @@ func captureCLITranscript(t *testing.T, ctx context.Context, lines ...string) ([
 	case result = <-p.results:
 	default:
 	}
-	return readTranscriptUpdates(t, wire.Bytes()), result
+	return rec.snapshot(), result
 }
 
 func transcriptText(updates []acp.SessionUpdate) string {
@@ -99,16 +100,16 @@ func TestContextUsageUsesLatestRootResponse(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			updates, result := captureCLITranscript(t, context.Background(), append(tt.frames, cumulativeResultFrame)...)
-			var usage *acp.SessionUsageUpdate
+			var usage *acp.UsageUpdate
 			for _, update := range updates {
 				if update.UsageUpdate != nil {
 					usage = update.UsageUpdate
 				}
 			}
-			if usage == nil || usage.Used != int64(tt.used) || usage.Size != 200000 {
+			if usage == nil || acptest.Value(usage.Used) != int64(tt.used) || acptest.Value(usage.Size) != 200000 {
 				t.Fatalf("context usage=%+v, want %d/200000", usage, tt.used)
 			}
-			if usage.Cost == nil || usage.Cost.Amount != 0.25 {
+			if cost, ok := usage.Cost.Value(); !ok || cost.Amount != 0.25 {
 				t.Fatalf("cost=%+v", usage.Cost)
 			}
 			if result.usage == nil || result.usage.TotalTokens != 320000 {
@@ -138,7 +139,7 @@ func TestCompactionRefreshesContextUsageImmediately(t *testing.T) {
 		boundary, _ := json.Marshal(map[string]any{"type": "system", "subtype": "compact_boundary", "compact_metadata": map[string]any{"post_tokens": used}})
 		updates, _ := captureCLITranscript(t, context.Background(), rootUsageFrame, cumulativeResultFrame, string(boundary))
 		last := updates[len(updates)-1].UsageUpdate
-		if last == nil || last.Used != int64(used) || last.Size != 200000 {
+		if last == nil || acptest.Value(last.Used) != int64(used) || acptest.Value(last.Size) != 200000 {
 			t.Fatalf("compacted usage=%+v, want %d/200000", last, used)
 		}
 	}
@@ -183,7 +184,7 @@ func TestResultOnlyAnswerFallback(t *testing.T) {
 
 func TestResultFallbackResetsForNextPrompt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p, conn, wire := newTranscriptProcess(t)
+		p, conn, rec := newTranscriptProcess(t)
 		reader, writer := io.Pipe()
 		defer reader.Close()
 		defer writer.Close()
@@ -212,7 +213,7 @@ func TestResultFallbackResetsForNextPrompt(t *testing.T) {
 		_, _ = writer.Write(append(current, '\n'))
 		<-p.results
 		synctest.Wait()
-		if got := transcriptText(readTranscriptUpdates(t, wire.Bytes())); got != "donenext answer" {
+		if got := transcriptText(rec.snapshot()); got != "donenext answer" {
 			t.Fatalf("transcript=%q", got)
 		}
 	})
@@ -220,13 +221,13 @@ func TestResultFallbackResetsForNextPrompt(t *testing.T) {
 
 func TestUsageUpdateCarriesAssistantModel(t *testing.T) {
 	updates, _ := captureCLITranscript(t, context.Background(), rootUsageFrame, cumulativeResultFrame)
-	var usage *acp.SessionUsageUpdate
+	var usage *acp.UsageUpdate
 	for _, update := range updates {
 		if update.UsageUpdate != nil {
 			usage = update.UsageUpdate
 		}
 	}
-	if usage == nil || acpjson.Object(usage.Meta)["_claude/model"] != "claude-sonnet-5" {
+	if usage == nil || acptest.Value(usage.Meta)["_claude/model"] != "claude-sonnet-5" {
 		t.Fatalf("usage update = %+v, want _claude/model meta", usage)
 	}
 }
@@ -243,7 +244,7 @@ func TestInformationalNoticeIsMarkedAndOwnsResultText(t *testing.T) {
 			if got := transcriptText(updates); got != tt.want {
 				t.Fatalf("text = %q, want %q", got, tt.want)
 			}
-			meta := acpjson.Object(updates[0].AgentMessageChunk.Meta)["claudeCode"].(map[string]any)
+			meta, _ := updates[0].AgentMessageChunk.Meta["claudeCode"].(map[string]any)
 			if meta["kind"] != "informational" || meta["level"] != tt.level {
 				t.Fatalf("meta = %#v", updates[0].AgentMessageChunk.Meta)
 			}
@@ -259,7 +260,7 @@ func TestSyntheticLoginMessageRequiresAuthWithoutChatText(t *testing.T) {
 		t.Fatalf("login text reached the chat: %q", got)
 	}
 	re, ok := result.err.(*acp.RequestError)
-	if !ok || re.Code != -32000 {
+	if !ok || re.Code != acp.CodeAuthRequired {
 		t.Fatalf("result = %+v, want auth required", result)
 	}
 }

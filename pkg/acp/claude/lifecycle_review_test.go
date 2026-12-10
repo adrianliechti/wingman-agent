@@ -12,18 +12,14 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
-	"github.com/coder/acp-go-sdk"
 )
 
 type delayedPermissionClient struct {
 	stubClient
 	entered chan context.Context
 	release chan struct{}
-}
-
-func (*delayedPermissionClient) SessionUpdate(context.Context, acp.SessionNotification) error {
-	return nil
 }
 
 func (c *delayedPermissionClient) RequestPermission(ctx context.Context, _ acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
@@ -38,7 +34,7 @@ func TestProcessPermissionsFollowTurnCancellation(t *testing.T) {
 		defer agentIO.Close()
 		defer clientIO.Close()
 		a := New(Options{Stderr: io.Discard})
-		conn := acp.NewAgentSideConnection(a, agentIO, agentIO)
+		conn := acp.NewAgentConnection(a, agentIO, agentIO)
 		client := &delayedPermissionClient{entered: make(chan context.Context, 1), release: make(chan struct{})}
 		_ = acp.NewClientSideConnection(client, clientIO, clientIO)
 		var out bytes.Buffer
@@ -93,7 +89,7 @@ func TestWithdrawnPermissionEndsDialogWithoutAnswer(t *testing.T) {
 		defer agentIO.Close()
 		defer clientIO.Close()
 		a := New(Options{Stderr: io.Discard})
-		conn := acp.NewAgentSideConnection(a, agentIO, agentIO)
+		conn := acp.NewAgentConnection(a, agentIO, agentIO)
 		client := &delayedPermissionClient{entered: make(chan context.Context, 1), release: make(chan struct{})}
 		_ = acp.NewClientSideConnection(client, clientIO, clientIO)
 		var out bytes.Buffer

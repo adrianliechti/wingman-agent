@@ -609,15 +609,18 @@ The Go module and npm lockfiles pin the releases. The browser integration tests
 also install the published 1.0.0 SDK under an alias to exercise older clients.
 The former development archive and its generation script are no longer needed.
 
-### Protocol simplification review (November 14, 2026)
+### Protocol review (December 10, 2026)
 
-Upstream [1.1.0](https://github.com/microsoft/agent-host-protocol/tree/spec/v1.1.0)
-is released; [the changelog](https://github.com/microsoft/agent-host-protocol/blob/main/CHANGELOG.md)
-lists 1.2.0 as unreleased. Its changelog entry is still empty, but the
-[changes since 1.1](https://github.com/microsoft/agent-host-protocol/compare/spec/v1.1.0...main)
-include one-time automation triggers (`kind: "oneTime"`, `runAt`) and the
-`AutomationCapabilities.oneTime` presence capability. SDK versions and spec
-versions are independent; the host does not advertise unreleased features.
+The latest published spec, Go client and TypeScript client are all 1.1.0.
+The host and browser negotiate 1.1 or 1.0. [Spec release](https://github.com/microsoft/agent-host-protocol/releases/tag/spec/v1.1.0),
+[Go client](https://github.com/microsoft/agent-host-protocol/releases/tag/clients/go/v1.1.0),
+[TypeScript client](https://www.npmjs.com/package/@microsoft/agent-host-protocol/v/1.1.0).
+
+Microsoft lists 1.2.0 as unreleased. Its draft adds one-time automation
+triggers (`kind: "oneTime"`, `runAt`), automation validation and
+repository-scoped changesets. Revisit these capabilities when the spec and
+clients ship. [Changelog](https://github.com/microsoft/agent-host-protocol/blob/0f105d33bab8aca597e2c8b32caf8d169fed4183/CHANGELOG.md),
+[draft changes](https://github.com/microsoft/agent-host-protocol/tree/0f105d33bab8aca597e2c8b32caf8d169fed4183/docs/.changes).
 
 The stable SDK removes the handwritten reconnect-result object: it now
 serializes the reconnect discriminator correctly. The Go terminal subscription
@@ -673,6 +676,13 @@ conformance runner.
 ```bash
 go test -race ./server -run '^TestAHPConformance$' -count=1 -v
 ```
+
+Microsoft's black-box suite ran 460 checks against the multi-project host on
+December 10, 2026. It reported 316 passes, 138 skips and six failures. Three
+session checks used the default home directory, which Wingman rejects as a
+writable workspace. Two checks expect chat and session read flags to change
+independently. The check for promoting a non-default chat's error to the
+session timed out. [Conformance suite revision](https://github.com/microsoft/agent-host-protocol-contrib/tree/cfdd74a4b9aa5710d2bee3ebbdac587f7a13f3e5/tools/ahp-conformance).
 
 Tests exercise the official pinned TypeScript SDK and the released 1.0 npm SDK
 against the Go host, including shared sessions, actions, typed questions,

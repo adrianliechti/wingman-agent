@@ -42,7 +42,7 @@ func TestExecExitNotifiesBackgroundedSession(t *testing.T) {
 		t.Fatal("no exit notification arrived")
 	}
 	// Notifications must not consume the late poll's output or exit metadata.
-	completed, err := tools[1].Execute(t.Context(), map[string]any{"session_id": 1, "wait": 0})
+	completed, err := tools[1].Execute(t.Context(), map[string]any{"session_id": sessionID(t, out), "wait": 0})
 	if err != nil || completed.Metadata["exit_code"] != 0 || !strings.Contains(completed.Content.Text(), "done") {
 		t.Fatalf("late poll = %+v, %v", completed, err)
 	}
@@ -60,14 +60,15 @@ func TestExecExitInlineDeliverySuppressesNotification(t *testing.T) {
 
 	tools := ExecTools(m, t.TempDir(), nil, &Options{DisableSandbox: true})
 
-	if _, err := tools[0].Execute(t.Context(), map[string]any{
+	started, err := tools[0].Execute(t.Context(), map[string]any{
 		"command": "sleep 0.2; echo done",
 		"wait":    0,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	out, err := tools[1].Execute(t.Context(), map[string]any{"session_id": 1, "wait": 10})
+	out, err := tools[1].Execute(t.Context(), map[string]any{"session_id": sessionID(t, started), "wait": 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,22 +89,24 @@ func TestBackgroundSessionCanBeInspectedAndStopped(t *testing.T) {
 	defer m.Close()
 
 	tools := ExecTools(m, t.TempDir(), nil, &Options{DisableSandbox: true})
-	if _, err := tools[0].Execute(t.Context(), map[string]any{
+	started, err := tools[0].Execute(t.Context(), map[string]any{
 		"command":     "echo ready; sleep 30",
 		"description": "long command",
 		"wait":        0,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
+	id := sessionID(t, started)
 
 	sessions := m.BackgroundSessions()
-	if len(sessions) != 1 || sessions[0].ID != 1 || sessions[0].Description != "long command" {
+	if len(sessions) != 1 || sessions[0].ID != id || sessions[0].Description != "long command" {
 		t.Fatalf("background sessions = %+v", sessions)
 	}
-	if detail, ok := m.BackgroundSession(1); !ok || detail.Command != "echo ready; sleep 30" {
+	if detail, ok := m.BackgroundSession(id); !ok || detail.Command != "echo ready; sleep 30" {
 		t.Fatalf("background session = %+v, %v", detail, ok)
 	}
-	if err := m.StopBackgroundSession(1); err != nil {
+	if err := m.StopBackgroundSession(id); err != nil {
 		t.Fatal(err)
 	}
 

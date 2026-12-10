@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
-	"github.com/coder/acp-go-sdk"
 )
 
 // Runs as an actual CLI subprocess, with stdin/stdout JSONL pipes.
@@ -54,16 +54,21 @@ func TestClaudeDeliveryHelper(t *testing.T) {
 	os.Exit(0)
 }
 
+// failingDeliveryWriter fails the first write that carries the update under
+// test and passes every other one on.
 type failingDeliveryWriter struct {
 	io.Writer
-	needle []byte
+	lost   func(frame []byte) bool
 	s      *session
 	mu     sync.Mutex
 	failed *claudeProc
 }
 
 func (w *failingDeliveryWriter) Write(b []byte) (int, error) {
-	if bytes.Contains(b, w.needle) {
+	w.mu.Lock()
+	lost := w.failed == nil && w.s != nil && w.lost(b)
+	w.mu.Unlock()
+	if lost {
 		w.s.mu.Lock()
 		proc := w.s.proc
 		w.s.mu.Unlock()
@@ -86,25 +91,42 @@ func TestClaudeDeliveryFailureE2E(t *testing.T) {
 			a.modelsLoaded = true
 			serverIO, clientIO := net.Pipe()
 			t.Cleanup(func() { _ = serverIO.Close(); _ = clientIO.Close() })
-			writer := &failingDeliveryWriter{Writer: serverIO, needle: []byte("LOST_OUTPUT")}
-			if kind == "tool progress" {
-				writer.needle = []byte("elapsedTimeSeconds")
-			} else if kind == "usage" {
-				writer.needle = []byte("usage_update")
+			writer := &failingDeliveryWriter{Writer: serverIO}
+			switch kind {
+			case "tool progress":
+				// Progress shows a client nothing but the call it belongs to,
+				// so it is told from the call's start by coming second.
+				calls := 0
+				writer.lost = func(frame []byte) bool {
+					if bytes.Contains(frame, []byte(`"toolCallId":"tool-1"`)) {
+						calls++
+					}
+					return calls == 2
+				}
+			case "usage":
+				writer.lost = func(frame []byte) bool { return bytes.Contains(frame, []byte("usage_update")) }
+			default:
+				writer.lost = func(frame []byte) bool { return bytes.Contains(frame, []byte("LOST_OUTPUT")) }
 			}
-			a.SetAgentConnection(acp.NewAgentSideConnection(a, writer, serverIO))
-			_ = acp.NewClientSideConnection(&testClient{}, clientIO, clientIO)
+			acp.NewAgentConnection(a, writer, serverIO)
+			client := &testClient{}
+			conn := acp.NewClientSideConnection(client, clientIO, clientIO)
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			ns, err := a.NewSession(ctx, acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}})
+			if _, err := conn.Initialize(ctx, acp.InitializeRequest{Info: liveClientInfo}); err != nil {
+				t.Fatal(err)
+			}
+			ns, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: dir})
 			if err != nil {
 				t.Fatal(err)
 			}
 			s := a.lookup(ns.SessionId)
+			writer.mu.Lock()
 			writer.s = s
-			// Call the public handler to observe its result independently of the
-			// broken transport. The SDK still writes real ACP notifications over
-			// net.Pipe; an RPC caller alone would see EOF even with the old bug.
+			writer.mu.Unlock()
+			// Call the adapter's handler to see its own result: the error has to
+			// name the failed write. The connection still writes real ACP
+			// notifications over net.Pipe.
 			resp, err := a.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(kind)}})
 			if err == nil || !strings.Contains(err.Error(), "injected ACP write failure") || resp.StopReason == acp.StopReasonEndTurn {
 				t.Fatalf("failed delivery reported success: %+v, %v", resp, err)
@@ -122,19 +144,14 @@ func TestClaudeDeliveryFailureE2E(t *testing.T) {
 				t.Fatal("session retained the failed process")
 			}
 
-			// Reconnect the client and send another prompt through both SDK ends.
-			// The session must spawn a new process and deliver the answer once.
-			nextServerIO, nextClientIO := net.Pipe()
-			t.Cleanup(func() { _ = nextServerIO.Close(); _ = nextClientIO.Close() })
-			a.SetAgentConnection(acp.NewAgentSideConnection(a, nextServerIO, nextServerIO))
-			client := &testClient{}
-			conn := acp.NewClientSideConnection(client, nextClientIO, nextClientIO)
-			resp, err = conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("recover")}})
+			// Send another prompt through both ends of the connection. The
+			// session must spawn a new process and deliver the answer once.
+			result, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("recover")}}, nil)
 			client.mu.Lock()
 			text := client.text.String()
 			client.mu.Unlock()
-			if err != nil || resp.StopReason != acp.StopReasonEndTurn || text != "recovered" {
-				t.Fatalf("next prompt: %+v error=%v text=%q", resp, err, text)
+			if err != nil || result.StopReason != acp.StopReasonEndTurn || !strings.HasSuffix(text, "recovered") || strings.Count(text, "recovered") != 1 {
+				t.Fatalf("next prompt: %+v error=%v text=%q", result, err, text)
 			}
 		})
 	}

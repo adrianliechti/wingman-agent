@@ -3,8 +3,6 @@ package acp
 import (
 	"testing"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
@@ -47,8 +45,8 @@ func TestContentToBlocksIgnoresMalformedAttachmentsWithoutDroppingText(t *testin
 }
 
 func TestContentFromBlocksKeepsResourceLinks(t *testing.T) {
-	got := ContentFromBlocks([]acpsdk.ContentBlock{
-		acpsdk.ResourceLinkBlock("docs", "file:///workspace/docs.md"),
+	got := ContentFromBlocks([]ContentBlock{
+		ResourceLinkBlock("docs", "file:///workspace/docs.md"),
 	})
 	if len(got) != 1 || got[0].Text != "[Resource: file:///workspace/docs.md]" {
 		t.Fatalf("resource content = %+v", got)

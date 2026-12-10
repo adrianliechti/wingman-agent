@@ -5,9 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	sdk "github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
@@ -24,7 +22,7 @@ func TestElicitationSchemaPreservesEnumDescriptions(t *testing.T) {
 		Default:          "safe",
 	}}})
 
-	property := acpjson.Object(schema.Properties["strategy"])
+	property := jsonObject(schema.Properties["strategy"])
 	if property == nil {
 		t.Fatalf("property = %#v", schema.Properties["strategy"])
 	}
@@ -49,7 +47,7 @@ func TestElicitationSchemaUsesAnyOfForMultiSelect(t *testing.T) {
 		EnumDescriptions: []string{"Run tests", "Update docs"},
 	}}})
 
-	property := acpjson.Object(schema.Properties["targets"])
+	property := jsonObject(schema.Properties["targets"])
 	if property["type"] != "array" {
 		t.Fatalf("type = %v", property["type"])
 	}
@@ -65,11 +63,10 @@ func TestElicitationSchemaPreservesCustomAnswerCompanion(t *testing.T) {
 		{Name: "question_0_custom", CustomAnswerFor: "question_0"},
 	}})
 
-	property := acpjson.Object(schema.Properties["question_0_custom"])
+	property := jsonObject(schema.Properties["question_0_custom"])
 	meta := property["_meta"].(map[string]any)
-	marker := meta["wingman"].(map[string]any)
-	if marker["customAnswerFor"] != "question_0" {
-		t.Fatalf("custom answer marker = %#v", marker)
+	if marker := meta[acp.MetaKey("customAnswerFor")]; marker != "question_0" {
+		t.Fatalf("custom answer marker = %#v", meta)
 	}
 }
 
@@ -132,7 +129,7 @@ func TestElicitationAcceptModeDoesNotInventRequiredText(t *testing.T) {
 	}
 }
 
-func testElicitationSchema(t *testing.T, req tool.ElicitRequest) sdk.ElicitationSchema {
+func testElicitationSchema(t *testing.T, req tool.ElicitRequest) acp.ElicitationSchema {
 	t.Helper()
 	schema, err := elicitationSchema(req)
 	if err != nil {

@@ -5,9 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
@@ -164,7 +163,7 @@ func choiceByID(t *testing.T, choices []approvalChoice, id acp.PermissionOptionI
 }
 
 func permissionDescription(option acp.PermissionOption) string {
-	permission := acpjson.Object(option.Meta)["permission"].(map[string]any)
+	permission := acpjson.Object(option.Meta)[acp.MetaKey("permission")].(map[string]any)
 	changes, _ := permission["changes"].([]any)
 	if len(changes) == 0 {
 		return ""

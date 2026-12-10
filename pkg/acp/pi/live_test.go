@@ -2,8 +2,6 @@ package pi
 
 import (
 	"context"
-	"errors"
-	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -11,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
@@ -25,35 +23,11 @@ type liveClient struct {
 	diffPaths  []string
 }
 
-func (c *liveClient) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, nil
-}
-func (c *liveClient) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, errors.ErrUnsupported
-}
-func (c *liveClient) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, errors.ErrUnsupported
-}
-
 func (c *liveClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	if len(p.Options) == 0 {
-		return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}, nil
+		return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
 	}
-	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
-		Selected: &acp.RequestPermissionOutcomeSelected{OptionId: p.Options[0].OptionId},
-	}}, nil
+	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(p.Options[0].OptionId)}, nil
 }
 
 func (c *liveClient) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
@@ -62,13 +36,9 @@ func (c *liveClient) SessionUpdate(_ context.Context, n acp.SessionNotification)
 	if u := n.Update.AgentMessageChunk; u != nil && u.Content.Text != nil {
 		c.text.WriteString(u.Content.Text.Text)
 	}
-	if u := n.Update.ToolCall; u != nil {
-		c.toolTitles = append(c.toolTitles, u.Title)
-		c.recordDiffs(u.Content)
-	}
 	if u := n.Update.ToolCallUpdate; u != nil {
-		if u.Title.Ptr() != nil {
-			c.toolTitles = append(c.toolTitles, *u.Title.Ptr())
+		if title, ok := u.Title.Value(); ok {
+			c.toolTitles = append(c.toolTitles, title)
 		}
 		c.recordDiffs(acptest.Value(u.Content))
 	}
@@ -77,8 +47,11 @@ func (c *liveClient) SessionUpdate(_ context.Context, n acp.SessionNotification)
 
 func (c *liveClient) recordDiffs(content []acp.ToolCallContent) {
 	for _, item := range content {
-		if item.Diff != nil {
-			c.diffPaths = append(c.diffPaths, item.Diff.Path)
+		if item.Diff == nil {
+			continue
+		}
+		for _, change := range item.Diff.Changes {
+			c.diffPaths = append(c.diffPaths, change.Path)
 		}
 	}
 }
@@ -104,22 +77,16 @@ func TestLivePiSession(t *testing.T) {
 	}
 	defer os.RemoveAll(cwd)
 
-	agentSide, clientSide := net.Pipe()
-	agent := New(Options{Path: path, Env: os.Environ()})
-	defer agent.Close()
-	conn := acp.NewAgentSideConnection(agent, agentSide, agentSide)
-	agent.SetAgentConnection(conn)
-
 	client := &liveClient{}
-	cc := acp.NewClientSideConnection(client, clientSide, clientSide)
+	cc := acptest.Connect(t, New(Options{Path: path, Env: os.Environ()}), client)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
-	if _, err := cc.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+	if _, err := cc.Initialize(ctx, acp.InitializeRequest{Info: acp.Implementation{Name: "pi-live-test", Version: "1"}}); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
-	ns, err := cc.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+	ns, err := cc.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd})
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
@@ -127,7 +94,7 @@ func TestLivePiSession(t *testing.T) {
 	r, err := cc.Prompt(ctx, acp.PromptRequest{
 		SessionId: ns.SessionId,
 		Prompt:    []acp.ContentBlock{acp.TextBlock("Reply with exactly: OK")},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("prompt 1: %v", err)
 	}
@@ -143,7 +110,7 @@ func TestLivePiSession(t *testing.T) {
 		SessionId: ns.SessionId,
 		Prompt: []acp.ContentBlock{acp.TextBlock(
 			"Use the write tool to create a file named diff-e2e.txt containing the word HELLO. Then run `cat diff-e2e.txt` with the bash tool. Then reply DONE.")},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("prompt 2: %v", err)
 	}
 

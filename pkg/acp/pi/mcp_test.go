@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
-	"github.com/coder/acp-go-sdk"
 )
 
 func TestPrepareMCPBridgeConfiguresStdioServers(t *testing.T) {
@@ -61,7 +61,7 @@ func TestPrepareMCPBridgeConfiguresStdioServers(t *testing.T) {
 
 func TestPrepareMCPBridgeRejectsUnsupportedTransport(t *testing.T) {
 	bridge, err := prepareMCPBridge(t.TempDir(), nil, []acp.McpServer{{
-		Http: &acp.McpServerHttpInline{Name: "remote", Url: "https://example.invalid/mcp"},
+		Http: &acp.McpServerHttp{Name: "remote", Url: "https://example.invalid/mcp"},
 	}})
 	if bridge != nil || err == nil || !strings.Contains(err.Error(), "HTTP transport is not supported") {
 		t.Fatalf("bridge = %v, error = %v", bridge, err)
@@ -85,7 +85,7 @@ func TestLiveMCPBridgeStartup(t *testing.T) {
 	defer cancel()
 	proc, bridge, err := agent.spawnSessionProcess(ctx, t.TempDir(), nil, []acp.McpServer{{
 		Stdio: &acp.McpServerStdio{
-			Name: "live", Command: serverPath, Args: []string{},
+			Name: "live", Command: serverPath,
 			Env: []acp.EnvVariable{{Name: "ACP_LIVE_MCP_SERVER", Value: "1"}},
 		},
 	}})

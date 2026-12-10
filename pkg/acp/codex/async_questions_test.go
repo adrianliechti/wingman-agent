@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestAsyncQuestionSteersIntoItsOriginalTurn(t *testing.T) {
@@ -27,21 +27,23 @@ func TestAsyncQuestionSteersIntoItsOriginalTurn(t *testing.T) {
 	})
 	agent := newAgent(client, "default", "")
 	agent.sessions[session.id] = session
-	agent.clientCapabilities.Elicitation = &acp.ElicitationCapabilities{Form: &acp.ElicitationFormCapabilities{}}
-	peer := newProtocolPeer(t, agent)
+	peer := newPresetPeer(t, agent, `{"elicitation":{"form":{}}}`)
 	peer.send(t, `"prompt"`, "session/prompt", `{"sessionId":"thread-1","prompt":[{"type":"text","text":"Ask while working"}]}`)
 	for {
 		frame := peer.next(t)
 		if frame.Method == "elicitation/create" {
-			var form acp.CreateElicitationForm
-			if json.Unmarshal(frame.Params, &form) != nil || len(form.RequestedSchema.Required) != 0 || form.Session == nil || form.Session.SessionId != "thread-1" {
+			var request acp.CreateElicitationRequest
+			if json.Unmarshal(frame.Params, &request) != nil || request.Form == nil || len(request.Form.RequestedSchema.Required) != 0 || request.SessionId() != "thread-1" {
 				t.Fatalf("async form = %s", frame.Params)
 			}
 			peer.reply(t, frame.ID, `{"action":"accept","content":{"question_0":"Staging"}}`)
 		}
-		if string(frame.ID) == `"prompt"` && frame.Method == "" {
-			if frame.Error != nil {
-				t.Fatal(frame.Error)
+		if string(frame.ID) == `"prompt"` && frame.Error != nil {
+			t.Fatal(frame.Error)
+		}
+		if end := turnEnd(frame); end != nil {
+			if end.Error != nil {
+				t.Fatal(end.Error)
 			}
 			break
 		}
@@ -73,11 +75,10 @@ func TestAsyncQuestionClosesWhenItsTurnFinishes(t *testing.T) {
 	})
 	agent := newAgent(client, "default", "")
 	agent.sessions[session.id] = session
-	agent.clientCapabilities.Elicitation = &acp.ElicitationCapabilities{Form: &acp.ElicitationFormCapabilities{}}
-	peer := newProtocolPeer(t, agent)
+	peer := newPresetPeer(t, agent, `{"elicitation":{"form":{}}}`)
 	peer.send(t, `"prompt"`, "session/prompt", `{"sessionId":"thread-1","prompt":[{"type":"text","text":"Ask"}]}`)
-	var promptDone, cancelled bool
-	for !promptDone || !cancelled {
+	var turnDone, cancelled bool
+	for !turnDone || !cancelled {
 		frame := peer.next(t)
 		if frame.Method == "elicitation/create" {
 			close(finish)
@@ -85,10 +86,13 @@ func TestAsyncQuestionClosesWhenItsTurnFinishes(t *testing.T) {
 		if frame.Method == "$/cancel_request" {
 			cancelled = true
 		}
-		if string(frame.ID) == `"prompt"` && frame.Method == "" {
-			promptDone = true
-			if frame.Error != nil {
-				t.Fatal(frame.Error)
+		if string(frame.ID) == `"prompt"` && frame.Error != nil {
+			t.Fatal(frame.Error)
+		}
+		if end := turnEnd(frame); end != nil {
+			turnDone = true
+			if end.Error != nil {
+				t.Fatal(end.Error)
 			}
 		}
 	}

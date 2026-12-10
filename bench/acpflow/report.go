@@ -11,8 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
 	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 const reportDataMarker = "__ACPFLOW_REPORT_DATA__"

@@ -53,7 +53,7 @@ func (s *execSession) writeInput(ctx context.Context, input string) error {
 	}
 	closed := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
-		s.cancel()
+		s.cancel(errForceStop)
 		s.stdin.Close()
 		close(closed)
 	})

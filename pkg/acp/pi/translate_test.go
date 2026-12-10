@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestParseAvailableModels(t *testing.T) {
@@ -146,10 +146,10 @@ func TestBuildConfigOptions(t *testing.T) {
 	if len(opts) != 2 {
 		t.Fatalf("expected model+effort options, got %d", len(opts))
 	}
-	if opts[0].Select == nil || opts[0].Select.Id != modelConfigID {
+	if opts[0].Select == nil || opts[0].Select.ConfigId != modelConfigID {
 		t.Errorf("opts[0] not model select: %+v", opts[0])
 	}
-	if opts[1].Select == nil || opts[1].Select.Id != effortConfigID {
+	if opts[1].Select == nil || opts[1].Select.ConfigId != effortConfigID {
 		t.Errorf("opts[1] not effort select: %+v", opts[1])
 	}
 	if string(opts[1].Select.CurrentValue) != "high" {
@@ -157,12 +157,12 @@ func TestBuildConfigOptions(t *testing.T) {
 	}
 
 	// No models → only effort option.
-	if only := buildConfigOptions(nil, "", []string{"off", "medium"}, "medium"); len(only) != 1 || only[0].Select.Id != effortConfigID {
+	if only := buildConfigOptions(nil, "", []string{"off", "medium"}, "medium"); len(only) != 1 || only[0].Select.ConfigId != effortConfigID {
 		t.Errorf("no-models config = %+v", only)
 	}
 
 	// A model with no thinking support should not expose a non-functional option.
-	if onlyModel := buildConfigOptions(models, "wingman/a", nil, "off"); len(onlyModel) != 1 || onlyModel[0].Select.Id != modelConfigID {
+	if onlyModel := buildConfigOptions(models, "wingman/a", nil, "off"); len(onlyModel) != 1 || onlyModel[0].Select.ConfigId != modelConfigID {
 		t.Errorf("no-thinking config = %+v", onlyModel)
 	}
 }

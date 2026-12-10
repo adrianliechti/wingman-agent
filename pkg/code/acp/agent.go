@@ -3,35 +3,28 @@ package acp
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"log/slog"
-	"maps"
-	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-	"github.com/google/uuid"
-	"github.com/sergi/go-diff/diffmatchpatch"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/internal/process"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
 )
 
+// Agent is a coding agent that speaks ACP. It is a subprocess, or it runs in
+// this process: either way it is on the other end of one connection, and the
+// Agent is its client.
 type Agent struct {
 	workspace *code.Workspace
 	def       code.AgentDef
@@ -42,9 +35,9 @@ type Agent struct {
 	title       string
 
 	cmd           *exec.Cmd
-	stdin         io.WriteCloser
+	stdin         *acp.ConnectionWriter
 	stdout        io.Closer
-	conn          agentConnection
+	conn          *acp.ClientSideConnection
 	closeOnce     sync.Once
 	transportOnce sync.Once
 	processDone   chan struct{}
@@ -52,9 +45,9 @@ type Agent struct {
 	serverDone <-chan struct{}
 	serverW    io.Closer
 	cleanup    func() error
-	steer      func(context.Context, acpsdk.SessionId, []acpsdk.ContentBlock, string) error
+	steer      func(context.Context, acp.SessionId, []acp.ContentBlock, string) error
 
-	caps acpsdk.AgentCapabilities
+	caps acp.SessionCapabilities
 
 	uiMu          sync.RWMutex
 	ui            code.UI
@@ -63,63 +56,55 @@ type Agent struct {
 	updatePending map[string]bool
 	updateRunning bool
 
-	configMu      sync.RWMutex
-	models        []model.Model
-	modelID       string
+	configMu sync.RWMutex
+	// config is what a session last offered. It answers what the agent
+	// offers while no session exists; the defaults are what the user chose
+	// then, for the next session.
+	config        []acp.SessionConfigOption
 	modelDefault  string
-	effortID      string
 	effortDefault string
-	effortOpts    []string
 
 	mu       sync.Mutex
 	sessions map[string]*sessionState
-	pending  map[string][]acpsdk.SessionUpdate
+	pending  map[string][]acp.SessionUpdate
 }
 
 var (
+	_ acp.Client                   = (*Agent)(nil)
 	_ code.Agent                   = (*Agent)(nil)
 	_ code.HistorySnapshotProvider = (*Agent)(nil)
 	_ code.HistoryVersionProvider  = (*Agent)(nil)
 )
 
 type sessionState struct {
-	id acpsdk.SessionId
+	id acp.SessionId
 	// Installed before publication when notices arrived during session setup.
 	initialNotices func()
 
-	mu         sync.Mutex
-	messages   []harness.Message
-	v2Messages map[string]int
-	usage      harness.Usage
-	inflight   *turn
-	loaded     bool
+	mu       sync.Mutex
+	messages []harness.Message
+	// entities finds the message of an agent's message entity in messages.
+	entities map[string]int
+	// lastKind and lastID name the message the agent last added to, which a
+	// chunk without an ID continues.
+	lastKind messageKind
+	lastID   acp.MessageId
+	usage    harness.Usage
+	inflight *turn
+	loaded   bool
 
-	toolCallsMu sync.Mutex
-	toolCalls   map[string]toolCall
-
-	modeOptID string
-	modes     []code.Mode
-	modeID    string
-
-	models      []model.Model
-	modelID     string
-	modelOptID  string
-	effortID    string
-	effortOptID string
-	effortOpts  []string
-
-	commands  []code.Command
+	// The lists are replaced as a whole and never changed in place.
+	config    []acp.SessionConfigOption
+	commands  []acp.AvailableCommand
 	title     string
 	updatedAt time.Time
+
+	toolCallsMu sync.Mutex
+	toolCalls   map[acp.ToolCallId]*toolCall
 }
 
-type toolCall struct {
-	name      string
-	kind      string
-	args      string
-	locations []harness.ToolLocation
-	content   tool.Content
-	rawOutput string
+func newSessionState(id acp.SessionId) *sessionState {
+	return &sessionState{id: id, toolCalls: map[acp.ToolCallId]*toolCall{}}
 }
 
 type turn struct {
@@ -130,13 +115,18 @@ type turn struct {
 	updateMu sync.Mutex
 	// A history load reads snapshots of emitted, so its events only say that something changed.
 	replay bool
-
-	mu                sync.Mutex
-	emitted           []harness.Message
-	v2Messages        map[string]int
-	lastContentKey    string
+	// A turn the user started shows the input itself, not the agent's echo of it.
 	ignoreUserUpdates bool
-	streamErr         error
+
+	mu      sync.Mutex
+	emitted []harness.Message
+	// entities finds the message of an agent's message entity in emitted.
+	entities map[string]int
+	// toolTail says that the last message collects tool calls and results.
+	toolTail bool
+	// retained says that emitted is part of the session's history now.
+	retained  bool
+	streamErr error
 }
 
 // send drops the message once the turn is finished.
@@ -163,57 +153,55 @@ func (t *turn) send(msg harness.Message) {
 	}
 }
 
-// messages holds t.mu only for the last message, the one emit mutates, so long histories don't stall SessionUpdate.
+// over reports whether the turn takes no more updates. Caller holds t.updateMu.
+func (t *turn) over() bool {
+	select {
+	case <-t.ctx.Done():
+		return true
+	case <-t.done:
+		return true
+	default:
+	}
+	return t.moved()
+}
+
+// moved reports whether the turn's messages are the session's by now.
+func (t *turn) moved() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.retained
+}
+
+// messages copies what the turn has shown. Only the list is copied under the
+// lock: its content is never changed in place, so reading a long history does
+// not stall the updates that follow.
 func (t *turn) messages() []harness.Message {
 	t.mu.Lock()
-	if t.v2Messages != nil {
-		messages := harness.CloneMessages(t.emitted)
-		t.mu.Unlock()
-		return messages
-	}
-	n := len(t.emitted)
-	if n == 0 {
-		t.mu.Unlock()
-		return nil
-	}
-	prefix := t.emitted[: n-1 : n-1]
-	last := harness.CloneMessages(t.emitted[n-1:])
+	emitted := slices.Clone(t.emitted)
 	t.mu.Unlock()
-	return append(harness.CloneMessages(prefix), last...)
+	return harness.CloneMessages(emitted)
 }
 
-// cancelOutstandingToolCalls renders tool calls that never reached a terminal status.
-func (s *sessionState) cancelOutstandingToolCalls(t *turn) []harness.Message {
-	s.toolCallsMu.Lock()
-	pending := s.toolCalls
-	s.toolCalls = map[string]toolCall{}
-	s.toolCallsMu.Unlock()
-
-	messages := make([]harness.Message, 0, len(pending))
-	for _, id := range slices.Sorted(maps.Keys(pending)) {
-		call := pending[id]
-		msg := harness.Message{Role: harness.RoleAssistant, Content: []harness.Content{{ToolResult: &harness.ToolResult{
-			ID:        id,
-			Name:      call.name,
-			Kind:      call.kind,
-			Args:      call.args,
-			Locations: call.locations,
-			Presentation: harness.NewToolPresentation(
-				call.name, call.kind, call.args, call.locations,
-			),
-			Content: tool.TextContent("tool call cancelled"),
-			IsError: true,
-		}}}}
-		t.mu.Lock()
-		t.emitted = append(t.emitted, msg)
-		t.lastContentKey = ""
-		t.mu.Unlock()
-		messages = append(messages, msg)
+// appendTool adds a tool call or its result to the turn and returns what the
+// stream shows of it. Calls and results that follow one another share a
+// message.
+func (t *turn) appendTool(c harness.Content) harness.Message {
+	t.mu.Lock()
+	if n := len(t.emitted); n > 0 && t.toolTail {
+		t.emitted[n-1].Content = append(t.emitted[n-1].Content, c)
+	} else {
+		t.emitted = append(t.emitted, harness.Message{Role: harness.RoleAssistant, Content: []harness.Content{c}})
 	}
-	return messages
+	t.toolTail = true
+	t.mu.Unlock()
+	return harness.Message{Role: harness.RoleAssistant, Content: harness.CloneContent([]harness.Content{c})}
 }
 
+// finalizeTurn makes the turn's messages the session's and frees the session
+// for the next turn. It waits for an update that is being applied to the turn.
 func (s *sessionState) finalizeTurn(t *turn) {
+	t.updateMu.Lock()
+	defer t.updateMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.inflight == t {
@@ -222,21 +210,33 @@ func (s *sessionState) finalizeTurn(t *turn) {
 	s.retainTurn(t)
 }
 
-// Caller holds s.mu. Keep entity indexes when a replay or foreground response
-// becomes retained history so later v2 updates can still address its messages.
+// Caller holds s.mu and t.updateMu. The message entities keep their indexes,
+// so later updates can still address the messages of a replay or a response.
 func (s *sessionState) retainTurn(t *turn) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.v2Messages) > 0 {
-		if s.v2Messages == nil {
-			s.v2Messages = map[string]int{}
+	if t.retained {
+		return
+	}
+	t.retained = true
+	if len(t.entities) > 0 {
+		if s.entities == nil {
+			s.entities = map[string]int{}
 		}
-		for key, idx := range t.v2Messages {
-			s.v2Messages[key] = len(s.messages) + idx
+		for key, idx := range t.entities {
+			s.entities[key] = len(s.messages) + idx
 		}
 	}
-	s.messages = append(s.messages, harness.CloneMessages(t.emitted)...)
+	s.messages = append(s.messages, t.emitted...)
+}
 
+// history copies the session's messages. Like a turn's, only the list is
+// copied under the lock.
+func (s *sessionState) history() []harness.Message {
+	s.mu.Lock()
+	messages := slices.Clone(s.messages)
+	s.mu.Unlock()
+	return harness.CloneMessages(messages)
 }
 
 type event struct {
@@ -248,12 +248,9 @@ type event struct {
 // How far a live turn's consumer may fall behind before the turn fails; an unread turn must not grow without bound.
 const turnEventBacklog = 1 << 14
 
-const (
-	modelConfigID  = "model"
-	effortConfigID = "effort"
-	initTimeout    = 30 * time.Second
-)
+const initTimeout = 30 * time.Second
 
+// New starts the agent def describes as a subprocess and connects to it.
 func New(ctx context.Context, ws *code.Workspace, def code.AgentDef) (*Agent, error) {
 	if def.Command == "" {
 		return nil, fmt.Errorf("agent %q: empty command", def.Name)
@@ -291,144 +288,211 @@ func New(ctx context.Context, ws *code.Workspace, def code.AgentDef) (*Agent, er
 	_ = stdoutWriter.Close()
 
 	a := &Agent{
-		workspace: ws,
-		def:       def,
-		cmd:       cmd,
-		stdin:     acp.NewConnectionWriter(stdin, 0),
-		stdout:    stdout,
-		sessions:  map[string]*sessionState{},
-		pending:   map[string][]acpsdk.SessionUpdate{},
+		workspace:   ws,
+		def:         def,
+		cmd:         cmd,
+		stdin:       acp.NewConnectionWriter(stdin, 0),
+		stdout:      stdout,
+		processDone: make(chan struct{}),
+		sessions:    map[string]*sessionState{},
+		pending:     map[string][]acp.SessionUpdate{},
 	}
-	a.processDone = make(chan struct{})
-	connected := make(chan struct{})
+	a.attach(stdout)
 	go func() {
 		_ = cmd.Wait()
 		close(a.processDone)
+		// The reader may still be draining the last frames the process wrote.
 		timer := time.NewTimer(100 * time.Millisecond)
 		defer timer.Stop()
 		select {
-		case <-connected:
-			if a.conn == nil {
-				return
-			}
-			select {
-			case <-a.conn.Done():
-				return
-			case <-timer.C:
-			}
+		case <-a.conn.Done():
 		case <-timer.C:
+			a.abortTransport()
 		}
-		a.abortTransport()
 	}()
-	err = a.connectExternal(ctx, stdout)
-	close(connected)
-	if err != nil {
+	if err := a.connect(ctx); err != nil {
 		a.shutdown()
 		return nil, fmt.Errorf("agent %q: initialize: %w", def.Name, err)
 	}
-	a.watchWriter(a.stdin.(*acp.ConnectionWriter))
-	a.conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	return a, nil
 }
 
-func NewInProcess(
+// NewInProcess connects to an agent that runs in this process. It is served
+// over a pipe, so it sees the same client as a subprocess would.
+func NewInProcess(ctx context.Context, ws *code.Workspace, def code.AgentDef, agent acp.Agent, cleanup func() error) (*Agent, error) {
+	a, err := newPiped(ctx, ws, def, cleanup, func(out io.Writer, in io.Reader) <-chan struct{} {
+		return acp.NewAgentConnection(agent, out, in).Done()
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Steering has no ACP method: an agent that can take input during a turn
+	// is asked directly.
+	if s, ok := agent.(interface {
+		Steer(context.Context, acp.SessionId, []acp.ContentBlock, string) error
+	}); ok {
+		a.steer = s.Steer
+	}
+	return a, nil
+}
+
+// newPiped connects to a peer on the other end of a pair of pipes. serve
+// starts the peer on its ends and returns what closes when it has stopped.
+func newPiped(
 	ctx context.Context,
 	ws *code.Workspace,
 	def code.AgentDef,
-	serverAgent acpsdk.Agent,
-	setupServer func(*acpsdk.AgentSideConnection),
 	cleanup func() error,
+	serve func(out io.Writer, in io.Reader) <-chan struct{},
 ) (*Agent, error) {
 	clientR, serverW := io.Pipe()
 	serverR, clientW := io.Pipe()
+	serverWriter := acp.NewConnectionWriter(serverW, 0)
 
 	a := &Agent{
 		workspace: ws,
 		def:       def,
 		stdin:     acp.NewConnectionWriter(clientW, 0),
 		stdout:    clientR,
-		sessions:  map[string]*sessionState{},
-		pending:   map[string][]acpsdk.SessionUpdate{},
+		serverW:   serverWriter,
 		cleanup:   cleanup,
+		sessions:  map[string]*sessionState{},
+		pending:   map[string][]acp.SessionUpdate{},
 	}
-	if s, ok := serverAgent.(interface {
-		Steer(context.Context, acpsdk.SessionId, []acpsdk.ContentBlock, string) error
-	}); ok {
-		a.steer = s.Steer
-	}
-
-	serverWriter := acp.NewConnectionWriter(serverW, 0)
-	srvConn := acpsdk.NewAgentSideConnection(serverAgent, serverWriter, serverR)
-	if setupServer != nil {
-		setupServer(srvConn)
-	}
-	a.serverDone = srvConn.Done()
-	a.serverW = serverWriter
-
-	v1 := acpsdk.NewClientSideConnection(a, a.stdin, clientR)
-	a.conn = v1
-	a.watchWriter(a.stdin.(*acp.ConnectionWriter))
+	a.serverDone = serve(serverWriter, serverR)
+	a.attach(clientR)
 	a.watchWriter(serverWriter)
-	a.conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
-		Level: slog.LevelWarn,
-	})))
 
-	resp, err := a.initialize(ctx, v1)
-	if err != nil {
+	if err := a.connect(ctx); err != nil {
 		a.shutdown()
 		return nil, fmt.Errorf("agent %q: initialize: %w", def.Name, err)
 	}
-	a.caps = resp.AgentCapabilities
-	a.login, a.loginMethod = loginHint(resp.AuthMethods)
-	a.title = agentTitle(resp.AgentInfo)
 	return a, nil
 }
 
-func (a *Agent) initialize(ctx context.Context, conn *acpsdk.ClientSideConnection) (acpsdk.InitializeResponse, error) {
+// attach makes the Agent the client of the peer that writes to in.
+func (a *Agent) attach(in io.Reader) {
+	a.conn = acp.NewClientSideConnection(a, a.stdin, in)
+	a.conn.SetLogger(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	a.watchWriter(a.stdin)
+}
+
+// connect negotiates the protocol and keeps what the agent says of itself.
+func (a *Agent) connect(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	initCtx, cancel := context.WithTimeout(ctx, initTimeout)
+	ctx, cancel := context.WithTimeout(ctx, initTimeout)
 	defer cancel()
-	resp, err := acp.Call(initCtx, func() (acpsdk.InitializeResponse, error) { return conn.Initialize(initCtx, hostInitialize()) })
+	// A peer that never answers does not read a cancellation either.
+	stop := context.AfterFunc(ctx, a.abortTransport)
+	defer stop()
+
+	resp, err := a.conn.Initialize(ctx, acp.InitializeRequest{
+		Info: acp.Implementation{Name: "wingman", Title: new("Wingman"), Version: "0.1.0"},
+		Capabilities: &acp.ClientCapabilities{
+			Elicitation: &acp.ElicitationCapabilities{Form: &acp.Capability{}},
+		},
+	})
 	if err != nil {
-		return acpsdk.InitializeResponse{}, err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		var request *acp.RequestError
+		if errors.As(err, &request) && request.Code == acp.CodeUnsupportedProtocolVersion {
+			return fmt.Errorf("the agent does not speak ACP v%d: %w", acp.ProtocolVersionNumber, err)
+		}
+		return err
 	}
-	// Major protocol versions can contain breaking changes. Accept only a
-	// version this implementation actually supports.
-	if resp.ProtocolVersion != acpsdk.ProtocolVersionNumber {
-		return acpsdk.InitializeResponse{}, fmt.Errorf("unsupported ACP protocol version %d (want %d)", resp.ProtocolVersion, acpsdk.ProtocolVersionNumber)
-	}
-	return resp, nil
+	a.caps = *resp.Capabilities.Session
+	a.login, a.loginMethod = loginHint(resp.AuthMethods)
+	a.title = agentTitle(resp.Info)
+	return nil
 }
 
 func (a *Agent) Name() string               { return a.def.Name }
 func (a *Agent) Workspace() *code.Workspace { return a.workspace }
 
-func (a *Agent) Models(sessionID string) ([]model.Model, string) {
+// What a config option selects. An agent names it by the option's category,
+// and one that sets none by the option's ID.
+const (
+	configMode   = string(acp.SessionConfigOptionCategoryMode)
+	configModel  = string(acp.SessionConfigOptionCategoryModel)
+	configEffort = string(acp.SessionConfigOptionCategoryThoughtLevel)
+)
+
+// selectOption returns the first select among options that selects one of kinds.
+func selectOption(options []acp.SessionConfigOption, kinds ...string) *acp.SessionConfigOptionSelect {
+	for _, option := range options {
+		if option.Select == nil {
+			continue
+		}
+		kind := string(option.Select.ConfigId)
+		if category := option.Select.Category; category != nil && *category != "" {
+			kind = string(*category)
+		}
+		if slices.Contains(kinds, kind) {
+			return option.Select
+		}
+	}
+	return nil
+}
+
+func modelOption(options []acp.SessionConfigOption) *acp.SessionConfigOptionSelect {
+	return selectOption(options, configModel)
+}
+
+func effortOption(options []acp.SessionConfigOption) *acp.SessionConfigOptionSelect {
+	return selectOption(options, configEffort, acp.EffortConfigID)
+}
+
+func modeOption(options []acp.SessionConfigOption) *acp.SessionConfigOptionSelect {
+	return selectOption(options, configMode)
+}
+
+// choices returns the values of a select and the one that is set. option may be nil.
+func choices(option *acp.SessionConfigOptionSelect) ([]acp.SessionConfigSelectOption, string) {
+	if option == nil {
+		return nil, ""
+	}
+	return acp.ConfigValues(option.Options), string(option.CurrentValue)
+}
+
+func (s *sessionState) options() []acp.SessionConfigOption {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.config
+}
+
+// options returns the config of a session, or of no session: what the agent
+// last offered one.
+func (a *Agent) options(sessionID string) (options []acp.SessionConfigOption, sess *sessionState) {
 	if sess := a.session(sessionID); sess != nil {
-		sess.mu.Lock()
-		out := append([]model.Model(nil), sess.models...)
-		current := sess.modelID
-		sess.mu.Unlock()
-		return out, current
+		return sess.options(), sess
 	}
 	a.configMu.RLock()
 	defer a.configMu.RUnlock()
-	out := make([]model.Model, len(a.models))
-	copy(out, a.models)
-	if a.modelDefault != "" {
-		return out, a.modelDefault
+	return a.config, nil
+}
+
+func (a *Agent) Models(sessionID string) ([]model.Model, string) {
+	options, sess := a.options(sessionID)
+	values, current := choices(modelOption(options))
+	models := make([]model.Model, 0, len(values))
+	for _, v := range values {
+		models = append(models, model.Model{ID: string(v.Value), Name: v.Name, Description: deref(v.Description)})
 	}
-	return out, a.modelID
+	if sess == nil {
+		a.configMu.RLock()
+		current = cmp.Or(a.modelDefault, current)
+		a.configMu.RUnlock()
+	}
+	return models, current
 }
 
 func (a *Agent) SetModel(ctx context.Context, sessionID, id string) error {
 	if sess := a.session(sessionID); sess != nil {
-		sess.mu.Lock()
-		optionID := sess.modelOptID
-		sess.mu.Unlock()
-		return a.setSessionConfig(ctx, sess, optionID, id)
+		return a.setSessionConfig(ctx, sess, modelOption(sess.options()), id)
 	}
 	a.configMu.Lock()
 	a.modelDefault = id
@@ -437,29 +501,23 @@ func (a *Agent) SetModel(ctx context.Context, sessionID, id string) error {
 }
 
 func (a *Agent) Effort(sessionID string) (string, []string) {
-	if sess := a.session(sessionID); sess != nil {
-		sess.mu.Lock()
-		current := sess.effortID
-		opts := append([]string(nil), sess.effortOpts...)
-		sess.mu.Unlock()
-		return current, opts
+	options, sess := a.options(sessionID)
+	values, current := choices(effortOption(options))
+	levels := make([]string, 0, len(values))
+	for _, v := range values {
+		levels = append(levels, string(v.Value))
 	}
-	a.configMu.RLock()
-	defer a.configMu.RUnlock()
-	opts := make([]string, len(a.effortOpts))
-	copy(opts, a.effortOpts)
-	if a.effortDefault != "" {
-		return a.effortDefault, opts
+	if sess == nil {
+		a.configMu.RLock()
+		current = cmp.Or(a.effortDefault, current)
+		a.configMu.RUnlock()
 	}
-	return a.effortID, opts
+	return current, levels
 }
 
 func (a *Agent) SetEffort(ctx context.Context, sessionID, value string) error {
 	if sess := a.session(sessionID); sess != nil {
-		sess.mu.Lock()
-		optionID := sess.effortOptID
-		sess.mu.Unlock()
-		return a.setSessionConfig(ctx, sess, optionID, value)
+		return a.setSessionConfig(ctx, sess, effortOption(sess.options()), value)
 	}
 	a.configMu.Lock()
 	a.effortDefault = value
@@ -467,15 +525,47 @@ func (a *Agent) SetEffort(ctx context.Context, sessionID, value string) error {
 	return nil
 }
 
-func (a *Agent) setSessionConfig(ctx context.Context, sess *sessionState, configID, value string) error {
-	if configID == "" {
+// Modes lists the values of the session's mode option.
+func (a *Agent) Modes(sessionID string) ([]code.Mode, string) {
+	sess := a.session(sessionID)
+	if sess == nil {
+		return nil, ""
+	}
+	values, current := choices(modeOption(sess.options()))
+	var modes []code.Mode
+	for _, v := range values {
+		modes = append(modes, code.Mode{ID: string(v.Value), Name: v.Name, Description: deref(v.Description)})
+	}
+	return modes, current
+}
+
+func (a *Agent) SetMode(ctx context.Context, sessionID, modeID string) error {
+	sess := a.session(sessionID)
+	if sess == nil {
 		return errors.ErrUnsupported
 	}
-	resp, err := a.conn.SetSessionConfigOption(ctx, acpsdk.SetSessionConfigOptionRequest{
-		ValueId: &acpsdk.SetSessionConfigOptionValueId{
+	option := modeOption(sess.options())
+	if values, _ := choices(option); len(values) == 0 {
+		return errors.ErrUnsupported
+	}
+	return a.setSessionConfig(ctx, sess, option, modeID)
+}
+
+// modeID is the session's current mode, or "" for an agent without modes.
+func (s *sessionState) modeID() string {
+	_, current := choices(modeOption(s.options()))
+	return current
+}
+
+func (a *Agent) setSessionConfig(ctx context.Context, sess *sessionState, option *acp.SessionConfigOptionSelect, value string) error {
+	if option == nil || option.ConfigId == "" {
+		return errors.ErrUnsupported
+	}
+	resp, err := a.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{
+		ValueId: &acp.SetSessionConfigOptionValueId{
 			SessionId: sess.id,
-			ConfigId:  acpsdk.SessionConfigId(configID),
-			Value:     acpsdk.SessionConfigValueId(value),
+			ConfigId:  option.ConfigId,
+			Value:     acp.SessionConfigValueId(value),
 		},
 	})
 	if err != nil {
@@ -485,79 +575,42 @@ func (a *Agent) setSessionConfig(ctx context.Context, sess *sessionState, config
 	return nil
 }
 
+// refreshConfig stores the options a session offers. A message without the
+// list keeps what is stored.
+func (a *Agent) refreshConfig(sess *sessionState, options []acp.SessionConfigOption) {
+	if options == nil {
+		return
+	}
+	a.configMu.Lock()
+	a.config = options
+	a.configMu.Unlock()
+
+	if sess != nil {
+		sess.mu.Lock()
+		sess.config = options
+		sess.mu.Unlock()
+	}
+}
+
+// applySessionDefaults gives a new session the model and effort the user
+// chose before it existed.
 func (a *Agent) applySessionDefaults(ctx context.Context, sess *sessionState) error {
 	a.configMu.RLock()
 	modelID, effortID := a.modelDefault, a.effortDefault
 	a.configMu.RUnlock()
 
-	sess.mu.Lock()
-	currentModel, currentEffort := sess.modelID, sess.effortID
-	modelOptID := sess.modelOptID
-	sess.mu.Unlock()
-	if modelID != "" && modelID != currentModel {
-		if err := a.setSessionConfig(ctx, sess, modelOptID, modelID); err != nil {
+	if option := modelOption(sess.options()); modelID != "" && (option == nil || modelID != string(option.CurrentValue)) {
+		if err := a.setSessionConfig(ctx, sess, option, modelID); err != nil {
 			return fmt.Errorf("set default model: %w", err)
 		}
 	}
-	if effortID != "" && effortID != currentEffort {
-		sess.mu.Lock()
-		effortOptID := sess.effortOptID
-		sess.mu.Unlock()
-		if err := a.setSessionConfig(ctx, sess, effortOptID, effortID); err != nil {
+	// A model has its own effort levels: read them after the model is set.
+	if option := effortOption(sess.options()); effortID != "" && (option == nil || effortID != string(option.CurrentValue)) {
+		if err := a.setSessionConfig(ctx, sess, option, effortID); err != nil {
 			return fmt.Errorf("set default effort: %w", err)
 		}
 	}
 	return nil
-}
-
-func (a *Agent) Modes(sessionID string) ([]code.Mode, string) {
-	sess := a.session(sessionID)
-	if sess == nil {
-		return nil, ""
-	}
-	sess.mu.Lock()
-	defer sess.mu.Unlock()
-	return append([]code.Mode(nil), sess.modes...), sess.modeID
-}
-
-func (a *Agent) SetMode(ctx context.Context, sessionID, modeID string) error {
-	sess := a.session(sessionID)
-	if sess == nil {
-		return errors.ErrUnsupported
-	}
-	sess.mu.Lock()
-	hasModes := len(sess.modes) > 0
-	sess.mu.Unlock()
-	if !hasModes {
-		return errors.ErrUnsupported
-	}
-	if _, err := a.conn.SetSessionMode(ctx, acpsdk.SetSessionModeRequest{
-		SessionId: sess.id,
-		ModeId:    acpsdk.SessionModeId(modeID),
-	}); err != nil {
-		return err
-	}
-	sess.mu.Lock()
-	sess.modeID = modeID
-	sess.mu.Unlock()
-	return nil
-}
-
-func (s *sessionState) applyModes(modes *acpsdk.SessionModeState) {
-	if modes == nil {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.modes = s.modes[:0]
-	for _, m := range modes.AvailableModes {
-		mode := code.Mode{ID: string(m.Id), Name: m.Name}
-		if m.Description != nil {
-			mode.Description = *m.Description
-		}
-		s.modes = append(s.modes, mode)
-	}
-	s.modeID = string(modes.CurrentModeId)
 }
 
 // ListSessions lists the sessions of the agent's workspace.
@@ -570,7 +623,7 @@ func (a *Agent) ListSessions(ctx context.Context) ([]code.SessionInfo, error) {
 // the sessions of every folder. Only agents known to do so are asked: another
 // may answer with its own folder's sessions, or with none.
 func (a *Agent) ListsAllSessions() bool {
-	return a.def.AllFolders && a.caps.SessionCapabilities.List != nil
+	return a.def.AllFolders
 }
 
 // ListAllSessions lists the sessions of every folder, each with its own.
@@ -579,22 +632,16 @@ func (a *Agent) ListAllSessions(ctx context.Context) ([]code.SessionInfo, error)
 }
 
 func (a *Agent) listSessions(ctx context.Context, cwd *string) ([]code.SessionInfo, error) {
-	if a.caps.SessionCapabilities.List == nil {
-		return nil, nil
-	}
 	var cursor *string
 	seen := map[string]bool{}
 	var out []code.SessionInfo
 	for {
-		resp, err := a.conn.ListSessions(ctx, acpsdk.ListSessionsRequest{Cwd: cwd, Cursor: cursor})
+		resp, err := a.conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: cwd, Cursor: cursor})
 		if err != nil {
 			return nil, a.loginError(err)
 		}
 		for _, s := range resp.Sessions {
-			info := code.SessionInfo{ID: string(s.SessionId), Dir: s.Cwd}
-			if s.Title != nil {
-				info.Title = *s.Title
-			}
+			info := code.SessionInfo{ID: string(s.SessionId), Dir: s.Cwd, Title: deref(s.Title)}
 			if s.UpdatedAt != nil {
 				if t, err := time.Parse(time.RFC3339, *s.UpdatedAt); err == nil {
 					info.UpdatedAt = t
@@ -624,11 +671,8 @@ func (a *Agent) listSessions(ctx context.Context, cwd *string) ([]code.SessionIn
 }
 
 func (a *Agent) NewSession(ctx context.Context) (string, error) {
-	resp, err := withLogin(ctx, a, func() (acpsdk.NewSessionResponse, error) {
-		return a.conn.NewSession(ctx, acpsdk.NewSessionRequest{
-			Cwd:        a.workspace.RootPath,
-			McpServers: []acpsdk.McpServer{},
-		})
+	resp, err := withLogin(ctx, a, func() (acp.NewSessionResponse, error) {
+		return a.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: a.workspace.RootPath})
 	})
 	if err != nil {
 		return "", err
@@ -638,14 +682,12 @@ func (a *Agent) NewSession(ctx context.Context) (string, error) {
 	}
 
 	id := string(resp.SessionId)
-	sess := &sessionState{
-		id:        resp.SessionId,
-		toolCalls: map[string]toolCall{},
-	}
-	a.refreshConfig(sess, resp.ConfigOptions)
-	sess.applyModes(resp.Modes)
+	sess := newSessionState(resp.SessionId)
 	sess.loaded = true
+	a.applySetup(sess, resp.ConfigOptions, resp.AvailableCommands)
 	a.mu.Lock()
+	// What the agent reported of the session before the host knew it is
+	// newer than its answer.
 	a.applyPendingLocked(id, sess)
 	a.sessions[id] = sess
 	a.mu.Unlock()
@@ -656,39 +698,40 @@ func (a *Agent) NewSession(ctx context.Context) (string, error) {
 		a.mu.Lock()
 		delete(a.sessions, id)
 		a.mu.Unlock()
-		if a.caps.SessionCapabilities.Close != nil {
-			closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			_, _ = a.conn.CloseSession(closeCtx, acpsdk.CloseSessionRequest{SessionId: sess.id})
-			cancel()
-		}
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		_, _ = a.conn.CloseSession(closeCtx, acp.CloseSessionRequest{SessionId: sess.id})
+		cancel()
 		return "", err
 	}
 	return id, nil
 }
 
-// authRequired is ACP's error for a user who has not logged in to the agent.
-const authRequired = -32000
+// applySetup stores what the answer to session/new or session/resume says of
+// the session. The answer's commands replace the ones the host holds.
+func (a *Agent) applySetup(sess *sessionState, options []acp.SessionConfigOption, commands []acp.AvailableCommand) {
+	a.refreshConfig(sess, options)
+	sess.mu.Lock()
+	sess.commands = commands
+	sess.mu.Unlock()
+}
 
 // loginHint is what an agent asks of a user who has not logged in, from the
-// first login method it offers: its description, else its name. It has an id
-// when the agent takes the login up itself through `authenticate`; one the
-// user makes in a terminal is not passed to it.
-func loginHint(methods []acpsdk.AuthMethod) (hint, id string) {
+// first login method it offers: its description, else its name. It has an ID
+// when the agent takes the login up itself through auth/login; one the user
+// makes in a terminal is not passed to it.
+func loginHint(methods []acp.AuthMethod) (hint, id string) {
 	for _, method := range methods {
 		var name string
 		var description *string
 		switch {
 		case method.Agent != nil:
-			id, name, description = string(method.Agent.Id), method.Agent.Name, method.Agent.Description
+			id, name, description = string(method.Agent.MethodId), method.Agent.Name, method.Agent.Description
 		case method.Terminal != nil:
 			name, description = method.Terminal.Name, method.Terminal.Description
 		default:
 			continue
 		}
-		if description != nil && *description != "" {
-			return *description, id
-		}
-		return name, id
+		return cmp.Or(deref(description), name), id
 	}
 	return "", ""
 }
@@ -699,18 +742,11 @@ func loginHint(methods []acpsdk.AuthMethod) (hint, id string) {
 // more.
 func withLogin[T any](ctx context.Context, a *Agent, call func() (T, error)) (T, error) {
 	result, err := call()
-	var request *acpsdk.RequestError
-	if !errors.As(err, &request) || request.Code != authRequired || a.loginMethod == "" {
+	var request *acp.RequestError
+	if !errors.As(err, &request) || request.Code != acp.CodeAuthRequired || a.loginMethod == "" {
 		return result, a.loginError(err)
 	}
-	// Only a connection of the first protocol version takes a login up.
-	login, ok := a.conn.(interface {
-		Authenticate(context.Context, acpsdk.AuthenticateRequest) (acpsdk.AuthenticateResponse, error)
-	})
-	if !ok {
-		return result, a.loginError(err)
-	}
-	if _, authErr := login.Authenticate(ctx, acpsdk.AuthenticateRequest{MethodId: acpsdk.AuthMethodId(a.loginMethod)}); authErr != nil {
+	if _, loginErr := a.conn.Login(ctx, acp.LoginRequest{MethodId: acp.AuthMethodId(a.loginMethod)}); loginErr != nil {
 		return result, a.loginError(err)
 	}
 	result, err = call()
@@ -718,21 +754,15 @@ func withLogin[T any](ctx context.Context, a *Agent, call func() (T, error)) (T,
 }
 
 // agentTitle is how an agent names itself.
-func agentTitle(info *acpsdk.Implementation) string {
-	if info == nil {
-		return ""
-	}
-	if info.Title != nil && *info.Title != "" {
-		return *info.Title
-	}
-	return info.Name
+func agentTitle(info acp.Implementation) string {
+	return cmp.Or(deref(info.Title), info.Name)
 }
 
 // loginError tells a user who has not logged in to the agent how to, where
 // the agent only answers "authentication required".
 func (a *Agent) loginError(err error) error {
-	var request *acpsdk.RequestError
-	if !errors.As(err, &request) || request.Code != authRequired {
+	var request *acp.RequestError
+	if !errors.As(err, &request) || request.Code != acp.CodeAuthRequired {
 		return err
 	}
 	name := cmp.Or(a.title, a.def.Name, "The agent")
@@ -745,7 +775,7 @@ func (a *Agent) loginError(err error) error {
 // notFound tells a session the agent does not have, which it answers with
 // "resource not found", from other failures to load one.
 func notFound(err error, id string) error {
-	var request *acpsdk.RequestError
+	var request *acp.RequestError
 	if errors.As(err, &request) && request.Code == acp.CodeResourceNotFound {
 		return fmt.Errorf("%w: %s", code.ErrSessionNotFound, id)
 	}
@@ -766,21 +796,15 @@ func (a *Agent) LoadSessionStream(ctx context.Context, id string) iter.Seq2[[]ha
 	return a.loadSessionStream(ctx, id, true)
 }
 
+// loadSessionStream resumes a session and has the agent replay its history.
+// With snapshots it yields the history as it grows, and always the whole of
+// it last.
 func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool) iter.Seq2[[]harness.Message, error] {
-	if !a.caps.LoadSession && a.caps.SessionCapabilities.Resume == nil {
-		return func(yield func([]harness.Message, error) bool) {
-			yield(nil, errors.ErrUnsupported)
-		}
-	}
-
 	return func(yield func([]harness.Message, error) bool) {
 		a.mu.Lock()
 		sess, exists := a.sessions[id]
 		if !exists {
-			sess = &sessionState{
-				id:        acpsdk.SessionId(id),
-				toolCalls: map[string]toolCall{},
-			}
+			sess = newSessionState(acp.SessionId(id))
 			a.applyPendingLocked(id, sess)
 			a.sessions[id] = sess
 		}
@@ -799,10 +823,9 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 		}
 		sess.mu.Lock()
 		if sess.loaded {
-			snap := harness.CloneMessages(sess.messages)
 			sess.mu.Unlock()
 			cancel()
-			yield(snap, nil)
+			yield(sess.history(), nil)
 			return
 		}
 		if sess.inflight != nil {
@@ -826,10 +849,8 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 			clear(sess.toolCalls)
 			sess.toolCallsMu.Unlock()
 			sess.mu.Lock()
-			sess.inflight = nil
-			if ok {
-				sess.retainTurn(t)
-				sess.loaded = true
+			if sess.inflight == t {
+				sess.inflight = nil
 			}
 			sess.mu.Unlock()
 			if !ok && !exists {
@@ -845,31 +866,15 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 		go func() {
 			defer close(responseDone)
 			defer cancelRPC()
-			if a.caps.LoadSession {
-				resp, err := withLogin(rpcCtx, a, func() (acpsdk.LoadSessionResponse, error) {
-					return a.conn.LoadSession(rpcCtx, acpsdk.LoadSessionRequest{
-						SessionId:  acpsdk.SessionId(id),
-						Cwd:        a.workspace.RootPath,
-						McpServers: []acpsdk.McpServer{},
-					})
-				})
-				if err == nil {
-					a.refreshConfig(sess, resp.ConfigOptions)
-					sess.applyModes(resp.Modes)
-				}
-				loadErrCh <- notFound(err, id)
-				return
-			}
-			resp, err := withLogin(rpcCtx, a, func() (acpsdk.ResumeSessionResponse, error) {
-				return a.conn.ResumeSession(rpcCtx, acpsdk.ResumeSessionRequest{
-					SessionId:  acpsdk.SessionId(id),
+			resp, err := withLogin(rpcCtx, a, func() (acp.ResumeSessionResponse, error) {
+				return a.conn.ResumeSession(rpcCtx, acp.ResumeSessionRequest{
+					SessionId:  acp.SessionId(id),
 					Cwd:        a.workspace.RootPath,
-					McpServers: []acpsdk.McpServer{},
+					ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}},
 				})
 			})
 			if err == nil {
-				a.refreshConfig(sess, resp.ConfigOptions)
-				sess.applyModes(resp.Modes)
+				a.applySetup(sess, resp.ConfigOptions, resp.AvailableCommands)
 			}
 			loadErrCh <- notFound(err, id)
 		}()
@@ -890,8 +895,17 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 					yield(nil, err)
 					return
 				}
+				// The replay becomes the session's history before the turn
+				// ends, so that what the agent reports next is added to it.
+				t.updateMu.Lock()
+				sess.mu.Lock()
+				sess.inflight = nil
+				sess.retainTurn(t)
+				sess.loaded = true
+				sess.mu.Unlock()
+				t.updateMu.Unlock()
 				ok = true
-				yield(t.messages(), nil)
+				yield(sess.history(), nil)
 				return
 			case ev := <-t.events:
 				if ev.done {
@@ -913,16 +927,14 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 }
 
 func (a *Agent) SupportsDelete() bool {
-	return a.caps.SessionCapabilities.Delete != nil
+	return a.caps.Delete != nil
 }
 
 func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 	if !a.SupportsDelete() {
 		return errors.ErrUnsupported
 	}
-	_, err := a.conn.DeleteSession(ctx, acpsdk.DeleteSessionRequest{
-		SessionId: acpsdk.SessionId(id),
-	})
+	_, err := a.conn.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: acp.SessionId(id)})
 	if errors.Is(notFound(err, id), code.ErrSessionNotFound) {
 		err = nil // Deletion is idempotent when the agent already removed it.
 	}
@@ -935,15 +947,14 @@ func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 }
 
 func (a *Agent) Messages(id string) []harness.Message {
-	return readSession(a, id, func(s *sessionState) []harness.Message {
-		return harness.CloneMessages(s.messages)
-	})
+	if sess := a.session(id); sess != nil {
+		return sess.history()
+	}
+	return nil
 }
 
 func (a *Agent) HistorySnapshot(id string) code.HistorySnapshot {
-	return readSession(a, id, func(s *sessionState) code.HistorySnapshot {
-		return code.HistorySnapshot{Messages: harness.CloneMessages(s.messages)}
-	})
+	return code.HistorySnapshot{Messages: a.Messages(id)}
 }
 
 func (a *Agent) HistoryVersion(id string) code.HistoryVersion {
@@ -952,10 +963,21 @@ func (a *Agent) HistoryVersion(id string) code.HistoryVersion {
 	})
 }
 
+// Commands lists the slash commands the session's agent offers.
 func (a *Agent) Commands(id string) []code.Command {
-	return readSession(a, id, func(s *sessionState) []code.Command {
-		return append([]code.Command(nil), s.commands...)
-	})
+	var commands []code.Command
+	for _, c := range readSession(a, id, func(s *sessionState) []acp.AvailableCommand { return s.commands }) {
+		// A name with white space in it cannot be typed as a command.
+		if c.Name == "" || strings.ContainsAny(c.Name, " \t\n\r") {
+			continue
+		}
+		command := code.Command{Name: c.Name, Description: c.Description}
+		if c.Input != nil && c.Input.Text != nil {
+			command.InputHint = c.Input.Text.Hint
+		}
+		commands = append(commands, command)
+	}
+	return commands
 }
 
 func (a *Agent) Usage(id string) harness.Usage {
@@ -1005,6 +1027,7 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 		cancel:            cancel,
 		ignoreUserUpdates: true,
 	}
+	inputID := harness.InputIDFromContext(ctx)
 	sess.mu.Lock()
 	if sess.inflight != nil {
 		sess.mu.Unlock()
@@ -1012,38 +1035,53 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 		return nil, code.ErrTurnInProgress
 	}
 	sess.inflight = t
+	sess.lastKind = ""
+	shown := len(sess.messages)
 	sess.messages = append(sess.messages, harness.Message{
 		Role:    harness.RoleUser,
-		InputID: harness.InputIDFromContext(ctx),
+		InputID: inputID,
 		Content: input,
 	})
 	sess.mu.Unlock()
 
-	// Keep the original request alive through session/cancel. Its response is
-	// the fence after the final notifications for this turn.
+	// Keep the original request alive through session/cancel. The turn's idle
+	// state is the fence after the final notifications for this turn.
 	rpcCtx, cancelRPC := context.WithCancel(context.WithoutCancel(sendCtx))
 	responseDone := make(chan struct{})
 	cleanupDone := a.drainTurn(t, sess.id, responseDone, cancelRPC, true)
 	go func() {
 		defer cancelRPC()
-		resp, err := a.conn.Prompt(rpcCtx, acpsdk.PromptRequest{
-			SessionId: sess.id,
-			Prompt:    acp.ContentToBlocks(input),
-		})
-		remoteCancelled := err == nil && resp.StopReason == acpsdk.StopReasonCancelled
-		if remoteCancelled {
-			err = context.Canceled
-		} else if err == nil {
-			if reason := stopReasonError(resp.StopReason); reason != nil {
-				err = reason
+		request := acp.PromptRequest{SessionId: sess.id, Prompt: acp.ContentToBlocks(input)}
+		if inputID != "" {
+			// The agent tells a repeated request from a new prompt by its key.
+			request.IdempotencyKey = &inputID
+		}
+		result, err := a.conn.Prompt(rpcCtx, request, func(messageID acp.MessageId) {
+			// The agent's name for the input shown above: an echo that comes
+			// after the turn changes that message and adds no second one.
+			sess.mu.Lock()
+			if sess.entities == nil {
+				sess.entities = map[string]int{}
 			}
+			sess.entities[entityKey(userMessage, messageID)] = shown
+			sess.mu.Unlock()
+		})
+		var refused *acp.RequestError
+		switch {
+		case err == nil && result.StopReason == acp.StopReasonCancelled:
+			err = context.Canceled
+		case err == nil:
+			err = stopReasonError(result.StopReason)
+		case errors.As(err, &refused) && refused.Code == acp.CodeRequestCancelled:
+			// The agent gave the turn up before it took the prompt.
+			err = context.Canceled
 		}
 
-		if resp.Usage != nil {
+		if result.Usage != nil {
 			sess.mu.Lock()
 			lastInputTokens := sess.usage.LastInputTokens
 			contextWindow := sess.usage.ContextWindow
-			usage := usageFromACP(resp.Usage)
+			usage := usageFromACP(result.Usage)
 			usage.LastInputTokens = lastInputTokens
 			usage.ContextWindow = contextWindow
 			sess.usage = usage
@@ -1066,7 +1104,7 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 		flushCancelled := func() bool {
 			t.updateMu.Lock()
 			defer t.updateMu.Unlock()
-			for _, msg := range sess.cancelOutstandingToolCalls(t) {
+			for _, msg := range sess.cancelOutstandingToolCalls(a, t) {
 				if !yield(msg, nil) {
 					return false
 				}
@@ -1114,22 +1152,22 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 }
 
 // stopReasonError reports a turn cut short; end_turn and cancelled are the caller's.
-func stopReasonError(reason acpsdk.StopReason) error {
+func stopReasonError(reason acp.StopReason) error {
 	switch reason {
-	case acpsdk.StopReasonRefusal:
+	case acp.StopReasonRefusal:
 		return errors.New("the agent refused to continue this turn")
-	case acpsdk.StopReasonMaxTokens:
+	case acp.StopReasonMaxTokens:
 		return errors.New("the agent stopped: output token limit reached")
-	case acpsdk.StopReasonMaxTurnRequests:
+	case acp.StopReasonMaxTurnRequests:
 		return errors.New("the agent stopped: maximum requests per turn reached")
-	case acpsdk.StopReasonEndTurn, acpsdk.StopReasonCancelled:
+	case acp.StopReasonEndTurn, acp.StopReasonCancelled:
 		return nil
 	default:
 		return fmt.Errorf("agent returned an invalid stop reason %q", reason)
 	}
 }
 
-func usageFromACP(usage *acpsdk.Usage) harness.Usage {
+func usageFromACP(usage *acp.Usage) harness.Usage {
 	if usage == nil {
 		return harness.Usage{}
 	}
@@ -1156,11 +1194,11 @@ func tokenCount64(value int64) int64 {
 	return int64(max(value, 0))
 }
 
-func (a *Agent) cancelPrompt(id acpsdk.SessionId) {
+func (a *Agent) cancelPrompt(id acp.SessionId) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, _ = acp.Call(ctx, func() (struct{}, error) {
-		return struct{}{}, a.conn.Cancel(ctx, acpsdk.CancelNotification{SessionId: id})
+		return struct{}{}, a.conn.Cancel(ctx, acp.CancelNotification{SessionId: id})
 	})
 }
 
@@ -1191,6 +1229,7 @@ func (a *Agent) Steer(ctx context.Context, id string, input code.TurnInput) erro
 	if sess.inflight == t {
 		t.mu.Lock()
 		t.emitted = append(t.emitted, steered)
+		t.toolTail = false
 		t.mu.Unlock()
 	} else {
 		// The backend accepted the steer at the turn boundary, after our stream
@@ -1237,15 +1276,15 @@ func (a *Agent) shutdown() {
 		}
 		a.mu.Unlock()
 
-		if a.caps.SessionCapabilities.Close != nil && len(sessions) > 0 {
+		if a.conn != nil && len(sessions) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			for _, sess := range sessions {
 				if ctx.Err() != nil {
 					break
 				}
-				_, _ = acp.Call(ctx, func() (acpsdk.CloseSessionResponse, error) {
-					return a.conn.CloseSession(ctx, acpsdk.CloseSessionRequest{SessionId: sess.id})
+				_, _ = acp.Call(ctx, func() (acp.CloseSessionResponse, error) {
+					return a.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: sess.id})
 				})
 			}
 		}
@@ -1277,406 +1316,6 @@ func (a *Agent) shutdown() {
 	})
 }
 
-func (a *Agent) SessionUpdate(_ context.Context, n acpsdk.SessionNotification) error {
-	sess := a.sessionOrDefer(string(n.SessionId), n.Update)
-	if sess == nil {
-		return nil
-	}
-	if notice := n.Update.Notice; notice != nil {
-		if sess.initialNotices != nil {
-			sess.initialNotices()
-		}
-		a.showNotice(string(n.SessionId), notice)
-		return nil
-	}
-	if a.applySessionStateUpdate(sess, n.Update) {
-		a.notifySessionChange(string(n.SessionId))
-		return nil
-	}
-	sess.mu.Lock()
-	t := sess.inflight
-	sess.mu.Unlock()
-	if t == nil {
-		return nil
-	}
-	t.updateMu.Lock()
-	defer t.updateMu.Unlock()
-	select {
-	case <-t.ctx.Done():
-		return nil
-	case <-t.done:
-		return nil
-	default:
-	}
-	msg, ok := a.translateUpdate(sess, t, n.Update)
-	if !ok {
-		return nil
-	}
-	t.send(msg)
-	return nil
-}
-
-func (a *Agent) showNotice(id string, notice *acpsdk.SessionUpdateNotice) {
-	text := notice.Title
-	if notice.Description != nil && *notice.Description != "" {
-		text += "\n" + *notice.Description
-	}
-	advisory := code.Notice{Severity: string(notice.Severity), Message: text}
-	if ui, ok := a.currentUI().(interface{ Notice(string, code.Notice) }); ok {
-		ui.Notice(id, advisory)
-	} else {
-		fmt.Fprintln(os.Stderr, advisory)
-	}
-}
-
-func isSessionStateUpdate(update acpsdk.SessionUpdate) bool {
-	return update.ConfigOptionUpdate != nil || update.CurrentModeUpdate != nil ||
-		update.AvailableCommandsUpdate != nil || update.SessionInfoUpdate != nil || update.UsageUpdate != nil
-}
-
-// sessionOrDefer looks up and defers under one lock so a concurrent registration cannot strand the update.
-func (a *Agent) sessionOrDefer(id string, update acpsdk.SessionUpdate) *sessionState {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if sess := a.sessions[id]; sess != nil {
-		return sess
-	}
-	if id == "" || (!isSessionStateUpdate(update) && update.Notice == nil) {
-		return nil
-	}
-	updates, exists := a.pending[id]
-	if !exists && len(a.pending) >= 128 {
-		return nil
-	}
-	if len(updates) < 32 {
-		if a.pending == nil {
-			a.pending = make(map[string][]acpsdk.SessionUpdate)
-		}
-		a.pending[id] = append(updates, update)
-	}
-	return nil
-}
-
-// applyPendingLocked must run before sess is published so deferred updates cannot overwrite newer direct ones.
-func (a *Agent) applyPendingLocked(id string, sess *sessionState) {
-	var notices []*acpsdk.SessionUpdateNotice
-	for _, update := range a.pending[id] {
-		if update.Notice != nil {
-			notices = append(notices, update.Notice)
-		} else {
-			a.applySessionStateUpdate(sess, update)
-		}
-	}
-	if len(notices) != 0 {
-		// UI callbacks run outside the agent lock. A live notice racing
-		// registration must wait for the earlier notices to be delivered.
-		sess.initialNotices = sync.OnceFunc(func() {
-			for _, notice := range notices {
-				a.showNotice(id, notice)
-			}
-		})
-	}
-	delete(a.pending, id)
-}
-
-func (a *Agent) applySessionStateUpdate(sess *sessionState, update acpsdk.SessionUpdate) bool {
-	if config := update.ConfigOptionUpdate; config != nil {
-		a.refreshConfig(sess, config.ConfigOptions)
-		return true
-	}
-	if mode := update.CurrentModeUpdate; mode != nil {
-		sess.mu.Lock()
-		sess.modeID = string(mode.CurrentModeId)
-		sess.mu.Unlock()
-		return true
-	}
-	if commandsUpdate := update.AvailableCommandsUpdate; commandsUpdate != nil {
-		commands := make([]code.Command, 0, len(commandsUpdate.AvailableCommands))
-		for _, command := range commandsUpdate.AvailableCommands {
-			item := code.Command{Name: command.Name, Description: command.Description}
-			if command.Input != nil && command.Input.Unstructured != nil {
-				item.InputHint = command.Input.Unstructured.Hint
-			}
-			commands = append(commands, item)
-		}
-		sess.mu.Lock()
-		sess.commands = commands
-		sess.mu.Unlock()
-		return true
-	}
-	if info := update.SessionInfoUpdate; info != nil {
-		sess.mu.Lock()
-		if !info.Title.IsUnset() {
-			sess.title, _ = info.Title.Value()
-		}
-		if info.UpdatedAt.IsNull() {
-			sess.updatedAt = time.Time{}
-		} else if info.UpdatedAt.Ptr() != nil {
-			if parsed, err := time.Parse(time.RFC3339, *info.UpdatedAt.Ptr()); err == nil {
-				sess.updatedAt = parsed
-			}
-		}
-		sess.mu.Unlock()
-		return true
-	}
-	if usage := update.UsageUpdate; usage != nil {
-		sess.mu.Lock()
-		sess.usage.LastInputTokens = int64(usage.Used)
-		sess.usage.ContextWindow = int64(usage.Size)
-		sess.mu.Unlock()
-		return true
-	}
-	return false
-}
-
-func (a *Agent) translateUpdate(sess *sessionState, t *turn, u acpsdk.SessionUpdate) (harness.Message, bool) {
-	emit := func(role harness.MessageRole, c harness.Content, contentKey string) harness.Message {
-		t.mu.Lock()
-		var previous *harness.Content
-		if n := len(t.emitted); n > 0 && t.emitted[n-1].Role == role && t.lastContentKey == contentKey {
-			content := t.emitted[n-1].Content
-			if len(content) > 0 {
-				previous = &content[len(content)-1]
-			}
-		}
-		if c.Text != "" && c.TextID == "" {
-			if previous != nil && previous.Text != "" {
-				c.TextID = previous.TextID
-			}
-			if c.TextID == "" {
-				c.TextID = uuid.NewString()
-			}
-		}
-		if c.Reasoning != nil && c.Reasoning.ID == "" {
-			if previous != nil && previous.Reasoning != nil {
-				c.Reasoning.ID = previous.Reasoning.ID
-			}
-			if c.Reasoning.ID == "" {
-				c.Reasoning.ID = uuid.NewString()
-			}
-		}
-		if n := len(t.emitted); n > 0 && t.emitted[n-1].Role == role && t.lastContentKey != "v2-message" {
-			contents := t.emitted[n-1].Content
-			if len(contents) == 0 || t.lastContentKey != contentKey || !mergeACPContent(&contents[len(contents)-1], c) {
-				t.emitted[n-1].Content = append(contents, c)
-			}
-		} else {
-			t.emitted = append(t.emitted, harness.Message{Role: role, Content: []harness.Content{c}})
-		}
-		t.lastContentKey = contentKey
-		// The live delta must not share pointers with the accumulated history.
-		// Later reasoning chunks mutate that history while the UI reads deltas.
-		delta := harness.CloneContent([]harness.Content{c})
-		t.mu.Unlock()
-		return harness.Message{Role: role, Content: delta}
-	}
-
-	switch {
-	case u.UserMessageChunk != nil:
-		if t.ignoreUserUpdates {
-			return harness.Message{}, false
-		}
-		content, ok := messageBlockContent(u.UserMessageChunk.Content)
-		if !ok {
-			return harness.Message{}, false
-		}
-		id := ""
-		if u.UserMessageChunk.MessageId != nil {
-			id = string(*u.UserMessageChunk.MessageId)
-		}
-		return emit(harness.RoleUser, content, "user:"+id), true
-
-	case u.AgentMessageChunk != nil:
-		content, ok := messageBlockContent(u.AgentMessageChunk.Content)
-		if !ok {
-			return harness.Message{}, false
-		}
-		id := ""
-		if u.AgentMessageChunk.MessageId != nil {
-			id = string(*u.AgentMessageChunk.MessageId)
-		}
-		if content.Text != "" {
-			content.TextID = id
-		}
-		return emit(harness.RoleAssistant, content, "agent:"+id), true
-
-	case u.AgentThoughtChunk != nil:
-		text := blockText(u.AgentThoughtChunk.Content)
-		if text == "" {
-			return harness.Message{}, false
-		}
-		id := ""
-		if u.AgentThoughtChunk.MessageId != nil {
-			id = string(*u.AgentThoughtChunk.MessageId)
-		}
-		return emit(harness.RoleAssistant, harness.Content{Reasoning: &harness.Reasoning{ID: id, Summary: text}}, "thought:"+id), true
-
-	case u.ToolCall != nil:
-		tc := u.ToolCall
-		args := rawValueToString(tc.RawInput)
-		kind := semanticToolKind(tc.Kind, tc.Content)
-		locations := agentToolLocations(a.workspaceRoot(), tc.Locations)
-
-		name := tc.Title
-		if name == "" {
-			name = string(tc.Kind)
-		}
-		presentation := harness.NewToolPresentation(name, kind, args, locations)
-		sess.toolCallsMu.Lock()
-		sess.toolCalls[string(tc.ToolCallId)] = toolCall{
-			name: name, kind: kind, args: args, locations: locations,
-			content: toolCallContentBlocks(tc.Content), rawOutput: rawValueToString(tc.RawOutput),
-		}
-		sess.toolCallsMu.Unlock()
-		callMsg := emit(harness.RoleAssistant, harness.Content{ToolCall: &harness.ToolCall{
-			ID:           string(tc.ToolCallId),
-			Name:         name,
-			Kind:         kind,
-			Args:         args,
-			Locations:    locations,
-			Presentation: presentation,
-		}}, "")
-
-		// A tool_call may arrive already terminal, with no tool_call_update to follow.
-		if tc.Status == acpsdk.ToolCallStatusCompleted || tc.Status == acpsdk.ToolCallStatusFailed {
-			sess.toolCallsMu.Lock()
-			delete(sess.toolCalls, string(tc.ToolCallId))
-			sess.toolCallsMu.Unlock()
-
-			body := toolCallContentBlocks(tc.Content)
-			if toolContentEmpty(body) && tc.RawOutput != nil {
-				body = tool.TextContent(rawValueToString(tc.RawOutput))
-			}
-			failed := tc.Status == acpsdk.ToolCallStatusFailed
-			if toolContentEmpty(body) && failed {
-				body = tool.TextContent("tool call failed")
-			}
-			t.send(callMsg)
-			return emit(harness.RoleAssistant, harness.Content{ToolResult: &harness.ToolResult{
-				ID:           string(tc.ToolCallId),
-				Name:         name,
-				Kind:         kind,
-				Args:         args,
-				Locations:    locations,
-				Presentation: presentation,
-				Content:      body,
-				IsError:      failed,
-			}}, ""), true
-		}
-		return callMsg, true
-
-	case u.ToolCallUpdate != nil:
-		tu := u.ToolCallUpdate
-		content, hasContent := tu.Content.Value()
-		sess.toolCallsMu.Lock()
-		prior := sess.toolCalls[string(tu.ToolCallId)]
-		if prior.name == "" && tu.Title.Ptr() != nil && *tu.Title.Ptr() != "" {
-			prior.name = *tu.Title.Ptr()
-		}
-		if raw, ok := tu.RawInput.Value(); ok {
-			prior.args = rawValueToString(raw)
-		}
-		if tu.Kind.Ptr() != nil {
-			prior.kind = semanticToolKind(*tu.Kind.Ptr(), content)
-		} else if prior.kind == "" {
-			prior.kind = semanticToolKind("", content)
-		}
-		if locations, ok := tu.Locations.Value(); ok {
-			prior.locations = agentToolLocations(a.workspaceRoot(), locations)
-		}
-		if hasContent {
-			// Updates replace content when present; omitted content retains the
-			// latest snapshot, including on a status-only completion.
-			prior.content = toolCallContentBlocks(content)
-		}
-		if raw, ok := tu.RawOutput.Value(); ok {
-			prior.rawOutput = rawValueToString(raw)
-		}
-		sess.toolCalls[string(tu.ToolCallId)] = prior
-		sess.toolCallsMu.Unlock()
-		if tu.Status.Ptr() == nil {
-			a.reportToolProgress(t, tu)
-			return harness.Message{}, false
-		}
-		status := *tu.Status.Ptr()
-		if status != acpsdk.ToolCallStatusCompleted && status != acpsdk.ToolCallStatusFailed {
-			a.reportToolProgress(t, tu)
-			return harness.Message{}, false
-		}
-		sess.toolCallsMu.Lock()
-		prior = sess.toolCalls[string(tu.ToolCallId)]
-		delete(sess.toolCalls, string(tu.ToolCallId))
-		sess.toolCallsMu.Unlock()
-		body := prior.content
-		if toolContentEmpty(body) {
-			body = tool.TextContent(prior.rawOutput)
-		}
-		if toolContentEmpty(body) && status == acpsdk.ToolCallStatusFailed {
-			body = tool.TextContent("tool call failed")
-		}
-		return emit(harness.RoleAssistant, harness.Content{ToolResult: &harness.ToolResult{
-			ID:        string(tu.ToolCallId),
-			Name:      prior.name,
-			Kind:      prior.kind,
-			Args:      prior.args,
-			Locations: prior.locations,
-			Presentation: harness.NewToolPresentation(
-				prior.name, prior.kind, prior.args, prior.locations,
-			),
-			Content: body,
-			IsError: status == acpsdk.ToolCallStatusFailed,
-		}}, ""), true
-
-	}
-	return harness.Message{}, false
-}
-
-func messageBlockContent(block acpsdk.ContentBlock) (harness.Content, bool) {
-	contents := acp.ContentFromBlocks([]acpsdk.ContentBlock{block})
-	if len(contents) != 1 {
-		return harness.Content{}, false
-	}
-	return contents[0], true
-}
-
-func (a *Agent) reportToolProgress(t *turn, update *acpsdk.SessionToolCallUpdate) {
-	if t == nil || t.ctx == nil || update == nil {
-		return
-	}
-	text := ""
-	if update.Title.Ptr() != nil {
-		text = *update.Title.Ptr()
-	}
-	if text == "" {
-		content, _ := update.Content.Value()
-		text = toolCallContentText(content)
-	}
-	if raw, ok := update.RawOutput.Value(); text == "" && ok {
-		text = rawValueToString(raw)
-	}
-	if text == "" {
-		return
-	}
-	if progress := tool.Progress(tool.WithProgressCall(t.ctx, string(update.ToolCallId))); progress != nil {
-		progress(text)
-	}
-}
-
-// mergeACPContent keeps transport chunks as deltas for the live stream while
-// storing them as one logical content block for transcript rendering. Without
-// this, a tokenized Codex response becomes one finalized TUI cell per token.
-func mergeACPContent(dst *harness.Content, src harness.Content) bool {
-	if dst.Text != "" && src.Text != "" {
-		dst.Text += src.Text
-		return true
-	}
-	if dst.Reasoning != nil && src.Reasoning != nil && dst.Reasoning.ID == src.Reasoning.ID {
-		dst.Reasoning.Summary += src.Reasoning.Summary
-		return true
-	}
-	return false
-}
-
 func (a *Agent) SetUI(ui code.UI) {
 	a.uiMu.Lock()
 	a.ui = ui
@@ -1689,559 +1328,10 @@ func (a *Agent) currentUI() code.UI {
 	return a.ui
 }
 
-func (a *Agent) RequestPermission(ctx context.Context, p acpsdk.RequestPermissionRequest) (acpsdk.RequestPermissionResponse, error) {
-	cancelled := acpsdk.RequestPermissionResponse{
-		Outcome: acpsdk.RequestPermissionOutcome{Cancelled: &acpsdk.RequestPermissionOutcomeCancelled{}},
-	}
-	ctx, release := a.interactionContext(ctx, string(p.SessionId))
-	defer release()
-	if ctx.Err() != nil {
-		return cancelled, nil
-	}
-	if len(p.Options) == 0 {
-		return cancelled, nil
-	}
-	selected := func(id acpsdk.PermissionOptionId) acpsdk.RequestPermissionResponse {
-		if ctx.Err() != nil {
-			return cancelled
-		}
-		return acpsdk.RequestPermissionResponse{
-			Outcome: acpsdk.RequestPermissionOutcome{
-				Selected: &acpsdk.RequestPermissionOutcomeSelected{OptionId: id},
-			},
-		}
-	}
-	if sess := a.session(string(p.SessionId)); sess != nil {
-		sess.mu.Lock()
-		unattended := sess.modeID == code.UnattendedModeID
-		sess.mu.Unlock()
-		if unattended {
-			if opt := pickPermissionOption(p.Options, true); opt != nil {
-				return selected(opt.OptionId), nil
-			}
-			return cancelled, nil
-		}
-	}
-
-	ui := a.currentUI()
-	if ui == nil {
-		if opt := pickPermissionOption(p.Options, false); opt != nil {
-			return selected(opt.OptionId), nil
-		}
-		return cancelled, nil
-	}
-
-	// Preferred: a strict single-choice elicitation so the user can pick any
-	// of the offered options (answers, always-allow scopes, selects) instead
-	// of a yes/no collapse.
-	names := make([]string, len(p.Options))
-	descriptions := make([]string, len(p.Options))
-	hasDescription := false
-	for i, o := range p.Options {
-		names[i] = o.Name
-		descriptions[i] = permissionOptionDescription(acpjson.Object(o.Meta))
-		hasDescription = hasDescription || descriptions[i] != ""
-	}
-	if !hasDescription {
-		descriptions = nil
-	}
-	res, err := acp.Call(ctx, func() (tool.ElicitResult, error) {
-		return ui.Elicit(code.WithSessionID(ctx, string(p.SessionId)), tool.ElicitRequest{
-			Message: permissionMessage(p),
-			Fields: []tool.ElicitField{{
-				Name:             "choice",
-				Type:             "string",
-				Required:         true,
-				Enum:             names,
-				EnumDescriptions: descriptions,
-				Strict:           true,
-			}},
-		})
-	})
-	if err == nil {
-		switch res.Action {
-		case tool.ElicitAccept:
-			if choice, ok := res.Content["choice"].(string); ok {
-				for i := range p.Options {
-					if p.Options[i].Name == choice {
-						return selected(p.Options[i].OptionId), nil
-					}
-				}
-			}
-			return cancelled, nil
-		case tool.ElicitDecline:
-			if opt := pickPermissionOption(p.Options, false); opt != nil {
-				return selected(opt.OptionId), nil
-			}
-			return cancelled, nil
-		default:
-			return cancelled, nil
-		}
-	}
-
-	if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return cancelled, nil
-	}
-	ok, err := acp.Call(ctx, func() (bool, error) {
-		return ui.Confirm(code.WithSessionID(ctx, string(p.SessionId)), permissionMessage(p))
-	})
-	if err != nil {
-		return cancelled, nil
-	}
-	if ok {
-		if opt := pickPermissionOption(p.Options, true); opt != nil {
-			return selected(opt.OptionId), nil
-		}
-		return selected(p.Options[0].OptionId), nil
-	}
-	if opt := pickPermissionOption(p.Options, false); opt != nil {
-		return selected(opt.OptionId), nil
-	}
-	return cancelled, nil
-}
-
-// Wingman advertises form elicitations only. Completion applies to URL mode.
-func (a *Agent) CompleteElicitation(context.Context, acpsdk.CompleteElicitationNotification) error {
-	return nil
-}
-
-func (a *Agent) CreateElicitation(ctx context.Context, p acpsdk.CreateElicitationRequest) (acpsdk.CreateElicitationResponse, error) {
-	cancel := acpsdk.CreateElicitationResponse{Cancel: &acpsdk.CreateElicitationCancel{Action: "cancel"}}
-	if p.Form == nil {
-		return cancel, nil
-	}
-	var sid string
-	if p.Form.Session != nil {
-		sid = string(p.Form.Session.SessionId)
-	}
-	if sid != "" && a.session(sid) == nil {
-		return cancel, nil
-	}
-	if sid == "" && p.Form.Request == nil {
-		sid = a.activeSessionID()
-	}
-	ctx, release := a.interactionContext(ctx, sid)
-	defer release()
-	if ctx.Err() != nil {
-		return cancel, nil
-	}
-	if sid != "" {
-		ctx = code.WithSessionID(ctx, sid)
-	}
-	req := tool.ElicitRequest{
-		Message: p.Form.Message,
-		Fields:  elicitFieldsFromSchema(p.Form.RequestedSchema),
-	}
-	if sess := a.session(sid); sess != nil {
-		sess.mu.Lock()
-		unattended := sess.modeID == code.UnattendedModeID
-		sess.mu.Unlock()
-		if unattended {
-			return elicitationResponse(code.UnattendedElicitation(req)), nil
-		}
-	}
-
-	ui := a.currentUI()
-	if ui == nil {
-		return acpsdk.CreateElicitationResponse{Decline: &acpsdk.CreateElicitationDecline{Action: "decline"}}, nil
-	}
-	res, err := acp.Call(ctx, func() (tool.ElicitResult, error) {
-		return ui.Elicit(ctx, req)
-	})
-	if err != nil {
-		return cancel, nil
-	}
-	return elicitationResponse(res), nil
-}
-
-func elicitationResponse(res tool.ElicitResult) acpsdk.CreateElicitationResponse {
-	switch res.Action {
-	case tool.ElicitAccept:
-		var content map[string]acpsdk.ElicitationContentValue
-		if err := json.Unmarshal(acpjson.Raw(res.Content), &content); err != nil && res.Content != nil {
-			return acpsdk.CreateElicitationResponse{Cancel: &acpsdk.CreateElicitationCancel{Action: "cancel"}}
-		}
-		if content == nil {
-			content = map[string]acpsdk.ElicitationContentValue{}
-		}
-		return acpsdk.CreateElicitationResponse{Accept: &acpsdk.CreateElicitationAccept{Action: "accept", Content: content}}
-	case tool.ElicitDecline:
-		return acpsdk.CreateElicitationResponse{Decline: &acpsdk.CreateElicitationDecline{Action: "decline"}}
-	}
-	return acpsdk.CreateElicitationResponse{Cancel: &acpsdk.CreateElicitationCancel{Action: "cancel"}}
-}
-
-func (a *Agent) activeSessionID() string {
-	a.mu.Lock()
-	ids := make([]string, 0, len(a.sessions))
-	states := make([]*sessionState, 0, len(a.sessions))
-	for sid, sess := range a.sessions {
-		ids = append(ids, sid)
-		states = append(states, sess)
-	}
-	a.mu.Unlock()
-
-	active := ""
-	for i, sess := range states {
-		sess.mu.Lock()
-		inflight := sess.inflight != nil
-		sess.mu.Unlock()
-		if inflight {
-			if active != "" {
-				return ""
-			}
-			active = ids[i]
-		}
-	}
-	return active
-}
-
-func elicitFieldsFromSchema(schema acpsdk.ElicitationSchema) []tool.ElicitField {
-	required := map[string]bool{}
-	for _, r := range schema.Required {
-		required[r] = true
-	}
-
-	fields := make([]tool.ElicitField, 0, len(schema.Properties))
-	for _, name := range slices.Sorted(maps.Keys(schema.Properties)) {
-		prop := acpjson.Object(schema.Properties[name])
-		f := tool.ElicitField{Name: name, Required: required[name]}
-		f.Title, _ = prop["title"].(string)
-		f.Description, _ = prop["description"].(string)
-		f.Default = prop["default"]
-		if meta, _ := prop["_meta"].(map[string]any); meta != nil {
-			if wingman, _ := meta["wingman"].(map[string]any); wingman != nil {
-				f.CustomAnswerFor, _ = wingman["customAnswerFor"].(string)
-			}
-		}
-
-		typ, _ := prop["type"].(string)
-		options := prop["oneOf"]
-		if typ == "array" {
-			f.Multiple = true
-			typ = "string"
-			if items, ok := prop["items"].(map[string]any); ok {
-				for _, key := range []string{"anyOf", "oneOf", "enum"} {
-					if v, ok := items[key]; ok {
-						options = v
-						break
-					}
-				}
-			}
-		}
-		if options == nil {
-			options = prop["enum"]
-		}
-		f.Type = typ
-
-		values, descriptions := elicitEnumOptions(options)
-		if len(values) > 0 {
-			f.Enum = values
-			f.EnumDescriptions = descriptions
-			f.Strict = true
-		}
-		fields = append(fields, f)
-	}
-	return fields
-}
-
-func elicitEnumOptions(v any) (values, descriptions []string) {
-	items, ok := v.([]any)
-	if !ok {
-		return nil, nil
-	}
-	hasDescription := false
-	for _, item := range items {
-		switch o := item.(type) {
-		case string:
-			values = append(values, o)
-			descriptions = append(descriptions, "")
-		case map[string]any:
-			value, _ := o["const"].(string)
-			if value == "" {
-				value, _ = o["title"].(string)
-			}
-			if value == "" {
-				continue
-			}
-			desc, _ := o["description"].(string)
-			values = append(values, value)
-			descriptions = append(descriptions, desc)
-			if desc != "" {
-				hasDescription = true
-			}
-		}
-	}
-	if !hasDescription {
-		descriptions = nil
-	}
-	return values, descriptions
-}
-
-func pickPermissionOption(opts []acpsdk.PermissionOption, allow bool) *acpsdk.PermissionOption {
-	want := []acpsdk.PermissionOptionKind{acpsdk.PermissionOptionKindRejectOnce, acpsdk.PermissionOptionKindRejectAlways}
-	if allow {
-		want = []acpsdk.PermissionOptionKind{acpsdk.PermissionOptionKindAllowOnce, acpsdk.PermissionOptionKindAllowAlways}
-	}
-	for _, k := range want {
-		for i := range opts {
-			if opts[i].Kind == k {
-				return &opts[i]
-			}
-		}
-	}
-	return nil
-}
-
-func permissionOptionDescription(meta map[string]any) string {
-	permission, _ := meta["permission"].(map[string]any)
-	if permission == nil {
-		return ""
-	}
-	var changes []any
-	switch value := permission["changes"].(type) {
-	case []any:
-		changes = value
-	case []map[string]any:
-		changes = make([]any, len(value))
-		for i := range value {
-			changes[i] = value[i]
-		}
-	}
-	seen := map[string]bool{}
-	var descriptions []string
-	for _, raw := range changes {
-		change, _ := raw.(map[string]any)
-		description, _ := change["description"].(string)
-		description = strings.TrimSpace(description)
-		if description != "" && !seen[description] {
-			seen[description] = true
-			descriptions = append(descriptions, description)
-		}
-	}
-	return strings.Join(descriptions, "; ")
-}
-
-func permissionMessage(p acpsdk.RequestPermissionRequest) string {
-	var parts []string
-	if p.ToolCall.Title.Ptr() != nil && *p.ToolCall.Title.Ptr() != "" {
-		parts = append(parts, *p.ToolCall.Title.Ptr())
-	}
-	if raw, ok := p.ToolCall.RawInput.Value(); ok {
-		m := acpjson.Object(raw)
-		if cmd, ok := m["command"].(string); ok && cmd != "" {
-			parts = append(parts, "$ "+cmd)
-		}
-	}
-	content, _ := p.ToolCall.Content.Value()
-	if t := toolCallContentText(content); t != "" {
-		parts = append(parts, t)
-	}
-	if len(parts) == 0 {
-		return "Allow this action?"
-	}
-	return strings.Join(parts, "\n\n")
-}
-
-func (a *Agent) WriteTextFile(_ context.Context, p acpsdk.WriteTextFileRequest) (acpsdk.WriteTextFileResponse, error) {
-	abs, err := a.resolvePath(p.Path)
-	if err != nil {
-		return acpsdk.WriteTextFileResponse{}, err
-	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-		return acpsdk.WriteTextFileResponse{}, err
-	}
-	return acpsdk.WriteTextFileResponse{}, os.WriteFile(abs, []byte(p.Content), 0o644)
-}
-
-func (a *Agent) ReadTextFile(_ context.Context, p acpsdk.ReadTextFileRequest) (acpsdk.ReadTextFileResponse, error) {
-	abs, err := a.resolvePath(p.Path)
-	if err != nil {
-		return acpsdk.ReadTextFileResponse{}, err
-	}
-	data, err := os.ReadFile(abs)
-	if err != nil {
-		return acpsdk.ReadTextFileResponse{}, err
-	}
-	content := string(data)
-	if p.Line != nil || p.Limit != nil {
-		lines := strings.Split(content, "\n")
-		start := 0
-		if p.Line != nil && *p.Line > 0 {
-			start = int(min(*p.Line-1, int64(len(lines))))
-		}
-		end := len(lines)
-		if p.Limit != nil && *p.Limit > 0 && *p.Limit < int64(end-start) {
-			end = start + int(*p.Limit)
-		}
-		content = strings.Join(lines[start:end], "\n")
-	}
-	return acpsdk.ReadTextFileResponse{Content: content}, nil
-}
-
-func (a *Agent) resolvePath(p string) (string, error) {
-	if !filepath.IsAbs(p) {
-		return "", fmt.Errorf("path must be absolute: %s", p)
-	}
-	return filepath.Clean(p), nil
-}
-
-func (a *Agent) CreateTerminal(context.Context, acpsdk.CreateTerminalRequest) (acpsdk.CreateTerminalResponse, error) {
-	return acpsdk.CreateTerminalResponse{}, errors.New("terminal not supported")
-}
-
-// Terminal is not advertised; a zero-valued success would read as real data.
-func (a *Agent) KillTerminal(context.Context, acpsdk.KillTerminalRequest) (acpsdk.KillTerminalResponse, error) {
-	return acpsdk.KillTerminalResponse{}, acpsdk.NewMethodNotFound("terminal/kill")
-}
-func (a *Agent) ReleaseTerminal(context.Context, acpsdk.ReleaseTerminalRequest) (acpsdk.ReleaseTerminalResponse, error) {
-	return acpsdk.ReleaseTerminalResponse{}, acpsdk.NewMethodNotFound("terminal/release")
-}
-func (a *Agent) TerminalOutput(context.Context, acpsdk.TerminalOutputRequest) (acpsdk.TerminalOutputResponse, error) {
-	return acpsdk.TerminalOutputResponse{}, acpsdk.NewMethodNotFound("terminal/output")
-}
-func (a *Agent) WaitForTerminalExit(context.Context, acpsdk.WaitForTerminalExitRequest) (acpsdk.WaitForTerminalExitResponse, error) {
-	return acpsdk.WaitForTerminalExitResponse{}, acpsdk.NewMethodNotFound("terminal/wait_for_exit")
-}
-
-func (a *Agent) refreshConfig(sess *sessionState, options []acpsdk.SessionConfigOption) {
-	if options == nil {
-		return
-	}
-	modelID, effortID := "", ""
-	modelOptID, effortOptID := "", ""
-	var models []model.Model
-	var effortOpts []string
-	var remoteModes []code.Mode
-	var modeOptID, modeID string
-	for _, opt := range options {
-		if opt.Select == nil {
-			continue
-		}
-		kind := ""
-		if opt.Select.Category != nil {
-			kind = string(*opt.Select.Category)
-		}
-		if kind == "" {
-			kind = string(opt.Select.Id)
-		}
-		values := acp.ConfigValues(opt.Select.Options)
-		switch kind {
-		case "mode":
-			modeOptID, modeID = string(opt.Select.Id), string(opt.Select.CurrentValue)
-			for _, v := range values {
-				mode := code.Mode{ID: string(v.Value), Name: v.Name}
-				if v.Description != nil {
-					mode.Description = *v.Description
-				}
-				remoteModes = append(remoteModes, mode)
-			}
-		case string(acpsdk.SessionConfigOptionCategoryModel):
-			modelOptID = string(opt.Select.Id)
-			modelID = string(opt.Select.CurrentValue)
-			for _, v := range values {
-				description := ""
-				if v.Description != nil {
-					description = *v.Description
-				}
-				models = append(models, model.Model{
-					ID:          string(v.Value),
-					Name:        v.Name,
-					Description: description,
-				})
-			}
-		case string(acpsdk.SessionConfigOptionCategoryThoughtLevel), effortConfigID:
-			effortOptID = string(opt.Select.Id)
-			effortID = string(opt.Select.CurrentValue)
-			for _, v := range values {
-				effortOpts = append(effortOpts, string(v.Value))
-			}
-		}
-	}
-	a.configMu.Lock()
-	a.models = models
-	a.modelID = modelID
-	a.effortID = effortID
-	a.effortOpts = effortOpts
-	a.configMu.Unlock()
-
-	if sess != nil {
-		sess.mu.Lock()
-		if _, v2 := a.conn.(*remoteV2); v2 {
-			sess.modeOptID, sess.modeID, sess.modes = modeOptID, modeID, remoteModes
-		}
-		sess.models = append(sess.models[:0], models...)
-		sess.modelID = modelID
-		sess.modelOptID = modelOptID
-		sess.effortID = effortID
-		sess.effortOptID = effortOptID
-		sess.effortOpts = append(sess.effortOpts[:0], effortOpts...)
-		sess.mu.Unlock()
-	}
-}
-
-func blockText(b acpsdk.ContentBlock) string {
-	if b.Text != nil {
-		return b.Text.Text
-	}
-	return ""
-}
-
-func toolCallContentText(items []acpsdk.ToolCallContent) string {
-	var parts []string
-	for _, item := range items {
-		if item.Content != nil && item.Content.Content.Text != nil {
-			parts = append(parts, item.Content.Content.Text.Text)
-		} else if item.Diff != nil {
-			if text := diffBlockText(item.Diff); text != "" {
-				parts = append(parts, text)
-			}
-		}
-	}
-	return strings.Join(parts, "\n")
-}
-
-func toolContentEmpty(content tool.Content) bool {
-	return !slices.ContainsFunc(content, func(block tool.ContentBlock) bool {
-		return block.Image != nil || (block.Text != nil && *block.Text != "")
-	})
-}
-
-func toolCallContentBlocks(items []acpsdk.ToolCallContent) tool.Content {
-	var blocks tool.Content
-	for _, item := range items {
-		switch {
-		case item.Content != nil:
-			content := item.Content.Content
-			if content.Text != nil {
-				blocks = append(blocks, tool.TextBlock(content.Text.Text))
-			}
-			if content.Image != nil {
-				if img, ok := tool.ParseImageDataURL(fmt.Sprintf("data:%s;base64,%s", content.Image.MimeType, content.Image.Data)); ok {
-					blocks = append(blocks, tool.ContentBlock{Image: img})
-				} else {
-					blocks = append(blocks, tool.TextBlock("[invalid image attachment]"))
-				}
-			}
-		case item.Diff != nil:
-			if text := diffBlockText(item.Diff); text != "" {
-				blocks = append(blocks, tool.TextBlock(text))
-			}
-		}
-	}
-	return blocks
-}
-
-func semanticToolKind(kind acpsdk.ToolKind, items []acpsdk.ToolCallContent) string {
-	if kind != "" {
-		return string(kind)
-	}
-	for _, item := range items {
-		if item.Diff != nil {
-			return string(acpsdk.ToolKindEdit)
-		}
-	}
-	return ""
+func (a *Agent) SetSessionUpdateHandler(handler func(string)) {
+	a.updateMu.Lock()
+	a.updateHandler = handler
+	a.updateMu.Unlock()
 }
 
 func (a *Agent) workspaceRoot() string {
@@ -2251,78 +1341,10 @@ func (a *Agent) workspaceRoot() string {
 	return a.workspace.RootPath
 }
 
-func agentToolLocations(workspaceRoot string, locations []acpsdk.ToolCallLocation) []harness.ToolLocation {
-	if len(locations) == 0 {
-		return nil
+func deref[T any](p *T) T {
+	if p == nil {
+		var zero T
+		return zero
 	}
-	result := make([]harness.ToolLocation, 0, len(locations))
-	for _, location := range locations {
-		if location.Path == "" {
-			continue
-		}
-		locationPath := location.Path
-		if workspaceRoot != "" && filepath.IsAbs(locationPath) {
-			if relative, err := filepath.Rel(workspaceRoot, locationPath); err == nil &&
-				relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-				locationPath = relative
-			}
-		}
-		mapped := harness.ToolLocation{Path: filepath.ToSlash(locationPath)}
-		if location.Line != nil {
-			mapped.Line = int(min(*location.Line, int64(math.MaxInt)))
-		}
-		result = append(result, mapped)
-	}
-	return result
-}
-
-func diffBlockText(d *acpsdk.ToolCallContentDiff) string {
-	old := ""
-	if d.OldText != nil {
-		old = *d.OldText
-	}
-
-	dmp := diffmatchpatch.New()
-	c1, c2, lines := dmp.DiffLinesToChars(old, d.NewText)
-	diffs := dmp.DiffCharsToLines(dmp.DiffMain(c1, c2, false), lines)
-
-	var b strings.Builder
-	if d.Path != "" {
-		b.WriteString(d.Path)
-		b.WriteByte('\n')
-	}
-	for _, df := range diffs {
-		prefix := " "
-		switch df.Type {
-		case diffmatchpatch.DiffInsert:
-			prefix = "+"
-		case diffmatchpatch.DiffDelete:
-			prefix = "-"
-		}
-		for ln := range strings.SplitSeq(strings.TrimSuffix(df.Text, "\n"), "\n") {
-			b.WriteString(prefix)
-			b.WriteString(ln)
-			b.WriteByte('\n')
-		}
-	}
-	return strings.TrimRight(b.String(), "\n")
-}
-
-func rawValueToString(raw json.RawMessage) string {
-	if len(raw) == 0 || string(raw) == "null" {
-		return ""
-	}
-	if raw[0] == '"' {
-		var text string
-		if json.Unmarshal(raw, &text) == nil {
-			return text
-		}
-	}
-	return string(raw)
-}
-
-func (a *Agent) SetSessionUpdateHandler(handler func(string)) {
-	a.updateMu.Lock()
-	a.updateHandler = handler
-	a.updateMu.Unlock()
+	return *p
 }

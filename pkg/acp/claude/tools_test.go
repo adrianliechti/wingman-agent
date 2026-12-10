@@ -3,16 +3,12 @@ package claude
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestResultToTurn(t *testing.T) {
@@ -79,7 +75,7 @@ func TestResolveModelCanonicalizesContextHints(t *testing.T) {
 func TestClaudeToolMetadataIncludesParent(t *testing.T) {
 	u := toolCallStartUpdate("tool", "Bash", json.RawMessage(`{"command":"pwd"}`), "/tmp", acp.ToolCallStatusInProgress)
 	withClaudeToolMeta(&u, "Bash", "parent-tool")
-	claudeMeta := acpjson.Object(u.ToolCall.Meta)["claudeCode"].(map[string]any)
+	claudeMeta, _ := u.ToolCall.Meta["claudeCode"].(map[string]any)
 	if claudeMeta == nil || claudeMeta["toolName"] != "Bash" || claudeMeta["parentToolUseId"] != "parent-tool" {
 		t.Fatalf("meta = %#v", u.ToolCall.Meta)
 	}
@@ -119,8 +115,8 @@ func TestResultLoginIsAuthRequired(t *testing.T) {
 	if !ok {
 		t.Fatalf("want *acp.RequestError, got %T", got.err)
 	}
-	if re.Code != -32000 {
-		t.Errorf("want auth-required code -32000, got %d", re.Code)
+	if re.Code != acp.CodeAuthRequired {
+		t.Errorf("want auth-required code %d, got %d", acp.CodeAuthRequired, re.Code)
 	}
 }
 
@@ -133,10 +129,10 @@ func TestToolInfoEditProducesDiff(t *testing.T) {
 	if info.title != "Edit file" {
 		t.Errorf("title = %q, want %q", info.title, "Edit file")
 	}
-	if len(info.content) != 1 || info.content[0].Diff == nil {
+	if len(info.content) != 1 || info.content[0].Replacement == nil {
 		t.Fatalf("expected one diff content block, got %+v", info.content)
 	}
-	d := info.content[0].Diff
+	d := info.content[0].Replacement
 	if d.Path != "/proj/main.go" || d.NewText != "bar" || d.OldText == nil || *d.OldText != "foo" {
 		t.Errorf("diff = %+v", d)
 	}
@@ -254,7 +250,7 @@ func TestMCPConfigJSON(t *testing.T) {
 	}
 	servers := []acp.McpServer{
 		{Stdio: &acp.McpServerStdio{Name: "fs", Command: "srv", Args: []string{"-x"}, Env: []acp.EnvVariable{{Name: "K", Value: "V"}}}},
-		{Http: &acp.McpServerHttpInline{Name: "web", Url: "https://x", Headers: []acp.HttpHeader{{Name: "A", Value: "B"}}}},
+		{Http: &acp.McpServerHttp{Name: "web", Url: "https://x", Headers: []acp.HttpHeader{{Name: "A", Value: "B"}}}},
 	}
 	got := mcpConfigJSON(servers)
 	var parsed struct {
@@ -376,31 +372,8 @@ func TestReadImageResultUsesPlaceholderForNonInlineSource(t *testing.T) {
 	}
 }
 
-type toolUpdateClient struct {
-	stubClient
-	updates chan acp.SessionUpdate
-}
-
-func (c *toolUpdateClient) SessionUpdate(_ context.Context, notification acp.SessionNotification) error {
-	c.updates <- notification.Update
-	return nil
-}
-
-func (c *toolUpdateClient) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
-		Cancelled: &acp.RequestPermissionOutcomeCancelled{},
-	}}, nil
-}
-
 func TestLiveSubagentResultCompletesTrackedToolCall(t *testing.T) {
-	agentSide, clientSide := net.Pipe()
-	t.Cleanup(func() {
-		_ = agentSide.Close()
-		_ = clientSide.Close()
-	})
-	conn := acp.NewAgentSideConnection(New(Options{}), agentSide, agentSide)
-	client := &toolUpdateClient{updates: make(chan acp.SessionUpdate, 2)}
-	_ = acp.NewClientSideConnection(client, clientSide, clientSide)
+	conn, rec := recordUpdates()
 	tracker := newToolCallTracker()
 
 	assistant := json.RawMessage(`{"content":[{"type":"tool_use","id":"task-1","name":"Task","input":{"description":"research"}}]}`)
@@ -412,14 +385,9 @@ func TestLiveSubagentResultCompletesTrackedToolCall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var updates []acp.SessionUpdate
-	for len(updates) < 2 {
-		select {
-		case update := <-client.updates:
-			updates = append(updates, update)
-		case <-time.After(time.Second):
-			t.Fatalf("received %d updates, want start and completion", len(updates))
-		}
+	updates := rec.snapshot()
+	if len(updates) != 2 {
+		t.Fatalf("received %d updates, want start and completion", len(updates))
 	}
 	if updates[0].ToolCall == nil || updates[0].ToolCall.ToolCallId != "task-1" {
 		t.Fatalf("start update = %#v", updates[0])
@@ -564,12 +532,26 @@ func TestParseAskQuestions(t *testing.T) {
 	}
 }
 
+// jsonObject returns a value in its JSON form.
+func jsonObject(t *testing.T, value any) map[string]any {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(data, &object); err != nil {
+		t.Fatalf("decode %s: %v", data, err)
+	}
+	return object
+}
+
 func TestAskElicitationSchema(t *testing.T) {
 	single := askElicitationSchema([]askQuestion{{
 		Question: "Which color?", Header: "Color",
 		Options: []askOption{{Label: "Red", Description: "warm"}, {Label: "Blue"}},
 	}})
-	field := acpjson.Object(single.Properties["question_0"])
+	field := jsonObject(t, single.Properties["question_0"])
 	if field["type"] != "string" || field["title"] != "Color" || field["description"] != nil {
 		t.Errorf("single field = %#v", field)
 	}
@@ -577,13 +559,12 @@ func TestAskElicitationSchema(t *testing.T) {
 	if len(oneOf) != 2 || oneOf[0].(map[string]any)["const"] != "Red" || oneOf[0].(map[string]any)["description"] != "warm" {
 		t.Errorf("oneOf = %#v", oneOf)
 	}
-	if custom := acpjson.Object(single.Properties["question_0_custom"]); custom["type"] != "string" {
+	if custom := jsonObject(t, single.Properties["question_0_custom"]); custom["type"] != "string" {
 		t.Errorf("custom field = %#v", custom)
 	} else {
 		meta, _ := custom["_meta"].(map[string]any)
-		marker, _ := meta["wingman"].(map[string]any)
-		if marker["customAnswerFor"] != "question_0" {
-			t.Errorf("custom field marker = %#v", marker)
+		if marker := meta[acp.MetaKey("customAnswerFor")]; marker != "question_0" {
+			t.Errorf("custom field marker = %#v", meta)
 		}
 	}
 
@@ -591,7 +572,7 @@ func TestAskElicitationSchema(t *testing.T) {
 		{Question: "Q1", MultiSelect: true, Options: []askOption{{Label: "a"}}},
 		{Question: "Q2", Options: []askOption{{Label: "x"}}},
 	})
-	f0 := acpjson.Object(multi.Properties["question_0"])
+	f0 := jsonObject(t, multi.Properties["question_0"])
 	if f0["type"] != "array" || f0["description"] != "Q1" {
 		t.Errorf("multiSelect field = %#v", f0)
 	}
@@ -633,7 +614,7 @@ func TestToolInfoWriteAcceptsCLIAliases(t *testing.T) {
 		`{"file_path":"main.go","file_content":"package main"}`,
 	} {
 		info := toolInfoFromToolUse("Write", json.RawMessage(input), "/proj")
-		if len(info.content) != 1 || info.content[0].Diff == nil || info.content[0].Diff.NewText != "package main" {
+		if len(info.content) != 1 || info.content[0].Replacement == nil || info.content[0].Replacement.NewText != "package main" {
 			t.Fatalf("%s content = %+v", input, info.content)
 		}
 		if len(info.locations) != 1 || info.locations[0].Path != filepath.Join("/proj", "main.go") {

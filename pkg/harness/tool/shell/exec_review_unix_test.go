@@ -119,7 +119,7 @@ func TestExecChecksLifecycleBeforeStarting(t *testing.T) {
 				want = "agent session is closed"
 			case "full":
 				for range maxExecSessions {
-					if _, err := m.add(&execSession{done: make(chan struct{}), cancel: func() {}}); err != nil {
+					if _, err := m.add(&execSession{done: make(chan struct{}), cancel: func(error) {}}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -150,7 +150,7 @@ func TestExecSessionCancelledInputHasNoSideEffects(t *testing.T) {
 	m := NewExecManager(nil)
 	defer m.Close()
 	writer := &reviewWriteCloser{}
-	s := &execSession{stdin: writer, done: make(chan struct{}), cancel: func() {}}
+	s := &execSession{stdin: writer, done: make(chan struct{}), cancel: func(error) {}}
 	id, err := m.add(s)
 	if err != nil {
 		t.Fatal(err)

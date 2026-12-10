@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Pin the experimental suite so CI and local results use the same requirements.
-revision=ee2af8ad15822c12042631210647d5abbcfa516e
+revision=1429053848f43b40be6ee9f90747e205ca7e3199
 root=$(cd "$(dirname "$0")/.." && pwd)
 live=false
 if [[ ${1:-} == --live ]]; then
@@ -35,13 +35,6 @@ if $live; then
   cancel_prompt='Use a shell tool to sleep for 30 seconds, then reply DONE.'
 fi
 status=0
-read -r -a versions <<< "${ACP_TCK_VERSIONS:-1 2}"
-for version in "${versions[@]}"; do
-  case "$version" in
-    1|2) ;;
-    *) echo "Unknown ACP version: $version" >&2; exit 2 ;;
-  esac
-done
 for bridge in "$@"; do
   case "$bridge" in
     claude|codex|pi|server) ;;
@@ -59,16 +52,14 @@ for bridge in "$@"; do
     command=("$build_dir/$bridge.test" '-test.run=^TestACPTCK$')
     tck_args+=(--agent-env ACP_TCK_AGENT=1)
   fi
-  for version in "${versions[@]}"; do
-    uv run --project "$tck" --locked acp-tck \
-      --protocol-version "$version" \
-      "${tck_args[@]}" \
-      --cancel-prompt "$cancel_prompt" \
-      --timeout "$timeout" --test-timeout "$test_timeout" \
-      --report-json "$reports/$bridge-v$version.json" \
-      -- "${command[@]}" >"$reports/$bridge-v$version.log" 2>&1 || status=1
-    echo "Finished $bridge ACP v$version; report: $reports/$bridge-v$version.json"
-  done
+  uv run --project "$tck" --locked acp-tck \
+    --protocol-version 2 \
+    "${tck_args[@]}" \
+    --cancel-prompt "$cancel_prompt" \
+    --timeout "$timeout" --test-timeout "$test_timeout" \
+    --report-json "$reports/$bridge-v2.json" \
+    -- "${command[@]}" >"$reports/$bridge-v2.log" 2>&1 || status=1
+  echo "Finished $bridge ACP v2; report: $reports/$bridge-v2.json"
 done
 echo "ACP TCK reports: $reports"
 exit "$status"

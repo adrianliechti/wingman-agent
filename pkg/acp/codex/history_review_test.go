@@ -4,30 +4,26 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
-func TestLoadSessionReadsCompleteHistoryOrReportsFailure(t *testing.T) {
+func TestReplayReadsCompleteHistoryOrReportsFailure(t *testing.T) {
 	for _, mode := range []string{"paginated", "legacy", "older-backend", "read-error", "repeated-cursor", "page-error"} {
 		t.Run(mode, func(t *testing.T) {
 			appIO, backendIO := net.Pipe()
-			reader, input := io.Pipe()
 			t.Cleanup(func() {
 				_ = appIO.Close()
 				_ = backendIO.Close()
-				_ = reader.Close()
-				_ = input.Close()
 			})
 			var output strings.Builder
 			rpc := newRPCClient(appIO, appIO)
 			agent := newAgent(newCodexClient(rpc), "default", "")
-			agent.SetAgentConnection(acp.NewAgentSideConnection(agent, &output, reader))
+			agent.SetClientConnection(newFrameConn(&output))
 			rpc.start()
 			go func() {
 				scanner := bufio.NewScanner(backendIO)
@@ -88,7 +84,7 @@ func TestLoadSessionReadsCompleteHistoryOrReportsFailure(t *testing.T) {
 			}()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			_, err := agent.LoadSession(ctx, acp.LoadSessionRequest{SessionId: "history", Cwd: contractCwd, McpServers: []acp.McpServer{}})
+			_, err := agent.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: "history", Cwd: contractCwd, McpServers: []acp.McpServer{}, ReplayFrom: replayFromStart()})
 			if mode == "read-error" || mode == "page-error" || mode == "repeated-cursor" {
 				if err == nil || ctx.Err() != nil {
 					t.Fatalf("incomplete history silently succeeded or looped: %v", err)

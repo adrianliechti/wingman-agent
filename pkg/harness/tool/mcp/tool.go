@@ -42,17 +42,11 @@ func Tools(ctx context.Context, m *mcp.Manager, elicit *tool.Elicitation) ([]too
 	}
 	var tools []tool.Tool
 
-	sessions := m.Sessions()
-
-	for _, serverName := range slices.Sorted(maps.Keys(sessions)) {
+	for _, serverName := range slices.Sorted(maps.Keys(m.Sessions())) {
 		if err := ctx.Err(); err != nil {
 			return tools, err
 		}
-		session := sessions[serverName]
-		if session == nil {
-			continue
-		}
-		serverTools, err := ToolsForServer(ctx, serverName, session, elicit)
+		serverTools, err := ToolsForServer(ctx, m, serverName, elicit)
 		if err != nil {
 			if ctx.Err() != nil {
 				return tools, ctx.Err()
@@ -66,44 +60,41 @@ func Tools(ctx context.Context, m *mcp.Manager, elicit *tool.Elicitation) ([]too
 	return tools, nil
 }
 
-func ToolsForServer(ctx context.Context, serverName string, session *sdkmcp.ClientSession, elicit *tool.Elicitation) ([]tool.Tool, error) {
+func ToolsForServer(ctx context.Context, m *mcp.Manager, serverName string, elicit *tool.Elicitation) ([]tool.Tool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, listToolsTimeout)
 	defer cancel()
 
-	var listed []*sdkmcp.Tool
-	for mcpTool, err := range session.Tools(ctx, nil) {
-		if err != nil {
-			return nil, err
-		}
-		if mcpTool == nil {
-			continue
-		}
-		listed = append(listed, mcpTool)
+	listed, err := m.ListTools(ctx, serverName)
+	if err != nil {
+		return nil, err
 	}
 
 	slices.SortFunc(listed, func(a, b *sdkmcp.Tool) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
 
+	protocolVersion := ""
+	if session := m.Session(serverName); session != nil {
+		if initialized := session.InitializeResult(); initialized != nil {
+			protocolVersion = initialized.ProtocolVersion
+		}
+	}
+
 	tools := make([]tool.Tool, 0, len(listed))
 	for _, mcpTool := range listed {
-		tools = append(tools, convertTool(serverName, session, *mcpTool, elicit))
+		tools = append(tools, convertTool(m, serverName, protocolVersion, *mcpTool, elicit))
 	}
 	return tools, nil
 }
 
-func convertTool(serverName string, session *sdkmcp.ClientSession, mcpTool sdkmcp.Tool, elicit *tool.Elicitation) tool.Tool {
+func convertTool(m *mcp.Manager, serverName, protocolVersion string, mcpTool sdkmcp.Tool, elicit *tool.Elicitation) tool.Tool {
 	approve := requiresApproval(mcpTool.Annotations)
 	effect := tool.EffectMutates
 	if !approve && mcpTool.Annotations.ReadOnlyHint {
 		effect = tool.EffectReadOnly
-	}
-	protocolVersion := ""
-	if initialized := session.InitializeResult(); initialized != nil {
-		protocolVersion = initialized.ProtocolVersion
 	}
 
 	return tool.Tool{
@@ -123,7 +114,7 @@ func convertTool(serverName string, session *sdkmcp.ClientSession, mcpTool sdkmc
 					return tool.Result{}, err
 				}
 			}
-			return callTool(ctx, session, mcpTool.Name, args)
+			return callTool(ctx, m, serverName, mcpTool.Name, args)
 		},
 	}
 }
@@ -228,14 +219,14 @@ func outputSchema(mcpTool sdkmcp.Tool) map[string]any {
 	return schema
 }
 
-func callTool(ctx context.Context, session *sdkmcp.ClientSession, name string, args map[string]any) (tool.Result, error) {
+func callTool(ctx context.Context, m *mcp.Manager, server, name string, args map[string]any) (tool.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, callToolTimeout)
 	defer cancel()
 
-	result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+	result, err := m.CallTool(ctx, server, &sdkmcp.CallToolParams{
 		Name:      name,
 		Arguments: args,
 	})
@@ -258,8 +249,8 @@ func callTool(ctx context.Context, session *sdkmcp.ClientSession, name string, a
 }
 
 // CallText runs a tool for callers that need only its text; a tool-reported failure is an error.
-func CallText(ctx context.Context, session *sdkmcp.ClientSession, name string, args map[string]any) (string, error) {
-	result, err := callTool(ctx, session, name, args)
+func CallText(ctx context.Context, m *mcp.Manager, server, name string, args map[string]any) (string, error) {
+	result, err := callTool(ctx, m, server, name, args)
 	if err == nil && result.IsError {
 		err = errors.New(result.Content.Text())
 	}

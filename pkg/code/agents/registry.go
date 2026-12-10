@@ -8,13 +8,12 @@ import (
 	"os/exec"
 	"strings"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/codex"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/pi"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
-	"github.com/adrianliechti/wingman-agent/pkg/code/acp"
+	host "github.com/adrianliechti/wingman-agent/pkg/code/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/external"
 	claudecli "github.com/adrianliechti/wingman-agent/pkg/external/claude"
 	codexcli "github.com/adrianliechti/wingman-agent/pkg/external/codex"
@@ -53,17 +52,18 @@ func nativePiOptions(env []string) pi.Options {
 	}
 }
 
+// inProcessAgent is an agent's adapter that runs in this process: the host
+// serves it over ACP, and closes it when it is done with it.
 type inProcessAgent interface {
-	acpsdk.Agent
-	SetAgentConnection(*acpsdk.AgentSideConnection)
+	acp.Agent
 	Close() error
 }
 
 // newExternal starts an external ACP agent. A start that fails returns no
-// agent: a nil *acp.Agent in a code.Agent is not nil, and closing it would
+// agent: a nil *host.Agent in a code.Agent is not nil, and closing it would
 // panic the host.
 func newExternal(ctx context.Context, ws *code.Workspace, def code.AgentDef) (code.Agent, error) {
-	a, err := acp.New(ctx, ws, def)
+	a, err := host.New(ctx, ws, def)
 	if err != nil {
 		return nil, err
 	}
@@ -81,7 +81,7 @@ func inProcess(id, name string, start func(context.Context, *code.Workspace) (in
 			if err != nil {
 				return nil, err
 			}
-			a, err := acp.NewInProcess(ctx, ws, def, srv, srv.SetAgentConnection, srv.Close)
+			a, err := host.NewInProcess(ctx, ws, def, srv, srv.Close)
 			if err != nil {
 				_ = srv.Close()
 				return nil, err

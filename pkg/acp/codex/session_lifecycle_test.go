@@ -14,9 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 // scriptedAgent answers app-server requests with handle and records every
@@ -83,16 +82,18 @@ func TestCancelRetriesInterruptUntilTurnIsInterruptible(t *testing.T) {
 					}
 				})
 				agent.sessions["thread-1"] = newSession("thread-1", "default", "", nil)
-				done := make(chan acp.PromptResponse, 1)
+				done := make(chan acp.TurnResult, 1)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
 				go func() {
-					resp, err := agent.Prompt(context.Background(), acp.PromptRequest{SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("hi")}})
+					resp, err := agent.Prompt(ctx, acp.PromptRequest{SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("hi")}})
 					if err != nil {
 						t.Errorf("prompt: %v", err)
 					}
 					done <- resp
 				}()
 				synctest.Wait()
-				_ = agent.Cancel(context.Background(), acp.CancelNotification{SessionId: "thread-1"})
+				cancel()
 				if resp := <-done; resp.StopReason != acp.StopReasonCancelled {
 					t.Fatalf("stop = %q", resp.StopReason)
 				}
@@ -142,18 +143,18 @@ func TestPromptUsageExcludesInterruptCleanupFromNextPrompt(t *testing.T) {
 				agent.sessions["thread-1"] = newSession("thread-1", "default", "", nil)
 				agent.codex.setThreadTokenTotal("thread-1", tokenBreakdown{})
 				prompt := acp.PromptRequest{SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("hello")}}
-				done := make(chan acp.PromptResponse, 1)
+				done := make(chan acp.TurnResult, 1)
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
 				go func() {
-					r, err := agent.Prompt(context.Background(), prompt)
+					r, err := agent.Prompt(ctx, prompt)
 					if err != nil {
 						t.Errorf("prompt: %v", err)
 					}
 					done <- r
 				}()
 				synctest.Wait()
-				if err := agent.Cancel(context.Background(), acp.CancelNotification{SessionId: "thread-1"}); err != nil {
-					t.Fatal(err)
-				}
+				cancel()
 				if r := <-done; r.StopReason != acp.StopReasonCancelled {
 					t.Fatalf("stop reason = %q, want cancelled", r.StopReason)
 				}
@@ -195,7 +196,7 @@ func TestPromptUsageUsesRestoredHistoryQueuedDuringStart(t *testing.T) {
 			usage("current", history.combine(compact, add).combine(request, add), request)
 			s.notify("turn/completed", map[string]any{"threadId": "thread-1", "turn": map[string]any{"id": "current", "status": "completed"}})
 		})
-		agent.SetAgentConnection(discardingConn(t))
+		agent.SetClientConnection(discardingConn(t))
 		agent.sessions["thread-1"] = newSession("thread-1", "default", "", nil)
 		r, err := agent.Prompt(context.Background(), acp.PromptRequest{SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("hello")}})
 		if err != nil {
@@ -232,8 +233,8 @@ func TestInterruptDeadlineDuringRetryRetiresTransport(t *testing.T) {
 	})
 }
 
-func TestUnpromptedResumeAndLoadPreserveSelectedModelAndEffort(t *testing.T) {
-	for _, operation := range []string{"resume", "load"} {
+func TestUnpromptedResumeAndReplayPreserveSelectedModelAndEffort(t *testing.T) {
+	for _, operation := range []string{"resume", "replay"} {
 		t.Run(operation, func(t *testing.T) {
 			started := make(chan turnStartParams, 1)
 			agent, _ := scriptedAgent(t, func(s *contractAppServer, req rpcMessage) {
@@ -280,16 +281,16 @@ func TestUnpromptedResumeAndLoadPreserveSelectedModelAndEffort(t *testing.T) {
 				}
 				options = resumed.ConfigOptions
 			} else {
-				loaded, err := agent.LoadSession(ctx, acp.LoadSessionRequest{SessionId: created.SessionId, Cwd: workCwd})
+				replayed, err := agent.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: created.SessionId, Cwd: workCwd, ReplayFrom: replayFromStart()})
 				if err != nil {
 					t.Fatal(err)
 				}
-				options = loaded.ConfigOptions
+				options = replayed.ConfigOptions
 			}
 			values := make(map[string]string)
 			for _, option := range options {
 				if option.Select != nil {
-					values[string(option.Select.Id)] = string(option.Select.CurrentValue)
+					values[string(option.Select.ConfigId)] = string(option.Select.CurrentValue)
 				}
 			}
 			if values[modelConfigID] != "selected-model" || values[effortConfigID] != "high" {
@@ -306,7 +307,7 @@ func TestUnpromptedResumeAndLoadPreserveSelectedModelAndEffort(t *testing.T) {
 	}
 }
 
-func TestUnmaterializedThreadCanBeResumedLoadedAndDeleted(t *testing.T) {
+func TestUnmaterializedThreadCanBeResumedReplayedAndDeleted(t *testing.T) {
 	for _, known := range []bool{true, false} {
 		t.Run(map[bool]string{true: "live thread", false: "unknown thread"}[known], func(t *testing.T) {
 			agent, methods := scriptedAgent(t, func(s *contractAppServer, req rpcMessage) {
@@ -333,8 +334,8 @@ func TestUnmaterializedThreadCanBeResumedLoadedAndDeleted(t *testing.T) {
 				if rpc, ok := err.(*acp.RequestError); !ok || rpc.Code != -32002 || !strings.Contains(string(rpc.Data), "thread-1") {
 					t.Fatalf("unknown thread resume = %v", err)
 				}
-				if _, err := agent.LoadSession(ctx, acp.LoadSessionRequest{SessionId: "thread-1", Cwd: workCwd, McpServers: []acp.McpServer{}}); err == nil {
-					t.Fatal("unknown thread was loaded")
+				if _, err := agent.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: "thread-1", Cwd: workCwd, McpServers: []acp.McpServer{}, ReplayFrom: replayFromStart()}); err == nil {
+					t.Fatal("unknown thread was replayed")
 				}
 			} else {
 				if err != nil || resumed.ConfigOptions[0].Select.CurrentValue != "gpt-live" {
@@ -343,8 +344,8 @@ func TestUnmaterializedThreadCanBeResumedLoadedAndDeleted(t *testing.T) {
 				if s := agent.lookup("thread-1"); s == nil || s.effort != "high" {
 					t.Fatalf("resumed session = %#v", s)
 				}
-				if _, err := agent.LoadSession(ctx, acp.LoadSessionRequest{SessionId: "thread-1", Cwd: workCwd, McpServers: []acp.McpServer{}}); err != nil {
-					t.Fatalf("load: %v", err)
+				if _, err := agent.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: "thread-1", Cwd: workCwd, McpServers: []acp.McpServer{}, ReplayFrom: replayFromStart()}); err != nil {
+					t.Fatalf("replay: %v", err)
 				}
 				for _, method := range methods() {
 					if method == "thread/turns/list" {
@@ -379,7 +380,7 @@ func TestUnmaterializedThreadCanBeResumedLoadedAndDeleted(t *testing.T) {
 }
 
 func TestMCPStartupAwaitTimeout(t *testing.T) {
-	servers := []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "docs", Command: "docs-mcp"}}, {Http: &acp.McpServerHttpInline{Name: "remote", Url: "https://example.com/mcp"}}}
+	servers := []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "docs", Command: "docs-mcp"}}, {Http: &acp.McpServerHttp{Name: "remote", Url: "https://example.com/mcp"}}}
 	status := func(s *contractAppServer, name, state string) {
 		s.notify("mcpServer/startupStatus/updated", map[string]any{"threadId": "thread-1", "name": name, "status": state, "error": nil})
 	}
@@ -469,7 +470,7 @@ func TestMCPStartupWaitsForRequestedThread(t *testing.T) {
 					case "resume":
 						_, err = agent.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: "thread-1", Cwd: workCwd, McpServers: servers, Meta: acpjson.Metadata(meta)})
 					case "fork":
-						_, err = agent.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
+						_, err = agent.ForkSession(ctx, acp.ForkSessionRequest{
 							SessionId: "thread-1", Cwd: workCwd, McpServers: []acp.McpServer{{Stdio: server}}, Meta: acpjson.Metadata(meta),
 						})
 					}
@@ -517,7 +518,7 @@ func TestCommandApprovalCarriesCodexToolName(t *testing.T) {
 	})
 	agent := newAgent(client, "default", "")
 	agent.sessions[session.id] = session
-	peer := newProtocolPeer(t, agent)
+	peer := newPresetPeer(t, agent, `{}`)
 	peer.send(t, `"prompt"`, "session/prompt", `{"sessionId":"thread-1","prompt":[{"type":"text","text":"Build"}]}`)
 	named := 0
 	for {
@@ -525,15 +526,20 @@ func TestCommandApprovalCarriesCodexToolName(t *testing.T) {
 		if strings.Contains(string(frame.Params), `"name":"exec_command"`) {
 			named++
 		}
-		switch frame.Method {
-		case "session/request_permission":
+		end := turnEnd(frame)
+		switch {
+		case frame.Method == "session/request_permission":
 			peer.reply(t, frame.ID, `{"outcome":{"outcome":"selected","optionId":"allow-once"}}`)
-		case "session/update":
-		case "":
-			if frame.Error != nil || named != 3 {
-				t.Fatalf("prompt = %+v; frames naming exec_command = %d, want start, approval, completion", frame, named)
+		case end != nil:
+			if end.Error != nil || stopReason(end) != acp.StopReasonEndTurn || named != 3 {
+				t.Fatalf("turn end = %s; frames naming exec_command = %d, want start, approval, completion", frame.Params, named)
 			}
 			return
+		case frame.Method == "session/update":
+		case frame.Method == "":
+			if string(frame.ID) != `"prompt"` || frame.Error != nil {
+				t.Fatalf("prompt receipt = %+v", frame)
+			}
 		default:
 			t.Fatalf("unexpected frame %+v", frame)
 		}
@@ -563,19 +569,23 @@ func TestWriteStdinApprovalKeepsRunningCommand(t *testing.T) {
 			})
 			agent := newAgent(client, "default", "")
 			agent.sessions[session.id] = session
-			peer := newProtocolPeer(t, agent)
+			peer := newPresetPeer(t, agent, `{}`)
 			peer.send(t, `"prompt"`, "session/prompt", `{"sessionId":"thread-1","prompt":[{"type":"text","text":"Run"}]}`)
 			var permissionID json.RawMessage
-			approvalFinished := false
+			approvalFinished, commandStarted := false, false
 			for {
 				frame := peer.next(t)
-				switch frame.Method {
-				case "session/request_permission":
+				end := turnEnd(frame)
+				switch {
+				case frame.Method == "session/request_permission":
 					var request acp.RequestPermissionRequest
 					if err := json.Unmarshal(frame.Params, &request); err != nil {
 						t.Fatal(err)
 					}
-					tc := request.ToolCall
+					if request.Subject == nil || request.Subject.ToolCall == nil {
+						t.Fatalf("permission subject = %s", frame.Params)
+					}
+					tc := request.Subject.ToolCall.ToolCall
 					if tc.ToolCallId != "approval:stdin-1" || tc.Title.Ptr() == nil || *tc.Title.Ptr() != "Send input to terminal" || tc.Name.Ptr() == nil || *tc.Name.Ptr() != "write_stdin" {
 						t.Fatalf("permission tool call = %s", frame.Params)
 					}
@@ -588,25 +598,14 @@ func TestWriteStdinApprovalKeepsRunningCommand(t *testing.T) {
 					} else {
 						peer.reply(t, frame.ID, `{"outcome":{"outcome":"selected","optionId":"cancel"}}`)
 					}
-				case "$/cancel_request":
+				case frame.Method == "$/cancel_request":
 					if !resolved || !strings.Contains(string(frame.Params), string(permissionID)) {
 						t.Fatalf("unexpected dismissal %s", frame.Params)
 					}
 					peer.reply(t, permissionID, `{"outcome":{"outcome":"selected","optionId":"allow-once"}}`)
-				case "session/update":
-					var n acp.SessionNotification
-					_ = json.Unmarshal(frame.Params, &n)
-					if u := n.Update.ToolCallUpdate; u != nil {
-						if u.ToolCallId == "cmd" && (u.Status.Ptr() != nil && *u.Status.Ptr() == acp.ToolCallStatusPending || u.Title.Ptr() != nil || u.RawInput.Ptr() != nil) {
-							t.Fatalf("input approval clobbered the running command: %s", frame.Params)
-						}
-						if u.ToolCallId == "approval:stdin-1" && u.Status.Ptr() != nil && *u.Status.Ptr() == acp.ToolCallStatusFailed {
-							approvalFinished = true
-						}
-					}
-				case "":
-					if frame.Error != nil || !strings.Contains(string(frame.Result), `"end_turn"`) {
-						t.Fatalf("prompt = %+v", frame)
+				case end != nil:
+					if end.Error != nil || stopReason(end) != acp.StopReasonEndTurn {
+						t.Fatalf("turn end = %s", frame.Params)
 					}
 					if got := <-decision; got != "cancel" {
 						t.Fatalf("backend decision = %v, want cancel", got)
@@ -615,6 +614,24 @@ func TestWriteStdinApprovalKeepsRunningCommand(t *testing.T) {
 						t.Fatal("input approval card was left pending")
 					}
 					return
+				case frame.Method == "session/update":
+					var n acp.SessionNotification
+					_ = json.Unmarshal(frame.Params, &n)
+					if u := n.Update.ToolCallUpdate; u != nil {
+						// The first update of the command creates it and sets every field.
+						if u.ToolCallId == "cmd" && !commandStarted {
+							commandStarted = true
+						} else if u.ToolCallId == "cmd" && (u.Status.Ptr() != nil && *u.Status.Ptr() == acp.ToolCallStatusPending || u.Title.Ptr() != nil || u.RawInput.Ptr() != nil) {
+							t.Fatalf("input approval clobbered the running command: %s", frame.Params)
+						}
+						if u.ToolCallId == "approval:stdin-1" && u.Status.Ptr() != nil && *u.Status.Ptr() == acp.ToolCallStatusFailed {
+							approvalFinished = true
+						}
+					}
+				case frame.Method == "":
+					if string(frame.ID) != `"prompt"` || frame.Error != nil {
+						t.Fatalf("prompt receipt = %+v", frame)
+					}
 				default:
 					t.Fatalf("unexpected frame %+v", frame)
 				}
@@ -623,11 +640,11 @@ func TestWriteStdinApprovalKeepsRunningCommand(t *testing.T) {
 	}
 }
 
-func TestResumeLoadAndForkReportPlanMode(t *testing.T) {
+func TestResumeReplayAndForkReportPlanMode(t *testing.T) {
 	planMode := map[string]any{"mode": "plan", "settings": map[string]any{"model": "m", "reasoning_effort": nil, "developer_instructions": nil}}
 	collaboration := func(options []acp.SessionConfigOption) string {
 		for _, option := range options {
-			if option.Select != nil && option.Select.Id == collaborationModeConfigID {
+			if option.Select != nil && option.Select.ConfigId == collaborationModeConfigID {
 				return string(option.Select.CurrentValue)
 			}
 		}
@@ -691,20 +708,20 @@ func TestResumeLoadAndForkReportPlanMode(t *testing.T) {
 			if tt.localMode != "" {
 				agent.registerSession("thread-1", "", "m", "", tt.localMode, nil)
 			}
-			loaded, err := agent.LoadSession(ctx, acp.LoadSessionRequest{SessionId: "thread-1", Cwd: workCwd, McpServers: []acp.McpServer{}})
-			if err != nil || collaboration(loaded.ConfigOptions) != tt.want {
-				t.Fatalf("load = %#v, %v", loaded.ConfigOptions, err)
+			replayed, err := agent.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: "thread-1", Cwd: workCwd, McpServers: []acp.McpServer{}, ReplayFrom: replayFromStart()})
+			if err != nil || collaboration(replayed.ConfigOptions) != tt.want {
+				t.Fatalf("replay = %#v, %v", replayed.ConfigOptions, err)
 			}
 			if s := agent.lookup("thread-1"); s == nil || s.collaborationMode != tt.want {
-				t.Fatalf("loaded session = %#v", s)
+				t.Fatalf("replayed session = %#v", s)
 			}
-			forked, err := agent.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: "thread-1", Cwd: workCwd})
+			forked, err := agent.ForkSession(ctx, acp.ForkSessionRequest{SessionId: "thread-1", Cwd: workCwd})
 			if err != nil {
 				t.Fatal(err)
 			}
 			var forkMode string
 			for _, option := range forked.ConfigOptions {
-				if option.Select != nil && option.Select.Id == collaborationModeConfigID {
+				if option.Select != nil && option.Select.ConfigId == collaborationModeConfigID {
 					forkMode = string(option.Select.CurrentValue)
 				}
 			}
@@ -743,7 +760,7 @@ func TestForkBeforeFirstPromptPreservesConfiguration(t *testing.T) {
 			cwd := t.TempDir()
 			source := agent.registerSession("source", cwd, "m", "high", defaultCollaborationMode, nil)
 			source.unprompted = empty
-			response, err := agent.UnstableForkSession(context.Background(), acp.UnstableForkSessionRequest{SessionId: source.id, Cwd: cwd})
+			response, err := agent.ForkSession(context.Background(), acp.ForkSessionRequest{SessionId: source.id, Cwd: cwd})
 			if !empty {
 				if err == nil || len(started) != 0 {
 					t.Fatalf("missing persisted history must not create an empty fork: %v", err)

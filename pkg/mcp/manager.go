@@ -17,7 +17,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 
-	"github.com/adrianliechti/wingman-agent/internal/process"
 	"github.com/adrianliechti/wingman-agent/pkg/httpclient"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
@@ -40,12 +39,17 @@ type Manager struct {
 	telemetry       atomic.Pointer[telemetry.Telemetry]
 
 	mu                  sync.RWMutex
+	closed              bool
 	status              map[string]Status
 	sessions            map[string]*mcp.ClientSession
 	sessionObservations map[*mcp.ClientSession]*telemetry.MCPSession
+	lost                map[string]bool
+	gates               map[string]chan struct{}
 }
 
 type ToolListChangedFunc func(serverName string)
+
+var errClosed = errors.New("MCP manager is closed")
 
 func NewManager(cfg *Config) *Manager {
 	return &Manager{
@@ -56,38 +60,45 @@ func NewManager(cfg *Config) *Manager {
 		status:              make(map[string]Status),
 		sessions:            make(map[string]*mcp.ClientSession),
 		sessionObservations: make(map[*mcp.ClientSession]*telemetry.MCPSession),
+		lost:                make(map[string]bool),
+		gates:               make(map[string]chan struct{}),
 	}
 }
 
+// Connect asks for approvals one at a time, then starts the servers together.
 func (m *Manager) Connect(ctx context.Context, authorize ...func(context.Context, string, ServerConfig) error) error {
 	var errs []error
+	var names []string
 
 	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
-		m.mu.RLock()
-		connected := m.sessions[name] != nil
-		m.mu.RUnlock()
-		if connected {
+		if m.Session(name) != nil {
 			continue
 		}
 		if m.TrustRequired[name] != "" {
 			if len(authorize) == 0 || authorize[0] == nil {
 				err := fmt.Errorf("MCP server %s requires approval of %s", name, m.TrustRequired[name])
-				m.setStatus(name, StateUnapproved, err)
+				m.setStatus(name, StateUnapproved, err, 0)
 				errs = append(errs, err)
 				continue
 			}
 			if err := authorize[0](ctx, name, m.Servers[name]); err != nil {
-				m.setStatus(name, StateUnapproved, err)
+				m.setStatus(name, StateUnapproved, err, 0)
 				errs = append(errs, err)
 				continue
 			}
 		}
-		if err := m.connect(ctx, name, m.Servers[name]); err != nil {
-			errs = append(errs, err)
-		}
+		names = append(names, name)
 	}
 
-	return errors.Join(errs...)
+	results := make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		server := m.Servers[name]
+		wg.Go(func() { results[i] = m.connect(ctx, name, server) })
+	}
+	wg.Wait()
+
+	return errors.Join(append(errs, results...)...)
 }
 
 func (m *Manager) AddServer(ctx context.Context, name string, server ServerConfig) error {
@@ -100,34 +111,56 @@ func (m *Manager) AddServer(ctx context.Context, name string, server ServerConfi
 }
 
 func (m *Manager) AddSession(name string, session *mcp.ClientSession) {
-	m.addSession(context.Background(), name, session, m.Servers[name])
+	if session != nil && !m.addSession(context.Background(), name, session, m.Servers[name], 0) {
+		_ = session.Close()
+	}
 }
 
-func (m *Manager) addSession(ctx context.Context, name string, session *mcp.ClientSession, server ServerConfig) {
-	if session == nil {
-		return
-	}
+func (m *Manager) addSession(ctx context.Context, name string, session *mcp.ClientSession, server ServerConfig, took time.Duration) bool {
 	var observation *telemetry.MCPSession
 	if tel := m.telemetry.Load(); tel != nil {
 		observation = tel.StartMCPSession(ctx, mcpSessionRequest(session, server))
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		if observation != nil {
+			observation.End(telemetry.Outcome{Err: errClosed})
+		}
+		return false
+	}
 	m.sessions[name] = session
 	if observation != nil {
 		m.sessionObservations[session] = observation
 	}
 	m.mu.Unlock()
-	m.setStatus(name, StateConnected, nil)
+	m.setStatus(name, StateConnected, nil, took)
 
 	go func() {
 		err := session.Wait()
 		if observation != nil {
 			observation.End(telemetry.Outcome{Err: err})
 		}
-		if m.Session(name) == session {
-			m.setStatus(name, StateDisconnected, err)
+		if m.drop(name, session) {
+			m.setStatus(name, StateDisconnected, err, 0)
 		}
 	}()
+	return true
+}
+
+// drop forgets an ended session; the next operation on its server connects anew.
+func (m *Manager) drop(name string, session *mcp.ClientSession) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[name] != session {
+		return false
+	}
+	delete(m.sessions, name)
+	delete(m.sessionObservations, session)
+	if !m.closed {
+		m.lost[name] = true
+	}
+	return true
 }
 
 // SetTelemetry instruments clients created by this manager. It should normally
@@ -144,22 +177,28 @@ func (m *Manager) SetToolListChangedHandler(handler ToolListChangedFunc) {
 	m.toolListChanged.Store(&handler)
 }
 
+// Close ends every session; a closed manager connects nothing anymore.
 func (m *Manager) Close() {
-	m.mu.RLock()
+	m.mu.Lock()
+	m.closed = true
 	sessions := make([]*mcp.ClientSession, 0, len(m.sessions))
 	observations := make([]*telemetry.MCPSession, 0, len(m.sessions))
 	for _, session := range m.sessions {
 		sessions = append(sessions, session)
 		observations = append(observations, m.sessionObservations[session])
 	}
-	m.mu.RUnlock()
+	m.mu.Unlock()
 
+	var wg sync.WaitGroup
 	for i, session := range sessions {
-		if observations[i] != nil {
-			observations[i].End(telemetry.Outcome{})
-		}
-		_ = session.Close()
+		wg.Go(func() {
+			if observations[i] != nil {
+				observations[i].End(telemetry.Outcome{})
+			}
+			_ = session.Close()
+		})
 	}
+	wg.Wait()
 }
 
 func (m *Manager) Sessions() map[string]*mcp.ClientSession {
@@ -180,42 +219,112 @@ func (m *Manager) Session(name string) *mcp.ClientSession {
 // connectTimeout bounds one server's start and handshake.
 const connectTimeout = 30 * time.Second
 
+const legacyProtocolVersion = "2025-11-25"
+
 func (m *Manager) connect(ctx context.Context, name string, server ServerConfig) error {
-	m.setStatus(name, StateConnecting, nil)
+	gate := m.gate(name)
+	select {
+	case gate <- struct{}{}:
+	case <-ctx.Done():
+		return context.Cause(ctx)
+	}
+	defer func() { <-gate }()
 
-	client := m.newClient(name, server)
-
-	handler, err := m.oauthHandler(name, server)
-
-	if err != nil {
-		m.setFailed(name, err)
-		return Redact(fmt.Errorf("MCP server %s: %w", name, err))
+	m.mu.RLock()
+	closed, connected, lost := m.closed, m.sessions[name] != nil, m.lost[name]
+	m.mu.RUnlock()
+	if closed {
+		return fmt.Errorf("MCP server %s: %w", name, errClosed)
+	}
+	if connected {
+		return nil
 	}
 
-	transport, err := createTransport(server, m.Dir, handler)
-
-	if err != nil {
-		m.setFailed(name, err)
-		return Redact(fmt.Errorf("MCP server %s: %w", name, err))
-	}
+	m.setStatus(name, StateConnecting, nil, 0)
+	start := time.Now()
 
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 
-	session, err := client.Connect(ctx, transport, nil)
+	session, err := m.dial(ctx, name, server)
+	took := time.Since(start)
 
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
 			err = fmt.Errorf("no answer within %s: %w", connectTimeout, err)
 		}
-		m.setFailed(name, err)
+		m.setFailed(name, err, took)
 		return Redact(fmt.Errorf("%s: %w", name, err))
 	}
 
-	m.addSession(ctx, name, session, server)
+	if !m.addSession(ctx, name, session, server, took) {
+		_ = session.Close()
+		return fmt.Errorf("MCP server %s: %w", name, errClosed)
+	}
+	// A new session may offer other tools than the one it replaces.
+	if handler := m.toolListChanged.Load(); lost && handler != nil {
+		(*handler)(name)
+	}
 
 	return nil
+}
+
+func (m *Manager) dial(ctx context.Context, name string, server ServerConfig) (*mcp.ClientSession, error) {
+	client := m.newClient(name, server)
+
+	handler, err := m.oauthHandler(name, server)
+
+	if err != nil {
+		return nil, err
+	}
+
+	var session *mcp.ClientSession
+	var started bool
+
+	err = retry(ctx, func() error {
+		transport, err := createTransport(server, m.Dir, handler)
+
+		if err != nil {
+			return err
+		}
+
+		session, err = client.Connect(ctx, transport, nil)
+
+		if stdio, ok := transport.(*stdioTransport); ok {
+			started = stdio.started
+		}
+		return err
+	})
+
+	if err == nil || !started || ctx.Err() != nil {
+		return session, err
+	}
+
+	// Older servers may exit or refuse initialize after server/discover; a fresh process gets initialize first.
+	transport, terr := createTransport(server, m.Dir, handler)
+
+	if terr != nil {
+		return nil, err
+	}
+
+	if legacy, lerr := client.Connect(ctx, transport, &mcp.ClientSessionOptions{ProtocolVersion: legacyProtocolVersion}); lerr == nil {
+		return legacy, nil
+	}
+
+	return nil, err
+}
+
+func (m *Manager) gate(name string) chan struct{} {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	gate := m.gates[name]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		m.gates[name] = gate
+	}
+	return gate
 }
 
 func (m *Manager) newClient(name string, servers ...ServerConfig) *mcp.Client {
@@ -270,7 +379,6 @@ func createTransport(server ServerConfig, dir string, handler auth.OAuthHandler)
 
 	if server.Command != "" {
 		cmd := exec.Command(server.Command, server.Args...)
-		process.Hide(cmd)
 		cmd.Dir = dir
 		if len(server.Env) > 0 {
 			cmd.Env = os.Environ()
@@ -279,9 +387,7 @@ func createTransport(server ServerConfig, dir string, handler auth.OAuthHandler)
 			}
 		}
 
-		return &mcp.CommandTransport{
-			Command: cmd,
-		}, nil
+		return &stdioTransport{cmd: cmd}, nil
 	}
 
 	if server.URL != "" {
@@ -294,6 +400,8 @@ func createTransport(server ServerConfig, dir string, handler auth.OAuthHandler)
 				return nil, err
 			}
 		}
+
+		httpClient = withRetryableStatus(httpClient)
 
 		if server.Transport == "sse" {
 			// The SSE transport has no OAuth hook, so stored tokens ride on the client.

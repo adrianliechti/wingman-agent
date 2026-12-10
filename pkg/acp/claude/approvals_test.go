@@ -5,16 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
@@ -56,7 +53,7 @@ func (c *askClient) RequestPermission(_ context.Context, p acp.RequestPermission
 func (c *askClient) CreateElicitation(_ context.Context, req acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	c.mu.Lock()
 	c.formCalls++
-	if req.Form != nil {
+	if req.Form != nil && req.Form.Session != nil {
 		c.formSession = string(req.Form.Session.SessionId)
 	}
 	c.mu.Unlock()
@@ -64,22 +61,13 @@ func (c *askClient) CreateElicitation(_ context.Context, req acp.CreateElicitati
 	case c.formErr != nil:
 		return acp.CreateElicitationResponse{}, c.formErr
 	case c.formCancel:
-		return acp.CreateElicitationResponse{Cancel: &acp.CreateElicitationCancel{Action: "cancel"}}, nil
+		return acp.CreateElicitationResponse{Cancel: &acp.CreateElicitationCancel{}}, nil
 	case c.formDecline:
-		return acp.CreateElicitationResponse{Decline: &acp.CreateElicitationDecline{Action: "decline"}}, nil
+		return acp.CreateElicitationResponse{Decline: &acp.CreateElicitationDecline{}}, nil
 	}
 	return acp.CreateElicitationResponse{Accept: &acp.CreateElicitationAccept{
-		Action:  "accept",
 		Content: acptest.Answers(c.formContent),
 	}}, nil
-}
-
-func (c *askClient) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
-	return nil
-}
-
-func (c *askClient) SessionUpdate(context.Context, acp.SessionNotification) error {
-	return nil
 }
 
 func (c *askClient) calls() (perm, form int) {
@@ -96,16 +84,11 @@ type askResponse struct {
 
 func runAskUserQuestion(t *testing.T, client acp.Client, askForm bool) (askResponse, *askClient) {
 	t.Helper()
-	agentSide, clientSide := net.Pipe()
-	t.Cleanup(func() { _ = agentSide.Close(); _ = clientSide.Close() })
-	conn := acp.NewAgentSideConnection(New(Options{}), agentSide, agentSide)
-	_ = acp.NewClientSideConnection(client, clientSide, clientSide)
-
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	var out bytes.Buffer
-	app := &approver{ctx: ctx, conn: conn, sid: "test", out: &streamWriter{w: &out}, askForm: askForm}
+	app := &approver{ctx: ctx, conn: newDirectConn(client), sid: "test", out: &streamWriter{w: &out}, askForm: askForm}
 
 	var req controlRequest
 	req.RequestID = "r1"
@@ -222,13 +205,8 @@ func TestAskUserQuestionUnsupportedClientDenies(t *testing.T) {
 }
 
 func TestAskUserQuestionInvalidInputDenies(t *testing.T) {
-	agentSide, clientSide := net.Pipe()
-	t.Cleanup(func() { _ = agentSide.Close(); _ = clientSide.Close() })
-	conn := acp.NewAgentSideConnection(New(Options{}), agentSide, agentSide)
-	_ = acp.NewClientSideConnection(&askClient{}, clientSide, clientSide)
-
 	var out bytes.Buffer
-	app := &approver{ctx: context.Background(), conn: conn, sid: "test", out: &streamWriter{w: &out}}
+	app := &approver{ctx: context.Background(), conn: newDirectConn(&askClient{}), sid: "test", out: &streamWriter{w: &out}}
 	var req controlRequest
 	req.RequestID = "r1"
 	req.Request.Subtype = "can_use_tool"
@@ -300,10 +278,6 @@ type recordingPermissionClient struct {
 	got  acp.RequestPermissionRequest
 }
 
-func (*recordingPermissionClient) SessionUpdate(context.Context, acp.SessionNotification) error {
-	return nil
-}
-
 func (c *recordingPermissionClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	c.got = p
 	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
@@ -318,10 +292,7 @@ type permissionReply struct {
 
 func runPermission(t *testing.T, client *recordingPermissionClient, app *approver, body string) permissionReply {
 	t.Helper()
-	agentSide, clientSide := net.Pipe()
-	t.Cleanup(func() { _ = agentSide.Close(); _ = clientSide.Close() })
-	app.conn = acp.NewAgentSideConnection(New(Options{}), agentSide, agentSide)
-	_ = acp.NewClientSideConnection(client, clientSide, clientSide)
+	app.conn = newDirectConn(client)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var out bytes.Buffer
@@ -378,10 +349,14 @@ func TestPermissionOptionsFollowCLIHints(t *testing.T) {
 func TestPermissionRequestCarriesMCPServer(t *testing.T) {
 	client := &recordingPermissionClient{pick: optionRejectOnce}
 	reply := runPermission(t, client, &approver{}, `{"request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"mcp__github__list_issues","tool_use_id":"tu1","input":{},"mcp_server":{"name":"github","source":"sdk"}}}`)
-	claudeMeta := acpjson.Object(client.got.ToolCall.Meta)["claudeCode"].(map[string]any)
+	if client.got.Subject == nil || client.got.Subject.ToolCall == nil {
+		t.Fatalf("permission request = %+v, want a tool call subject", client.got)
+	}
+	call := client.got.Subject.ToolCall.ToolCall
+	claudeMeta, _ := acptest.Value(call.Meta)["claudeCode"].(map[string]any)
 	server, _ := claudeMeta["mcpServer"].(map[string]any)
 	if server["name"] != "github" || server["source"] != "sdk" || claudeMeta["toolName"] != "mcp__github__list_issues" {
-		t.Fatalf("tool call meta = %#v", client.got.ToolCall.Meta)
+		t.Fatalf("tool call meta = %#v", call.Meta)
 	}
 	if reply.Behavior != "deny" {
 		t.Fatalf("reply = %+v", reply)

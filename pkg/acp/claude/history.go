@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
@@ -139,13 +138,13 @@ func scanSessionModel(path string) string {
 	return model
 }
 
-func listProjectSessions(cwd string, env []string) ([]acpsdk.SessionInfo, error) {
+func listProjectSessions(cwd string, env []string) ([]acp.SessionInfo, error) {
 	cwd = resolveProjectCwd(cwd)
 	dirs, err := projectDirs(cwd, env)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]acpsdk.SessionInfo, 0)
+	out := make([]acp.SessionInfo, 0)
 	for _, dir := range dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -177,8 +176,8 @@ func listProjectSessions(cwd string, env []string) ([]acpsdk.SessionInfo, error)
 				continue
 			}
 			ts := info.ModTime().UTC().Format(time.RFC3339)
-			si := acpsdk.SessionInfo{
-				SessionId: acpsdk.SessionId(id),
+			si := acp.SessionInfo{
+				SessionId: acp.SessionId(id),
 				Cwd:       sessCwd,
 				UpdatedAt: &ts,
 			}
@@ -188,7 +187,7 @@ func listProjectSessions(cwd string, env []string) ([]acpsdk.SessionInfo, error)
 			out = append(out, si)
 		}
 	}
-	slices.SortFunc(out, func(a, b acpsdk.SessionInfo) int {
+	slices.SortFunc(out, func(a, b acp.SessionInfo) int {
 		return strings.Compare(*b.UpdatedAt, *a.UpdatedAt)
 	})
 	return out, nil
@@ -219,7 +218,7 @@ func projectDirs(cwd string, env []string) ([]string, error) {
 	return out, nil
 }
 
-func deleteProjectSession(id acpsdk.SessionId, env []string) error {
+func deleteProjectSession(id acp.SessionId, env []string) error {
 	// Claude Code names transcripts by UUID; any other id must not reach the filesystem.
 	if uuid.Validate(string(id)) != nil {
 		return nil
@@ -236,7 +235,7 @@ func deleteProjectSession(id acpsdk.SessionId, env []string) error {
 	return nil
 }
 
-func sessionExists(cwd string, id acpsdk.SessionId, env []string) bool {
+func sessionExists(cwd string, id acp.SessionId, env []string) bool {
 	return transcriptPath(cwd, string(id), env) != ""
 }
 
@@ -367,7 +366,7 @@ func truncateTitle(s string) string {
 	return s[:max-1] + "…"
 }
 
-func replayHistory(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, cwd, transcriptID string, env []string) error {
+func replayHistory(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, cwd, transcriptID string, env []string) error {
 	path := transcriptPath(cwd, transcriptID, env)
 	if path == "" {
 		return nil
@@ -383,7 +382,7 @@ func replayHistory(ctx context.Context, conn acp.ClientConnection, sid acpsdk.Se
 	return streamHistory(ctx, conn, sid, cwd, f)
 }
 
-func streamHistory(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, cwd string, r io.Reader) error {
+func streamHistory(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, cwd string, r io.Reader) error {
 	cache := toolUseCache{}
 	scanner := newCLIScanner(r)
 	for scanner.Scan() {
@@ -465,14 +464,14 @@ func replayUserText(text string) (string, bool) {
 	return name, true
 }
 
-func replayUserMessage(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, raw json.RawMessage, cache toolUseCache, parentToolUseID, messageID string) error {
+func replayUserMessage(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, raw json.RawMessage, cache toolUseCache, parentToolUseID, messageID string) error {
 	if len(raw) == 0 {
 		return nil
 	}
-	userText := func(text string) acpsdk.SessionUpdate {
-		update := acpsdk.UpdateUserMessageText(text)
+	userText := func(text string) acp.SessionUpdate {
+		update := acp.UpdateUserMessageText(text)
 		if messageID != "" {
-			update.UserMessageChunk.MessageId = new(acpsdk.MessageId(messageID))
+			update.UserMessageChunk.MessageId = acp.MessageId(messageID)
 		}
 		return update
 	}
@@ -517,15 +516,15 @@ func replayUserMessage(ctx context.Context, conn acp.ClientConnection, sid acpsd
 				continue
 			}
 			name := cache[b.ToolUseID]
-			status := acpsdk.ToolCallStatusCompleted
+			status := acp.ToolCallStatusCompleted
 			if b.IsError {
-				status = acpsdk.ToolCallStatusFailed
+				status = acp.ToolCallStatusFailed
 			}
-			opts := []acpsdk.ToolCallUpdateOpt{acpsdk.WithUpdateStatus(status)}
+			opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(status)}
 			if content := toolResultContent(name, b); len(content) > 0 {
-				opts = append(opts, acpsdk.WithUpdateContent(content))
+				opts = append(opts, acp.WithUpdateContent(content))
 			}
-			u := acpsdk.UpdateToolCall(acpsdk.ToolCallId(b.ToolUseID), opts...)
+			u := acp.UpdateToolCall(acp.ToolCallId(b.ToolUseID), opts...)
 			withClaudeToolMeta(&u, name, parentToolUseID)
 			if err := acp.Notify(ctx, conn, sid, u); err != nil {
 				return err

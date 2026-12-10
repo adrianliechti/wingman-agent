@@ -1,6 +1,6 @@
 package codex
 
-import "github.com/coder/acp-go-sdk"
+import "github.com/adrianliechti/wingman-agent/pkg/acp"
 
 // tokenBreakdown mirrors Codex's TokenUsageBreakdown. inputTokens is the
 // whole prompt, including cache reads and cache writes.

@@ -12,6 +12,7 @@ type progressCallKey struct{}
 type usageSinkKey struct{}
 type backgroundOriginKey struct{}
 type userInputKey struct{}
+type deadlinePauseKey struct{}
 
 // ErrUserInput is the cancellation cause of a context that ended because the user sent a message.
 var ErrUserInput = errors.New("the user sent a new message")
@@ -68,6 +69,13 @@ func WithProgressCall(ctx context.Context, callID string) context.Context {
 	return context.WithValue(ctx, progressCallKey{}, callID)
 }
 
+// CallID returns the ID of the visible tool call ctx runs under: the call
+// itself, or for a nested call the call that made it.
+func CallID(ctx context.Context) string {
+	id, _ := ctx.Value(progressCallKey{}).(string)
+	return id
+}
+
 // Progress returns a reporter for transient status text from a running tool
 // call, or nil when no sink is installed. Reported text is display-only and
 // never reaches the model.
@@ -94,6 +102,19 @@ type UsageDelta struct {
 
 	CacheReadInputTokens     int64
 	CacheCreationInputTokens int64
+}
+
+// WithDeadlinePause lets the call's tools stop its deadline clock; pause returns the resume func.
+func WithDeadlinePause(ctx context.Context, pause func() func()) context.Context {
+	return context.WithValue(ctx, deadlinePauseKey{}, pause)
+}
+
+// PauseDeadline stops the tool call's deadline clock, while a person decides, until resume is called.
+func PauseDeadline(ctx context.Context) (resume func()) {
+	if pause, ok := ctx.Value(deadlinePauseKey{}).(func() func()); ok && pause != nil {
+		return pause()
+	}
+	return func() {}
 }
 
 // WithUsageSink installs a callback that credits model usage a tool incurred

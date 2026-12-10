@@ -12,11 +12,13 @@ import (
 	"testing"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 )
+
+// testClientInfo is the initialize request of the clients in these tests.
+var testClientInfo = acp.InitializeRequest{Info: acp.Implementation{Name: "test", Version: "1"}}
 
 type streamingClient struct {
 	recordingClient
@@ -24,7 +26,7 @@ type streamingClient struct {
 	text   strings.Builder
 }
 
-func (c *streamingClient) SessionUpdate(ctx context.Context, notification acpsdk.SessionNotification) error {
+func (c *streamingClient) SessionUpdate(ctx context.Context, notification acp.SessionNotification) error {
 	if err := c.recordingClient.SessionUpdate(ctx, notification); err != nil {
 		return err
 	}
@@ -42,16 +44,16 @@ func (c *streamingClient) receivedText() string {
 	return c.text.String()
 }
 
-func streamingE2EConnection(t *testing.T, respond func(http.ResponseWriter, *http.Request)) (*acpsdk.ClientSideConnection, acpsdk.SessionId, *streamingClient) {
+func streamingE2EConnection(t *testing.T, respond func(http.ResponseWriter, *http.Request)) (*acp.ClientSideConnection, acp.SessionId, *streamingClient) {
 	t.Helper()
 	client := &streamingClient{}
 	_, conn, id := e2eConnection(t, client, respond)
 	return conn, id, client
 }
 
-// Crosses both ACP SDK connections, the real Wingman session/harness, and
+// Crosses both ACP connections, the real Wingman session/harness, and
 // Responses HTTP/SSE. Only the model service is replaced by a local server.
-func e2eConnection(t *testing.T, client acpsdk.Client, respond func(http.ResponseWriter, *http.Request)) (*Server, *acpsdk.ClientSideConnection, acpsdk.SessionId) {
+func e2eConnection(t *testing.T, client acp.Client, respond func(http.ResponseWriter, *http.Request)) (*Server, *acp.ClientSideConnection, acp.SessionId) {
 	t.Helper()
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
@@ -77,20 +79,20 @@ func e2eConnection(t *testing.T, client acpsdk.Client, respond func(http.Respons
 	}
 	cfg.ConfirmUnphased = false
 	s := &contractServer{Server: &Server{
-		config: cfg, sessions: map[acpsdk.SessionId]*sessionEntry{},
-		sessionDirs: map[acpsdk.SessionId]string{}, workspaces: map[string]*workspaceEntry{},
+		config: cfg, sessions: map[acp.SessionId]*sessionEntry{},
+		sessionDirs: map[acp.SessionId]string{}, workspaces: map[string]*workspaceEntry{},
 	}, model: backend}
 	t.Cleanup(func() { _ = s.Close() })
 	serverIO, clientIO := net.Pipe()
 	t.Cleanup(func() { _ = serverIO.Close(); _ = clientIO.Close() })
-	s.SetAgentConnection(acpsdk.NewAgentSideConnection(s, serverIO, serverIO))
-	conn := acpsdk.NewClientSideConnection(client, clientIO, clientIO)
+	acp.NewAgentConnection(s, serverIO, serverIO)
+	conn := acp.NewClientSideConnection(client, clientIO, clientIO)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	if _, err := conn.Initialize(ctx, acpsdk.InitializeRequest{ProtocolVersion: acpsdk.ProtocolVersionNumber}); err != nil {
+	if _, err := conn.Initialize(ctx, testClientInfo); err != nil {
 		t.Fatal(err)
 	}
-	session, err := conn.NewSession(ctx, acpsdk.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acpsdk.McpServer{}})
+	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +137,8 @@ func TestACPFinalTextDeliveryE2E(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			result, err := conn.Prompt(ctx, acpsdk.PromptRequest{SessionId: id, Prompt: []acpsdk.ContentBlock{acpsdk.TextBlock("answer")}})
-			if err != nil || result.StopReason != acpsdk.StopReasonEndTurn || client.receivedText() != strings.Join(tc.parts, "") || requests.Load() != 1 {
+			result, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("answer")}}, nil)
+			if err != nil || result.StopReason != acp.StopReasonEndTurn || client.receivedText() != strings.Join(tc.parts, "") || requests.Load() != 1 {
 				t.Fatalf("result=%+v error=%v received=%q requests=%d", result, err, client.receivedText(), requests.Load())
 			}
 		})
@@ -166,8 +168,8 @@ func TestACPInvisibleMetadataRetryE2E(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	result, err := conn.Prompt(ctx, acpsdk.PromptRequest{SessionId: id, Prompt: []acpsdk.ContentBlock{acpsdk.TextBlock("recover")}})
-	if err != nil || result.StopReason != acpsdk.StopReasonEndTurn || client.receivedText() != "recovered" || requests.Load() != 2 {
+	result, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("recover")}}, nil)
+	if err != nil || result.StopReason != acp.StopReasonEndTurn || client.receivedText() != "recovered" || requests.Load() != 2 {
 		t.Fatalf("result=%+v error=%v received=%q requests=%d", result, err, client.receivedText(), requests.Load())
 	}
 	inputsMu.Lock()
@@ -195,9 +197,9 @@ func TestACPDeliveredOutputStillPreventsRetryE2E(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			_, err := conn.Prompt(ctx, acpsdk.PromptRequest{SessionId: id, Prompt: []acpsdk.ContentBlock{acpsdk.TextBlock("work")}})
-			if err == nil || requests.Load() != 1 || kind == "text" && client.receivedText() != "partial" {
-				t.Fatalf("error=%v received=%q requests=%d", err, client.receivedText(), requests.Load())
+			result, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("work")}}, nil)
+			if err == nil || result.StopReason != acp.StopReasonError || requests.Load() != 1 || kind == "text" && client.receivedText() != "partial" {
+				t.Fatalf("result=%+v error=%v received=%q requests=%d", result, err, client.receivedText(), requests.Load())
 			}
 		})
 	}

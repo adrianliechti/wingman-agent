@@ -2,34 +2,202 @@ package pi
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
 const (
-	contractSessionID = "00000000-0000-4000-8000-000000000003"
-	contractForkID    = "00000000-0000-4000-8000-000000000005"
+	contractSessionID  = "00000000-0000-4000-8000-000000000003"
+	contractToolCallID = "00000000-0000-4000-8000-000000000004"
+	contractForkID     = "00000000-0000-4000-8000-000000000005"
+
+	// contractSessionsEnv names the directory in which the helper keeps its
+	// session files. Without it the helper keeps nothing.
+	contractSessionsEnv = "PI_CONTRACT_SESSIONS"
 )
 
 func TestACPContract(t *testing.T) {
-	acptest.Run(t, newContractAgent)
+	acptest.Run(t, newStoredContractAgent)
 }
 
 func newContractAgent(t *testing.T) acptest.Agent {
 	t.Helper()
 	script, _, env := acptest.CommandHelper(t, "TestPiContractHelper", "PI_CONTRACT_HELPER")
 	return New(Options{Path: script, Env: env})
+}
+
+// newStoredContractAgent has a sessions directory, as the adapter has when it
+// runs Pi, so a session that was closed can be resumed, forked and deleted.
+func newStoredContractAgent(t *testing.T) acptest.Agent {
+	t.Helper()
+	script, _, env := acptest.CommandHelper(t, "TestPiContractHelper", "PI_CONTRACT_HELPER")
+	dir := t.TempDir()
+	return New(Options{Path: script, Env: append(env, contractSessionsEnv+"="+dir), SessionsDir: dir})
+}
+
+// Forking and deleting need the session files. Without a sessions directory
+// the agent neither advertises nor serves them.
+func TestSessionsDirDecidesForkAndDelete(t *testing.T) {
+	for name, tc := range map[string]struct {
+		factory acptest.Factory
+		stored  bool
+	}{
+		"without": {newContractAgent, false},
+		"with":    {newStoredContractAgent, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent := tc.factory(t).(*Agent)
+			cc := acptest.Connect(t, agent, &recordingClient{})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			init, err := cc.Initialize(ctx, acp.InitializeRequest{Info: acp.Implementation{Name: "pi-test", Version: "1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			caps := init.Capabilities.Session
+			if (caps.Fork != nil) != tc.stored || (caps.Delete != nil) != tc.stored {
+				t.Fatalf("fork advertised = %v, delete advertised = %v, want %v for both", caps.Fork != nil, caps.Delete != nil, tc.stored)
+			}
+			if got := agent.ReloadsActiveSessions(); got != tc.stored {
+				t.Fatalf("reloads active sessions = %v, want %v", got, tc.stored)
+			}
+			if tc.stored {
+				return
+			}
+			cwd := t.TempDir()
+			session, err := cc.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cc.ForkSession(ctx, acp.ForkSessionRequest{SessionId: session.SessionId, Cwd: cwd}); !isMethodNotFound(err) {
+				t.Fatalf("session/fork without a sessions directory: %v", err)
+			}
+			if _, err := cc.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: session.SessionId}); !isMethodNotFound(err) {
+				t.Fatalf("session/delete without a sessions directory: %v", err)
+			}
+		})
+	}
+}
+
+func isMethodNotFound(err error) bool {
+	var rpcErr *acp.RequestError
+	return errors.As(err, &rpcErr) && rpcErr.Code == acp.CodeMethodNotFound
+}
+
+// contractStore is the helper's session file. Like Pi, the helper writes it
+// once the session has a reply and reads it when it is started with --session.
+type contractStore struct {
+	dir      string
+	path     string
+	id       string
+	cwd      string
+	name     string
+	messages []json.RawMessage
+}
+
+func openContractStore(id string) *contractStore {
+	dir := os.Getenv(contractSessionsEnv)
+	if dir == "" {
+		return nil
+	}
+	cwd, _ := os.Getwd()
+	s := &contractStore{dir: dir, path: filepath.Join(dir, id+".jsonl"), id: id, cwd: cwd}
+	if i := slices.Index(os.Args, "--session"); i >= 0 && i+1 < len(os.Args) {
+		s.load(os.Args[i+1])
+	}
+	return s
+}
+
+func (s *contractStore) load(path string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	s.path = path
+	for line := range bytes.Lines(data) {
+		var entry struct {
+			Type    string          `json:"type"`
+			ID      string          `json:"id"`
+			Cwd     string          `json:"cwd"`
+			Name    string          `json:"name"`
+			Message json.RawMessage `json:"message"`
+		}
+		if json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		switch entry.Type {
+		case "session":
+			s.id, s.cwd = entry.ID, entry.Cwd
+		case "session_info":
+			s.name = entry.Name
+		case "message":
+			s.messages = append(s.messages, entry.Message)
+		}
+	}
+}
+
+func (s *contractStore) save() {
+	entries := []any{map[string]any{"type": "session", "id": s.id, "cwd": s.cwd}}
+	if s.name != "" {
+		entries = append(entries, map[string]any{"type": "session_info", "name": s.name})
+	}
+	for _, message := range s.messages {
+		entries = append(entries, map[string]any{"type": "message", "message": message})
+	}
+	var b bytes.Buffer
+	for _, entry := range entries {
+		line, _ := json.Marshal(entry)
+		b.Write(append(line, '\n'))
+	}
+	_ = os.WriteFile(s.path, b.Bytes(), 0o600)
+}
+
+// rename keeps the name for the file. A session without a reply has none yet.
+func (s *contractStore) rename(name string) {
+	s.name = name
+	if len(s.messages) > 0 {
+		s.save()
+	}
+}
+
+// record stores a finished turn. The messages have no timestamp, so the
+// replay leaves it to the connection to give them an id.
+func (s *contractStore) record(prompt string) {
+	for _, message := range []any{
+		map[string]any{"role": "user", "content": prompt},
+		map[string]any{"role": "assistant", "content": []any{
+			map[string]any{"type": "text", "text": acptest.NormalText},
+			map[string]any{"type": "toolCall", "id": contractToolCallID, "name": "bash", "arguments": map[string]any{"command": "pwd"}},
+		}},
+		map[string]any{
+			"role": "toolResult", "toolCallId": contractToolCallID, "toolName": "bash", "isError": false,
+			"content": []any{map[string]any{"type": "text", "text": "contract output"}},
+		},
+	} {
+		data, _ := json.Marshal(message)
+		s.messages = append(s.messages, data)
+	}
+	s.save()
+}
+
+// fork continues the history as another session with a file of its own.
+func (s *contractStore) fork(id string) {
+	s.id, s.path = id, filepath.Join(s.dir, id+".jsonl")
+	s.save()
 }
 
 func TestPiContractHelper(t *testing.T) {
@@ -50,6 +218,10 @@ func runPiContractHelper() {
 		if json.Unmarshal(data, &config) == nil {
 			_ = os.WriteFile(config.StatusPath, []byte(`{"ready":true}`), 0o600)
 		}
+	}
+	store := openContractStore(sessionID)
+	if store != nil {
+		sessionID = store.id
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	cloned := false
@@ -85,6 +257,9 @@ func runPiContractHelper() {
 			writePiContract(map[string]any{"type": "agent_settled"})
 		case "clone":
 			cloned = true
+			if store != nil {
+				store.fork(contractForkID)
+			}
 			writePiResponse(req.ID, map[string]any{"cancelled": false})
 		case "prompt":
 			writePiDelta("")
@@ -94,19 +269,29 @@ func runPiContractHelper() {
 			}
 			writePiDelta(acptest.NormalText)
 			writePiContract(map[string]any{
-				"type": "tool_execution_start", "toolCallId": "00000000-0000-4000-8000-000000000004",
+				"type": "tool_execution_start", "toolCallId": contractToolCallID,
 				"toolName": "bash", "args": map[string]any{"command": "pwd"},
 			})
 			writePiContract(map[string]any{
-				"type": "tool_execution_end", "toolCallId": "00000000-0000-4000-8000-000000000004",
+				"type": "tool_execution_end", "toolCallId": contractToolCallID,
 				"result": "contract output", "isError": false,
 			})
+			if store != nil {
+				store.record(req.Message)
+			}
 			writePiContract(map[string]any{"type": "agent_end"})
 			writePiContract(map[string]any{"type": "agent_settled"})
 			writePiResponse(req.ID, map[string]any{})
 		case "get_messages":
-			writePiResponse(req.ID, map[string]any{"messages": []any{}})
+			messages := []json.RawMessage{}
+			if store != nil {
+				messages = append(messages, store.messages...)
+			}
+			writePiResponse(req.ID, map[string]any{"messages": messages})
 		case "set_session_name":
+			if store != nil {
+				store.rename(req.Name)
+			}
 			writePiContract(map[string]any{"type": "session_info_changed", "name": req.Name})
 			writePiResponse(req.ID, nil)
 		case "get_session_stats":
@@ -133,7 +318,7 @@ func TestForkSessionUsesPiCloneWithoutReplacingSource(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	resp, err := agent.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
+	resp, err := agent.ForkSession(ctx, acp.ForkSessionRequest{
 		SessionId: contractSessionID,
 		Cwd:       dir,
 	})
@@ -202,11 +387,11 @@ func TestLiveForkSessionWithInstalledPi(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	serverPath, _, _ := acptest.CommandHelper(t, "TestMCPServerHelper", "ACP_LIVE_MCP_SERVER")
-	resp, err := agent.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
+	resp, err := agent.ForkSession(ctx, acp.ForkSessionRequest{
 		SessionId: contractSessionID,
 		Cwd:       cwd,
 		McpServers: []acp.McpServer{{Stdio: &acp.McpServerStdio{
-			Name: "fork-live", Command: serverPath, Args: []string{},
+			Name: "fork-live", Command: serverPath,
 			Env: []acp.EnvVariable{{Name: "ACP_LIVE_MCP_SERVER", Value: "1"}},
 		}}},
 	})
@@ -221,12 +406,12 @@ func TestLiveForkSessionWithInstalledPi(t *testing.T) {
 	}
 
 	t.Run("before first prompt", func(t *testing.T) {
-		created, err := agent.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+		created, err := agent.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd})
 		if err != nil {
 			t.Fatal(err)
 		}
 		source := agent.lookup(created.SessionId)
-		forked, err := agent.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: created.SessionId, Cwd: cwd})
+		forked, err := agent.ForkSession(ctx, acp.ForkSessionRequest{SessionId: created.SessionId, Cwd: cwd})
 		if err != nil {
 			t.Fatal(err)
 		}

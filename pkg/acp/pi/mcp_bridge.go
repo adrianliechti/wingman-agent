@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
@@ -40,8 +38,8 @@ type preparedMCPBridge struct {
 	cleanup    func()
 }
 
-func prepareMCPBridge(cwd string, baseEnv []string, servers []acpsdk.McpServer) (*preparedMCPBridge, error) {
-	if err := acp.ValidateMCPServers(servers, acpsdk.McpCapabilities{}); err != nil {
+func prepareMCPBridge(cwd string, baseEnv []string, servers []acp.McpServer) (*preparedMCPBridge, error) {
+	if err := acp.ValidateMCPServers(servers, acp.McpCapabilities{}); err != nil {
 		return nil, err
 	}
 	if len(servers) == 0 {

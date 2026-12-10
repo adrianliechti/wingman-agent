@@ -1,6 +1,9 @@
 package mcp
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 type State string
 
@@ -17,6 +20,8 @@ const (
 type Status struct {
 	State State
 	Error string
+
+	ConnectDuration time.Duration
 }
 
 // Status reports how far a configured server got; one never tried is pending.
@@ -38,8 +43,8 @@ func (m *Manager) SetStatusChangedHandler(handler func()) {
 	m.statusChanged.Store(&handler)
 }
 
-func (m *Manager) setStatus(name string, state State, err error) {
-	status := Status{State: state}
+func (m *Manager) setStatus(name string, state State, err error, took time.Duration) {
+	status := Status{State: state, ConnectDuration: took}
 	if err != nil {
 		status.Error = Redact(err).Error()
 	}
@@ -57,10 +62,10 @@ func (m *Manager) setStatus(name string, state State, err error) {
 	}
 }
 
-func (m *Manager) setFailed(name string, err error) {
+func (m *Manager) setFailed(name string, err error, took time.Duration) {
 	state := StateFailed
 	if errors.Is(err, ErrLoginRequired) {
 		state = StateLoginRequired
 	}
-	m.setStatus(name, state, err)
+	m.setStatus(name, state, err, took)
 }

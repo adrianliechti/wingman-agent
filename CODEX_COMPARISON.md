@@ -7,6 +7,18 @@ Compared repositories:
 
 ---
 
+## December 10 follow-up
+
+This review covers the local Codex checkout through its December 10 commit `05e2ff0f8a`. Most of the roadmap below has since landed (`agent_wait`, `agent_stop`, `fork_context`, MCP image results, steering preemption); deferred MCP tools behind a `tool_search` remain open.
+
+- **Commands.** Following `1c69d01451` and `cbf5b222bb`, a command that exits while a child still holds its output reports its real exit code, and what it left running in its process group is stopped. Stops send SIGTERM and kill the group a second later; closing a session still kills at once. Time spent waiting for an approval no longer counts against the tool deadline (`e3694f5cba`). [Exec implementation](pkg/harness/tool/shell/exec.go)
+- **MCP.** Stdio servers run in their own process group (a job object on Windows), and closing one ends what its launcher started (`142cc38efc`). An unanswered `server/discover` falls back to `initialize` after three seconds, and a server that breaks on it is started again with the 2025-11-25 handshake (`47a65c7457`). A session that ended or expired is replaced on the next call (`358e3dd088`), and connecting and listing tools retry briefly on overload. [Manager](pkg/mcp/manager.go) · [Stdio transport](pkg/mcp/stdio.go)
+- **Code Mode.** Schemas that combine `anyOf`, `oneOf` or `allOf` with their own constraints keep them (`4b674622b2`, in go-monty). The interpreter is released after a minute without scripts (`714bc44f0d`), and a script that raises shows the signatures of the tools it called. [Code Mode](pkg/harness/tool/codemode/codemode.go)
+- **ACP.** A permission request attaches to the tool call it is for, as Codex attaches approvals to the command item (`30ffdd0619`); calls the client was never shown keep their own card. [Server](pkg/acp/server/server.go)
+- **Not adopted.** Codex now omits skill descriptions from the catalog by default (`30a9e69edd`); Wingman keeps them within its prompt budget. Its `--config` overrides are deprecated and limited to a frozen key list; every key `wingman run codex` passes is on it.
+
+---
+
 ## November 21 follow-up
 
 This review covers the local Codex checkout through its November 20 commit `cf8992e940`. The comparison below this update describes the November 12 revisions.

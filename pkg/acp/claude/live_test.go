@@ -2,8 +2,6 @@ package claude
 
 import (
 	"context"
-	"errors"
-	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -11,39 +9,39 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
-
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
-// stubClient implements the acp.Client methods that the live test clients in
-// this package don't care about, so each one only needs to define the
-// methods its assertions actually exercise.
+// stubClient implements the acp.Client methods that the test clients in this
+// package don't care about, so each one only needs to define the methods its
+// assertions actually exercise.
 type stubClient struct {
 	acptest.NoElicitation
 }
 
-func (stubClient) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, errors.ErrUnsupported
+func (stubClient) SessionUpdate(context.Context, acp.SessionNotification) error { return nil }
+
+func (stubClient) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}, nil
 }
-func (stubClient) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, nil
+
+// directConn hands the adapter's updates and requests straight to a client,
+// so a test sees them as the adapter produced them and needs no session the
+// connection knows about.
+type directConn struct {
+	acp.Client
+	done chan struct{}
 }
-func (stubClient) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, errors.ErrUnsupported
+
+func (c directConn) Done() <-chan struct{} { return c.done }
+
+func newDirectConn(client acp.Client) acp.ClientConnection {
+	return directConn{Client: client, done: make(chan struct{})}
 }
-func (stubClient) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, errors.ErrUnsupported
-}
-func (stubClient) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, errors.ErrUnsupported
-}
-func (stubClient) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, errors.ErrUnsupported
-}
-func (stubClient) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, errors.ErrUnsupported
-}
+
+// liveClientInfo identifies the test client in initialize requests.
+var liveClientInfo = acp.Implementation{Name: "claude-acp-test", Version: "1"}
 
 type testClient struct {
 	stubClient
@@ -82,18 +80,13 @@ func TestLiveSession(t *testing.T) {
 		t.Skipf("claude not found: %v", err)
 	}
 
-	agentSide, clientSide := net.Pipe()
-	agent := New(Options{Env: os.Environ(), Path: path})
-	conn := acp.NewAgentSideConnection(agent, agentSide, agentSide)
-	agent.SetAgentConnection(conn)
-
 	client := &testClient{}
-	cc := acp.NewClientSideConnection(client, clientSide, clientSide)
+	cc := acptest.Connect(t, New(Options{Env: os.Environ(), Path: path}), client)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	if _, err := cc.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+	if _, err := cc.Initialize(ctx, acp.InitializeRequest{Info: liveClientInfo}); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	cwd, _ := os.MkdirTemp("", "claude-live")
@@ -106,7 +99,7 @@ func TestLiveSession(t *testing.T) {
 	r1, err := cc.Prompt(ctx, acp.PromptRequest{
 		SessionId: ns.SessionId,
 		Prompt:    []acp.ContentBlock{acp.TextBlock("Create a file named live.txt containing the word PINEAPPLE using the Write tool, then stop.")},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("prompt 1: %v", err)
 	}
@@ -129,7 +122,7 @@ func TestLiveSession(t *testing.T) {
 	if _, err := cc.Prompt(ctx, acp.PromptRequest{
 		SessionId: ns.SessionId,
 		Prompt:    []acp.ContentBlock{acp.TextBlock("What word did you just write into that file? Reply with only the word.")},
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatalf("prompt 2: %v", err)
 	}
 	client.mu.Lock()

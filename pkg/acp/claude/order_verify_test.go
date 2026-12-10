@@ -2,14 +2,14 @@ package claude
 
 import (
 	"context"
-	"net"
 	"os"
 	"os/exec"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
 type orderClient struct {
@@ -23,8 +23,10 @@ type orderClient struct {
 func (c *orderClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	c.mu.Lock()
 	c.permCalls++
-	if !c.seenToolIDs[p.ToolCall.ToolCallId] {
-		c.violations = append(c.violations, "permission request referenced unseen tool_call id "+string(p.ToolCall.ToolCallId))
+	if p.Subject == nil || p.Subject.ToolCall == nil {
+		c.violations = append(c.violations, "permission request named no tool call")
+	} else if id := p.Subject.ToolCall.ToolCall.ToolCallId; !c.seenToolIDs[id] {
+		c.violations = append(c.violations, "permission request referenced unseen tool call id "+string(id))
 	}
 	c.mu.Unlock()
 	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{
@@ -35,21 +37,33 @@ func (c *orderClient) RequestPermission(_ context.Context, p acp.RequestPermissi
 func (c *orderClient) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if u := n.Update.ToolCall; u != nil {
-		c.seenToolIDs[u.ToolCallId] = true
+	u := n.Update.ToolCallUpdate
+	if u == nil {
+		return nil
 	}
-	if u := n.Update.ToolCallUpdate; u != nil && !c.seenToolIDs[u.ToolCallId] {
+	// A client is told of a new tool call with every field set or cleared;
+	// an update that leaves fields out changes a call it must already know.
+	started := true
+	for _, unset := range []bool{
+		u.Name.IsUnset(), u.Title.IsUnset(), u.Kind.IsUnset(), u.Status.IsUnset(),
+		u.Content.IsUnset(), u.Locations.IsUnset(), u.RawInput.IsUnset(), u.RawOutput.IsUnset(),
+	} {
+		started = started && !unset
+	}
+	if started {
+		c.seenToolIDs[u.ToolCallId] = true
+	} else if !c.seenToolIDs[u.ToolCallId] {
 		c.violations = append(c.violations, "tool_call_update for unseen id "+string(u.ToolCallId))
 	}
 	return nil
 }
 
 // TestLiveToolCallOrdering guards against a permission request or
-// tool_call_update referencing a tool_call id the client hasn't been told
+// tool_call_update referencing a tool call id the client hasn't been told
 // about yet (see toolCallTracker): it drives several Write-tool turns, which
 // reliably trigger a permission request, against the real claude CLI and
 // asserts every tool_call_update and permission request referenced an id
-// that arrived via a prior tool_call.
+// that arrived with a complete tool call before.
 func TestLiveToolCallOrdering(t *testing.T) {
 	if os.Getenv("CLAUDE_ACP_LIVE") == "" {
 		t.Skip("set CLAUDE_ACP_LIVE=1 to run the live claude integration test")
@@ -59,18 +73,13 @@ func TestLiveToolCallOrdering(t *testing.T) {
 		t.Skipf("claude not found: %v", err)
 	}
 
-	agentSide, clientSide := net.Pipe()
-	agent := New(Options{Env: os.Environ(), Path: path})
-	conn := acp.NewAgentSideConnection(agent, agentSide, agentSide)
-	agent.SetAgentConnection(conn)
-
 	client := &orderClient{seenToolIDs: map[acp.ToolCallId]bool{}}
-	cc := acp.NewClientSideConnection(client, clientSide, clientSide)
+	cc := acptest.Connect(t, New(Options{Env: os.Environ(), Path: path}), client)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 
-	if _, err := cc.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+	if _, err := cc.Initialize(ctx, acp.InitializeRequest{Info: liveClientInfo}); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
 	cwd, _ := os.MkdirTemp("", "claude-live-order")
@@ -86,7 +95,7 @@ func TestLiveToolCallOrdering(t *testing.T) {
 			SessionId: ns.SessionId,
 			Prompt: []acp.ContentBlock{acp.TextBlock(
 				"Create a file named " + name + ".txt containing the word marker using the Write tool, then stop.")},
-		}); err != nil {
+		}, nil); err != nil {
 			t.Fatalf("prompt %d: %v", i, err)
 		}
 	}

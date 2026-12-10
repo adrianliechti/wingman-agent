@@ -6,8 +6,6 @@ import (
 	"regexp"
 	"strings"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
@@ -15,59 +13,58 @@ type toolUseCache map[string]string
 
 type toolInfo struct {
 	title     string
-	kind      acpsdk.ToolKind
+	kind      acp.ToolKind
 	rawInput  any
-	locations []acpsdk.ToolCallLocation
-	content   []acpsdk.ToolCallContent
+	locations []acp.ToolCallLocation
+	content   []acp.ToolCallContent
 }
 
 // toolCallStartUpdate builds the tool_call notification for a tool_use. It's
 // shared by the two sites that can be first to surface one — the streamed
 // tool_use block (events.go) and the eager permission-request path
 // (approvals.go) — so they can't drift apart.
-func toolCallStartUpdate(id, name string, rawInput json.RawMessage, cwd string, status acpsdk.ToolCallStatus) acpsdk.SessionUpdate {
+func toolCallStartUpdate(id, name string, rawInput json.RawMessage, cwd string, status acp.ToolCallStatus) acp.SessionUpdate {
 	info := toolInfoFromToolUse(name, rawInput, cwd)
-	opts := []acpsdk.ToolCallStartOpt{
-		acpsdk.WithStartName(name),
-		acpsdk.WithStartKind(info.kind),
-		acpsdk.WithStartStatus(status),
+	opts := []acp.ToolCallStartOpt{
+		acp.WithStartName(name),
+		acp.WithStartKind(info.kind),
+		acp.WithStartStatus(status),
 	}
 	if len(info.content) > 0 {
-		opts = append(opts, acpsdk.WithStartContent(info.content))
+		opts = append(opts, acp.WithStartContent(info.content))
 	}
 	if len(info.locations) > 0 {
-		opts = append(opts, acpsdk.WithStartLocations(info.locations))
+		opts = append(opts, acp.WithStartLocations(info.locations))
 	}
-	// WithStartLocations mirrors a lone location into rawInput.path. Apply the
-	// display input afterwards so a file chip never becomes a duplicate hint or
-	// expanded path argument.
-	if info.rawInput != nil || len(info.locations) > 0 {
-		opts = append(opts, acpsdk.WithStartRawInput(info.rawInput))
+	// The display input leaves out what the title, locations and content
+	// already show, so a call can have none.
+	if info.rawInput != nil {
+		opts = append(opts, acp.WithStartRawInput(info.rawInput))
 	}
-	return acpsdk.StartToolCall(acpsdk.ToolCallId(id), info.title, opts...)
+	return acp.StartToolCall(acp.ToolCallId(id), info.title, opts...)
 }
 
 // toolCallRefineUpdate builds the tool_call_update that refines a tool_call
 // already emitted by the other path with the now-complete info, instead of
 // duplicating it. See toolCallTracker.
-func toolCallRefineUpdate(id, name string, rawInput json.RawMessage, cwd string, status acpsdk.ToolCallStatus) acpsdk.SessionUpdate {
+func toolCallRefineUpdate(id, name string, rawInput json.RawMessage, cwd string, status acp.ToolCallStatus) acp.SessionUpdate {
 	info := toolInfoFromToolUse(name, rawInput, cwd)
-	opts := []acpsdk.ToolCallUpdateOpt{
-		acpsdk.WithUpdateName(name),
-		acpsdk.WithUpdateTitle(info.title),
-		acpsdk.WithUpdateKind(info.kind),
-		acpsdk.WithUpdateStatus(status),
+	opts := []acp.ToolCallUpdateOpt{
+		acp.WithUpdateName(name),
+		acp.WithUpdateTitle(info.title),
+		acp.WithUpdateKind(info.kind),
+		acp.WithUpdateStatus(status),
 	}
 	if info.rawInput != nil {
-		opts = append(opts, acpsdk.WithUpdateRawInput(info.rawInput))
+		opts = append(opts, acp.WithUpdateRawInput(info.rawInput))
 	}
 	if len(info.content) > 0 {
-		opts = append(opts, acpsdk.WithUpdateContent(info.content))
+		opts = append(opts, acp.WithUpdateContent(info.content))
 	}
 	if len(info.locations) > 0 {
-		opts = append(opts, acpsdk.WithUpdateLocations(info.locations))
+		opts = append(opts, acp.WithUpdateLocations(info.locations))
 	}
-	return acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), opts...)
+	return acp.UpdateToolCall(acp.ToolCallId(id), opts...)
 }
 
 func unmarshalAny(raw json.RawMessage) (any, bool) {
@@ -99,15 +96,15 @@ func displayInput(raw json.RawMessage, omit ...string) any {
 	return args
 }
 
-func displayLocation(path, cwd string, line int) []acpsdk.ToolCallLocation {
+func displayLocation(path, cwd string, line int) []acp.ToolCallLocation {
 	if path == "" {
 		return nil
 	}
-	location := acpsdk.ToolCallLocation{Path: acp.ResolvePath(path, cwd)}
+	location := acp.ToolCallLocation{Path: acp.ResolvePath(path, cwd)}
 	if line > 0 {
 		location.Line = new(int64(line))
 	}
-	return []acpsdk.ToolCallLocation{location}
+	return []acp.ToolCallLocation{location}
 }
 
 func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) toolInfo {
@@ -122,11 +119,11 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 		if in.Description != "" {
 			title = in.Description
 		}
-		var content []acpsdk.ToolCallContent
+		var content []acp.ToolCallContent
 		if in.Prompt != "" {
-			content = []acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(in.Prompt))}
+			content = []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(in.Prompt))}
 		}
-		return toolInfo{title: title, kind: acpsdk.ToolKindThink, content: content}
+		return toolInfo{title: title, kind: acp.ToolKindThink, content: content}
 
 	case "Bash", "PowerShell":
 		// The CLI also accepts the command_description spelling.
@@ -136,12 +133,12 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 			CommandDescription string `json:"command_description"`
 		}
 		_ = json.Unmarshal(rawInput, &in)
-		var content []acpsdk.ToolCallContent
+		var content []acp.ToolCallContent
 		if description := cmp.Or(in.Description, in.CommandDescription); description != "" {
-			content = []acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(description))}
+			content = []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(description))}
 		}
 		return toolInfo{
-			title: "Run command", kind: acpsdk.ToolKindExecute,
+			title: "Run command", kind: acp.ToolKindExecute,
 			rawInput: displayInput(rawInput, "description", "command_description"), content: content,
 		}
 
@@ -153,7 +150,7 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 		}
 		_ = json.Unmarshal(rawInput, &in)
 		return toolInfo{
-			title: "Read file", kind: acpsdk.ToolKindRead,
+			title: "Read file", kind: acp.ToolKindRead,
 			rawInput:  displayInput(rawInput, "file_path", "offset"),
 			locations: displayLocation(in.FilePath, cwd, in.Offset),
 		}
@@ -170,15 +167,15 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 		_ = json.Unmarshal(rawInput, &in)
 		in.FilePath = cmp.Or(in.FilePath, in.Path)
 		in.Content = cmp.Or(in.Content, in.FileText, in.FileContent)
-		var content []acpsdk.ToolCallContent
-		var locations []acpsdk.ToolCallLocation
+		var content []acp.ToolCallContent
+		var locations []acp.ToolCallLocation
 		if in.FilePath != "" {
-			content = []acpsdk.ToolCallContent{acpsdk.ToolDiffContent(in.FilePath, in.Content)}
+			content = []acp.ToolCallContent{acp.ToolDiffContent(in.FilePath, in.Content)}
 			locations = displayLocation(in.FilePath, cwd, 0)
 		} else if in.Content != "" {
-			content = []acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(in.Content))}
+			content = []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(in.Content))}
 		}
-		return toolInfo{title: "Write file", kind: acpsdk.ToolKindEdit, content: content, locations: locations}
+		return toolInfo{title: "Write file", kind: acp.ToolKindEdit, content: content, locations: locations}
 
 	case "Edit":
 		var in struct {
@@ -187,14 +184,14 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 			NewString string `json:"new_string"`
 		}
 		_ = json.Unmarshal(rawInput, &in)
-		var content []acpsdk.ToolCallContent
-		var locations []acpsdk.ToolCallLocation
+		var content []acp.ToolCallContent
+		var locations []acp.ToolCallLocation
 		var display any
 		if in.FilePath != "" {
 			if in.OldString != "" {
-				content = []acpsdk.ToolCallContent{acpsdk.ToolDiffContent(in.FilePath, in.NewString, in.OldString)}
+				content = []acp.ToolCallContent{acp.ToolDiffContent(in.FilePath, in.NewString, in.OldString)}
 			} else if in.NewString != "" {
-				content = []acpsdk.ToolCallContent{acpsdk.ToolDiffContent(in.FilePath, in.NewString)}
+				content = []acp.ToolCallContent{acp.ToolDiffContent(in.FilePath, in.NewString)}
 			}
 			locations = displayLocation(in.FilePath, cwd, 0)
 		}
@@ -203,7 +200,7 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 		} else {
 			display = displayInput(rawInput, "file_path")
 		}
-		return toolInfo{title: "Edit file", kind: acpsdk.ToolKindEdit, rawInput: display, content: content, locations: locations}
+		return toolInfo{title: "Edit file", kind: acp.ToolKindEdit, rawInput: display, content: content, locations: locations}
 
 	case "NotebookEdit":
 		var in struct {
@@ -211,7 +208,7 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 		}
 		_ = json.Unmarshal(rawInput, &in)
 		return toolInfo{
-			title: "Edit notebook", kind: acpsdk.ToolKindEdit,
+			title: "Edit notebook", kind: acp.ToolKindEdit,
 			rawInput:  displayInput(rawInput, "notebook_path"),
 			locations: displayLocation(in.NotebookPath, cwd, 0),
 		}
@@ -223,7 +220,7 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 		}
 		_ = json.Unmarshal(rawInput, &in)
 		return toolInfo{
-			title: "Find files", kind: acpsdk.ToolKindSearch,
+			title: "Find files", kind: acp.ToolKindSearch,
 			rawInput:  displayInput(rawInput, "path"),
 			locations: displayLocation(in.Path, cwd, 0),
 		}
@@ -236,7 +233,7 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 		}
 		_ = json.Unmarshal(rawInput, &in)
 		return toolInfo{
-			title: "Search files", kind: acpsdk.ToolKindSearch,
+			title: "Search files", kind: acp.ToolKindSearch,
 			rawInput:  displayInput(rawInput, "path", "file_path"),
 			locations: displayLocation(cmp.Or(in.Path, in.FilePath), cwd, 0),
 		}
@@ -247,12 +244,12 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 			Prompt string `json:"prompt"`
 		}
 		_ = json.Unmarshal(rawInput, &in)
-		var content []acpsdk.ToolCallContent
+		var content []acp.ToolCallContent
 		if in.Prompt != "" {
-			content = []acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(in.Prompt))}
+			content = []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(in.Prompt))}
 		}
 		return toolInfo{
-			title: "Open page", kind: acpsdk.ToolKindFetch,
+			title: "Open page", kind: acp.ToolKindFetch,
 			rawInput: displayInput(rawInput, "prompt"), content: content,
 		}
 
@@ -263,40 +260,40 @@ func toolInfoFromToolUse(name string, rawInput json.RawMessage, cwd string) tool
 			BlockedDomains []string `json:"blocked_domains"`
 		}
 		_ = json.Unmarshal(rawInput, &in)
-		return toolInfo{title: "Web search", kind: acpsdk.ToolKindFetch, rawInput: displayInput(rawInput)}
+		return toolInfo{title: "Web search", kind: acp.ToolKindFetch, rawInput: displayInput(rawInput)}
 
 	case "TaskOutput":
-		return toolInfo{title: "Read command output", kind: acpsdk.ToolKindExecute, rawInput: displayInput(rawInput)}
+		return toolInfo{title: "Read command output", kind: acp.ToolKindExecute, rawInput: displayInput(rawInput)}
 
 	case "TaskStop":
-		return toolInfo{title: "Stop command", kind: acpsdk.ToolKindExecute, rawInput: displayInput(rawInput)}
+		return toolInfo{title: "Stop command", kind: acp.ToolKindExecute, rawInput: displayInput(rawInput)}
 
 	case "EnterPlanMode":
-		return toolInfo{title: "Planning", kind: acpsdk.ToolKindSwitchMode, rawInput: displayInput(rawInput)}
+		return toolInfo{title: "Planning", kind: acp.ToolKindSwitchMode, rawInput: displayInput(rawInput)}
 
 	case "ExitPlanMode":
 		var in struct {
 			Plan string `json:"plan"`
 		}
 		_ = json.Unmarshal(rawInput, &in)
-		var content []acpsdk.ToolCallContent
+		var content []acp.ToolCallContent
 		if in.Plan != "" {
-			content = []acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(in.Plan))}
+			content = []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(in.Plan))}
 		}
-		return toolInfo{title: "Ready to code?", kind: acpsdk.ToolKindSwitchMode, content: content}
+		return toolInfo{title: "Ready to code?", kind: acp.ToolKindSwitchMode, content: content}
 
 	case "Skill":
-		return toolInfo{title: "Load skill", kind: acpsdk.ToolKindOther, rawInput: displayInput(rawInput)}
+		return toolInfo{title: "Load skill", kind: acp.ToolKindOther, rawInput: displayInput(rawInput)}
 
 	case "AskUserQuestion":
-		return toolInfo{title: "Request input", kind: acpsdk.ToolKindOther}
+		return toolInfo{title: "Request input", kind: acp.ToolKindOther}
 
 	default:
 		title := name
 		if title == "" {
 			title = "Tool call"
 		}
-		return toolInfo{title: title, kind: acpsdk.ToolKindOther, rawInput: displayInput(rawInput)}
+		return toolInfo{title: title, kind: acp.ToolKindOther, rawInput: displayInput(rawInput)}
 	}
 }
 

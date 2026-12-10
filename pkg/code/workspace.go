@@ -364,12 +364,10 @@ func (w *Workspace) InitMCP(ctx context.Context, ui ...UI) error {
 		return connectErr
 	}
 
-	sessions := manager.Sessions()
 	toolsByServer := make(map[string][]tool.Tool)
 	toolsErrs := []error{connectErr}
-	for _, serverName := range slices.Sorted(maps.Keys(sessions)) {
-		session := sessions[serverName]
-		tools, err := mcptool.ToolsForServer(ctx, serverName, session, approval)
+	for _, serverName := range slices.Sorted(maps.Keys(manager.Sessions())) {
+		tools, err := mcptool.ToolsForServer(ctx, manager, serverName, approval)
 		if err != nil {
 			toolsErrs = append(toolsErrs, mcp.Redact(fmt.Errorf("list MCP tools from %s: %w", serverName, err)))
 			continue
@@ -435,22 +433,18 @@ func (w *Workspace) refreshMCPServerTools(ctx context.Context, manager *mcp.Mana
 	}
 	defer w.unlockMCPCatalog()
 
-	session := manager.Session(serverName)
-	if session == nil {
+	if manager.Session(serverName) == nil {
 		return
 	}
 	w.mu.RLock()
 	approval := w.mcpApproval
 	w.mu.RUnlock()
 
-	tools, err := mcptool.ToolsForServer(ctx, serverName, session, approval)
+	tools, err := mcptool.ToolsForServer(ctx, manager, serverName, approval)
 	if err != nil {
 		if ctx.Err() == nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to refresh tools from MCP server %s: %v\n", serverName, err)
 		}
-		return
-	}
-	if manager.Session(serverName) != session {
 		return
 	}
 
@@ -1292,9 +1286,5 @@ func (w *Workspace) CallMCPTool(ctx context.Context, server, name string, input 
 	if manager == nil {
 		return "", errors.New("MCP is not available in this workspace")
 	}
-	session := manager.Session(server)
-	if session == nil {
-		return "", fmt.Errorf("MCP server %q is not connected", server)
-	}
-	return mcptool.CallText(ctx, session, name, input)
+	return mcptool.CallText(ctx, manager, server, name, input)
 }

@@ -1268,7 +1268,7 @@ func (a *Agent) executeSingleToolCall(ctx context.Context, tc ToolCall, tools []
 	}
 	var cancel context.CancelFunc
 	if timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, timeout)
+		ctx, cancel = withToolDeadline(ctx, timeout)
 	} else {
 		ctx, cancel = context.WithCancel(ctx)
 	}
@@ -1279,14 +1279,16 @@ func (a *Agent) executeSingleToolCall(ctx context.Context, tc ToolCall, tools []
 
 	// A nested call reports progress under the call that made it, and cannot
 	// nest further. The mark is cleared so an agent started below is not nested.
-	nested, _ := ctx.Value(nestedCallKey{}).(bool)
+	caller, _ := ctx.Value(nestedCallKey{}).(*toolbox)
+	nested := caller != nil
+	var box *toolbox
 	if nested {
-		ctx = context.WithValue(ctx, nestedCallKey{}, false)
+		ctx = context.WithValue(ctx, nestedCallKey{}, (*toolbox)(nil))
 		ctx = tool.WithToolbox(ctx, nil)
 	} else {
 		ctx = tool.WithProgressCall(ctx, tc.ID)
 		if t != nil && t.Composite {
-			box := &toolbox{agent: a, parent: tc, tools: tools}
+			box = &toolbox{agent: a, parent: tc, tools: tools}
 			ctx = tool.WithToolbox(ctx, box)
 			// Its calls are not in the conversation; this is their record.
 			defer func() {
@@ -1380,7 +1382,13 @@ func (a *Agent) executeSingleToolCall(ctx context.Context, tc ToolCall, tools []
 			}
 		}
 	}
-	if len(hookContext) > 0 {
+	if box != nil {
+		hookContext = append(box.takeHookContext(), hookContext...)
+	}
+	if nested && len(hookContext) > 0 {
+		// The calling tool may parse this result, so its context reaches the model with the caller's.
+		caller.addHookContext(hookContext)
+	} else if len(hookContext) > 0 {
 		result.Content.AppendText("\n\n<hook-context>\n" + strings.Join(hookContext, "\n\n") + "\n</hook-context>")
 	}
 	// A nested result goes to the calling tool, not into the context: only the
@@ -1444,9 +1452,53 @@ func (a *Agent) executeTool(ctx context.Context, tc ToolCall, t *tool.Tool, time
 	return result
 }
 
+type toolTimeout time.Duration
+
+func (t toolTimeout) Error() string {
+	return fmt.Sprintf("tool call exceeded its %s time limit", time.Duration(t))
+}
+
+func (toolTimeout) Unwrap() error { return context.DeadlineExceeded }
+
+// withToolDeadline ends ctx after timeout, not counting time paused while a person decides.
+func withToolDeadline(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(parent)
+	var mu sync.Mutex
+	remaining, resumed, paused := timeout, time.Now(), 0
+	timer := time.AfterFunc(timeout, func() { cancel(toolTimeout(timeout)) })
+	pause := func() func() {
+		// A nested call's pause also holds the deadline of the call that made it.
+		resumeParent := tool.PauseDeadline(parent)
+		mu.Lock()
+		paused++
+		if paused == 1 && timer.Stop() {
+			remaining -= time.Since(resumed)
+		}
+		mu.Unlock()
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				mu.Lock()
+				paused--
+				if paused == 0 && ctx.Err() == nil {
+					resumed = time.Now()
+					timer.Reset(remaining)
+				}
+				mu.Unlock()
+				resumeParent()
+			})
+		}
+	}
+	return tool.WithDeadlinePause(ctx, pause), func() { timer.Stop(); cancel(nil) }
+}
+
 func toolExecutionError(ctx context.Context, err error, timeout time.Duration, started time.Time) tool.Result {
 	// Rewrite only errors the context caused; a tool's own failure that
 	// races a cancellation must stay visible as-is.
+	contextErr := errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	if limit, ok := errors.AsType[toolTimeout](context.Cause(ctx)); ok && contextErr && ctx.Err() != nil {
+		return tool.Error("error: tool call aborted after exceeding its " + time.Duration(limit).String() + " time limit")
+	}
 	switch {
 	case errors.Is(err, context.Canceled) && errors.Is(ctx.Err(), context.Canceled):
 		return tool.Error(interruptedToolResult)

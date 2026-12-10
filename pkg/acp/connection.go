@@ -1,251 +1,83 @@
 package acp
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
-	"log/slog"
-	"sync"
-
-	"github.com/coder/acp-go-sdk"
 )
 
-// ClientConnection is the client surface used by our agents. Both ACP versions
-// share the same backend; only the connection translates their wire contracts.
-type ClientConnection interface {
-	Done() <-chan struct{}
-	SessionUpdate(context.Context, acp.SessionNotification) error
-	RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error)
-	CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error)
-}
-
-type connectedAgent interface {
-	acp.Agent
+// Agent is the agent side of ACP v2 as an adapter implements it. An
+// AgentConnection serves it to one client and owns the parts of the protocol
+// that are the same for every agent: the order of prompts, their
+// acknowledgement and idempotency, state updates, message IDs and replay.
+//
+// Prompt runs one turn and returns when the turn has ended. The turn is
+// cancelled through its context. Only one Prompt runs per session at a time.
+//
+// ResumeSession replays the session's history through SessionUpdate before
+// it returns when the request carries ReplayFrom, and sends no history
+// otherwise.
+type Agent interface {
+	Initialize(context.Context, InitializeRequest) (InitializeResponse, error)
+	Login(context.Context, LoginRequest) (LoginResponse, error)
+	Logout(context.Context, LogoutRequest) (LogoutResponse, error)
+	NewSession(context.Context, NewSessionRequest) (NewSessionResponse, error)
+	ResumeSession(context.Context, ResumeSessionRequest) (ResumeSessionResponse, error)
+	CloseSession(context.Context, CloseSessionRequest) (CloseSessionResponse, error)
+	ListSessions(context.Context, ListSessionsRequest) (ListSessionsResponse, error)
+	SetSessionConfigOption(context.Context, SetSessionConfigOptionRequest) (SetSessionConfigOptionResponse, error)
+	Prompt(context.Context, PromptRequest) (TurnResult, error)
+	// SetClientConnection hands the agent the connection it reports to. It
+	// is called once, before the first request.
 	SetClientConnection(ClientConnection)
 }
 
-// AgentConnection negotiates one version per connection. The v1 SDK remains
-// responsible for the entire v1 surface and JSON-RPC framing on both versions.
-type AgentConnection struct {
-	ClientConnection
-	ready     chan struct{}
-	done      chan struct{}
-	mu        sync.Mutex
-	logger    *slog.Logger
-	setLogger func(*slog.Logger)
-	v1Output  *sessionResponseWriter
+// SessionDeleter is implemented by an agent that advertises the session
+// delete capability.
+type SessionDeleter interface {
+	DeleteSession(context.Context, DeleteSessionRequest) (DeleteSessionResponse, error)
 }
 
-func NewAgentConnection(agent connectedAgent, out io.Writer, in io.Reader) *AgentConnection {
-	c := &AgentConnection{ready: make(chan struct{}), done: make(chan struct{})}
-	agent.SetClientConnection(c)
-	go func() {
-		defer close(c.done)
-		reader := bufio.NewReader(in)
-		first, version, err := firstInitialize(reader, out)
-		if err != nil {
-			close(c.ready)
-			return
-		}
-		// The SDK starts its reader inside the constructor. Publish the
-		// connection before it can dispatch any already-buffered requests.
-		input := io.MultiReader(connectionReady(c.ready), bytes.NewReader(first), reader)
-		c.mu.Lock()
-		if version == 2 {
-			v2 := newV2Connection(agent, out, input)
-			c.ClientConnection = v2
-			c.setLogger = v2.rpc.SetLogger
-		} else {
-			c.v1Output = &sessionResponseWriter{out: out}
-			v1 := acp.NewAgentSideConnection(agent, c.v1Output, input)
-			c.ClientConnection = v1
-			c.setLogger = v1.SetLogger
-		}
-		if c.logger != nil {
-			c.setLogger(c.logger)
-		}
-		c.mu.Unlock()
-		close(c.ready)
-		<-c.ClientConnection.Done()
-	}()
-	return c
+// SessionForker is implemented by an agent that advertises the session fork
+// capability, which is not part of the stable protocol yet.
+type SessionForker interface {
+	ForkSession(context.Context, ForkSessionRequest) (ForkSessionResponse, error)
 }
 
-type connectionReady <-chan struct{}
-
-func (ready connectionReady) Read([]byte) (int, error) {
-	<-ready
-	return 0, io.EOF
+// ExtensionMethodHandler is implemented by an agent that answers methods of
+// its own. Their names start with an underscore.
+type ExtensionMethodHandler interface {
+	HandleExtensionMethod(ctx context.Context, method string, params json.RawMessage) (any, error)
 }
 
-// AfterV1SessionResponse schedules an announcement for a newly allocated
-// session. V2 carries the initial command list in the setup response itself.
-func (c *AgentConnection) AfterV1SessionResponse(id acp.SessionId, announce func()) bool {
-	<-c.ready
-	w := c.v1Output
-	if w == nil {
-		return false
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.pending == nil {
-		w.pending = make(map[acp.SessionId]func())
-	}
-	w.pending[id] = announce
-	return true
+// ActiveSessionReloader is implemented by an agent that cannot always load a
+// session again while it is active on the connection. Without it, resuming
+// an idle active session asks the agent to resume it.
+type ActiveSessionReloader interface {
+	ReloadsActiveSessions() bool
 }
 
-type sessionResponseWriter struct {
-	out     io.Writer
-	mu      sync.Mutex
-	pending map[acp.SessionId]func()
+// ClientConnection is the client as an agent sees it.
+type ClientConnection interface {
+	Done() <-chan struct{}
+	SessionUpdate(context.Context, SessionNotification) error
+	RequestPermission(context.Context, RequestPermissionRequest) (RequestPermissionResponse, error)
+	CreateElicitation(context.Context, CreateElicitationRequest) (CreateElicitationResponse, error)
 }
 
-func (w *sessionResponseWriter) Write(frame []byte) (int, error) {
-	n, err := w.out.Write(frame)
-	if err != nil || n != len(frame) {
-		if err == nil {
-			err = io.ErrShortWrite
-		}
-		return n, err
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if len(w.pending) != 0 {
-		var response struct {
-			ID     json.RawMessage
-			Method string
-			Result struct{ SessionId acp.SessionId }
-		}
-		if json.Unmarshal(frame, &response) == nil && response.ID != nil && response.Method == "" {
-			if announce := w.pending[response.Result.SessionId]; announce != nil {
-				delete(w.pending, response.Result.SessionId)
-				// The SDK holds its write lock until this call returns.
-				go announce()
-			}
-		}
-	}
-	return n, nil
-}
-
-// Until a valid version arrives there is no version-specific dispatcher.
-func firstInitialize(reader *bufio.Reader, out io.Writer) ([]byte, uint16, error) {
-	var line []byte
-	for {
-		part, err := reader.ReadSlice('\n')
-		line = append(line, part...)
-		if len(line) > 10<<20 {
-			return nil, 0, fmt.Errorf("ACP frame exceeds 10 MiB")
-		}
-		if err == bufio.ErrBufferFull {
-			continue
-		}
-		if err != nil {
-			return nil, 0, err
-		}
-		var frame struct {
-			Method  string
-			ID      json.RawMessage
-			Params  json.RawMessage
-			JSONRPC string
-		}
-		var failure *acp.RequestError
-		if len(bytes.TrimSpace(line)) != 0 {
-			switch {
-			case !json.Valid(line):
-				failure = acp.NewParseError(nil)
-			case json.Unmarshal(line, &frame) != nil || frame.JSONRPC != "2.0" || !validRequestID(frame.ID):
-				frame.ID = nil
-				failure = acp.NewInvalidRequest(nil)
-			case frame.ID == nil: // Ignore notifications until initialization.
-			case frame.Method != "initialize":
-				failure = acp.NewInvalidRequest(nil)
-			default:
-				var params struct {
-					ProtocolVersion *uint16 `json:"protocolVersion"`
-				}
-				if json.Unmarshal(frame.Params, &params) != nil || params.ProtocolVersion == nil {
-					failure = acp.NewInvalidParams(nil)
-				} else if *params.ProtocolVersion == 0 {
-					failure = acp.NewRequestError(-32022, "Unsupported protocol version", map[string]any{"requested": 0, "supported": []int{1, 2}})
-				} else if *params.ProtocolVersion == 2 {
-					var v2 struct {
-						Info         *acp.Implementation
-						Capabilities map[string]json.RawMessage
-					}
-					if json.Unmarshal(frame.Params, &v2) != nil || v2.Info == nil || v2.Info.Name == "" || v2.Info.Version == "" {
-						failure = acp.NewInvalidParams("invalid v2 initialization")
-					} else {
-						return line, 2, nil
-					}
-				} else {
-					return line, min(*params.ProtocolVersion, 2), nil
-				}
-			}
-			if failure != nil {
-				if err := json.NewEncoder(out).Encode(map[string]any{"jsonrpc": "2.0", "id": frame.ID, "error": failure}); err != nil {
-					return nil, 0, err
-				}
-			}
-		}
-		line = line[:0]
-	}
-}
-
-func (c *AgentConnection) Done() <-chan struct{} { return c.done }
-
-func (c *AgentConnection) SetLogger(logger *slog.Logger) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.logger = logger
-	if c.setLogger != nil {
-		c.setLogger(logger)
-	}
-}
-
-func (c *AgentConnection) client(ctx context.Context) (ClientConnection, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.ready:
-		if c.ClientConnection == nil {
-			return nil, io.ErrClosedPipe
-		}
-		return c.ClientConnection, nil
-	}
-}
-
-func (c *AgentConnection) SessionUpdate(ctx context.Context, p acp.SessionNotification) error {
-	client, err := c.client(ctx)
-	if err != nil {
-		return err
-	}
-	return client.SessionUpdate(ctx, p)
-}
-
-func (c *AgentConnection) RequestPermission(ctx context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	client, err := c.client(ctx)
-	if err != nil {
-		return acp.RequestPermissionResponse{}, err
-	}
-	return client.RequestPermission(ctx, p)
-}
-
-func (c *AgentConnection) CreateElicitation(ctx context.Context, p acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
-	client, err := c.client(ctx)
-	if err != nil {
-		return acp.CreateElicitationResponse{}, err
-	}
-	return client.CreateElicitation(ctx, p)
+// Client is the client side of ACP v2: what a ClientSideConnection needs
+// from the application that embeds it.
+type Client interface {
+	SessionUpdate(context.Context, SessionNotification) error
+	RequestPermission(context.Context, RequestPermissionRequest) (RequestPermissionResponse, error)
+	CreateElicitation(context.Context, CreateElicitationRequest) (CreateElicitationResponse, error)
 }
 
 type acceptedPromptKey struct{}
 
-// PromptAccepted is called only after the backend has taken the input. v1 has
-// no acknowledgement; v2 ends the request here and streams the remaining work.
+// PromptAccepted tells the connection that the agent's backend has taken the
+// prompt of the turn ctx belongs to, under messageID. The prompt request is
+// answered at this point. An agent that never calls it has its prompt
+// accepted when the turn first reports output, or ends.
 func PromptAccepted(ctx context.Context, messageID string) {
 	if accepted, ok := ctx.Value(acceptedPromptKey{}).(func(string)); ok {
 		accepted(messageID)
@@ -254,7 +86,8 @@ func PromptAccepted(ctx context.Context, messageID string) {
 
 type backgroundInteractionKey struct{}
 
-// WithBackgroundInteraction marks an interaction that leaves the foreground turn running.
+// WithBackgroundInteraction marks an elicitation that leaves the foreground
+// turn running instead of putting the session into requires_action.
 func WithBackgroundInteraction(ctx context.Context) context.Context {
 	return context.WithValue(ctx, backgroundInteractionKey{}, true)
 }

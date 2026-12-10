@@ -4,22 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+	"io"
 	"strings"
+	"sync"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestFileChangeContentAddUnifiedDiff(t *testing.T) {
 	raw := []byte(`{"changes":[{"path":"/p/NewFile.kt","kind":{"type":"add"},"diff":"--- /dev/null\n+++ /p/NewFile.kt\n@@ -0,0 +1,3 @@\n+package test\n+\n+class NewFile {}"}]}`)
 	content := fileChangeContent(raw)
-	if len(content) != 1 || content[0].Diff == nil {
+	if len(content) != 1 || content[0].Replacement == nil {
 		t.Fatalf("expected one diff block, got %#v", content)
 	}
-	d := content[0].Diff
+	d := content[0].Replacement
 	if d.Path != "/p/NewFile.kt" {
 		t.Errorf("path = %q", d.Path)
 	}
@@ -33,12 +32,12 @@ func TestFileChangeContentAddUnifiedDiff(t *testing.T) {
 
 func TestMessageUpdatesCarryIDsAndPhase(t *testing.T) {
 	user := userMessageUpdate(acp.TextBlock("hello"), "user-id")
-	if user.UserMessageChunk == nil || user.UserMessageChunk.MessageId == nil || *user.UserMessageChunk.MessageId != "user-id" {
+	if user.UserMessageChunk == nil || user.UserMessageChunk.MessageId != "user-id" {
 		t.Fatalf("user update = %#v", user)
 	}
 
 	agent := agentMessageUpdate("answer", "agent-id", "final_answer")
-	if agent.AgentMessageChunk == nil || agent.AgentMessageChunk.MessageId == nil || *agent.AgentMessageChunk.MessageId != "agent-id" {
+	if agent.AgentMessageChunk == nil || agent.AgentMessageChunk.MessageId != "agent-id" {
 		t.Fatalf("agent update = %#v", agent)
 	}
 	b, err := json.Marshal(agent.AgentMessageChunk.Meta)
@@ -47,7 +46,7 @@ func TestMessageUpdatesCarryIDsAndPhase(t *testing.T) {
 	}
 
 	thought := agentThoughtUpdate("thinking", "thought-id")
-	if thought.AgentThoughtChunk == nil || thought.AgentThoughtChunk.MessageId == nil || *thought.AgentThoughtChunk.MessageId != "thought-id" {
+	if thought.AgentThoughtChunk == nil || thought.AgentThoughtChunk.MessageId != "thought-id" {
 		t.Fatalf("thought update = %#v", thought)
 	}
 }
@@ -61,7 +60,7 @@ func TestReplayUserMessageRetainsClientIdentity(t *testing.T) {
 		if want == "" {
 			want = "backend-message"
 		}
-		if len(updates) != 1 || updates[0].UserMessageChunk == nil || updates[0].UserMessageChunk.MessageId == nil || string(*updates[0].UserMessageChunk.MessageId) != want {
+		if len(updates) != 1 || updates[0].UserMessageChunk == nil || string(updates[0].UserMessageChunk.MessageId) != want {
 			t.Fatalf("replayed user identity = %#v, want %q", updates, want)
 		}
 	}
@@ -86,13 +85,13 @@ func TestFileChangeContentAddRawContent(t *testing.T) {
 
 	raw := []byte(`{"changes":[{"path":"/p/Raw.kt","kind":{"type":"add"},"diff":"fun main() {}\n"}]}`)
 	content := fileChangeContent(raw)
-	if len(content) != 1 || content[0].Diff == nil {
+	if len(content) != 1 || content[0].Replacement == nil {
 		t.Fatalf("expected one diff block, got %#v", content)
 	}
-	if got := content[0].Diff.NewText; got != "fun main() {}\n" {
+	if got := content[0].Replacement.NewText; got != "fun main() {}\n" {
 		t.Errorf("newText = %q", got)
 	}
-	if content[0].Diff.OldText != nil {
+	if content[0].Replacement.OldText != nil {
 		t.Errorf("add should have nil oldText")
 	}
 }
@@ -100,10 +99,10 @@ func TestFileChangeContentAddRawContent(t *testing.T) {
 func TestFileChangeContentUpdate(t *testing.T) {
 	raw := []byte(`{"changes":[{"path":"/p/a.go","kind":{"type":"update"},"diff":"--- a/p/a.go\n+++ b/p/a.go\n@@ -1,3 +1,3 @@\n line one\n-old line\n+new line\n line three"}]}`)
 	content := fileChangeContent(raw)
-	if len(content) != 1 || content[0].Diff == nil {
+	if len(content) != 1 || content[0].Replacement == nil {
 		t.Fatalf("expected one diff block, got %#v", content)
 	}
-	d := content[0].Diff
+	d := content[0].Replacement
 	if d.OldText == nil || *d.OldText != "line one\nold line\nline three" {
 		t.Errorf("oldText = %v", d.OldText)
 	}
@@ -149,9 +148,8 @@ func TestCommandActionToolCall(t *testing.T) {
 }
 
 func TestDisplayLocationsDoNotBecomeRawInput(t *testing.T) {
-	opts := appendDisplayLocations(nil, []acp.ToolCallLocation{{Path: "/project/main.go"}})
-	update := acp.StartToolCall("read-1", "Read file", opts...)
-	if update.ToolCall == nil {
+	update, ok := itemToolCallStart(json.RawMessage(`{"command":"cat main.go","commandActions":[{"type":"read","path":"/project/main.go"}]}`), "read-1", "commandExecution", acp.ToolCallStatusInProgress)
+	if !ok || update.ToolCall == nil {
 		t.Fatal("missing tool call")
 	}
 	if len(update.ToolCall.Locations) != 1 || update.ToolCall.Locations[0].Path != "/project/main.go" {
@@ -190,15 +188,15 @@ func TestStripShellPrefix(t *testing.T) {
 	}
 }
 
-func TestFileChangeContentDeleteMeta(t *testing.T) {
+func TestFileChangeContentDeleteMarker(t *testing.T) {
 	raw := []byte(`{"changes":[{"path":"/p/gone.go","kind":{"type":"delete"},"diff":"--- a/p/gone.go\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-line one\n-line two"}]}`)
 	content := fileChangeContent(raw)
-	if len(content) != 1 || content[0].Diff == nil {
+	if len(content) != 1 || content[0].Replacement == nil {
 		t.Fatalf("expected one diff block, got %#v", content)
 	}
-	d := content[0].Diff
-	if acpjson.Object(d.Meta)["kind"] != "delete" {
-		t.Errorf("meta kind = %v, want delete", d.Meta["kind"])
+	d := content[0].Replacement
+	if !d.Delete {
+		t.Errorf("delete = %v, want true", d.Delete)
 	}
 	if d.NewText != "" {
 		t.Errorf("delete newText = %q, want empty", d.NewText)
@@ -320,15 +318,15 @@ func TestCodexRateLimitNoteOnlySpeaksWhenReached(t *testing.T) {
 
 func TestFileChangeRawDelete(t *testing.T) {
 	content := fileChangeContent(json.RawMessage(`{"changes":[{"path":"/p/old.txt","kind":{"type":"delete"},"diff":"gone\n"}]}`))
-	if len(content) != 1 || content[0].Diff == nil {
+	if len(content) != 1 || content[0].Replacement == nil {
 		t.Fatalf("content = %#v", content)
 	}
-	d := content[0].Diff
+	d := content[0].Replacement
 	if d.OldText == nil || *d.OldText != "gone\n" || d.NewText != "" {
 		t.Fatalf("raw delete content = old %v new %q", d.OldText, d.NewText)
 	}
-	if len(d.Meta) != 1 || acpjson.Object(d.Meta)["kind"] != "delete" {
-		t.Fatalf("diff metadata = %#v", d.Meta)
+	if !d.Delete || len(d.Meta) != 0 {
+		t.Fatalf("delete = %v, metadata = %#v", d.Delete, d.Meta)
 	}
 }
 
@@ -405,13 +403,53 @@ func TestAuthenticationErrorsUseACPLoginFlow(t *testing.T) {
 	}
 }
 
-func discardingConn(t *testing.T) *acp.AgentSideConnection {
+// directConn hands what the adapter sends straight to a client, so a test
+// sees it as the adapter produced it and needs no session the connection
+// knows about.
+type directConn struct {
+	acp.Client
+	done chan struct{}
+}
+
+func (c directConn) Done() <-chan struct{} { return c.done }
+
+func newDirectConn(client acp.Client) acp.ClientConnection {
+	return directConn{Client: client, done: make(chan struct{})}
+}
+
+func discardingConn(t *testing.T) acp.ClientConnection {
 	t.Helper()
-	agentIO, clientIO := net.Pipe()
-	t.Cleanup(func() {
-		_ = agentIO.Close()
-		_ = clientIO.Close()
-	})
-	_ = acp.NewClientSideConnection(&liveClient{}, clientIO, clientIO)
-	return acp.NewAgentSideConnection(&Agent{}, agentIO, agentIO)
+	return newDirectConn(&liveClient{})
+}
+
+// frameClient writes each session update to w as the notification a client
+// would read. It has no user to ask.
+type frameClient struct {
+	liveClient
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (c *frameClient) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	params, err := json.Marshal(n)
+	if err != nil {
+		return err
+	}
+	frame, err := json.Marshal(rpcMessage{Jsonrpc: "2.0", Method: "session/update", Params: params})
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err = c.w.Write(append(frame, '\n'))
+	return err
+}
+
+func newFrameConn(w io.Writer) acp.ClientConnection {
+	return newDirectConn(&frameClient{w: w})
+}
+
+// replayFromStart asks a resumed session for its whole history.
+func replayFromStart() *acp.ReplayFrom {
+	return &acp.ReplayFrom{Start: &acp.ReplayFromStart{}}
 }

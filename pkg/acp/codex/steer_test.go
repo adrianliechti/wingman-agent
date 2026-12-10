@@ -8,8 +8,7 @@ import (
 	"net"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
-
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 )
 
