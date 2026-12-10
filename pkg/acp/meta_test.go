@@ -59,7 +59,13 @@ func TestWingmanMetadataKeysReachTheWire(t *testing.T) {
 			t.Fatalf("%s: _meta on the wire = %v", name, metas[0])
 		}
 	}
-	if !namespacedMetaKey(MetaKey("permission")) {
-		t.Fatalf("%q is not a namespaced key", MetaKey("permission"))
+	if got := MetaKey("permission"); got != "wingman/permission" || !namespacedMetaKey(got) {
+		t.Fatalf("MetaKey = %q, kept on the wire = %v", got, namespacedMetaKey(got))
+	}
+	// Other prefixes still need the reverse-DNS form.
+	for key, kept := range map[string]bool{"com.example/name": true, "other/name": false, "wingman": false, "wingman/": false} {
+		if namespacedMetaKey(key) != kept {
+			t.Errorf("namespacedMetaKey(%q) = %v, want %v", key, !kept, kept)
+		}
 	}
 }

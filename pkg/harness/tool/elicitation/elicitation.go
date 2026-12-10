@@ -103,7 +103,9 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 				req.Fields[0].Description = ""
 			}
 
+			resume := tool.PauseDeadline(ctx)
 			result, err := elicit.Elicit(ctx, req)
+			resume()
 
 			if err != nil {
 				return tool.Result{}, err

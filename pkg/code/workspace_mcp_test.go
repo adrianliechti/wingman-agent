@@ -2,6 +2,8 @@ package code
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -107,5 +109,38 @@ func TestWorkspaceMCPServersReportStateScopeAndTools(t *testing.T) {
 
 	if (&Workspace{}).MCPServers() != nil {
 		t.Error("workspace without MCP lists servers")
+	}
+}
+
+func TestWorkspaceMCPToolOutlivesItsSession(t *testing.T) {
+	testenv.WingmanHome(t)
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "test", Version: "1.0.0"}, nil)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "ping", Annotations: &sdkmcp.ToolAnnotations{ReadOnlyHint: true}},
+		func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
+			return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "pong"}}}, nil, nil
+		})
+	handler := sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server }, &sdkmcp.StreamableHTTPOptions{SessionTimeout: 200 * time.Millisecond})
+	httpServer := httptest.NewServer(handler)
+	defer httpServer.Close()
+
+	manager := mcp.NewManager(&mcp.Config{Servers: map[string]mcp.ServerConfig{
+		"remote": {URL: httpServer.URL, Headers: map[string]string{"Authorization": "Bearer test"}},
+	}})
+	w := &Workspace{RootPath: t.TempDir(), MCP: manager}
+	defer w.Close()
+	if err := w.InitMCP(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	tools, _ := w.ManagedTools()
+	if len(tools) != 1 || tools[0].Name != "remote_ping" {
+		t.Fatalf("tools = %v", tools)
+	}
+
+	for range 2 {
+		result, err := tools[0].Execute(t.Context(), nil)
+		if err != nil || result.Content.Text() != "pong" {
+			t.Fatalf("result = %+v, err = %v", result, err)
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 }

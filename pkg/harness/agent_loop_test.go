@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/openai/openai-go/v3"
@@ -774,6 +775,43 @@ func TestToolTimeoutIncludesPreHooks(t *testing.T) {
 	if !strings.Contains(got.Content.Text(), "10ms time limit") {
 		t.Fatalf("result = %q", got.Content.Text())
 	}
+}
+
+// Approval time does not count against the tool timeout; the time around it does.
+func TestToolTimeoutPausesWhileApprovalIsPending(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		elicit := &tool.Elicitation{Confirm: func(context.Context, string) (bool, error) {
+			time.Sleep(time.Minute)
+			return true, nil
+		}}
+		a := &Agent{Config: &Config{ToolTimeout: 50 * time.Millisecond}}
+		run := func(wait bool) string {
+			return a.runSingleToolCall(t.Context(), ToolCall{Name: "approved"}, []tool.Tool{{
+				Name: "approved",
+				Execute: func(ctx context.Context, _ map[string]any) (tool.Result, error) {
+					time.Sleep(30 * time.Millisecond)
+					if verdict, err := elicit.Approve(ctx, tool.Approval{Message: "run?"}); err != nil || !verdict.Allowed {
+						return tool.Result{}, fmt.Errorf("approval: %v %v", verdict, err)
+					}
+					time.Sleep(10 * time.Millisecond)
+					if err := ctx.Err(); err != nil {
+						return tool.Result{}, err
+					}
+					if wait {
+						<-ctx.Done()
+						return tool.Result{}, ctx.Err()
+					}
+					return tool.Text("ran"), nil
+				},
+			}}).Content.Text()
+		}
+		if got := run(false); got != "ran" {
+			t.Fatalf("approved call = %q", got)
+		}
+		if got := run(true); !strings.Contains(got, "50ms time limit") {
+			t.Fatalf("call past its limit = %q", got)
+		}
+	})
 }
 
 func TestCodexLifecycleRunsSessionStartBeforePromptSubmit(t *testing.T) {

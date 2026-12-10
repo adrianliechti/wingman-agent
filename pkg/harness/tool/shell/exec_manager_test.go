@@ -14,7 +14,7 @@ func TestExecManagerConcurrentCloseReleasesSessions(t *testing.T) {
 		var sessions []*execSession
 		for range 3 {
 			s := &execSession{done: make(chan struct{}), backgrounded: true}
-			s.cancel = func() {
+			s.cancel = func(error) {
 				cancellations.Add(1)
 				// Cancellation may reenter the manager during process cleanup.
 				manager.remove(s.id)
@@ -41,7 +41,7 @@ func TestExecManagerConcurrentCloseReleasesSessions(t *testing.T) {
 				t.Fatal("closed session remained available")
 			}
 		}
-		rejected := &execSession{cancel: func() { cancellations.Add(1) }}
+		rejected := &execSession{cancel: func(error) { cancellations.Add(1) }}
 		if _, err := manager.add(rejected); err == nil || cancellations.Load() != 4 {
 			t.Fatalf("new session was not rejected and canceled: %v", err)
 		}

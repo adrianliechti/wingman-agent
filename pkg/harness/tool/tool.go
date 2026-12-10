@@ -164,6 +164,7 @@ type Elicitation struct {
 }
 
 func (e *Elicitation) Approve(ctx context.Context, req Approval) (Verdict, error) {
+	defer PauseDeadline(ctx)()
 	if e.Review != nil {
 		return e.Review(ctx, req)
 	}

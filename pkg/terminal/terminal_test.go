@@ -3,9 +3,13 @@
 package terminal
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -219,5 +223,45 @@ func TestTitleDefaultsToShellName(t *testing.T) {
 	}
 	if want := shellName(s.Shell()); s.Title() != want {
 		t.Fatalf("title = %q, want %q", s.Title(), want)
+	}
+}
+
+// bash passes the hangup on to jobs in their own process groups, which SIGKILL alone would leave running.
+func TestCloseHangsUpShellJobs(t *testing.T) {
+	if _, err := os.Stat("/bin/bash"); err != nil {
+		t.Skip("bash is unavailable")
+	}
+	manager := NewManager(t.TempDir())
+	defer manager.Close()
+	session, err := manager.CreateCommand(CommandSpec{Path: "/bin/bash", Args: []string{"--norc", "--noprofile", "-i"}}, DefaultCols, DefaultRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, output, cancel := session.Subscribe()
+	defer cancel()
+	if err := session.Write([]byte("sleep 3600 & echo \"job $(( $! + 0 ))\"\r")); err != nil {
+		t.Fatal(err)
+	}
+	job := regexp.MustCompile(`job (\d+)`)
+	var seen strings.Builder
+	pid := 0
+	for deadline := time.After(15 * time.Second); pid == 0; {
+		select {
+		case chunk := <-output:
+			seen.Write(chunk)
+			if match := job.FindStringSubmatch(seen.String()); match != nil {
+				pid, _ = strconv.Atoi(match[1])
+			}
+		case <-deadline:
+			t.Fatalf("no job pid in %q", seen.String())
+		}
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	manager.Remove(session.ID())
+	for deadline := time.Now().Add(5 * time.Second); !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("background job %d survived closing its terminal", pid)
+		}
 	}
 }

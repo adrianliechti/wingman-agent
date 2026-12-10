@@ -56,7 +56,10 @@ len(bugs)
 - The script is checked against the tool signatures before it runs. A call
   that does not fit, an unknown name or a tool call that is never awaited
   rejects it: nothing has run, and the error shows the signatures of the tools
-  it called.
+  it called. A dict built in a variable can be passed where a tool expects an
+  object; the tool checks its contents.
+- A script that raises shows the signatures of the tools it called and what
+  the check found on the failing lines.
 
 The sandbox is [Monty](https://github.com/pydantic/monty), a Python subset
 compiled to WebAssembly and embedded in the binary: no third-party packages, no
@@ -72,7 +75,9 @@ A tool called from a script is under the same rules as one the model calls
 directly:
 
 - **Hooks:** `PreToolUse`, `PostToolUse` and `PermissionRequest` hooks run for
-  each call a script makes, and can block it.
+  each call a script makes, and can block it. Context a hook adds to a call
+  reaches the model with the script's result; the script gets the call's
+  result unchanged.
 - **Approvals:** a tool that needs approval asks for it from inside the script.
   The reviewer, or you, see that tool's name and arguments, not the script's.
   The script waits for the answer; a refusal reaches it as a `RuntimeError`.
@@ -97,5 +102,6 @@ any others, and undoing the turn reverts them.
 - Images a tool returns do not reach the model through a script.
 - Variables do not carry over from one `code` call to the next.
 - The first use on a machine compiles the sandbox, which takes about six
-  seconds; later starts take a fraction of a second.
+  seconds; later starts take a fraction of a second. The sandbox is unloaded
+  after a minute without scripts and loaded again by the next one.
 - The sandbox adds about 28 MiB to the binary (9 MiB compressed).

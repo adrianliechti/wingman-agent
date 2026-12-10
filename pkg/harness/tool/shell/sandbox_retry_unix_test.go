@@ -144,6 +144,43 @@ func TestReviewedCommandIsNotReviewedAgainAfterDenial(t *testing.T) {
 	}
 }
 
+// The first sandboxed run stays the result when the request ends during the re-run's approval.
+func TestExecKeepsFirstRunWhenRerunApprovalIsInterrupted(t *testing.T) {
+	t.Setenv(workspaceSandboxActiveEnv, "")
+	sandboxTestHome(t)
+	const offline = `echo "curl: (6) Could not resolve host: registry.invalid"; exit 6`
+	for name, command := range map[string]string{
+		"network":    "echo run >> runs.txt; " + offline,
+		"escalation": "echo run >> runs.txt; git push 2>/dev/null; " + offline,
+	} {
+		t.Run(name, func(t *testing.T) {
+			workspace := t.TempDir()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			elicit := &tool.Elicitation{Review: func(ctx context.Context, _ tool.Approval) (tool.Verdict, error) {
+				cancel()
+				return tool.Verdict{}, ctx.Err()
+			}}
+			manager := NewExecManager(nil)
+			defer manager.Close()
+			result, err := ExecTools(manager, workspace, elicit, nil)[0].Execute(ctx, map[string]any{"command": command, "wait": 20})
+			if ctx.Err() == nil && (err != nil || strings.Contains(result.Content.Text(), "sandbox_apply: Operation not permitted")) {
+				t.Skipf("sandbox backend unavailable: %v %s", err, result.Content.Text())
+			}
+			if err != nil {
+				t.Fatalf("the first run was replaced by %v", err)
+			}
+			text := result.Content.Text()
+			if result.Metadata["exit_code"] != 6 || !strings.Contains(text, "Could not resolve host") || !strings.Contains(text, "The request ended before the re-run started") {
+				t.Fatalf("result = %+v", result)
+			}
+			if runs, _ := os.ReadFile(filepath.Join(workspace, "runs.txt")); strings.Count(string(runs), "run") != 1 {
+				t.Fatalf("command ran %d times, want 1", strings.Count(string(runs), "run"))
+			}
+		})
+	}
+}
+
 func TestOfflineDenialAndCredentialCommands(t *testing.T) {
 	for line, want := range map[string]bool{
 		"curl: (6) Could not resolve host: example.com":                     true,

@@ -15,7 +15,7 @@ func setupProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr.CreationFlags |= syscall.CREATE_NEW_PROCESS_GROUP
 }
 
-func killProcessGroup(cmd *exec.Cmd) error {
+func stopProcessGroup(cmd *exec.Cmd, _ error) error {
 	if cmd.Process == nil {
 		return nil
 	}
@@ -23,6 +23,8 @@ func killProcessGroup(cmd *exec.Cmd) error {
 	process.Hide(taskkill)
 	return taskkill.Run()
 }
+
+func stopLeftovers(*exec.Cmd) bool { return false }
 
 func interruptProcessGroup(cmd *exec.Cmd) error {
 	return fmt.Errorf("not supported on windows")

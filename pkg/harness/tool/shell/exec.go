@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"os/exec"
 	"runtime"
 	"slices"
@@ -35,6 +36,15 @@ const (
 
 // execIdleGrace backgrounds a command that printed output then went quiet, as a started server does.
 var execIdleGrace = 15 * time.Second
+
+var errTimedOut = errors.New("command timed out")
+
+// IDs continue across managers from a random base, so an ID in restored history is unlikely to name a later process.
+var lastSessionID = func() *atomic.Int64 {
+	var id atomic.Int64
+	id.Store(999 + rand.Int64N(90_000))
+	return &id
+}()
 
 // ExecExit reports the exit of a backgrounded exec session that no
 // tool call was waiting on, so the host can deliver it as a notification
@@ -63,7 +73,6 @@ type ExecManager struct {
 	onExit func(ExecExit)
 
 	mu       sync.Mutex
-	nextID   int
 	sessions map[int]*execSession // Nil after Close; no more sessions may be added.
 }
 
@@ -110,7 +119,7 @@ func (m *ExecManager) StopBackgroundSession(id int) error {
 		return fmt.Errorf("background command session %d not found", id)
 	}
 	m.mu.Unlock()
-	session.cancel()
+	session.cancel(nil)
 	return nil
 }
 
@@ -121,7 +130,7 @@ func (m *ExecManager) Close() {
 	m.mu.Unlock()
 
 	for _, s := range sessions {
-		s.cancel()
+		s.cancel(errForceStop)
 	}
 }
 
@@ -130,7 +139,7 @@ func (m *ExecManager) add(s *execSession) (int, error) {
 
 	if m.sessions == nil {
 		m.mu.Unlock()
-		s.cancel()
+		s.cancel(nil)
 		return 0, fmt.Errorf("agent session is closed")
 	}
 
@@ -142,7 +151,7 @@ func (m *ExecManager) add(s *execSession) (int, error) {
 	}
 	if running >= maxExecSessions {
 		m.mu.Unlock()
-		s.cancel()
+		s.cancel(nil)
 		return 0, fmt.Errorf("too many running sessions (max %d); kill sessions you no longer need via exec_session", maxExecSessions)
 	}
 
@@ -164,8 +173,7 @@ func (m *ExecManager) add(s *execSession) (int, error) {
 		}
 	}
 
-	m.nextID++
-	s.id = m.nextID
+	s.id = int(lastSessionID.Add(1))
 	m.sessions[s.id] = s
 	m.mu.Unlock()
 
@@ -234,7 +242,7 @@ func (m *ExecManager) notifyExit(s *execSession) {
 		Description: s.description,
 		Output:      output,
 		Notice:      s.exitNotice(),
-		Failed:      s.exitErr != nil,
+		Failed:      s.failed(),
 		Elapsed:     time.Since(s.started),
 	})
 }
@@ -249,17 +257,20 @@ type execSession struct {
 	description string
 	started     time.Time
 	tty         bool
-	cancel      context.CancelFunc
+	cancel      context.CancelCauseFunc
 	interrupt   func() error
 	stdin       io.WriteCloser
 
-	done     chan struct{}
-	exitErr  error
-	exitedAt time.Time
+	// interrupted: a stop reached the live process; the fields below are set before done closes.
+	interrupted atomic.Bool
+	done        chan struct{}
+	exitErr     error
+	exitedAt    time.Time
+	timedOut    bool
+	leftovers   bool
 
 	// timeout is the kill deadline in seconds; 0 means none.
-	timeout  int
-	timedOut atomic.Bool
+	timeout int
 
 	// backgrounded and waiters are lifecycle state guarded by the manager mutex:
 	// exit notifications fire only for backgrounded sessions no tool call is
@@ -465,20 +476,37 @@ func (s *execSession) exited() bool {
 	}
 }
 
-func (s *execSession) exitNotice() string {
-	if s.timedOut.Load() {
-		return fmt.Sprintf("Command killed after exceeding its %ds timeout", s.timeout)
+func (s *execSession) recordExit(ctx context.Context, cmd *exec.Cmd, err error) {
+	// Neither a stop that raced a clean exit nor a background child holding the pipes is the command's failure.
+	if err != nil && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		err = nil
 	}
-	if s.exitErr != nil {
+	s.exitErr = err
+	s.exitedAt = time.Now()
+	s.timedOut = s.interrupted.Load() && errors.Is(context.Cause(ctx), errTimedOut)
+}
+
+func (s *execSession) failed() bool { return s.exitErr != nil || s.timedOut }
+
+func (s *execSession) exitNotice() string {
+	notice := "Command completed"
+	if s.timedOut {
+		notice = fmt.Sprintf("Command killed after exceeding its %ds timeout", s.timeout)
+	} else if s.exitErr != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](s.exitErr); ok {
 			if code := exitErr.ExitCode(); code >= 0 {
-				return fmt.Sprintf("Command exited with code %d", code)
+				notice = fmt.Sprintf("Command exited with code %d", code)
+			} else {
+				notice = fmt.Sprintf("Command terminated (%s)", exitErr.ProcessState.String())
 			}
-			return fmt.Sprintf("Command terminated (%s)", exitErr.ProcessState.String())
+		} else {
+			notice = fmt.Sprintf("Command failed to run: %v", s.exitErr)
 		}
-		return fmt.Sprintf("Command failed to run: %v", s.exitErr)
 	}
-	return "Command completed"
+	if s.leftovers {
+		notice += "; stopped the background processes it left running"
+	}
+	return notice
 }
 
 func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, opts *Options) []tool.Tool {
@@ -493,6 +521,9 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 		"- The process keeps running when the wait elapses or a waiting call is cancelled. Kill sessions you no longer need via `exec_session`.",
 	}
 
+	if runtime.GOOS != "windows" {
+		commandLines = append(commandLines, "- Background processes a command starts with `&` are stopped when it exits; run long-lived work as its own exec call instead.")
+	}
 	if manager.onExit != nil {
 		commandLines = append(commandLines,
 			"- When a backgrounded command exits on its own, its remaining output arrives automatically as a background notification — keep working instead of polling `exec_session` just to watch for the exit.",
@@ -717,8 +748,9 @@ func retryOutsideSandbox(ctx context.Context, m *ExecManager, elicit *tool.Elici
 	}
 	justification, _ := args["justification"].(string)
 	_, err := confirmExecution(ctx, elicit, run.command, workDir, run.dir, "require_escalated", justification, denial, run.opts, run.rerunScope())
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return tool.Result{}, ctxErr
+	if ctx.Err() != nil {
+		denied.Content.AppendText("\n" + sandboxDenialNotice + "\n" + rerunInterrupted(ctx))
+		return denied, nil
 	}
 	if err != nil {
 		denied.Content.AppendText("\n" + sandboxDenialNotice + "\nRunning it outside the sandbox was not approved: " + err.Error())
@@ -731,6 +763,10 @@ func retryOutsideSandbox(ctx context.Context, m *ExecManager, elicit *tool.Elici
 	}
 	result.Content.AppendText("\nThe sandbox blocked the first run (" + denial + "); this result is from re-running the command outside the sandbox after approval.")
 	return result, nil
+}
+
+func rerunInterrupted(ctx context.Context) string {
+	return "The request ended before the re-run started (" + context.Cause(ctx).Error() + "); only the first run above happened."
 }
 
 // retryWithNetwork re-runs the command inside the sandbox with network access
@@ -753,8 +789,9 @@ func retryWithNetwork(ctx context.Context, m *ExecManager, elicit *tool.Elicitat
 	opts.Network = true
 	justification, _ := args["justification"].(string)
 	_, err := confirmExecution(ctx, elicit, run.command, workDir, run.dir, "require_permissions", justification, denial, opts, run.rerunScope())
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return tool.Result{}, "", ctxErr
+	if ctx.Err() != nil {
+		denied.Content.AppendText("\n" + sandboxDenialNotice + "\n" + rerunInterrupted(ctx))
+		return denied, "", nil
 	}
 	if err != nil {
 		denied.Content.AppendText("\n" + sandboxDenialNotice + "\nRunning it with network access was not approved: " + err.Error())
@@ -776,11 +813,11 @@ func retryWithNetwork(ctx context.Context, m *ExecManager, elicit *tool.Elicitat
 // denial; the result does not explain it yet.
 func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun) (tool.Result, string, error) {
 	opts, escalated := run.opts, run.escalated
-	sctx, cancel := context.WithCancel(context.Background())
+	sctx, cancel := context.WithCancelCause(context.Background())
 
 	cmd, err := buildToolCommand(sctx, run.command, workDir, run.dir, opts, escalated)
 	if err != nil {
-		cancel()
+		cancel(nil)
 		return tool.Result{}, "", err
 	}
 	cmd.Env = setEnvironment(cmd.Env, "NO_COLOR", "1")
@@ -802,6 +839,14 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 		interrupt:   func() error { return interruptProcessGroup(cmd) },
 		done:        make(chan struct{}),
 	}
+	stop := cmd.Cancel
+	cmd.Cancel = func() error {
+		err := stop()
+		if err == nil {
+			s.interrupted.Store(true)
+		}
+		return err
+	}
 	// Reserve capacity before starting the process. Rejected calls must never
 	// execute a command, and Close must be able to cancel a concurrent launch.
 	id, err := m.add(s)
@@ -811,7 +856,7 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 	started := false
 	defer func() {
 		if !started {
-			cancel()
+			cancel(nil)
 			m.remove(id)
 		}
 	}()
@@ -819,7 +864,6 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 	if run.tty {
 		master, err := startTTY(cmd)
 		if err != nil {
-			cancel()
 			return tool.Result{}, "", fmt.Errorf("failed to start command: %w", err)
 		}
 		s.stdin = master
@@ -830,24 +874,21 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 			close(copyDone)
 		}()
 		go func() {
-			defer cancel()
-			err := cmd.Wait()
+			defer cancel(nil)
+			s.recordExit(sctx, cmd, cmd.Wait())
+			s.leftovers = stopLeftovers(cmd)
 			_ = ensurePrivateTemp(opts)
-			exitedAt := time.Now()
 			select {
 			case <-copyDone:
 			case <-time.After(2 * time.Second):
 			}
 			master.Close()
-			s.exitErr = err
-			s.exitedAt = exitedAt
 			close(s.done)
 			m.notifyExit(s)
 		}()
 	} else {
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
-			cancel()
 			return tool.Result{}, "", err
 		}
 		s.stdin = stdin
@@ -855,15 +896,14 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 		cmd.Stderr = s
 
 		if err := cmd.Start(); err != nil {
-			cancel()
 			return tool.Result{}, "", fmt.Errorf("failed to start command: %w", err)
 		}
 
 		go func() {
-			defer cancel()
-			s.exitErr = cmd.Wait()
+			defer cancel(nil)
+			s.recordExit(sctx, cmd, cmd.Wait())
+			s.leftovers = stopLeftovers(cmd)
 			_ = ensurePrivateTemp(opts)
-			s.exitedAt = time.Now()
 			close(s.done)
 			m.notifyExit(s)
 		}()
@@ -871,18 +911,8 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 	started = true
 
 	if run.timeout > 0 {
-		go func() {
-			t := time.NewTimer(time.Duration(run.timeout) * time.Second)
-			defer t.Stop()
-			select {
-			case <-s.done:
-			case <-t.C:
-				if !s.exited() {
-					s.timedOut.Store(true)
-					s.cancel()
-				}
-			}
-		}()
+		timer := time.AfterFunc(time.Duration(run.timeout)*time.Second, func() { cancel(errTimedOut) })
+		context.AfterFunc(sctx, func() { timer.Stop() })
 	}
 
 	timer := time.NewTimer(time.Duration(run.wait) * time.Second)
@@ -966,8 +996,7 @@ func executeExecSession(ctx context.Context, m *ExecManager, elicit *tool.Elicit
 	defer m.endWait(s)
 
 	if kill, _ := args["kill"].(bool); kill {
-		alreadyExited := s.exited()
-		s.cancel()
+		s.cancel(nil)
 		select {
 		case <-s.done:
 		case <-time.After(5 * time.Second):
@@ -977,7 +1006,7 @@ func executeExecSession(ctx context.Context, m *ExecManager, elicit *tool.Elicit
 		if s.exited() {
 			m.remove(id)
 			result := completedSessionResult(s)
-			if !alreadyExited && s.exitErr != nil {
+			if s.interrupted.Load() {
 				result.Content.AppendText(fmt.Sprintf("\nSession %d killed", id))
 			}
 			return result, nil
@@ -1243,7 +1272,7 @@ func completedRun(s *execSession) (tool.Result, string) {
 		denial = sandboxDenial(output, s.exitErr, s.network)
 	}
 	result := s.result(sessionResult(output, s.exitNotice()))
-	result.IsError = s.exitErr != nil
+	result.IsError = s.failed()
 	result.Metadata["duration_ms"] = duration.Milliseconds()
 	if exitErr, ok := errors.AsType[*exec.ExitError](s.exitErr); ok {
 		result.Metadata["exit_code"] = exitErr.ExitCode()

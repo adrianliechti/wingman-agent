@@ -8,12 +8,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 )
 
 const ptySupported = true
+
+const hangupGrace = 500 * time.Millisecond
 
 // unixPTY runs a command under a creack/pty master, in its own session so the
 // whole foreground process group can be signalled on close.
@@ -84,10 +87,19 @@ func (p *unixPTY) Wait() error {
 
 func (p *unixPTY) Close() error {
 	if p.cmd.Process != nil && !p.exited.Load() {
-		if err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL); err != nil {
-			_ = p.cmd.Process.Kill()
+		// A shell passes SIGHUP on to its jobs, which live in other process groups; SIGKILL would orphan them.
+		if syscall.Kill(-p.cmd.Process.Pid, syscall.SIGHUP) == nil {
+			for deadline := time.Now().Add(hangupGrace); !p.exited.Load() && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+		if !p.exited.Load() {
+			if err := syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL); err != nil {
+				_ = p.cmd.Process.Kill()
+			}
 		}
 	}
+	// Closing the master waits for a write the process never reads, which ends only with the process.
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true

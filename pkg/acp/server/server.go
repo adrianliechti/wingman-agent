@@ -111,6 +111,39 @@ type sessionEntry struct {
 	// tasks delivers background results to the model for the lifetime of this
 	// entry. Whoever removes the entry stops it.
 	tasks *taskPump
+
+	callsMu   sync.Mutex
+	openCalls map[acp.ToolCallId]struct{}
+}
+
+// track records the unfinished tool calls the client shows, so a permission request can attach to its call.
+func (e *sessionEntry) track(u acp.SessionUpdate) {
+	e.callsMu.Lock()
+	defer e.callsMu.Unlock()
+	switch {
+	case u.ToolCall != nil:
+		if e.openCalls == nil {
+			e.openCalls = map[acp.ToolCallId]struct{}{}
+		}
+		e.openCalls[u.ToolCall.ToolCallId] = struct{}{}
+	case u.ToolCallUpdate != nil:
+		if status, ok := u.ToolCallUpdate.Status.Value(); ok && (status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed) {
+			delete(e.openCalls, u.ToolCallUpdate.ToolCallId)
+		}
+	}
+}
+
+func (e *sessionEntry) resetCalls() {
+	e.callsMu.Lock()
+	e.openCalls = nil
+	e.callsMu.Unlock()
+}
+
+func (e *sessionEntry) shown(id acp.ToolCallId) bool {
+	e.callsMu.Lock()
+	defer e.callsMu.Unlock()
+	_, ok := e.openCalls[id]
+	return ok
 }
 
 type workspaceEntry struct {
@@ -385,33 +418,56 @@ func (s *Server) Confirm(ctx context.Context, message string) (bool, error) {
 	if s.conn == nil {
 		return false, nil
 	}
-	sid := code.SessionIDFromContext(ctx)
+	sid := acp.SessionId(code.SessionIDFromContext(ctx))
 	if sid == "" {
 		return false, nil
 	}
 
-	const allow = acp.PermissionOptionId("allow")
-	toolCallID := acp.ToolCallId("permission-" + uuid.NewString())
+	id := acp.ToolCallId(tool.CallID(ctx))
+	s.mu.Lock()
+	sess := s.sessions[sid]
+	s.mu.Unlock()
+	if id != "" && sess != nil && sess.shown(id) {
+		return s.requestPermission(ctx, sid, message, acp.ToolCallUpdate{ToolCallId: id})
+	}
+
+	// Calls the client was never shown, such as a subagent's, get a card of their own.
+	id = acp.ToolCallId("permission-" + uuid.NewString())
 	start := acp.StartToolCall(
-		toolCallID,
+		id,
 		message,
 		acp.WithStartKind(acp.ToolKindOther),
 		acp.WithStartStatus(acp.ToolCallStatusPending),
 	)
-	if err := acp.Notify(ctx, s.conn, acp.SessionId(sid), start); err != nil {
+	if err := acp.Notify(ctx, s.conn, sid, start); err != nil {
 		return false, err
 	}
+	allowed, err := s.requestPermission(ctx, sid, message, acp.ToolCallUpdate{
+		ToolCallId: id,
+		Title:      acp.PatchSet(message),
+		Kind:       acp.PatchSet(acp.ToolKindOther),
+	})
+	if err != nil {
+		s.finishPermissionToolCall(ctx, sid, id, acp.ToolCallStatusFailed)
+		return false, err
+	}
+	status := acp.ToolCallStatusFailed
+	if allowed {
+		status = acp.ToolCallStatusCompleted
+	}
+	if err := s.finishPermissionToolCall(ctx, sid, id, status); err != nil {
+		return false, err
+	}
+	return allowed, nil
+}
 
+func (s *Server) requestPermission(ctx context.Context, sid acp.SessionId, message string, subject acp.ToolCallUpdate) (bool, error) {
+	const allow = acp.PermissionOptionId("allow")
 	response, err := acp.Call(ctx, func() (acp.RequestPermissionResponse, error) {
 		return s.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
-			SessionId: acp.SessionId(sid),
+			SessionId: sid,
 			Title:     message,
-			Subject: acp.ToolCallSubject(acp.ToolCallUpdate{
-				ToolCallId: toolCallID,
-				Title:      acp.PatchSet(message),
-				Kind:       acp.PatchSet(acp.ToolKindOther),
-				Status:     acp.PatchSet(acp.ToolCallStatusPending),
-			}),
+			Subject:   acp.ToolCallSubject(subject),
 			Options: []acp.PermissionOption{
 				{Kind: acp.PermissionOptionKindAllowOnce, Name: "Allow", OptionId: allow},
 				{Kind: acp.PermissionOptionKindRejectOnce, Name: "Reject", OptionId: "reject"},
@@ -419,18 +475,9 @@ func (s *Server) Confirm(ctx context.Context, message string) (bool, error) {
 		})
 	})
 	if err != nil {
-		s.finishPermissionToolCall(ctx, acp.SessionId(sid), toolCallID, acp.ToolCallStatusFailed)
 		return false, err
 	}
-	allowed := response.Outcome.Selected != nil && response.Outcome.Selected.OptionId == allow
-	status := acp.ToolCallStatusFailed
-	if allowed {
-		status = acp.ToolCallStatusCompleted
-	}
-	if err := s.finishPermissionToolCall(ctx, acp.SessionId(sid), toolCallID, status); err != nil {
-		return false, err
-	}
-	return allowed, nil
+	return response.Outcome.Selected != nil && response.Outcome.Selected.OptionId == allow, nil
 }
 
 func (s *Server) finishPermissionToolCall(ctx context.Context, sid acp.SessionId, id acp.ToolCallId, status acp.ToolCallStatus) error {
@@ -904,11 +951,13 @@ func (s *Server) Prompt(ctx context.Context, params acp.PromptRequest) (result a
 		s.pushSessionInfo(ctx, sess)
 	}()
 
+	defer sess.resetCalls()
 	var notifyErr error
 	notify := func(u acp.SessionUpdate) {
 		if notifyErr != nil {
 			return
 		}
+		sess.track(u)
 		sendCtx := ctx
 		// Finish tool calls already announced in_progress; a cancelled ctx is not written.
 		if ctx.Err() != nil {

@@ -16,6 +16,9 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
+// errForceStop as a command context's cancel cause skips the SIGTERM grace period.
+var errForceStop = errors.New("command force-stopped")
+
 func safetyGuardLine(elicit *tool.Elicitation) string {
 	if elicit == nil || (elicit.Confirm == nil && elicit.Review == nil) {
 		return "- No approver is available. Commands classified as risky and requests to expand permissions will be rejected; use commands within the configured access that do not require approval."
@@ -272,7 +275,7 @@ func buildCommandWithEnvironment(ctx context.Context, command, workingDir string
 
 	setupProcessGroup(cmd)
 
-	cmd.Cancel = func() error { return killProcessGroup(cmd) }
+	cmd.Cancel = func() error { return stopProcessGroup(cmd, context.Cause(ctx)) }
 
 	return cmd, nil
 }

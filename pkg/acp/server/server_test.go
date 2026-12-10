@@ -315,6 +315,39 @@ func TestACPConfirmAnnouncesPermissionLifecycle(t *testing.T) {
 	}
 }
 
+func TestACPConfirmAttachesToShownToolCall(t *testing.T) {
+	client := &recordingClient{updates: make(chan struct{}, 4)}
+	s, _, id := e2eConnection(t, client, func(http.ResponseWriter, *http.Request) {})
+	s.lookupSession(id).track(acp.StartToolCall("call-1", "Run tests", acp.WithStartStatus(acp.ToolCallStatusInProgress)))
+
+	ctx, cancel := context.WithTimeout(code.WithSessionID(context.Background(), string(id)), 2*time.Second)
+	defer cancel()
+	if allowed, err := s.Confirm(tool.WithProgressCall(ctx, "call-1"), "Run command?"); err != nil || !allowed {
+		t.Fatalf("Confirm = %v, %v", allowed, err)
+	}
+	// A call the client was never shown, like a subagent's, gets its own card.
+	if allowed, err := s.Confirm(tool.WithProgressCall(ctx, "subagent-call"), "Run command?"); err != nil || !allowed {
+		t.Fatalf("Confirm = %v, %v", allowed, err)
+	}
+	for range 2 {
+		select {
+		case <-client.updates:
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for permission updates")
+		}
+	}
+
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	if len(client.permissionIDs) != 2 || client.permissionIDs[0] != "call-1" {
+		t.Fatalf("permission requests = %v, want call-1 first", client.permissionIDs)
+	}
+	card := client.permissionIDs[1]
+	if card == "subagent-call" || !slices.Equal(client.startIDs, []acp.ToolCallId{card}) || !slices.Equal(client.completeIDs, []acp.ToolCallId{card}) {
+		t.Fatalf("permission cards = starts:%v completes:%v requests:%v", client.startIDs, client.completeIDs, client.permissionIDs)
+	}
+}
+
 func TestACPAdvertisedElicitationFailureCancelsInsteadOfAcceptingDefaults(t *testing.T) {
 	agentSide, clientSide := net.Pipe()
 	defer agentSide.Close()

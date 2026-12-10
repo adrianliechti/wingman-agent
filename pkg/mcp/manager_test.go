@@ -70,18 +70,18 @@ func TestCreateCommandTransportIncludesServerEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	command, ok := transport.(*sdkmcp.CommandTransport)
+	command, ok := transport.(*stdioTransport)
 	if !ok {
 		t.Fatalf("transport type = %T", transport)
 	}
-	if command.Command.Dir == "" || command.Command.Path == "" {
-		t.Fatalf("command = %#v", command.Command)
+	if command.cmd.Dir == "" || command.cmd.Path == "" {
+		t.Fatalf("command = %#v", command.cmd)
 	}
-	joined := strings.Join(command.Command.Env, "\n")
+	joined := strings.Join(command.cmd.Env, "\n")
 	if !strings.Contains(joined, "MCP_PARENT=parent") || !strings.Contains(joined, "MCP_TOKEN=secret") {
 		t.Fatalf("environment missing parent or server value: %q", joined)
 	}
-	if len(command.Command.Env) == 0 {
+	if len(command.cmd.Env) == 0 {
 		t.Fatal("command environment was not set")
 	}
 }

@@ -64,9 +64,11 @@ func dropReservedMeta(value any) (changed bool) {
 	return changed
 }
 
+// namespacedMetaKey reports whether a _meta key may go on the wire: one under
+// Wingman's own prefix or under a reverse-DNS one.
 func namespacedMetaKey(name string) bool {
 	prefix, local, ok := strings.Cut(name, "/")
-	return ok && local != "" && strings.Contains(prefix, ".")
+	return ok && local != "" && (prefix == MetaNamespace || strings.Contains(prefix, "."))
 }
 
 func (c *AgentConnection) sendLocked(ctx context.Context, id SessionId, update SessionUpdate) error {

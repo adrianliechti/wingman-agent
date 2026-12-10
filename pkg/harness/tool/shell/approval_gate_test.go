@@ -113,7 +113,7 @@ func TestSandboxDecidesWhichSessionInputIsReviewed(t *testing.T) {
 				want = tc.sandboxed
 			}
 			m := NewExecManager(nil)
-			s := &execSession{sandboxed: sandboxed, tty: true, stdin: &reviewWriteCloser{}, done: make(chan struct{}), cancel: func() {}}
+			s := &execSession{sandboxed: sandboxed, tty: true, stdin: &reviewWriteCloser{}, done: make(chan struct{}), cancel: func(error) {}}
 			reviews, before := 0, 0
 			elicit := countingReviewer(&reviews)
 			for _, input := range tc.inputs {

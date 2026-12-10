@@ -36,8 +36,8 @@ type (
 type Meta = map[string]any
 
 // MetaNamespace prefixes the _meta keys of Wingman's own extensions. Keys
-// without a namespace are reserved for the protocol and do not reach the peer.
-const MetaNamespace = "io.github.adrianliechti.wingman"
+// without a prefix are reserved for the protocol and do not reach the peer.
+const MetaNamespace = "wingman"
 
 // MetaKey names a _meta field of Wingman's own extensions.
 func MetaKey(name string) string { return MetaNamespace + "/" + name }

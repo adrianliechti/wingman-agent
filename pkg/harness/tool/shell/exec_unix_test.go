@@ -5,6 +5,7 @@ package shell
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,16 +29,17 @@ func TestExecValidationMetadataKeepsWorkdirThroughPolling(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pending, err := executeExecSession(t.Context(), m, nil, map[string]any{"session_id": 1, "wait": 0})
+	id := sessionID(t, started)
+	pending, err := executeExecSession(t.Context(), m, nil, map[string]any{"session_id": id, "wait": 0})
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed, err := executeExecSession(t.Context(), m, nil, map[string]any{"session_id": 1, "input": "done\n", "wait": 10})
+	completed, err := executeExecSession(t.Context(), m, nil, map[string]any{"session_id": id, "input": "done\n", "wait": 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, result := range []tool.Result{started, pending, completed} {
-		if result.Metadata["session_id"] != 1 || result.Metadata["command"] != command || result.Metadata["workdir"] != subdir || result.Metadata["validation"] != true {
+		if result.Metadata["session_id"] != id || result.Metadata["command"] != command || result.Metadata["workdir"] != subdir || result.Metadata["validation"] != true {
 			t.Fatalf("lost validation attribution: %+v", result)
 		}
 	}
@@ -107,11 +109,12 @@ func TestExecCommandBackgroundPollKill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.Content.Text(), "started") || !strings.Contains(out.Content.Text(), "session_id 1") {
+	id := sessionID(t, out)
+	if !strings.Contains(out.Content.Text(), "started") || !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", id)) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": 1, "wait": 0})
+	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": id, "wait": 0})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,15 +122,15 @@ func TestExecCommandBackgroundPollKill(t *testing.T) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": 1, "kill": true})
+	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": id, "kill": true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.Content.Text(), "Session 1 killed") {
+	if !strings.Contains(out.Content.Text(), fmt.Sprintf("Session %d killed", id)) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	if _, err := executeExecSession(ctx, m, nil, map[string]any{"session_id": 1}); err == nil {
+	if _, err := executeExecSession(ctx, m, nil, map[string]any{"session_id": id}); err == nil {
 		t.Fatal("expected error for removed session")
 	}
 }
@@ -145,11 +148,12 @@ func TestExecSessionStdin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.Content.Text(), "session_id 1") {
+	id := sessionID(t, out)
+	if !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", id)) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": 1, "input": "hello\n", "wait": 1})
+	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": id, "input": "hello\n", "wait": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +161,7 @@ func TestExecSessionStdin(t *testing.T) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": 1, "eof": true, "wait": 10})
+	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": id, "eof": true, "wait": 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,11 +212,12 @@ func TestExecSessionTTYStdinEOF(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.Content.Text(), "session_id 1") {
+	id := sessionID(t, out)
+	if !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", id)) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": 1, "input": "hello\n", "wait": 1})
+	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": id, "input": "hello\n", "wait": 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +225,7 @@ func TestExecSessionTTYStdinEOF(t *testing.T) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": 1, "eof": true, "wait": 10})
+	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": id, "eof": true, "wait": 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,11 +255,12 @@ func TestExecSessionDangerousInputConfirmed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.Content.Text(), "session_id 1") {
+	id := sessionID(t, out)
+	if !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", id)) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	_, err = executeExecSession(ctx, m, elicit, map[string]any{"session_id": 1, "input": "sudo rm -rf /tmp/x\n"})
+	_, err = executeExecSession(ctx, m, elicit, map[string]any{"session_id": id, "input": "sudo rm -rf /tmp/x\n"})
 	if err == nil || !strings.Contains(err.Error(), "denied") {
 		t.Fatalf("dangerous stdin not denied: %v", err)
 	}
@@ -262,7 +268,7 @@ func TestExecSessionDangerousInputConfirmed(t *testing.T) {
 		t.Fatalf("confirm called %d times, want 1", confirmCalls)
 	}
 
-	if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": 1, "input": "hello\n", "wait": 1}); err != nil {
+	if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": id, "input": "hello\n", "wait": 1}); err != nil {
 		t.Fatalf("benign stdin failed: %v", err)
 	}
 	if confirmCalls != 1 {
@@ -304,18 +310,19 @@ func TestExecSessionDangerousInputCannotBeSplitAcrossWrites(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(out.Content.Text(), "session_id 1") {
+			id := sessionID(t, out)
+			if !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", id)) {
 				t.Fatalf("output = %q", out.Content.Text())
 			}
 
-			if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": 1, "input": tc.line[:1], "wait": 0}); err != nil {
+			if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": id, "input": tc.line[:1], "wait": 0}); err != nil {
 				t.Fatalf("partial input failed: %v", err)
 			}
 			if confirmCalls != 0 {
 				t.Fatalf("partial input prompted before submission (%d calls)", confirmCalls)
 			}
 
-			_, err = executeExecSession(ctx, m, elicit, map[string]any{"session_id": 1, "input": tc.line[1:] + "\n"})
+			_, err = executeExecSession(ctx, m, elicit, map[string]any{"session_id": id, "input": tc.line[1:] + "\n"})
 			if err == nil || !strings.Contains(err.Error(), "denied") {
 				t.Fatalf("split dangerous stdin not denied: %v", err)
 			}
@@ -353,12 +360,13 @@ func TestExecSessionPendingInputCheckedBeforeEOFOrCtrlD(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(out.Content.Text(), "session_id 1") {
+			id := sessionID(t, out)
+			if !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", id)) {
 				t.Fatalf("output = %q", out.Content.Text())
 			}
 
 			if _, err := executeExecSession(ctx, m, elicit, map[string]any{
-				"session_id": 1,
+				"session_id": id,
 				"input":      tc.line,
 				"wait":       0,
 			}); err != nil {
@@ -368,14 +376,14 @@ func TestExecSessionPendingInputCheckedBeforeEOFOrCtrlD(t *testing.T) {
 				t.Fatalf("unsubmitted input prompted early (%d calls)", confirmCalls)
 			}
 
-			if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": 1, "eof": true}); err == nil || !strings.Contains(err.Error(), "denied") {
+			if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": id, "eof": true}); err == nil || !strings.Contains(err.Error(), "denied") {
 				t.Fatalf("dangerous pending input was not denied before EOF: %v", err)
 			}
 			if confirmCalls != 1 || !strings.Contains(approvalMessage, tc.line) {
 				t.Fatalf("EOF approval = %q (%d calls)", approvalMessage, confirmCalls)
 			}
 
-			if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": 1, "input": "\x04"}); err == nil || !strings.Contains(err.Error(), "denied") {
+			if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": id, "input": "\x04"}); err == nil || !strings.Contains(err.Error(), "denied") {
 				t.Fatalf("raw Ctrl-D was not denied: %v", err)
 			}
 			if confirmCalls != 2 {
@@ -409,12 +417,13 @@ func TestExecSessionPromptTransformationAcrossStateAndWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.Content.Text(), "session_id 1") {
+	id := sessionID(t, out)
+	if !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", id)) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
 	for _, input := range []string{`a='$'` + "\n", `b="$a(touch /tmp/wingman-marker)"` + "\n", `echo ${b@`} {
-		if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": 1, "input": input, "wait": 0}); err != nil {
+		if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": id, "input": input, "wait": 0}); err != nil {
 			t.Fatalf("safe setup/partial input %q failed: %v", input, err)
 		}
 	}
@@ -422,7 +431,7 @@ func TestExecSessionPromptTransformationAcrossStateAndWrites(t *testing.T) {
 		t.Fatalf("setup or partial expansion prompted early (%d calls)", confirmCalls)
 	}
 
-	if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": 1, "input": "P}\n"}); err == nil || !strings.Contains(err.Error(), "denied") {
+	if _, err := executeExecSession(ctx, m, elicit, map[string]any{"session_id": id, "input": "P}\n"}); err == nil || !strings.Contains(err.Error(), "denied") {
 		t.Fatalf("split @P expansion was not denied: %v", err)
 	}
 	if confirmCalls != 1 || !strings.Contains(approvalMessage, `echo ${b@P}`) {
@@ -485,11 +494,12 @@ func TestExecSessionCtrlCInterruptsPipeSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.Content.Text(), "session_id 1") {
+	id := sessionID(t, out)
+	if !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", id)) {
 		t.Fatalf("output = %q", out.Content.Text())
 	}
 
-	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": 1, "input": "\u0003", "wait": 10})
+	out, err = executeExecSession(ctx, m, nil, map[string]any{"session_id": id, "input": "\u0003", "wait": 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,9 +519,9 @@ func TestExecSessionPollReportsExitedProcessWithZeroWait(t *testing.T) {
 			m.Close()
 			t.Fatal(err)
 		}
-		if s := m.get(1); s != nil {
+		if s := m.get(sessionID(t, out)); s != nil {
 			<-s.done
-			out, err = executeExecSession(t.Context(), m, nil, map[string]any{"session_id": 1, "wait": 0})
+			out, err = executeExecSession(t.Context(), m, nil, map[string]any{"session_id": s.id, "wait": 0})
 			if err != nil {
 				m.Close()
 				t.Fatal(err)
@@ -535,7 +545,7 @@ func TestExecCommandZeroWaitReturnsExitedProcessInline(t *testing.T) {
 		}
 		// Either the process had not exited yet (a session is handed back) or it
 		// had, in which case the result must be the completed one.
-		if !strings.Contains(out.Content.Text(), "Command completed") && !strings.Contains(out.Content.Text(), "session_id 1") {
+		if !strings.Contains(out.Content.Text(), "Command completed") && !strings.Contains(out.Content.Text(), fmt.Sprintf("session_id %d", sessionID(t, out))) {
 			t.Fatalf("unexpected result: %q", out.Content.Text())
 		}
 	}
@@ -601,5 +611,25 @@ func TestExecEscalationKeepsPrivateTemp(t *testing.T) {
 	})
 	if err != nil || result.IsError || !strings.Contains(result.Content.Text(), "staged") {
 		t.Fatalf("escalated run lost private temp: %+v, %v", result, err)
+	}
+}
+
+func TestExecSessionIDsDoNotRepeatAcrossManagers(t *testing.T) {
+	restored, current := NewExecManager(nil), NewExecManager(nil)
+	defer restored.Close()
+	defer current.Close()
+	start := func(m *ExecManager) int {
+		out, err := executeExecCommand(t.Context(), m, t.TempDir(), nil, nil, map[string]any{"command": "sleep 30", "wait": 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sessionID(t, out)
+	}
+	stale, fresh := start(restored), start(current)
+	if stale == fresh || stale > 999_999 || fresh > 999_999 {
+		t.Fatalf("session IDs %d and %d", stale, fresh)
+	}
+	if _, err := executeExecSession(t.Context(), current, nil, map[string]any{"session_id": stale, "kill": true}); err == nil {
+		t.Fatal("an ID from another manager reached its process")
 	}
 }

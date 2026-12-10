@@ -106,3 +106,30 @@ func TestToolboxRunsNestedCallsUnderHooks(t *testing.T) {
 }
 
 type unset struct{ tool.Toolbox }
+
+func TestNestedHookContextReachesTheModelWithTheCaller(t *testing.T) {
+	var inner string
+	tools := []tool.Tool{
+		{Name: "outer", Composite: true, Execute: func(ctx context.Context, _ map[string]any) (tool.Result, error) {
+			inner = tool.ToolboxFromContext(ctx).Call(ctx, "inner", nil).Content.Text()
+			return tool.Text("done"), nil
+		}},
+		{Name: "inner", Execute: func(context.Context, map[string]any) (tool.Result, error) {
+			return tool.Text(`{"ok":true}`), nil
+		}},
+	}
+	a := &Agent{Config: &Config{Hooks: hook.Hooks{
+		PostToolUse: []hook.PostToolUse{func(_ context.Context, call tool.ToolCall, _ string) (hook.Outcome, error) {
+			return hook.Outcome{AdditionalContext: []string{"checked " + call.Name}}, nil
+		}},
+	}}}
+
+	result := a.runSingleToolCall(t.Context(), ToolCall{ID: "c1", Name: "outer", Args: `{}`}, tools)
+	// The calling tool parses what it gets; the context goes with its own result.
+	if inner != `{"ok":true}` {
+		t.Fatalf("nested result = %q", inner)
+	}
+	if want := "done\n\n<hook-context>\nchecked inner\n\nchecked outer\n</hook-context>"; result.Content.Text() != want {
+		t.Fatalf("result = %q", result.Content.Text())
+	}
+}

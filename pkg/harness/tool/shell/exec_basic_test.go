@@ -26,6 +26,15 @@ func runExec(t *testing.T, command string) tool.Result {
 	return result
 }
 
+func sessionID(t *testing.T, result tool.Result) int {
+	t.Helper()
+	id, ok := result.Metadata["session_id"].(int)
+	if !ok {
+		t.Fatalf("result has no session id: %+v", result)
+	}
+	return id
+}
+
 func TestExecCommandHandlesShellScriptsAndMergedOutput(t *testing.T) {
 	command := `x=hello; for y in world again; do echo "$x $y"; done; echo stderr >&2`
 	if runtime.GOOS == "windows" {
