@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
@@ -16,34 +15,34 @@ import (
 )
 
 const (
-	optionAllowOnce   acpsdk.PermissionOptionId = "allow-once"
-	optionAllowAlways acpsdk.PermissionOptionId = "allow-always"
-	optionRejectOnce  acpsdk.PermissionOptionId = "reject-once"
-	optionCancel      acpsdk.PermissionOptionId = "cancel"
+	optionAllowOnce   acp.PermissionOptionId = "allow-once"
+	optionAllowAlways acp.PermissionOptionId = "allow-always"
+	optionRejectOnce  acp.PermissionOptionId = "reject-once"
+	optionCancel      acp.PermissionOptionId = "cancel"
 
-	optionExecpolicyAmendment     acpsdk.PermissionOptionId = "accept-execpolicy-amendment"
-	optionAllowPermissionsTurn    acpsdk.PermissionOptionId = "allow-permissions-turn"
-	optionAllowPermissionsSession acpsdk.PermissionOptionId = "allow-permissions-session"
-	optionRejectPermissions       acpsdk.PermissionOptionId = "reject-permissions"
+	optionExecpolicyAmendment     acp.PermissionOptionId = "accept-execpolicy-amendment"
+	optionAllowPermissionsTurn    acp.PermissionOptionId = "allow-permissions-turn"
+	optionAllowPermissionsSession acp.PermissionOptionId = "allow-permissions-session"
+	optionRejectPermissions       acp.PermissionOptionId = "reject-permissions"
 )
 
-func permissionOptions() []acpsdk.PermissionOption {
-	return []acpsdk.PermissionOption{
-		{OptionId: optionAllowOnce, Name: "Allow Once", Kind: acpsdk.PermissionOptionKindAllowOnce},
-		{OptionId: optionAllowAlways, Name: "Allow for Session", Kind: acpsdk.PermissionOptionKindAllowAlways},
-		{OptionId: optionRejectOnce, Name: "Reject", Kind: acpsdk.PermissionOptionKindRejectOnce},
+func permissionOptions() []acp.PermissionOption {
+	return []acp.PermissionOption{
+		{OptionId: optionAllowOnce, Name: "Allow Once", Kind: acp.PermissionOptionKindAllowOnce},
+		{OptionId: optionAllowAlways, Name: "Allow for Session", Kind: acp.PermissionOptionKindAllowAlways},
+		{OptionId: optionRejectOnce, Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
 	}
 }
 
 type approvalChoice struct {
-	option   acpsdk.PermissionOption
+	option   acp.PermissionOption
 	decision any
 }
 
-func permissionOption(id acpsdk.PermissionOptionId, name string, kind acpsdk.PermissionOptionKind, changes ...map[string]any) acpsdk.PermissionOption {
-	option := acpsdk.PermissionOption{OptionId: id, Name: name, Kind: kind}
+func permissionOption(id acp.PermissionOptionId, name string, kind acp.PermissionOptionKind, changes ...map[string]any) acp.PermissionOption {
+	option := acp.PermissionOption{OptionId: id, Name: name, Kind: kind}
 	if len(changes) > 0 {
-		option.Meta = acpjson.Metadata(map[string]any{"permission": map[string]any{"version": 1, "changes": changes}})
+		option.Meta = acpjson.Metadata(map[string]any{acp.MetaKey("permission"): map[string]any{"version": 1, "changes": changes}})
 	}
 	return option
 }
@@ -51,11 +50,11 @@ func permissionOption(id acpsdk.PermissionOptionId, name string, kind acpsdk.Per
 type approver struct {
 	ctx       context.Context
 	conn      acp.ClientConnection
-	sessionID acpsdk.SessionId
-	client    acpsdk.ClientCapabilities
+	sessionID acp.SessionId
+	client    acp.ClientCapabilities
 }
 
-func newApprover(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, client acpsdk.ClientCapabilities) *approver {
+func newApprover(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, client acp.ClientCapabilities) *approver {
 	return &approver{
 		ctx: ctx, conn: conn, sessionID: sid, client: client,
 	}
@@ -73,19 +72,19 @@ func (a *approver) forRequest(requestCtx context.Context) (*approver, func()) {
 	}
 }
 
-func pendingToolCall(id string, kind acpsdk.ToolKind) acpsdk.ToolCallUpdate {
-	status := acpsdk.ToolCallStatusPending
-	return acpsdk.ToolCallUpdate{ToolCallId: acpsdk.ToolCallId(id), Kind: acpsdk.PatchSet(kind), Status: acpsdk.PatchSet(status)}
+func pendingToolCall(id string, kind acp.ToolKind) acp.ToolCallUpdate {
+	status := acp.ToolCallStatusPending
+	return acp.ToolCallUpdate{ToolCallId: acp.ToolCallId(id), Kind: acp.PatchSet(kind), Status: acp.PatchSet(status)}
 }
 
-func (a *approver) ask(tc acpsdk.ToolCallUpdate) (id acpsdk.PermissionOptionId, ok bool) {
+func (a *approver) ask(tc acp.ToolCallUpdate) (id acp.PermissionOptionId, ok bool) {
 	return a.askWithOptions(tc, permissionOptions())
 }
 
-func (a *approver) askWithOptions(tc acpsdk.ToolCallUpdate, options []acpsdk.PermissionOption) (id acpsdk.PermissionOptionId, ok bool) {
-	resp, err := callClient(a.ctx, a.conn, func() (acpsdk.RequestPermissionResponse, error) {
-		return a.conn.RequestPermission(a.ctx, acpsdk.RequestPermissionRequest{
-			SessionId: a.sessionID, ToolCall: tc, Options: options,
+func (a *approver) askWithOptions(tc acp.ToolCallUpdate, options []acp.PermissionOption) (id acp.PermissionOptionId, ok bool) {
+	resp, err := callClient(a.ctx, a.conn, func() (acp.RequestPermissionResponse, error) {
+		return a.conn.RequestPermission(a.ctx, acp.RequestPermissionRequest{
+			SessionId: a.sessionID, Subject: acp.ToolCallSubject(tc), Options: options,
 		})
 	})
 	if err != nil || a.ctx.Err() != nil || resp.Outcome.Cancelled != nil || resp.Outcome.Selected == nil {
@@ -108,20 +107,20 @@ func (a *approver) handleExec(p execApprovalParams, toolName string) execApprova
 		}
 		toolCallID = "approval:" + approvalID
 	}
-	tc := pendingToolCall(toolCallID, acpsdk.ToolKindExecute)
-	tc.Title = acpsdk.PatchSet(title)
+	tc := pendingToolCall(toolCallID, acp.ToolKindExecute)
+	tc.Title = acp.PatchSet(title)
 	if toolName != "" {
-		tc.Name = acpsdk.PatchSet(toolName)
+		tc.Name = acp.PatchSet(toolName)
 	}
 	if p.Reason != "" {
-		tc.Content = acpsdk.PatchSet([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(p.Reason))})
+		tc.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(p.Reason))})
 	}
 	if p.Command != "" {
 		command := stripShellPrefix(p.Command)
 		if command == "" {
 			command = p.Command
 		}
-		tc.RawInput = acpsdk.PatchSet(acpjson.Raw(commandRawInput(command, p.Cwd)))
+		tc.RawInput = acp.PatchSet(acpjson.Raw(commandRawInput(command, p.Cwd)))
 	}
 
 	response := execApprovalResponse{Decision: "cancel"}
@@ -136,15 +135,15 @@ func (a *approver) handleExec(p execApprovalParams, toolName string) execApprova
 		}
 	}
 	if separate {
-		status := acpsdk.ToolCallStatusCompleted
+		status := acp.ToolCallStatusCompleted
 		if response.Decision == "decline" || response.Decision == "cancel" {
-			status = acpsdk.ToolCallStatusFailed
+			status = acp.ToolCallStatusFailed
 		}
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 2*time.Second)
 		defer cancel()
-		_ = notifyClient(finishCtx, a.conn, a.sessionID, acpsdk.UpdateToolCall(tc.ToolCallId,
-			acpsdk.WithUpdateStatus(status),
-			acpsdk.WithUpdateRawOutput(map[string]any{"decision": response.Decision}),
+		_ = notifyClient(finishCtx, a.conn, a.sessionID, acp.UpdateToolCall(tc.ToolCallId,
+			acp.WithUpdateStatus(status),
+			acp.WithUpdateRawOutput(map[string]any{"decision": response.Decision}),
 		))
 	}
 	return response
@@ -160,10 +159,10 @@ func unmatchedCommandDecision(choices []approvalChoice) any {
 }
 
 func (a *approver) handleFile(p fileApprovalParams) fileApprovalResponse {
-	tc := pendingToolCall(p.ItemID, acpsdk.ToolKindEdit)
-	tc.Title = acpsdk.PatchSet("Edit files")
+	tc := pendingToolCall(p.ItemID, acp.ToolKindEdit)
+	tc.Title = acp.PatchSet("Edit files")
 	if p.Reason != "" {
-		tc.Content = acpsdk.PatchSet([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(p.Reason))})
+		tc.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(p.Reason))})
 	}
 
 	choices := fileApprovalChoices(p)
@@ -182,10 +181,10 @@ func (a *approver) handleFile(p fileApprovalParams) fileApprovalResponse {
 func (a *approver) handlePermissions(p permissionsApprovalParams) permissionsApprovalResponse {
 	tc := permissionsToolCall(p)
 
-	options := []acpsdk.PermissionOption{
-		permissionOption(optionAllowPermissionsSession, "Allow for Session", acpsdk.PermissionOptionKindAllowAlways, permissionGrantChanges(p.Permissions, "session")...),
-		permissionOption(optionAllowPermissionsTurn, "Allow Once", acpsdk.PermissionOptionKindAllowOnce, permissionGrantChanges(p.Permissions, "turn")...),
-		permissionOption(optionRejectPermissions, "Reject", acpsdk.PermissionOptionKindRejectOnce),
+	options := []acp.PermissionOption{
+		permissionOption(optionAllowPermissionsSession, "Allow for Session", acp.PermissionOptionKindAllowAlways, permissionGrantChanges(p.Permissions, "session")...),
+		permissionOption(optionAllowPermissionsTurn, "Allow Once", acp.PermissionOptionKindAllowOnce, permissionGrantChanges(p.Permissions, "turn")...),
+		permissionOption(optionRejectPermissions, "Reject", acp.PermissionOptionKindRejectOnce),
 	}
 	id, ok := a.askWithOptions(tc, options)
 	if !ok {
@@ -201,23 +200,23 @@ func (a *approver) handlePermissions(p permissionsApprovalParams) permissionsApp
 	}
 }
 
-func permissionsToolCall(p permissionsApprovalParams) acpsdk.ToolCallUpdate {
-	tc := pendingToolCall(p.ItemID, acpsdk.ToolKindOther)
-	tc.Title = acpsdk.PatchSet("Permissions request")
-	tc.Name = acpsdk.PatchSet("request_permissions")
+func permissionsToolCall(p permissionsApprovalParams) acp.ToolCallUpdate {
+	tc := pendingToolCall(p.ItemID, acp.ToolKindOther)
+	tc.Title = acp.PatchSet("Permissions request")
+	tc.Name = acp.PatchSet("request_permissions")
 	if content := formatRequestedPermissions(p.Permissions); content != "" {
 		if p.Reason != "" {
 			content = p.Reason + "\n\n" + content
 		}
-		tc.Content = acpsdk.PatchSet([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(content))})
+		tc.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(content))})
 	} else if p.Reason != "" {
-		tc.Content = acpsdk.PatchSet([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(p.Reason))})
+		tc.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(p.Reason))})
 	}
 	return tc
 }
 
-func approvalOptions(choices []approvalChoice) []acpsdk.PermissionOption {
-	options := make([]acpsdk.PermissionOption, 0, len(choices))
+func approvalOptions(choices []approvalChoice) []acp.PermissionOption {
+	options := make([]acp.PermissionOption, 0, len(choices))
 	for _, choice := range choices {
 		options = append(options, choice.option)
 	}
@@ -246,17 +245,17 @@ func commandApprovalChoices(p execApprovalParams) []approvalChoice {
 			choices = append(choices, networkPolicyChoice(networkIndex, *decision.network))
 			networkIndex++
 		case decision.name == "accept":
-			choices = append(choices, approvalChoice{permissionOption(optionAllowOnce, "Allow Once", acpsdk.PermissionOptionKindAllowOnce), "accept"})
+			choices = append(choices, approvalChoice{permissionOption(optionAllowOnce, "Allow Once", acp.PermissionOptionKindAllowOnce), "accept"})
 		case decision.name == "acceptForSession":
 			choices = append(choices, sessionCommandChoice(p.NetworkApprovalContext))
 		case decision.name == "decline":
-			choices = append(choices, approvalChoice{permissionOption(optionRejectOnce, "Reject", acpsdk.PermissionOptionKindRejectOnce), "decline"})
+			choices = append(choices, approvalChoice{permissionOption(optionRejectOnce, "Reject", acp.PermissionOptionKindRejectOnce), "decline"})
 		case decision.name == "cancel":
 			name := "Reject"
 			if offersDecline {
 				name = "Reject and Stop"
 			}
-			choices = append(choices, approvalChoice{permissionOption(optionCancel, name, acpsdk.PermissionOptionKindRejectOnce), "cancel"})
+			choices = append(choices, approvalChoice{permissionOption(optionCancel, name, acp.PermissionOptionKindRejectOnce), "cancel"})
 		}
 	}
 	return choices
@@ -319,7 +318,7 @@ func sessionCommandChoice(network *networkApprovalContext) approvalChoice {
 			"targets":     []any{map[string]any{"type": "network", "matcher": matcher}},
 		})
 	}
-	return approvalChoice{permissionOption(optionAllowAlways, name, acpsdk.PermissionOptionKindAllowAlways, changes...), "acceptForSession"}
+	return approvalChoice{permissionOption(optionAllowAlways, name, acp.PermissionOptionKindAllowAlways, changes...), "acceptForSession"}
 }
 
 func execpolicyChoice(amendment []string) approvalChoice {
@@ -329,7 +328,7 @@ func execpolicyChoice(amendment []string) approvalChoice {
 		label = fmt.Sprintf("Allow Commands Starting With `%s`", prefix)
 	}
 	return approvalChoice{
-		permissionOption(optionExecpolicyAmendment, label, acpsdk.PermissionOptionKindAllowAlways, map[string]any{
+		permissionOption(optionExecpolicyAmendment, label, acp.PermissionOptionKindAllowAlways, map[string]any{
 			"type": "policy_rule", "operation": "add", "ruleBehavior": "allow",
 			"description": "Allow commands starting with " + prefix,
 			"targets":     []any{map[string]any{"type": "command", "matcher": map[string]any{"type": "argv_prefix", "argv": amendment}}},
@@ -339,13 +338,13 @@ func execpolicyChoice(amendment []string) approvalChoice {
 }
 
 func networkPolicyChoice(index int, amendment networkPolicyAmendment) approvalChoice {
-	kind := acpsdk.PermissionOptionKindAllowAlways
+	kind := acp.PermissionOptionKindAllowAlways
 	verb := "Allow"
 	if amendment.Action == "deny" {
-		kind = acpsdk.PermissionOptionKindRejectAlways
+		kind = acp.PermissionOptionKindRejectAlways
 		verb = "Block"
 	}
-	id := acpsdk.PermissionOptionId(fmt.Sprintf("apply-network-policy-amendment:%d", index))
+	id := acp.PermissionOptionId(fmt.Sprintf("apply-network-policy-amendment:%d", index))
 	return approvalChoice{
 		permissionOption(id, fmt.Sprintf("%s %s in the Future", verb, amendment.Host), kind, map[string]any{
 			"type": "policy_rule", "operation": "add", "ruleBehavior": amendment.Action,
@@ -369,9 +368,9 @@ func fileApprovalChoices(p fileApprovalParams) []approvalChoice {
 		})
 	}
 	return []approvalChoice{
-		{permissionOption(optionAllowOnce, "Allow Once", acpsdk.PermissionOptionKindAllowOnce), "accept"},
-		{permissionOption(optionAllowAlways, name, acpsdk.PermissionOptionKindAllowAlways, changes...), "acceptForSession"},
-		{permissionOption(optionRejectOnce, "Reject", acpsdk.PermissionOptionKindRejectOnce), "decline"},
+		{permissionOption(optionAllowOnce, "Allow Once", acp.PermissionOptionKindAllowOnce), "accept"},
+		{permissionOption(optionAllowAlways, name, acp.PermissionOptionKindAllowAlways, changes...), "acceptForSession"},
+		{permissionOption(optionRejectOnce, "Reject", acp.PermissionOptionKindRejectOnce), "decline"},
 	}
 }
 
@@ -484,10 +483,10 @@ func (a *approver) handleElicitation(p elicitationParams) elicitationResponse {
 	if p.ServerName != "" {
 		title = fmt.Sprintf("%s: %s", p.ServerName, title)
 	}
-	tc := pendingToolCall("mcp-elicitation:"+uuid.NewString(), acpsdk.ToolKindOther)
-	tc.Title = acpsdk.PatchSet(title)
+	tc := pendingToolCall("mcp-elicitation:"+uuid.NewString(), acp.ToolKindOther)
+	tc.Title = acp.PatchSet(title)
 	if p.Message != "" {
-		tc.Content = acpsdk.PatchSet([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(p.Message))})
+		tc.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(p.Message))})
 	}
 
 	response := elicitationResponse{Action: "cancel"}
@@ -502,9 +501,9 @@ func (a *approver) handleElicitation(p elicitationParams) elicitationResponse {
 	// Synthetic permission cards have no backend completion event; close them even after cancellation.
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 2*time.Second)
 	defer cancel()
-	_ = notifyClient(finishCtx, a.conn, a.sessionID, acpsdk.UpdateToolCall(tc.ToolCallId,
-		acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusCompleted),
-		acpsdk.WithUpdateRawOutput(map[string]any{"action": response.Action}),
+	_ = notifyClient(finishCtx, a.conn, a.sessionID, acp.UpdateToolCall(tc.ToolCallId,
+		acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+		acp.WithUpdateRawOutput(map[string]any{"action": response.Action}),
 	))
 	return response
 }
@@ -534,25 +533,24 @@ func isMessageOnlyElicitation(p elicitationParams) bool {
 }
 
 func (a *approver) handleFormElicitation(p elicitationParams) elicitationResponse {
-	var schema acpsdk.ElicitationSchema
+	var schema acp.ElicitationSchema
 	if len(p.RequestedSchema) > 0 {
 		if err := json.Unmarshal(p.RequestedSchema, &schema); err != nil {
 			return elicitationResponse{Action: "cancel", Content: nil, Meta: nil}
 		}
 	}
 	if schema.Type == "" {
-		schema.Type = acpsdk.ElicitationSchemaTypeObject
+		schema.Type = acp.ElicitationSchemaTypeObject
 	}
 	if schema.Properties == nil {
-		schema.Properties = map[string]acpsdk.ElicitationPropertySchema{}
+		schema.Properties = map[string]acp.ElicitationPropertySchema{}
 	}
 
-	resp, err := callClient(a.ctx, a.conn, func() (acpsdk.CreateElicitationResponse, error) {
-		return a.conn.CreateElicitation(a.ctx, acpsdk.CreateElicitationRequest{
-			Form: &acpsdk.CreateElicitationForm{
-				Session: &acpsdk.ElicitationSessionScope{SessionId: a.sessionID}, Meta: acpjson.Metadata(p.Meta),
+	resp, err := callClient(a.ctx, a.conn, func() (acp.CreateElicitationResponse, error) {
+		return a.conn.CreateElicitation(a.ctx, acp.CreateElicitationRequest{
+			Form: &acp.CreateElicitationForm{
+				Session: &acp.ElicitationSessionScope{SessionId: a.sessionID}, Meta: acpjson.Metadata(p.Meta),
 				Message:         p.Message,
-				Mode:            "form",
 				RequestedSchema: schema,
 			},
 		})
@@ -575,14 +573,13 @@ func (a *approver) handleURLElicitation(p elicitationParams) elicitationResponse
 	}
 	// MCP servers can reuse their own IDs across sessions. ACP requires each
 	// outstanding URL interaction to have a unique ID on the client connection.
-	id := acpsdk.ElicitationId(uuid.NewString())
-	resp, err := callClient(a.ctx, a.conn, func() (acpsdk.CreateElicitationResponse, error) {
-		return a.conn.CreateElicitation(a.ctx, acpsdk.CreateElicitationRequest{
-			Url: &acpsdk.CreateElicitationUrl{
-				Session: &acpsdk.ElicitationSessionScope{SessionId: a.sessionID}, Meta: acpjson.Metadata(p.Meta),
+	id := acp.ElicitationId(uuid.NewString())
+	resp, err := callClient(a.ctx, a.conn, func() (acp.CreateElicitationResponse, error) {
+		return a.conn.CreateElicitation(a.ctx, acp.CreateElicitationRequest{
+			Url: &acp.CreateElicitationUrl{
+				Session: &acp.ElicitationSessionScope{SessionId: a.sessionID}, Meta: acpjson.Metadata(p.Meta),
 				ElicitationId: id,
 				Message:       p.Message,
-				Mode:          "url",
 				Url:           p.URL,
 			},
 		})

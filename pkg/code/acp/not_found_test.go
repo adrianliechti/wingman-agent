@@ -5,8 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 )
@@ -17,7 +15,7 @@ func TestLoadingASessionTheAgentLacksIsNotFound(t *testing.T) {
 	if err := notFound(acp.SessionNotFound("lost"), "lost"); !errors.Is(err, code.ErrSessionNotFound) {
 		t.Fatalf("resource not found: %v", err)
 	}
-	other := acpsdk.NewInternalError(map[string]any{"error": "disk full"})
+	other := acp.NewInternalError(map[string]any{"error": "disk full"})
 	if err := notFound(other, "kept"); err != other || errors.Is(err, code.ErrSessionNotFound) {
 		t.Fatalf("an internal error: %v", err)
 	}
@@ -37,16 +35,16 @@ func TestClosingAnAgentThatNeverStarted(t *testing.T) {
 // An agent that wants a login answers "authentication required"; the user
 // reads how to log in, from the methods it offered, as Copilot's.
 func TestALoginErrorSaysHowToLogIn(t *testing.T) {
-	var initialized acpsdk.InitializeResponse
-	if err := json.Unmarshal([]byte(`{"protocolVersion":1,"agentInfo":{"name":"Copilot","title":"Copilot","version":"1"},"authMethods":[{"id":"copilot-login","name":"Log in with Copilot CLI","description":"Run `+"`copilot login`"+` in the terminal"}]}`), &initialized); err != nil {
+	var initialized acp.InitializeResponse
+	if err := json.Unmarshal([]byte(`{"protocolVersion":2,"info":{"name":"Copilot","title":"Copilot","version":"1"},"authMethods":[{"type":"agent","methodId":"copilot-login","name":"Log in with Copilot CLI","description":"Run `+"`copilot login`"+` in the terminal"}]}`), &initialized); err != nil {
 		t.Fatal(err)
 	}
 	login, method := loginHint(initialized.AuthMethods)
 	if method != "copilot-login" {
 		t.Fatalf("login method = %q", method)
 	}
-	a := &Agent{def: code.AgentDef{Name: "copilot"}, login: login, loginMethod: method, title: agentTitle(initialized.AgentInfo)}
-	err := a.loginError(&acpsdk.RequestError{Code: authRequired, Message: "Authentication required"})
+	a := &Agent{def: code.AgentDef{Name: "copilot"}, login: login, loginMethod: method, title: agentTitle(initialized.Info)}
+	err := a.loginError(&acp.RequestError{Code: acp.CodeAuthRequired, Message: "Authentication required"})
 	if want := "Copilot needs you to log in: Run `copilot login` in the terminal"; err == nil || err.Error() != want {
 		t.Fatalf("login error = %v, want %q", err, want)
 	}

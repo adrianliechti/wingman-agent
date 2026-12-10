@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
 type commandStartClient struct {
@@ -18,7 +19,7 @@ type commandStartClient struct {
 }
 
 func (c *commandStartClient) SessionUpdate(ctx context.Context, n acp.SessionNotification) error {
-	if u := n.Update.ToolCall; u != nil && u.Kind == acp.ToolKindExecute && u.Status == acp.ToolCallStatusInProgress {
+	if u := n.Update.ToolCallUpdate; u != nil && acptest.Value(u.Kind) == acp.ToolKindExecute && acptest.Value(u.Status) == acp.ToolCallStatusInProgress {
 		select {
 		case c.toolStarted <- struct{}{}:
 		default:
@@ -41,7 +42,7 @@ func TestLiveCodexPromptUsageCoversEveryRequest(t *testing.T) {
 	r, err := cc.Prompt(ctx, acp.PromptRequest{
 		SessionId: ns.SessionId,
 		Prompt:    []acp.ContentBlock{acp.TextBlock("Run the shell command `echo usage-check` and then reply with exactly: DONE")},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
@@ -140,7 +141,7 @@ func TestLiveCodexUsageAfterCancellation(t *testing.T) {
 	}
 	requests := recordLiveUsage(agent, ns.SessionId)
 	type outcome struct {
-		response acp.PromptResponse
+		response acp.TurnResult
 		err      error
 	}
 	done := make(chan outcome, 1)
@@ -148,7 +149,7 @@ func TestLiveCodexUsageAfterCancellation(t *testing.T) {
 		r, err := cc.Prompt(ctx, acp.PromptRequest{
 			SessionId: ns.SessionId,
 			Prompt:    []acp.ContentBlock{acp.TextBlock("Run exactly the shell command `echo cancel-usage-check; sleep 90` in the foreground, wait for it to finish, then reply DONE.")},
-		})
+		}, nil)
 		done <- outcome{r, err}
 	}()
 	select {
@@ -172,7 +173,7 @@ func TestLiveCodexUsageAfterCancellation(t *testing.T) {
 	r, err := cc.Prompt(ctx, acp.PromptRequest{
 		SessionId: ns.SessionId,
 		Prompt:    []acp.ContentBlock{acp.TextBlock("Run the shell command `echo post-cancel-usage-check` and then reply with exactly: DONE")},
-	})
+	}, nil)
 	if err != nil || r.StopReason != acp.StopReasonEndTurn {
 		t.Fatalf("follow-up prompt = %+v, %v", r, err)
 	}
@@ -186,12 +187,13 @@ func TestLiveCodexUsageWithInitialCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
-	if _, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("Reply with exactly: FIRST")}}); err != nil {
+	if _, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("Reply with exactly: FIRST")}}, nil); err != nil {
 		t.Fatalf("first prompt: %v", err)
 	}
 	// This override belongs only to the resumed test thread. A small limit
-	// forces compaction before the follow-up's ordinary model output.
-	if _, err := cc.CloseSession(ctx, acp.CloseSessionRequest{SessionId: ns.SessionId}); err != nil {
+	// forces compaction before the follow-up's ordinary model output. The
+	// connection keeps the session open while its thread is exchanged.
+	if _, err := agent.CloseSession(ctx, acp.CloseSessionRequest{SessionId: ns.SessionId}); err != nil {
 		t.Fatalf("close before resume: %v", err)
 	}
 	resumed, err := agent.codex.threadResume(ctx, threadResumeParams{
@@ -203,7 +205,7 @@ func TestLiveCodexUsageWithInitialCompaction(t *testing.T) {
 	}
 	agent.registerSession(ns.SessionId, cwd, resumed.Model, derefEffort(resumed.ReasoningEffort), defaultCollaborationMode, nil)
 	requests := recordLiveUsage(agent, ns.SessionId)
-	r, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("Reply with exactly: SECOND")}})
+	r, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("Reply with exactly: SECOND")}}, nil)
 	if err != nil || r.StopReason != acp.StopReasonEndTurn {
 		t.Fatalf("compacting prompt = %+v, %v", r, err)
 	}

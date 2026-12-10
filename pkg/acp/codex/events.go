@@ -9,9 +9,6 @@ import (
 	"sync"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
@@ -22,14 +19,13 @@ type eventDispatcher struct {
 	citations        map[string]*citationStream
 	ctx              context.Context
 	conn             acp.ClientConnection
-	sessionID        acpsdk.SessionId
+	sessionID        acp.SessionId
 	done             chan turnCompleted
 
 	toolOut         map[string]*toolOutput
 	seenReasoning   map[string]bool
 	seenAgentText   map[string]bool
 	guardianStarted map[string]bool
-	supportsNotices bool
 	startedTools    map[string]bool
 	agentPhases     map[string]string
 	lastGoal        string
@@ -40,7 +36,7 @@ type eventDispatcher struct {
 	// The prompt event loop owns the remaining state.
 	failure       error
 	lastError     *turnError
-	usage         *acpsdk.Usage
+	usage         *acp.Usage
 	completedPlan *completedPlan
 
 	// tokens accumulates usage across every backend turn of one prompt.
@@ -52,7 +48,7 @@ type completedPlan struct {
 	text   string
 }
 
-func newEventDispatcher(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId) *eventDispatcher {
+func newEventDispatcher(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId) *eventDispatcher {
 	return &eventDispatcher{
 		ctx:             ctx,
 		conn:            conn,
@@ -92,11 +88,11 @@ func (d *eventDispatcher) setFailure(err error) {
 	}
 }
 
-func (d *eventDispatcher) setUsage(u *acpsdk.Usage) {
+func (d *eventDispatcher) setUsage(u *acp.Usage) {
 	d.usage = u
 }
 
-func (d *eventDispatcher) getUsage() *acpsdk.Usage {
+func (d *eventDispatcher) getUsage() *acp.Usage {
 	if d.tokens != nil {
 		if u := d.tokens.usage(); u != nil {
 			return u
@@ -172,11 +168,11 @@ func isAuthenticationError(info json.RawMessage) bool {
 	return false
 }
 
-func (d *eventDispatcher) update(u acpsdk.SessionUpdate) {
+func (d *eventDispatcher) update(u acp.SessionUpdate) {
 	d.updateWithContext(d.ctx, u)
 }
 
-func (d *eventDispatcher) updateWithContext(ctx context.Context, u acpsdk.SessionUpdate) {
+func (d *eventDispatcher) updateWithContext(ctx context.Context, u acp.SessionUpdate) {
 	if ctx.Err() != nil || d.getFailure() != nil {
 		return
 	}
@@ -272,7 +268,7 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 	case "thread/goal/cleared":
 		if d.lastGoal != "" {
 			d.lastGoal = ""
-			d.update(acpsdk.UpdateAgentMessageText("\n\nGoal cleared.\n\n"))
+			d.update(acp.UpdateAgentMessageText("\n\nGoal cleared.\n\n"))
 		}
 
 	case "error":
@@ -287,7 +283,7 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 		// ACP auth_required starts the client's login flow; repeating the refusal as text adds noise.
 		if isAuthenticationError(p.Error.CodexErrorInfo) {
 			if p.WillRetry == nil || !*p.WillRetry {
-				d.setFailure(acpsdk.NewAuthRequired(nil))
+				d.setFailure(acp.NewAuthRequired(nil))
 				select {
 				case d.done <- turnCompleted{}:
 				default:
@@ -296,7 +292,7 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 			return
 		}
 		if p.Error.Message != "" {
-			d.update(acpsdk.UpdateAgentMessageText(readableServiceErrorMessage(p.Error.Message) + "\n\n"))
+			d.update(acp.UpdateAgentMessageText(readableServiceErrorMessage(p.Error.Message) + "\n\n"))
 		}
 		if (p.WillRetry != nil && !*p.WillRetry) || (p.WillRetry == nil && isFatalTurnError(p.Error.CodexErrorInfo)) {
 			d.setFailure(&p.Error)
@@ -312,7 +308,7 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 			Message string `json:"message"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Message != "" {
-			d.update(acpsdk.UpdateAgentMessageText("Warning: " + p.Message + "\n\n"))
+			d.update(acp.UpdateAgentMessageText("Warning: " + p.Message + "\n\n"))
 		}
 
 	case "hook/completed":
@@ -341,7 +337,7 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 			if p.Details != "" {
 				text += "\n\n" + p.Details
 			}
-			d.update(acpsdk.UpdateAgentMessageText(text + "\n\n"))
+			d.update(acp.UpdateAgentMessageText(text + "\n\n"))
 		}
 
 	case "model/rerouted":
@@ -351,7 +347,7 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 			Reason    string `json:"reason"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.ToModel != "" {
-			d.update(acpsdk.UpdateAgentThoughtText(fmt.Sprintf("Model rerouted from %s to %s (%s).\n\n", p.FromModel, p.ToModel, p.Reason)))
+			d.update(acp.UpdateAgentThoughtText(fmt.Sprintf("Model rerouted from %s to %s (%s).\n\n", p.FromModel, p.ToModel, p.Reason)))
 		}
 
 	case "turn/completed":
@@ -373,7 +369,7 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 					tc.Turn.Error = &turnError{}
 				}
 				if isAuthenticationError(tc.Turn.Error.CodexErrorInfo) {
-					d.setFailure(acpsdk.NewAuthRequired(nil))
+					d.setFailure(acp.NewAuthRequired(nil))
 				} else {
 					d.setFailure(tc.Turn.Error)
 				}
@@ -420,21 +416,11 @@ func (d *eventDispatcher) hookCompleted(params json.RawMessage) {
 			reasons = append(reasons, text)
 		}
 	}
-	detail := strings.Join(reasons, "\n")
-	if d.supportsNotices {
-		notice := &acpsdk.SessionUpdateNotice{SessionUpdate: "notice", Severity: acpsdk.NoticeSeverityWarning, Title: title}
-		if detail != "" {
-			notice.Description = &detail
-		}
-		d.update(acpsdk.SessionUpdate{Notice: notice})
-		return
+	notice := &acp.Notice{Severity: acp.NoticeSeverityWarning, Title: title}
+	if detail := strings.Join(reasons, "\n"); detail != "" {
+		notice.Description = &detail
 	}
-	if detail != "" {
-		title += ": " + detail
-	} else {
-		title += "."
-	}
-	d.update(acpsdk.UpdateAgentMessageText(title + "\n\n"))
+	d.update(acp.SessionUpdate{Notice: notice})
 }
 
 func (d *eventDispatcher) handleGoalUpdated(params json.RawMessage) {
@@ -461,7 +447,7 @@ func (d *eventDispatcher) handleGoalUpdated(params json.RawMessage) {
 	} else {
 		text = fmt.Sprintf("Goal updated (%s): %s", status, objective)
 	}
-	d.update(acpsdk.UpdateAgentMessageText("\n\n" + text + "\n\n"))
+	d.update(acp.UpdateAgentMessageText("\n\n" + text + "\n\n"))
 }
 
 func (d *eventDispatcher) acceptUserMessage(params json.RawMessage) {
@@ -502,18 +488,18 @@ func (d *eventDispatcher) handleItemStarted(params json.RawMessage) {
 		d.agentPhases[id] = it.Phase
 
 	case "fileChange":
-		opts := []acpsdk.ToolCallStartOpt{
-			acpsdk.WithStartKind(acpsdk.ToolKindEdit),
-			acpsdk.WithStartStatus(acpsdk.ToolCallStatusInProgress),
+		opts := []acp.ToolCallStartOpt{
+			acp.WithStartKind(acp.ToolKindEdit),
+			acp.WithStartStatus(acp.ToolCallStatusInProgress),
 		}
 		if content := fileChangeContent(env.Item); len(content) > 0 {
-			opts = append(opts, acpsdk.WithStartContent(content))
+			opts = append(opts, acp.WithStartContent(content))
 		}
-		opts = appendDisplayLocations(opts, fileChangeLocations(env.Item))
-		d.update(acpsdk.StartToolCall(acpsdk.ToolCallId(id), "Edit files", opts...))
+		opts = append(opts, acp.WithStartLocations(fileChangeLocations(env.Item)))
+		d.update(acp.StartToolCall(acp.ToolCallId(id), "Edit files", opts...))
 
 	case "commandExecution", "mcpToolCall", "dynamicToolCall":
-		if u, ok := itemToolCallStart(env.Item, id, kind, acpsdk.ToolCallStatusInProgress); ok {
+		if u, ok := itemToolCallStart(env.Item, id, kind, acp.ToolCallStatusInProgress); ok {
 			if kind == "commandExecution" {
 				if u.ToolCall.Name != nil {
 					d.setCommandName(id, *u.ToolCall.Name)
@@ -523,7 +509,7 @@ func (d *eventDispatcher) handleItemStarted(params json.RawMessage) {
 		}
 
 	case "webSearch":
-		d.update(webSearchStartToolCall(env.Item, acpsdk.ToolCallStatusInProgress))
+		d.update(webSearchStartToolCall(env.Item, acp.ToolCallStatusInProgress))
 
 	case "imageView":
 		if u, ok := imageViewToolCall(env.Item); ok {
@@ -540,7 +526,7 @@ func (d *eventDispatcher) handleItemStarted(params json.RawMessage) {
 		}
 
 	case "subAgentActivity":
-		if u, ok := subAgentStartToolCall(env.Item, acpsdk.ToolCallStatusInProgress); ok {
+		if u, ok := subAgentStartToolCall(env.Item, acp.ToolCallStatusInProgress); ok {
 			d.startedTools[id] = true
 			d.update(u)
 		}
@@ -595,7 +581,7 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 		}
 		_ = json.Unmarshal(env.Item, &it)
 		d.setCommandName(id, "")
-		opts := []acpsdk.ToolCallUpdateOpt{acpsdk.WithUpdateStatus(toolStatusFor(it.Status))}
+		opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(toolStatusFor(it.Status))}
 
 		output := ""
 		if buffered := d.toolOut[id]; buffered != nil {
@@ -604,14 +590,14 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 			output = boundedToolOutput(*it.AggregatedOutput)
 		}
 		if output != "" {
-			opts = append(opts, acpsdk.WithUpdateContent([]acpsdk.ToolCallContent{
-				acpsdk.ToolContent(acpsdk.TextBlock(output)),
+			opts = append(opts, acp.WithUpdateContent([]acp.ToolCallContent{
+				acp.ToolContent(acp.TextBlock(output)),
 			}))
 		}
 		delete(d.toolOut, id)
-		u := acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), opts...)
+		u := acp.UpdateToolCall(acp.ToolCallId(id), opts...)
 		if name := commandToolName(it.Source); name != "" {
-			u.ToolCallUpdate.Name = acpsdk.PatchSet(name)
+			u.ToolCallUpdate.Name = acp.PatchSet(name)
 		}
 		d.update(u)
 
@@ -620,11 +606,11 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 			Status string `json:"status"`
 		}
 		_ = json.Unmarshal(env.Item, &it)
-		opts := []acpsdk.ToolCallUpdateOpt{acpsdk.WithUpdateStatus(toolStatusFor(it.Status))}
+		opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(toolStatusFor(it.Status))}
 		if content := fileChangeContent(env.Item); len(content) > 0 {
-			opts = append(opts, acpsdk.WithUpdateContent(content))
+			opts = append(opts, acp.WithUpdateContent(content))
 		}
-		d.update(acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), opts...))
+		d.update(acp.UpdateToolCall(acp.ToolCallId(id), opts...))
 
 	case "dynamicToolCall":
 		var it struct {
@@ -633,9 +619,9 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 			Tool      string `json:"tool"`
 		}
 		_ = json.Unmarshal(env.Item, &it)
-		u := acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), acpsdk.WithUpdateStatus(toolStatusFor(it.Status)))
+		u := acp.UpdateToolCall(acp.ToolCallId(id), acp.WithUpdateStatus(toolStatusFor(it.Status)))
 		if name := functionToolName(it.Tool, it.Namespace); name != "" {
-			u.ToolCallUpdate.Name = acpsdk.PatchSet(name)
+			u.ToolCallUpdate.Name = acp.PatchSet(name)
 		}
 		d.update(u)
 
@@ -651,15 +637,15 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 		_ = json.Unmarshal(env.Item, &it)
 		var args any
 		_ = json.Unmarshal(it.Args, &args)
-		opts := []acpsdk.ToolCallUpdateOpt{
-			acpsdk.WithUpdateStatus(toolStatusFor(it.Status)),
-			acpsdk.WithUpdateRawInput(args),
+		opts := []acp.ToolCallUpdateOpt{
+			acp.WithUpdateStatus(toolStatusFor(it.Status)),
+			acp.WithUpdateRawInput(args),
 		}
 		if out := mcpRawOutput(it.Result, it.Error); out != nil {
-			opts = append(opts, acpsdk.WithUpdateRawOutput(out))
+			opts = append(opts, acp.WithUpdateRawOutput(out))
 		}
 		delete(d.toolOut, id)
-		d.update(acpsdk.UpdateToolCall(acpsdk.ToolCallId(id), opts...))
+		d.update(acp.UpdateToolCall(acp.ToolCallId(id), opts...))
 
 	case "webSearch":
 		d.update(webSearchCompleteToolCall(env.Item))
@@ -688,7 +674,7 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 			if u, ok := subAgentCompleteToolCall(env.Item); ok {
 				d.update(u)
 			}
-		} else if u, ok := subAgentStartToolCall(env.Item, acpsdk.ToolCallStatusCompleted); ok {
+		} else if u, ok := subAgentStartToolCall(env.Item, acp.ToolCallStatusCompleted); ok {
 			d.update(u)
 		}
 
@@ -701,7 +687,7 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 		}
 		_ = json.Unmarshal(env.Item, &it)
 		if it.Text != "" {
-			d.update(acpsdk.UpdateAgentMessageText("Plan:\n" + it.Text))
+			d.update(acp.UpdateAgentMessageText("Plan:\n" + it.Text))
 			d.setCompletedPlan(id, it.Text)
 		}
 
@@ -711,7 +697,7 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 		}
 		_ = json.Unmarshal(env.Item, &it)
 		if text := strings.TrimSpace(it.Review); text != "" {
-			d.update(acpsdk.UpdateAgentMessageText(text + "\n\n"))
+			d.update(acp.UpdateAgentMessageText(text + "\n\n"))
 		}
 
 	case "reasoning":
@@ -725,7 +711,7 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 		}
 		_ = json.Unmarshal(env.Item, &it)
 		if text := joinReasoning(it.Summary, it.Content); text != "" {
-			d.update(acpsdk.UpdateAgentThoughtText(text))
+			d.update(acp.UpdateAgentThoughtText(text))
 		}
 	}
 }
@@ -805,10 +791,9 @@ func (d *eventDispatcher) handleTokenUsage(params json.RawMessage) {
 		d.setUsage(last.acpUsage())
 	}
 	if size := p.TokenUsage.ModelContextWindow; size > 0 {
-		d.update(acpsdk.SessionUpdate{UsageUpdate: &acpsdk.SessionUsageUpdate{
-			SessionUpdate: "usage_update",
-			Used:          int64(last.TotalTokens),
-			Size:          int64(size),
+		d.update(acp.SessionUpdate{UsageUpdate: &acp.UsageUpdate{
+			Used: acp.PatchSet(int64(last.TotalTokens)),
+			Size: acp.PatchSet(int64(size)),
 		}})
 	}
 }
@@ -824,14 +809,14 @@ func peekItem(item json.RawMessage) (id, kind string, ok bool) {
 	return probe.ID, probe.Type, probe.ID != "" && probe.Type != ""
 }
 
-func toolStatusFor(s string) acpsdk.ToolCallStatus {
+func toolStatusFor(s string) acp.ToolCallStatus {
 	switch s {
 	case "inProgress":
-		return acpsdk.ToolCallStatusInProgress
+		return acp.ToolCallStatusInProgress
 	case "failed", "declined", "interrupted":
-		return acpsdk.ToolCallStatusFailed
+		return acp.ToolCallStatusFailed
 	default:
-		return acpsdk.ToolCallStatusCompleted
+		return acp.ToolCallStatusCompleted
 	}
 }
 
@@ -839,16 +824,6 @@ type commandAction struct {
 	Type  string `json:"type"`
 	Path  string `json:"path"`
 	Query string `json:"query"`
-}
-
-// The ACP SDK mirrors a lone location into rawInput.path. Codex already
-// supplies the location as a file chip, so clear that synthetic input to keep
-// clients from rendering the same path again as a hint and expanded argument.
-func appendDisplayLocations(opts []acpsdk.ToolCallStartOpt, locations []acpsdk.ToolCallLocation) []acpsdk.ToolCallStartOpt {
-	if len(locations) == 0 {
-		return opts
-	}
-	return append(opts, acpsdk.WithStartLocations(locations), acpsdk.WithStartRawInput(nil))
 }
 
 func commandRawInput(command, cwd string) map[string]any {
@@ -859,7 +834,7 @@ func commandRawInput(command, cwd string) map[string]any {
 	return input
 }
 
-func commandActionToolCall(actions []commandAction) (title string, kind acpsdk.ToolKind, rawInput any, locations []acpsdk.ToolCallLocation, ok bool) {
+func commandActionToolCall(actions []commandAction) (title string, kind acp.ToolKind, rawInput any, locations []acp.ToolCallLocation, ok bool) {
 	if len(actions) != 1 {
 		return "", "", nil, nil, false
 	}
@@ -869,23 +844,23 @@ func commandActionToolCall(actions []commandAction) (title string, kind acpsdk.T
 		if a.Path == "" {
 			return "", "", nil, nil, false
 		}
-		return "Read file", acpsdk.ToolKindRead, nil, []acpsdk.ToolCallLocation{{Path: a.Path}}, true
+		return "Read file", acp.ToolKindRead, nil, []acp.ToolCallLocation{{Path: a.Path}}, true
 	case "search":
-		var locations []acpsdk.ToolCallLocation
+		var locations []acp.ToolCallLocation
 		if a.Path != "" {
-			locations = []acpsdk.ToolCallLocation{{Path: a.Path}}
+			locations = []acp.ToolCallLocation{{Path: a.Path}}
 		}
 		var input any
 		if a.Query != "" {
 			input = map[string]any{"query": a.Query}
 		}
-		return "Search files", acpsdk.ToolKindSearch, input, locations, true
+		return "Search files", acp.ToolKindSearch, input, locations, true
 	case "listFiles":
-		var locations []acpsdk.ToolCallLocation
+		var locations []acp.ToolCallLocation
 		if a.Path != "" {
-			locations = []acpsdk.ToolCallLocation{{Path: a.Path}}
+			locations = []acp.ToolCallLocation{{Path: a.Path}}
 		}
-		return "List files", acpsdk.ToolKindRead, nil, locations, true
+		return "List files", acp.ToolKindRead, nil, locations, true
 	}
 	return "", "", nil, nil, false
 }
@@ -898,14 +873,14 @@ type fileChange struct {
 	Diff string `json:"diff"`
 }
 
-func fileChangeContent(raw json.RawMessage) []acpsdk.ToolCallContent {
+func fileChangeContent(raw json.RawMessage) []acp.ToolCallContent {
 	var it struct {
 		Changes []fileChange `json:"changes"`
 	}
 	if err := json.Unmarshal(raw, &it); err != nil {
 		return nil
 	}
-	var content []acpsdk.ToolCallContent
+	var content []acp.ToolCallContent
 	for _, ch := range it.Changes {
 		if ch.Path == "" {
 			continue
@@ -924,21 +899,19 @@ func fileChangeContent(raw json.RawMessage) []acpsdk.ToolCallContent {
 				oldText = &old
 			}
 		}
-		meta := map[string]any{"kind": ch.Kind.Type}
-		content = append(content, acpsdk.ToolCallContent{
-			Diff: &acpsdk.ToolCallContentDiff{
-				Type:    "diff",
+		content = append(content, acp.ToolCallContent{
+			Replacement: &acp.FileReplacement{
 				Path:    ch.Path,
 				OldText: oldText,
 				NewText: newText,
-				Meta:    acpjson.Metadata(meta),
+				Delete:  ch.Kind.Type == "delete",
 			},
 		})
 	}
 	return content
 }
 
-func fileChangeLocations(raw json.RawMessage) []acpsdk.ToolCallLocation {
+func fileChangeLocations(raw json.RawMessage) []acp.ToolCallLocation {
 	var it struct {
 		Changes []fileChange `json:"changes"`
 	}
@@ -946,13 +919,13 @@ func fileChangeLocations(raw json.RawMessage) []acpsdk.ToolCallLocation {
 		return nil
 	}
 	seen := make(map[string]bool)
-	locations := make([]acpsdk.ToolCallLocation, 0, len(it.Changes))
+	locations := make([]acp.ToolCallLocation, 0, len(it.Changes))
 	for _, change := range it.Changes {
 		if change.Path == "" || seen[change.Path] {
 			continue
 		}
 		seen[change.Path] = true
-		locations = append(locations, acpsdk.ToolCallLocation{Path: change.Path})
+		locations = append(locations, acp.ToolCallLocation{Path: change.Path})
 	}
 	return locations
 }

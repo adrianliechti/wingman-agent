@@ -2,7 +2,7 @@ package acptest
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -14,10 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
-	protocol "github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 const (
@@ -27,10 +26,8 @@ const (
 	CancelText   = "ACP_CONTRACT_BLOCKING"
 )
 
-type Agent interface {
-	acp.Agent
-	SetClientConnection(protocol.ClientConnection)
-}
+// Agent is the agent under test.
+type Agent = acp.Agent
 
 type closer interface {
 	Close() error
@@ -53,12 +50,30 @@ func CommandHelper(t *testing.T, testName, envKey string) (path, dir string, env
 	return path, dir, append(os.Environ(), envKey+"=1")
 }
 
+// Connect serves agent to client over an in-memory connection and returns
+// the client's end. The test's cleanup closes the agent, when it has a Close
+// method, and then the connection.
+func Connect(t *testing.T, agent acp.Agent, client acp.Client) *acp.ClientSideConnection {
+	t.Helper()
+	agentSide, clientSide := net.Pipe()
+	acp.NewAgentConnection(agent, agentSide, agentSide)
+	conn := acp.NewClientSideConnection(client, clientSide, clientSide)
+	t.Cleanup(func() {
+		if c, ok := agent.(closer); ok {
+			_ = c.Close()
+		}
+		_ = agentSide.Close()
+		_ = clientSide.Close()
+	})
+	return conn
+}
+
 func Run(t *testing.T, factory Factory) {
 	t.Helper()
 	t.Run("initialize", func(t *testing.T) { testInitialize(t, factory) })
 	t.Run("session_contract", func(t *testing.T) { testSessionContract(t, factory) })
 	t.Run("cancel_contract", func(t *testing.T) { testCancelContract(t, factory) })
-	t.Run("prompt_replacement_contract", func(t *testing.T) { testPromptReplacementContract(t, factory) })
+	t.Run("prompt_after_cancel_contract", func(t *testing.T) { testPromptAfterCancelContract(t, factory) })
 }
 
 type harness struct {
@@ -68,19 +83,8 @@ type harness struct {
 
 func newHarness(t *testing.T, factory Factory) *harness {
 	t.Helper()
-	agentSide, clientSide := net.Pipe()
-	agent := factory(t)
-	agent.SetClientConnection(acp.NewAgentSideConnection(agent, agentSide, agentSide))
 	client := newRecordingClient()
-	clientConn := acp.NewClientSideConnection(client, clientSide, clientSide)
-	t.Cleanup(func() {
-		if c, ok := agent.(closer); ok {
-			_ = c.Close()
-		}
-		_ = agentSide.Close()
-		_ = clientSide.Close()
-	})
-	return &harness{conn: clientConn, client: client}
+	return &harness{conn: Connect(t, factory(t), client), client: client}
 }
 
 func initialize(t *testing.T, h *harness) acp.InitializeResponse {
@@ -88,13 +92,9 @@ func initialize(t *testing.T, h *harness) acp.InitializeResponse {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	resp, err := h.conn.Initialize(ctx, acp.InitializeRequest{
-		ProtocolVersion: acp.ProtocolVersionNumber,
-		ClientInfo:      &acp.Implementation{Name: "contract-test", Version: "1"},
-		ClientCapabilities: acp.ClientCapabilities{
-			Elicitation: &acp.ElicitationCapabilities{
-				Form: &acp.ElicitationFormCapabilities{},
-				Url:  &acp.ElicitationUrlCapabilities{},
-			},
+		Info: acp.Implementation{Name: "contract-test", Version: "1"},
+		Capabilities: &acp.ClientCapabilities{
+			Elicitation: &acp.ElicitationCapabilities{Form: &acp.Capability{}, Url: &acp.Capability{}},
 		},
 	})
 	if err != nil {
@@ -103,45 +103,80 @@ func initialize(t *testing.T, h *harness) acp.InitializeResponse {
 	return resp
 }
 
+// sessionCapabilities returns what the agent advertised for sessions, with
+// the optional groups filled in so callers can test single capabilities.
+func sessionCapabilities(init acp.InitializeResponse) acp.SessionCapabilities {
+	var caps acp.SessionCapabilities
+	if init.Capabilities != nil && init.Capabilities.Session != nil {
+		caps = *init.Capabilities.Session
+	}
+	if caps.Prompt == nil {
+		caps.Prompt = &acp.PromptCapabilities{}
+	}
+	if caps.Mcp == nil {
+		caps.Mcp = &acp.McpCapabilities{}
+	}
+	return caps
+}
+
 func testInitialize(t *testing.T, factory Factory) {
 	h := newHarness(t, factory)
 	resp := initialize(t, h)
 	if resp.ProtocolVersion != acp.ProtocolVersionNumber {
 		t.Fatalf("protocol version = %d, want %d", resp.ProtocolVersion, acp.ProtocolVersionNumber)
 	}
-	if resp.AgentInfo == nil || resp.AgentInfo.Name == "" || resp.AgentInfo.Version == "" {
-		t.Fatalf("invalid agentInfo: %#v", resp.AgentInfo)
+	if resp.Info.Name == "" || resp.Info.Version == "" {
+		t.Fatalf("invalid info: %#v", resp.Info)
+	}
+	if caps := sessionCapabilities(resp); caps.Mcp.Stdio == nil {
+		t.Fatal("stdio MCP servers are not advertised")
+	}
+	seen := map[acp.AuthMethodId]bool{}
+	for _, method := range resp.AuthMethods {
+		if id := method.ID(); id == "" || seen[id] {
+			t.Fatalf("empty or duplicate auth method id %q", id)
+		} else {
+			seen[id] = true
+		}
 	}
 }
 
 func testSessionContract(t *testing.T, factory Factory) {
 	h := newHarness(t, factory)
-	init := initialize(t, h)
+	caps := sessionCapabilities(initialize(t, h))
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: "relative", McpServers: []acp.McpServer{}}); err == nil {
+	if _, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: "relative"}); err == nil {
 		t.Fatal("session/new accepted a relative cwd")
 	}
-	if _, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{{}}}); err == nil {
+	// A server without a transport cannot be told apart from one whose
+	// transport is unknown.
+	if _, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{
+		{Other: json.RawMessage(`{"name":"contract-untyped"}`)},
+	}}); err == nil {
 		t.Fatal("session/new accepted an MCP server without a transport")
 	}
-	if init.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
+	if caps.AdditionalDirectories != nil {
 		if _, err := h.conn.NewSession(ctx, acp.NewSessionRequest{
-			Cwd: t.TempDir(), AdditionalDirectories: []string{"relative"}, McpServers: []acp.McpServer{},
+			Cwd: t.TempDir(), AdditionalDirectories: []string{"relative"},
 		}); err == nil {
 			t.Fatal("session/new accepted a relative additional directory")
 		}
 	}
+	if caps.Mcp.Http == nil {
+		if _, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{
+			{Http: &acp.McpServerHttp{Name: "contract-http", Url: "https://example.invalid/mcp"}},
+		}}); err == nil {
+			t.Fatal("session/new accepted an HTTP MCP server that is not advertised")
+		}
+	}
 
-	newReq := acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}}
-	if init.AgentCapabilities.SessionCapabilities.AdditionalDirectories != nil {
+	newReq := acp.NewSessionRequest{Cwd: t.TempDir()}
+	if caps.AdditionalDirectories != nil {
 		newReq.AdditionalDirectories = []string{t.TempDir()}
 	}
-	if init.AgentCapabilities.McpCapabilities.Http {
-		newReq.McpServers = append(newReq.McpServers, acp.McpServer{Http: &acp.McpServerHttpInline{Name: "contract-http", Url: "https://example.invalid/mcp"}})
-	}
-	if init.AgentCapabilities.McpCapabilities.Sse {
-		newReq.McpServers = append(newReq.McpServers, acp.McpServer{Sse: &acp.McpServerSseInline{Name: "contract-sse", Url: "https://example.invalid/sse"}})
+	if caps.Mcp.Http != nil {
+		newReq.McpServers = append(newReq.McpServers, acp.McpServer{Http: &acp.McpServerHttp{Name: "contract-http", Url: "https://example.invalid/mcp"}})
 	}
 
 	session, err := h.conn.NewSession(ctx, newReq)
@@ -151,38 +186,48 @@ func testSessionContract(t *testing.T, factory Factory) {
 	if session.SessionId == "" {
 		t.Fatal("session/new returned an empty sessionId")
 	}
-	validateModes(t, session.Modes)
 	validateConfigOptions(t, session.ConfigOptions)
+	validateCommands(t, session.AvailableCommands)
 
-	if session.Modes != nil {
-		if _, err := h.conn.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: session.SessionId, ModeId: session.Modes.CurrentModeId}); err != nil {
-			t.Fatalf("round-trip current mode: %v", err)
-		}
-	}
+	// Setting every option to the value it has, the mode among them, changes
+	// nothing and answers with the whole list.
 	for _, option := range session.ConfigOptions {
 		var req acp.SetSessionConfigOptionRequest
 		switch {
 		case option.Select != nil:
-			req.ValueId = &acp.SetSessionConfigOptionValueId{SessionId: session.SessionId, ConfigId: option.Select.Id, Value: option.Select.CurrentValue}
+			req.ValueId = &acp.SetSessionConfigOptionValueId{SessionId: session.SessionId, ConfigId: option.Select.ConfigId, Value: option.Select.CurrentValue}
 		case option.Boolean != nil:
-			req.Boolean = &acp.SetSessionConfigOptionBoolean{SessionId: session.SessionId, ConfigId: option.Boolean.Id, Type: "boolean", Value: option.Boolean.CurrentValue}
+			req.Boolean = &acp.SetSessionConfigOptionBoolean{SessionId: session.SessionId, ConfigId: option.Boolean.ConfigId, Value: option.Boolean.CurrentValue}
 		default:
 			t.Fatal("config option has no variant")
 		}
 		resp, err := h.conn.SetSessionConfigOption(ctx, req)
 		if err != nil {
-			t.Fatalf("round-trip config option: %v", err)
+			t.Fatalf("round-trip config option %q: %v", option.ID(), err)
 		}
 		validateConfigOptions(t, resp.ConfigOptions)
+		if got, want := configIDs(resp.ConfigOptions), configIDs(session.ConfigOptions); !slices.Equal(got, want) {
+			t.Fatalf("round-trip of config option %q answered with the options %q, want %q", option.ID(), got, want)
+		}
+	}
+	for _, option := range session.ConfigOptions {
+		if option.Select == nil {
+			continue
+		}
+		if _, err := h.conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: session.SessionId, ConfigId: option.Select.ConfigId, Value: "acp-contract-bogus-value",
+		}}); err == nil {
+			t.Fatalf("config option %q accepted an unknown value", option.Select.ConfigId)
+		}
 	}
 	prompt := []acp.ContentBlock{
 		acp.TextBlock(NormalPrompt),
 		acp.ResourceLinkBlock("contract.txt", "file:///contract/context.txt"),
 	}
-	if init.AgentCapabilities.PromptCapabilities.Image {
+	if caps.Prompt.Image != nil {
 		prompt = append(prompt, acp.ImageBlock("AA==", "image/png"))
 	}
-	if init.AgentCapabilities.PromptCapabilities.EmbeddedContext {
+	if caps.Prompt.EmbeddedContext != nil {
 		mime := "text/plain"
 		prompt = append(prompt, acp.ResourceBlock(acp.EmbeddedResourceResource{
 			TextResourceContents: &acp.TextResourceContents{
@@ -190,7 +235,8 @@ func testSessionContract(t *testing.T, factory Factory) {
 			},
 		}))
 	}
-	result, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: prompt})
+	var accepted acp.MessageId
+	result, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: prompt}, func(id acp.MessageId) { accepted = id })
 	if err != nil {
 		t.Fatalf("session/prompt: %v", err)
 	}
@@ -200,6 +246,7 @@ func testSessionContract(t *testing.T, factory Factory) {
 	validateUsage(t, result.Usage)
 	updates := h.client.snapshot()
 	validateUpdates(t, session.SessionId, updates)
+	validateTurns(t, updates, []acp.MessageId{accepted}, []acp.StopReason{acp.StopReasonEndTurn})
 	if !containsText(updates, NormalText) {
 		t.Fatalf("agent output did not contain %q", NormalText)
 	}
@@ -207,10 +254,9 @@ func testSessionContract(t *testing.T, factory Factory) {
 		t.Fatal("contract backend did not exercise the ACP tool-call lifecycle")
 	}
 
-	caps := init.AgentCapabilities.SessionCapabilities
 	if caps.Fork != nil {
 		forkUpdateStart := len(h.client.snapshot())
-		forked, err := h.conn.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{
+		forked, err := h.conn.ForkSession(ctx, acp.ForkSessionRequest{
 			SessionId:             session.SessionId,
 			Cwd:                   newReq.Cwd,
 			AdditionalDirectories: newReq.AdditionalDirectories,
@@ -222,75 +268,89 @@ func testSessionContract(t *testing.T, factory Factory) {
 		if forked.SessionId == "" || forked.SessionId == session.SessionId {
 			t.Fatalf("session/fork returned invalid sessionId %q", forked.SessionId)
 		}
-		validateModes(t, forked.Modes)
 		validateConfigOptions(t, forked.ConfigOptions)
+		validateCommands(t, forked.AvailableCommands)
 		forkUpdates := h.client.snapshot()[forkUpdateStart:]
 		// A parent can advertise commands independently of its fork.
 		forkUpdates = slices.DeleteFunc(forkUpdates, func(n acp.SessionNotification) bool {
 			return n.SessionId == session.SessionId && n.Update.AvailableCommandsUpdate != nil
 		})
 		validateUpdates(t, forked.SessionId, forkUpdates)
-		if caps.Close != nil {
-			if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: forked.SessionId}); err != nil {
-				t.Fatalf("close forked session: %v", err)
-			}
-			if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: forked.SessionId}); err != nil {
-				t.Fatalf("idempotent close of forked session: %v", err)
-			}
+		if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: forked.SessionId}); err != nil {
+			t.Fatalf("close forked session: %v", err)
 		}
+		if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: forked.SessionId}); err != nil {
+			t.Fatalf("idempotent close of forked session: %v", err)
+		}
+	} else if _, err := h.conn.ForkSession(ctx, acp.ForkSessionRequest{SessionId: session.SessionId, Cwd: newReq.Cwd}); err == nil {
+		t.Fatal("session/fork succeeded without being advertised")
 	}
 
-	if caps.List != nil {
-		if _, err := h.conn.ListSessions(ctx, acp.ListSessionsRequest{}); err != nil {
-			t.Fatalf("session/list advertised but failed: %v", err)
-		}
+	if _, err := h.conn.ListSessions(ctx, acp.ListSessionsRequest{}); err != nil {
+		t.Fatalf("session/list: %v", err)
 	}
-	if caps.Close != nil {
-		if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-			t.Fatalf("session/close advertised but failed: %v", err)
-		}
-		if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-			t.Fatalf("idempotent session/close: %v", err)
-		}
-		if _, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("after close")}}); err == nil {
-			t.Fatal("closed session still accepted a prompt")
-		}
+	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("session/close: %v", err)
+	}
+	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("idempotent session/close: %v", err)
+	}
+	if _, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("after close")}}, nil); err == nil {
+		t.Fatal("closed session still accepted a prompt")
 	}
 
-	if caps.Resume != nil {
-		resumed, err := h.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
-			SessionId:             session.SessionId,
-			Cwd:                   newReq.Cwd,
-			AdditionalDirectories: newReq.AdditionalDirectories,
-			McpServers:            newReq.McpServers,
-		})
-		if err != nil {
-			t.Fatalf("session/resume advertised but failed: %v", err)
+	// A resume without replay sends no history, only the session's state.
+	resumeStart := len(h.client.snapshot())
+	resumed, err := h.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+		SessionId:             session.SessionId,
+		Cwd:                   newReq.Cwd,
+		AdditionalDirectories: newReq.AdditionalDirectories,
+		McpServers:            newReq.McpServers,
+	})
+	if err != nil {
+		t.Fatalf("session/resume: %v", err)
+	}
+	validateConfigOptions(t, resumed.ConfigOptions)
+	validateCommands(t, resumed.AvailableCommands)
+	resumeUpdates := updatesForSession(h.client.snapshot()[resumeStart:], session.SessionId)
+	for _, n := range resumeUpdates {
+		if u := n.Update; u.UserMessage != nil || u.UserMessageChunk != nil || u.AgentMessage != nil || u.AgentMessageChunk != nil ||
+			u.AgentThought != nil || u.AgentThoughtChunk != nil || u.ToolCallUpdate != nil || u.ReplayComplete != nil {
+			t.Fatalf("session/resume without replayFrom sent history: %s", u.Kind())
 		}
-		validateModes(t, resumed.Modes)
-		validateConfigOptions(t, resumed.ConfigOptions)
-		if caps.Close != nil {
-			if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-				t.Fatalf("close resumed session: %v", err)
-			}
-		}
+	}
+	validateSnapshot(t, resumeUpdates)
+	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("close resumed session: %v", err)
 	}
 
-	if init.AgentCapabilities.LoadSession {
-		loadUpdateStart := len(h.client.snapshot())
-		loaded, err := h.conn.LoadSession(ctx, acp.LoadSessionRequest{
-			SessionId:             session.SessionId,
-			Cwd:                   newReq.Cwd,
-			AdditionalDirectories: newReq.AdditionalDirectories,
-			McpServers:            newReq.McpServers,
-		})
-		if err != nil {
-			t.Fatalf("session/load advertised but failed: %v", err)
-		}
-		validateModes(t, loaded.Modes)
-		validateConfigOptions(t, loaded.ConfigOptions)
-		validateUpdates(t, session.SessionId, updatesForSession(h.client.snapshot()[loadUpdateStart:], session.SessionId))
+	// A resume from the start replays the history, marks its end and then
+	// sends the session's state, all before it answers.
+	replayStart := len(h.client.snapshot())
+	replayed, err := h.conn.ResumeSession(ctx, acp.ResumeSessionRequest{
+		SessionId:             session.SessionId,
+		Cwd:                   newReq.Cwd,
+		AdditionalDirectories: newReq.AdditionalDirectories,
+		McpServers:            newReq.McpServers,
+		ReplayFrom:            &acp.ReplayFrom{Start: &acp.ReplayFromStart{}},
+	})
+	if err != nil {
+		t.Fatalf("session/resume with replayFrom: %v", err)
 	}
+	validateConfigOptions(t, replayed.ConfigOptions)
+	validateCommands(t, replayed.AvailableCommands)
+	replayUpdates := updatesForSession(h.client.snapshot()[replayStart:], session.SessionId)
+	validateUpdates(t, session.SessionId, replayUpdates)
+	complete := slices.IndexFunc(replayUpdates, func(n acp.SessionNotification) bool { return n.Update.ReplayComplete != nil })
+	if complete < 0 {
+		t.Fatal("session/resume with replayFrom did not send replay_complete before its response")
+	}
+	for _, n := range replayUpdates[:complete] {
+		if n.Update.Notice != nil || n.Update.StateUpdate != nil {
+			t.Fatalf("replayed history contains a live-only %s", n.Update.Kind())
+		}
+	}
+	validateSnapshot(t, replayUpdates[complete+1:])
 
 	if caps.Delete != nil {
 		if _, err := h.conn.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: session.SessionId}); err != nil {
@@ -299,78 +359,71 @@ func testSessionContract(t *testing.T, factory Factory) {
 		if _, err := h.conn.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: session.SessionId}); err != nil {
 			t.Fatalf("idempotent session/delete: %v", err)
 		}
-	} else if init.AgentCapabilities.LoadSession && caps.Close != nil {
+	} else {
+		if _, err := h.conn.DeleteSession(ctx, acp.DeleteSessionRequest{SessionId: session.SessionId}); err == nil {
+			t.Fatal("session/delete succeeded without being advertised")
+		}
 		if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-			t.Fatalf("close loaded session: %v", err)
+			t.Fatalf("close replayed session: %v", err)
 		}
 	}
 }
 
-func testPromptReplacementContract(t *testing.T, factory Factory) {
+// A prompt that follows session/cancel is not covered by it. It waits until
+// the cancelled turn is idle and then runs as a turn of its own.
+func testPromptAfterCancelContract(t *testing.T, factory Factory) {
 	h := newHarness(t, factory)
-	init := initialize(t, h)
+	_ = initialize(t, h)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
 
-	type outcome struct {
-		resp acp.PromptResponse
-		err  error
+	first, err := h.conn.SendPrompt(ctx, acp.PromptRequest{
+		SessionId: session.SessionId,
+		Prompt:    []acp.ContentBlock{acp.TextBlock(CancelPrompt)},
+	})
+	if err != nil {
+		t.Fatalf("cancelled prompt: %v", err)
 	}
-	firstDone := make(chan outcome, 1)
-	go func() {
-		resp, err := h.conn.Prompt(ctx, acp.PromptRequest{
-			SessionId: session.SessionId,
-			Prompt:    []acp.ContentBlock{acp.TextBlock(CancelPrompt)},
-		})
-		firstDone <- outcome{resp: resp, err: err}
-	}()
 	if !h.client.waitForText(ctx, CancelText) {
 		t.Fatalf("timed out waiting for %q", CancelText)
 	}
-
-	secondDone := make(chan outcome, 1)
-	go func() {
-		resp, err := h.conn.Prompt(ctx, acp.PromptRequest{
-			SessionId: session.SessionId,
-			Prompt: []acp.ContentBlock{
-				acp.TextBlock(NormalPrompt),
-				acp.ResourceLinkBlock("replacement.txt", "file:///contract/replacement.txt"),
-			},
-		})
-		secondDone <- outcome{resp: resp, err: err}
-	}()
-
-	assertPromptOutcome := func(name string, done <-chan outcome, want acp.StopReason) {
-		t.Helper()
-		select {
-		case got := <-done:
-			if got.err != nil {
-				t.Fatalf("%s prompt: %v", name, got.err)
-			}
-			if got.resp.StopReason != want {
-				t.Fatalf("%s stop reason = %q, want %q", name, got.resp.StopReason, want)
-			}
-			validateUsage(t, got.resp.Usage)
-		case <-ctx.Done():
-			t.Fatalf("%s prompt did not terminate: %v", name, ctx.Err())
-		}
+	if err := h.conn.Cancel(ctx, acp.CancelNotification{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("session/cancel: %v", err)
 	}
-	assertPromptOutcome("replaced", firstDone, acp.StopReasonCancelled)
-	assertPromptOutcome("replacement", secondDone, acp.StopReasonEndTurn)
+	second, err := h.conn.SendPrompt(ctx, acp.PromptRequest{
+		SessionId: session.SessionId,
+		Prompt: []acp.ContentBlock{
+			acp.TextBlock(NormalPrompt),
+			acp.ResourceLinkBlock("replacement.txt", "file:///contract/replacement.txt"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("prompt after cancel: %v", err)
+	}
+	if second.MessageId == first.MessageId {
+		t.Fatalf("both prompts were accepted as message %q", first.MessageId)
+	}
+	if !h.client.waitForIdle(ctx, session.SessionId, 2) {
+		t.Fatalf("the two turns did not both end: %v", ctx.Err())
+	}
 
 	updates := h.client.snapshot()
 	validateUpdates(t, session.SessionId, updates)
-	if !containsText(updates, NormalText) {
-		t.Fatalf("replacement output did not contain %q", NormalText)
-	}
-	if init.AgentCapabilities.SessionCapabilities.Close != nil {
-		if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
-			t.Fatalf("session/close: %v", err)
+	validateTurns(t, updates, []acp.MessageId{first.MessageId, second.MessageId}, []acp.StopReason{acp.StopReasonCancelled, acp.StopReasonEndTurn})
+	for _, n := range updates {
+		if state := n.Update.StateUpdate; state != nil && state.State == acp.SessionStateIdle {
+			validateUsage(t, state.Usage)
 		}
+	}
+	if !containsText(updates, NormalText) {
+		t.Fatalf("output after cancel did not contain %q", NormalText)
+	}
+	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+		t.Fatalf("session/close: %v", err)
 	}
 }
 
@@ -379,18 +432,18 @@ func testCancelContract(t *testing.T, factory Factory) {
 	_ = initialize(t, h)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{}})
+	session, err := h.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
 	}
 	type outcome struct {
-		resp acp.PromptResponse
-		err  error
+		result acp.TurnResult
+		err    error
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		resp, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(CancelPrompt)}})
-		done <- outcome{resp: resp, err: err}
+		result, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(CancelPrompt)}}, nil)
+		done <- outcome{result: result, err: err}
 	}()
 	if !h.client.waitForText(ctx, CancelText) {
 		t.Fatalf("timed out waiting for %q", CancelText)
@@ -403,46 +456,30 @@ func testCancelContract(t *testing.T, factory Factory) {
 		if got.err != nil {
 			t.Fatalf("cancelled prompt: %v", got.err)
 		}
-		if got.resp.StopReason != acp.StopReasonCancelled {
-			t.Fatalf("cancelled stop reason = %q", got.resp.StopReason)
+		if got.result.StopReason != acp.StopReasonCancelled {
+			t.Fatalf("cancelled stop reason = %q", got.result.StopReason)
 		}
-		validateUsage(t, got.resp.Usage)
+		validateUsage(t, got.result.Usage)
 	case <-ctx.Done():
 		t.Fatal("cancelled prompt did not terminate")
 	}
-}
-
-func validateModes(t *testing.T, modes *acp.SessionModeState) {
-	t.Helper()
-	if modes == nil {
-		return
-	}
-	seen := map[acp.SessionModeId]bool{}
-	for _, mode := range modes.AvailableModes {
-		if mode.Id == "" || mode.Name == "" || seen[mode.Id] {
-			t.Fatalf("invalid or duplicate mode: %#v", mode)
-		}
-		seen[mode.Id] = true
-	}
-	if !seen[modes.CurrentModeId] {
-		t.Fatalf("current mode %q is not available", modes.CurrentModeId)
-	}
+	validateUpdates(t, session.SessionId, h.client.snapshot())
 }
 
 func validateConfigOptions(t *testing.T, options []acp.SessionConfigOption) {
 	t.Helper()
 	seen := map[acp.SessionConfigId]bool{}
-	for _, option := range options {
+	for i, option := range options {
 		var id acp.SessionConfigId
 		switch {
 		case option.Select != nil:
-			id = option.Select.Id
+			id = option.Select.ConfigId
 			if option.Select.Name == "" {
 				t.Fatal("select config option has an empty name")
 			}
 			validateSelectOptions(t, option.Select.CurrentValue, option.Select.Options)
 		case option.Boolean != nil:
-			id = option.Boolean.Id
+			id = option.Boolean.ConfigId
 			if option.Boolean.Name == "" {
 				t.Fatal("boolean config option has an empty name")
 			}
@@ -453,7 +490,24 @@ func validateConfigOptions(t *testing.T, options []acp.SessionConfigOption) {
 			t.Fatalf("empty or duplicate config option id %q", id)
 		}
 		seen[id] = true
+		// The mode of a session is its last option.
+		if id == acp.ModeConfigID {
+			if option.Select == nil || option.Select.Category == nil || *option.Select.Category != acp.SessionConfigOptionCategoryMode {
+				t.Fatalf("config option %q is not a select of category mode", id)
+			}
+			if i != len(options)-1 {
+				t.Fatalf("config option %q is option %d of %d, want the last", id, i+1, len(options))
+			}
+		}
 	}
+}
+
+func configIDs(options []acp.SessionConfigOption) []acp.SessionConfigId {
+	ids := make([]acp.SessionConfigId, len(options))
+	for i, option := range options {
+		ids[i] = option.ID()
+	}
+	return ids
 }
 
 func validateSelectOptions(t *testing.T, current acp.SessionConfigValueId, options acp.SessionConfigSelectOptions) {
@@ -464,7 +518,7 @@ func validateSelectOptions(t *testing.T, current acp.SessionConfigValueId, optio
 		values = append(values, (*options.Ungrouped)...)
 	case options.Grouped != nil:
 		for _, group := range *options.Grouped {
-			if group.Group == "" || group.Name == "" {
+			if group.GroupId == "" || group.Name == "" {
 				t.Fatalf("invalid config option group: %#v", group)
 			}
 			values = append(values, group.Options...)
@@ -481,6 +535,17 @@ func validateSelectOptions(t *testing.T, current acp.SessionConfigValueId, optio
 	}
 	if !seen[current] {
 		t.Fatalf("current config value %q is not available", current)
+	}
+}
+
+func validateCommands(t *testing.T, commands []acp.AvailableCommand) {
+	t.Helper()
+	seen := map[string]bool{}
+	for _, command := range commands {
+		if command.Name == "" || seen[command.Name] {
+			t.Fatalf("empty or duplicate command name %q", command.Name)
+		}
+		seen[command.Name] = true
 	}
 }
 
@@ -504,61 +569,153 @@ func validateUsage(t *testing.T, usage *acp.Usage) {
 	}
 }
 
+// validateUpdates checks the updates of one session as a client receives
+// them, from the first update that mentions each message and tool call.
 func validateUpdates(t *testing.T, sessionID acp.SessionId, updates []acp.SessionNotification) {
 	t.Helper()
-	type toolLifecycle struct{ terminal bool }
-	tools := map[acp.ToolCallId]toolLifecycle{}
+	type toolLifecycle struct{ created, terminal bool }
+	tools := map[acp.ToolCallId]*toolLifecycle{}
 	for _, notification := range updates {
 		if notification.SessionId != sessionID {
 			t.Fatalf("notification sessionId = %q, want %q", notification.SessionId, sessionID)
 		}
 		u := notification.Update
-		for _, chunk := range []*acp.SessionUpdateAgentMessageChunk{u.AgentMessageChunk} {
+		for _, message := range []*acp.Message{u.UserMessage, u.AgentMessage, u.AgentThought} {
+			if message == nil {
+				continue
+			}
+			if message.MessageId == "" {
+				t.Fatalf("%s without a messageId", u.Kind())
+			}
+			for _, block := range Value(message.Content) {
+				validateContentBlock(t, block, u.Kind())
+			}
+		}
+		for _, chunk := range []*acp.ContentChunk{u.UserMessageChunk, u.AgentMessageChunk, u.AgentThoughtChunk} {
 			if chunk != nil {
-				validateContentBlock(t, chunk.Content, "agent_message_chunk")
+				validateContentBlock(t, chunk.Content, u.Kind())
 				validateMessageID(t, chunk.MessageId)
 			}
 		}
-		if u.AgentThoughtChunk != nil {
-			validateContentBlock(t, u.AgentThoughtChunk.Content, "agent_thought_chunk")
-			validateMessageID(t, u.AgentThoughtChunk.MessageId)
+		if chunk := u.ToolCallContentChunk; chunk != nil {
+			if state := tools[chunk.ToolCallId]; state == nil || !state.created {
+				t.Fatalf("tool_call_content_chunk %q arrived before the tool call was created", chunk.ToolCallId)
+			}
 		}
-		if u.UserMessageChunk != nil {
-			validateContentBlock(t, u.UserMessageChunk.Content, "user_message_chunk")
-			validateMessageID(t, u.UserMessageChunk.MessageId)
-		}
-		if u.ToolCall != nil {
-			call := u.ToolCall
-			if call.ToolCallId == "" || call.Title == "" {
-				t.Fatalf("invalid tool_call: %#v", call)
+		if update := u.ToolCallUpdate; update != nil {
+			if update.ToolCallId == "" {
+				t.Fatalf("tool_call_update without a toolCallId: %#v", update)
 			}
-			if _, exists := tools[call.ToolCallId]; exists {
-				t.Fatalf("duplicate tool_call %q", call.ToolCallId)
-			}
-			validateToolStatus(t, call.Status)
-			tools[call.ToolCallId] = toolLifecycle{terminal: terminalToolStatus(call.Status)}
-		}
-		if u.ToolCallUpdate != nil {
-			update := u.ToolCallUpdate
-			state, exists := tools[update.ToolCallId]
-			if !exists {
-				t.Fatalf("tool_call_update %q arrived before tool_call", update.ToolCallId)
-			}
-			if state.terminal {
-				t.Fatalf("tool_call_update %q arrived after a terminal status", update.ToolCallId)
-			}
-			if update.Status.Ptr() != nil {
-				validateToolStatus(t, *update.Status.Ptr())
-				state.terminal = terminalToolStatus(*update.Status.Ptr())
+			state := tools[update.ToolCallId]
+			if state == nil {
+				state = &toolLifecycle{}
 				tools[update.ToolCallId] = state
+			}
+			title, titled := update.Title.Value()
+			if !state.created {
+				// A replay may clear what the client held before it reports
+				// the call. Anything else has to create it, with a title.
+				if !titled && toolCallClearsOnly(*update) {
+					continue
+				}
+				if !titled || title == "" {
+					t.Fatalf("tool call %q was not created with a title: %#v", update.ToolCallId, update)
+				}
+				state.created = true
+			} else if state.terminal {
+				t.Fatalf("tool_call_update %q arrived after a final status", update.ToolCallId)
+			}
+			if titled && title == "" {
+				t.Fatalf("tool call %q has an empty title", update.ToolCallId)
+			}
+			if status, ok := update.Status.Value(); ok {
+				validateToolStatus(t, status)
+				state.terminal = terminalToolStatus(status)
+			}
+			for _, content := range Value(update.Content) {
+				validateToolContent(t, content)
+			}
+			for _, location := range Value(update.Locations) {
+				if location.Path != "" && !filepath.IsAbs(location.Path) {
+					t.Fatalf("tool call %q has the relative location %q", update.ToolCallId, location.Path)
+				}
 			}
 		}
 	}
 	for id, state := range tools {
-		if !state.terminal {
-			t.Fatalf("tool_call %q never reached a terminal status", id)
+		if state.created && !state.terminal {
+			t.Fatalf("tool call %q never reached a final status", id)
 		}
 	}
+}
+
+// toolCallClearsOnly reports whether an update sets no field of a tool call.
+func toolCallClearsOnly(u acp.ToolCallUpdate) bool {
+	for _, set := range []bool{
+		u.Name.Ptr() != nil, u.Title.Ptr() != nil, u.Kind.Ptr() != nil, u.Status.Ptr() != nil, u.Content.Ptr() != nil,
+		u.Locations.Ptr() != nil, u.RawInput.Ptr() != nil, u.RawOutput.Ptr() != nil, u.Capabilities.Ptr() != nil, u.Meta.Ptr() != nil,
+	} {
+		if set {
+			return false
+		}
+	}
+	return true
+}
+
+// validateTurns checks that the session ran the accepted prompts one after
+// the other: each is reported as a user message, then runs, then ends idle
+// with its stop reason.
+func validateTurns(t *testing.T, updates []acp.SessionNotification, accepted []acp.MessageId, reasons []acp.StopReason) {
+	t.Helper()
+	turn, phase := 0, 0
+	for _, n := range updates {
+		u := n.Update
+		switch {
+		case u.UserMessage != nil && turn < len(accepted) && u.UserMessage.MessageId == accepted[turn]:
+			if phase != 0 {
+				t.Fatalf("user message %q was reported while the turn before it was running", accepted[turn])
+			}
+			phase = 1
+		case u.StateUpdate != nil && u.StateUpdate.State == acp.SessionStateRunning && phase == 1:
+			phase = 2
+		case u.StateUpdate != nil && u.StateUpdate.State == acp.SessionStateIdle:
+			if phase != 2 {
+				t.Fatalf("idle state %d arrived before its prompt was reported and running", turn+1)
+			}
+			if turn >= len(reasons) {
+				t.Fatalf("more than %d turns ended", len(reasons))
+			}
+			if u.StateUpdate.StopReason == nil || *u.StateUpdate.StopReason != reasons[turn] {
+				t.Fatalf("turn %d stop reason = %v, want %q", turn+1, u.StateUpdate.StopReason, reasons[turn])
+			}
+			turn, phase = turn+1, 0
+		}
+	}
+	if turn != len(accepted) {
+		t.Fatalf("%d of %d turns ran to their end", turn, len(accepted))
+	}
+}
+
+// validateSnapshot checks the state a resume reports once it has sent the
+// session's history, if any: its info, then what it is doing.
+func validateSnapshot(t *testing.T, updates []acp.SessionNotification) {
+	t.Helper()
+	info := slices.IndexFunc(updates, func(n acp.SessionNotification) bool { return n.Update.SessionInfoUpdate != nil })
+	state := slices.IndexFunc(updates, func(n acp.SessionNotification) bool { return n.Update.StateUpdate != nil })
+	if info < 0 || state < info {
+		t.Fatalf("session/resume did not report session info and then the state: %v", kinds(updates))
+	}
+	if got := updates[state].Update.StateUpdate; got.State != acp.SessionStateIdle || got.StopReason != nil {
+		t.Fatalf("state of a resumed idle session = %#v", got)
+	}
+}
+
+func kinds(updates []acp.SessionNotification) []string {
+	names := make([]string, len(updates))
+	for i, n := range updates {
+		names[i] = n.Update.Kind()
+	}
+	return names
 }
 
 func validateContentBlock(t *testing.T, block acp.ContentBlock, label string) {
@@ -583,17 +740,40 @@ func validateContentBlock(t *testing.T, block acp.ContentBlock, label string) {
 	}
 }
 
+func validateToolContent(t *testing.T, content acp.ToolCallContent) {
+	t.Helper()
+	switch {
+	case content.Content != nil:
+	case content.Diff != nil:
+		if len(content.Diff.Changes) == 0 {
+			t.Fatal("tool call diff lists no changes")
+		}
+		for _, change := range content.Diff.Changes {
+			if change.Path != "" && !filepath.IsAbs(change.Path) {
+				t.Fatalf("tool call diff has the relative path %q", change.Path)
+			}
+		}
+		if patch := content.Diff.Patch; patch != nil && (patch.Format != acp.DiffPatchFormatGitPatch || patch.Text == "") {
+			t.Fatalf("tool call diff patch is not a git patch: %#v", patch)
+		}
+	case content.Terminal != nil, content.Session != nil, len(content.Other) > 0:
+	default:
+		t.Fatal("tool call content has no variant")
+	}
+}
+
 func validateToolStatus(t *testing.T, status acp.ToolCallStatus) {
 	t.Helper()
 	switch status {
-	case "", acp.ToolCallStatusPending, acp.ToolCallStatusInProgress, acp.ToolCallStatusCompleted, acp.ToolCallStatusFailed:
+	case acp.ToolCallStatusPending, acp.ToolCallStatusInProgress, acp.ToolCallStatusPaused,
+		acp.ToolCallStatusCompleted, acp.ToolCallStatusFailed, acp.ToolCallStatusCancelled:
 	default:
 		t.Fatalf("invalid tool status %q", status)
 	}
 }
 
 func terminalToolStatus(status acp.ToolCallStatus) bool {
-	return status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed
+	return status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed || status == acp.ToolCallStatusCancelled
 }
 
 func updatesForSession(updates []acp.SessionNotification, sessionID acp.SessionId) []acp.SessionNotification {
@@ -606,12 +786,10 @@ func updatesForSession(updates []acp.SessionNotification, sessionID acp.SessionI
 	return filtered
 }
 
-func validateMessageID(t *testing.T, id *acp.MessageId) {
+func validateMessageID(t *testing.T, id acp.MessageId) {
 	t.Helper()
-	if id != nil {
-		if _, err := uuid.Parse(string(*id)); err != nil {
-			t.Fatalf("messageId %q is not a UUID", *id)
-		}
+	if _, err := uuid.Parse(string(id)); err != nil {
+		t.Fatalf("messageId %q is not a UUID", id)
 	}
 }
 
@@ -627,7 +805,7 @@ func containsText(updates []acp.SessionNotification, want string) bool {
 
 func containsToolCall(updates []acp.SessionNotification) bool {
 	for _, n := range updates {
-		if n.Update.ToolCall != nil {
+		if n.Update.ToolCallUpdate != nil {
 			return true
 		}
 	}
@@ -661,9 +839,9 @@ func (c *recordingClient) snapshot() []acp.SessionNotification {
 	return append([]acp.SessionNotification(nil), c.updates...)
 }
 
-func (c *recordingClient) waitForText(ctx context.Context, want string) bool {
+func (c *recordingClient) waitFor(ctx context.Context, done func([]acp.SessionNotification) bool) bool {
 	for {
-		if containsText(c.snapshot(), want) {
+		if done(c.snapshot()) {
 			return true
 		}
 		select {
@@ -674,9 +852,26 @@ func (c *recordingClient) waitForText(ctx context.Context, want string) bool {
 	}
 }
 
+func (c *recordingClient) waitForText(ctx context.Context, want string) bool {
+	return c.waitFor(ctx, func(updates []acp.SessionNotification) bool { return containsText(updates, want) })
+}
+
+// waitForIdle waits until the session has ended count turns.
+func (c *recordingClient) waitForIdle(ctx context.Context, id acp.SessionId, count int) bool {
+	return c.waitFor(ctx, func(updates []acp.SessionNotification) bool {
+		idle := 0
+		for _, n := range updates {
+			if state := n.Update.StateUpdate; n.SessionId == id && state != nil && state.State == acp.SessionStateIdle {
+				idle++
+			}
+		}
+		return idle >= count
+	})
+}
+
 func (c *recordingClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	if len(p.Options) == 0 {
-		return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}, nil
+		return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
 	}
 	selected := p.Options[0].OptionId
 	for _, option := range p.Options {
@@ -685,33 +880,9 @@ func (c *recordingClient) RequestPermission(_ context.Context, p acp.RequestPerm
 			break
 		}
 	}
-	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Selected: &acp.RequestPermissionOutcomeSelected{OptionId: selected}}}, nil
+	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(selected)}, nil
 }
 
-func (*recordingClient) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
-	return acp.ReadTextFileResponse{}, errors.ErrUnsupported
-}
-func (*recordingClient) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
-	return acp.WriteTextFileResponse{}, errors.ErrUnsupported
-}
-func (*recordingClient) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
-	return acp.CreateTerminalResponse{}, errors.ErrUnsupported
-}
-func (*recordingClient) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
-	return acp.KillTerminalResponse{}, errors.ErrUnsupported
-}
-func (*recordingClient) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
-	return acp.TerminalOutputResponse{}, errors.ErrUnsupported
-}
-func (*recordingClient) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
-	return acp.ReleaseTerminalResponse{}, errors.ErrUnsupported
-}
-func (*recordingClient) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
-	return acp.WaitForTerminalExitResponse{}, errors.ErrUnsupported
-}
-func (*recordingClient) CreateElicitation(_ context.Context, _ acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
-	return acp.CreateElicitationResponse{Accept: &acp.CreateElicitationAccept{Action: "accept", Content: map[string]acp.ElicitationContentValue{}}}, nil
-}
-func (*recordingClient) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
-	return nil
+func (*recordingClient) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{Accept: &acp.CreateElicitationAccept{Content: map[string]acp.ElicitationContentValue{}}}, nil
 }

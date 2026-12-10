@@ -4,8 +4,6 @@ import (
 	"regexp"
 	"strings"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
@@ -92,22 +90,23 @@ const (
 	planCollaborationMode    = "plan"
 )
 
-func buildConfigOptions(models []modelEntry, currentModelID, currentEffort, collaborationMode string) []acpsdk.SessionConfigOption {
+// buildConfigOptions lists a session's options. The mode select comes last.
+func buildConfigOptions(models []modelEntry, currentModelID, currentEffort, collaborationMode, modeID string) []acp.SessionConfigOption {
 	model := modelConfigOption(models, currentModelID)
 	effort := effortConfigOption(models, currentModelID, currentEffort)
-	opts := []acpsdk.SessionConfigOption{model}
+	opts := []acp.SessionConfigOption{model}
 	if effort != nil {
 		opts = append(opts, *effort)
 	}
 	opts = append(opts, collaborationModeConfigOption(collaborationMode))
-	return opts
+	return append(opts, modeConfigOption(modeID))
 }
 
-func collaborationModeConfigOption(current string) acpsdk.SessionConfigOption {
+func collaborationModeConfigOption(current string) acp.SessionConfigOption {
 	if current != planCollaborationMode {
 		current = defaultCollaborationMode
 	}
-	ungrouped := acpsdk.SessionConfigSelectOptionsUngrouped{
+	ungrouped := acp.SessionConfigSelectOptionsUngrouped{
 		{Value: defaultCollaborationMode, Name: "Default"},
 		{
 			Value:       planCollaborationMode,
@@ -117,7 +116,7 @@ func collaborationModeConfigOption(current string) acpsdk.SessionConfigOption {
 	}
 	opt := acp.SelectConfigOption(collaborationModeConfigID, "Collaboration mode", current, ungrouped)
 	desc := "How Codex collaborates for subsequent turns"
-	category := acpsdk.SessionConfigOptionCategory("_codex_collaboration_mode")
+	category := acp.SessionConfigOptionCategory("_codex_collaboration_mode")
 	opt.Select.Description = &desc
 	opt.Select.Category = &category
 	return opt
@@ -134,12 +133,12 @@ func isValidCollaborationMode(mode string) bool {
 	return mode == defaultCollaborationMode || mode == planCollaborationMode
 }
 
-func modelConfigOption(models []modelEntry, currentID string) acpsdk.SessionConfigOption {
-	ungrouped := make(acpsdk.SessionConfigSelectOptionsUngrouped, 0, len(models))
+func modelConfigOption(models []modelEntry, currentID string) acp.SessionConfigOption {
+	ungrouped := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(models))
 	for _, m := range models {
 		desc := m.Description
-		opt := acpsdk.SessionConfigSelectOption{
-			Value: acpsdk.SessionConfigValueId(m.ID),
+		opt := acp.SessionConfigSelectOption{
+			Value: acp.SessionConfigValueId(m.ID),
 			Name:  m.Name,
 		}
 		if desc != "" {
@@ -151,14 +150,14 @@ func modelConfigOption(models []modelEntry, currentID string) acpsdk.SessionConf
 		currentID = models[0].ID
 	}
 	if currentID != "" && findModel(models, currentID) == nil {
-		ungrouped = append(acpsdk.SessionConfigSelectOptionsUngrouped{
-			{Value: acpsdk.SessionConfigValueId(currentID), Name: formatModelDisplayName(currentID)},
+		ungrouped = append(acp.SessionConfigSelectOptionsUngrouped{
+			{Value: acp.SessionConfigValueId(currentID), Name: formatModelDisplayName(currentID)},
 		}, ungrouped...)
 	}
 	return acp.SelectConfigOption(modelConfigID, "Model", currentID, ungrouped)
 }
 
-func effortConfigOption(models []modelEntry, currentModelID, currentEffort string) *acpsdk.SessionConfigOption {
+func effortConfigOption(models []modelEntry, currentModelID, currentEffort string) *acp.SessionConfigOption {
 	m := findModel(models, currentModelID)
 	if m == nil {
 		return nil
@@ -232,10 +231,10 @@ func modeFor(id string) sessionMode {
 	return *findMode(defaultModeID)
 }
 
-func buildSessionModeState(currentID string) *acpsdk.SessionModeState {
+func modeConfigOption(currentID string) acp.SessionConfigOption {
 	infos := make([]acp.ModeInfo, 0, len(sessionModes))
 	for _, m := range sessionModes {
 		infos = append(infos, acp.ModeInfo{ID: m.id, Name: m.name, Description: m.description})
 	}
-	return acp.SessionModeState(infos, currentID, defaultModeID)
+	return acp.ModeConfigOption(infos, currentID, defaultModeID)
 }

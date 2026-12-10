@@ -11,15 +11,12 @@ import (
 	"sync"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
 type session struct {
-	id      acpsdk.SessionId
+	id      acp.SessionId
 	cwd     string
 	proc    *process
 	cleanup func()
@@ -40,11 +37,11 @@ type session struct {
 	closeOnce  sync.Once
 }
 
-func newSession(id acpsdk.SessionId, cwd string, proc *process) *session {
+func newSession(id acp.SessionId, cwd string, proc *process) *session {
 	return &session{id: id, cwd: cwd, proc: proc, thinking: defaultThinkingLevel}
 }
 
-func (s *session) configOptions() []acpsdk.SessionConfigOption {
+func (s *session) configOptions() []acp.SessionConfigOption {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return buildConfigOptions(s.models, s.currentModel, s.thinkingLevels, s.thinking)
@@ -74,19 +71,19 @@ func (s *session) refreshConfiguration(ctx context.Context) error {
 }
 
 // Restored titles omit updatedAt because loading a session is not activity.
-func (s *session) titleUpdate(title string, activity bool) *acpsdk.SessionUpdate {
+func (s *session) titleUpdate(title string, activity bool) *acp.SessionUpdate {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if title == "" || title == s.title {
 		return nil
 	}
 	s.title = title
-	info := &acpsdk.SessionSessionInfoUpdate{SessionUpdate: "session_info_update", Title: acpsdk.PatchSet(title)}
+	info := &acp.SessionInfoUpdate{Title: acp.PatchSet(title)}
 	if activity {
 		now := time.Now().UTC().Format(time.RFC3339)
-		info.UpdatedAt = acpsdk.PatchSet(now)
+		info.UpdatedAt = acp.PatchSet(now)
 	}
-	return &acpsdk.SessionUpdate{SessionInfoUpdate: info}
+	return &acp.SessionUpdate{SessionInfoUpdate: info}
 }
 
 func (s *session) fallbackTitle() string {
@@ -106,7 +103,7 @@ func (s *session) restoreTitle(path string) string {
 	return prompt
 }
 
-func (s *session) nameFromPrompt(ctx context.Context, prompt []acpsdk.ContentBlock) *acpsdk.SessionUpdate {
+func (s *session) nameFromPrompt(ctx context.Context, prompt []acp.ContentBlock) *acp.SessionUpdate {
 	title := promptTitle(prompt)
 	s.mu.Lock()
 	pending := s.autoTitle && title != ""
@@ -147,7 +144,7 @@ func (s *session) publishContextUsage(ctx context.Context, conn acp.ClientConnec
 	}
 }
 
-func parseContextUsage(data json.RawMessage) *acpsdk.SessionUpdate {
+func parseContextUsage(data json.RawMessage) *acp.SessionUpdate {
 	var stats struct {
 		Cost         float64 `json:"cost"`
 		ContextUsage *struct {
@@ -163,11 +160,11 @@ func parseContextUsage(data json.RawMessage) *acpsdk.SessionUpdate {
 	if usage.Tokens == nil || *usage.Tokens < 0 || usage.ContextWindow <= 0 {
 		return nil
 	}
-	update := &acpsdk.SessionUsageUpdate{SessionUpdate: "usage_update", Used: int64(*usage.Tokens), Size: int64(usage.ContextWindow)}
+	update := &acp.UsageUpdate{Used: acp.PatchSet(int64(*usage.Tokens)), Size: acp.PatchSet(int64(usage.ContextWindow))}
 	if stats.Cost > 0 {
-		update.Cost = &acpsdk.Cost{Amount: stats.Cost, Currency: "USD"}
+		update.Cost = acp.PatchSet(acp.Cost{Amount: stats.Cost, Currency: "USD"})
 	}
-	return &acpsdk.SessionUpdate{UsageUpdate: update}
+	return &acp.SessionUpdate{UsageUpdate: update}
 }
 
 func (s *session) close() {
@@ -192,29 +189,19 @@ func (s *session) isClosed() bool {
 	return s.closed
 }
 
-func (s *session) cancel() {
-	s.mu.Lock()
-	cancel := s.cancelTurn
-	s.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-}
-
 type turnResult struct {
-	stop acpsdk.StopReason
+	stop acp.StopReason
 	err  error
 }
 
-func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, prompt []acpsdk.ContentBlock) (acpsdk.StopReason, error) {
+func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, prompt []acp.ContentBlock) (acp.StopReason, error) {
 	turnCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return acpsdk.StopReasonCancelled, nil
+		return acp.StopReasonCancelled, nil
 	}
 	s.cancelTurn = cancel
 	s.mu.Unlock()
@@ -258,7 +245,7 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, prompt
 			select {
 			case <-t.settled:
 				s.publishContextUsage(ctx, conn)
-				return acpsdk.StopReasonCancelled, nil
+				return acp.StopReasonCancelled, nil
 			case <-s.proc.done:
 			case <-time.After(2 * time.Second):
 			}
@@ -266,7 +253,7 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, prompt
 		// An abort response only acknowledges the command. Without the settled
 		// event, old output could otherwise complete the next prompt.
 		s.close()
-		return acpsdk.StopReasonCancelled, nil
+		return acp.StopReasonCancelled, nil
 	case <-s.proc.done:
 		// The final settled event can precede EOF in the same read batch.
 		select {
@@ -305,9 +292,9 @@ type fileSnapshot struct {
 	oldText *string
 }
 
-func (t *turn) emit(u acpsdk.SessionUpdate) {
+func (t *turn) emit(u acp.SessionUpdate) {
 	ctx := t.ctx
-	// Finish tool calls already announced in_progress; the SDK won't write on a cancelled ctx.
+	// Finish tool calls already announced in_progress; the connection does not write on a cancelled ctx.
 	if ctx.Err() != nil {
 		detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
@@ -316,7 +303,7 @@ func (t *turn) emit(u acpsdk.SessionUpdate) {
 	_ = acp.Notify(ctx, t.conn, t.sess.id, u)
 }
 
-func (t *turn) resolve(stop acpsdk.StopReason, err error) {
+func (t *turn) resolve(stop acp.StopReason, err error) {
 	select {
 	case t.done <- turnResult{stop: stop, err: err}:
 	default:
@@ -331,7 +318,7 @@ func (t *turn) onPromptResult(err error) {
 		return
 	}
 	if isAuthError(err) {
-		t.resolve("", acpsdk.NewAuthRequired(nil))
+		t.resolve("", acp.NewAuthRequired(nil))
 		return
 	}
 	t.resolve("", err)
@@ -389,16 +376,16 @@ func (t *turn) handle(raw json.RawMessage) {
 		}
 
 	case "auto_retry_start":
-		t.emit(acpsdk.UpdateAgentMessageText("Retrying...\n\n"))
+		t.emit(acp.UpdateAgentMessageText("Retrying...\n\n"))
 
 	case "auto_retry_end":
-		t.emit(acpsdk.UpdateAgentMessageText("Retry finished, resuming.\n\n"))
+		t.emit(acp.UpdateAgentMessageText("Retry finished, resuming.\n\n"))
 
 	case "compaction_start":
-		t.emit(acpsdk.UpdateAgentMessageText("Context nearing limit, running automatic compaction...\n\n"))
+		t.emit(acp.UpdateAgentMessageText("Context nearing limit, running automatic compaction...\n\n"))
 
 	case "compaction_end":
-		t.emit(acpsdk.UpdateAgentMessageText("Automatic compaction finished.\n\n"))
+		t.emit(acp.UpdateAgentMessageText("Automatic compaction finished.\n\n"))
 
 	case "session_info_changed":
 		var p struct {
@@ -423,9 +410,9 @@ func (t *turn) handle(raw json.RawMessage) {
 		}
 
 	case "agent_settled":
-		reason := acpsdk.StopReasonEndTurn
+		reason := acp.StopReasonEndTurn
 		if t.ctx != nil && t.ctx.Err() != nil {
-			reason = acpsdk.StopReasonCancelled
+			reason = acp.StopReasonCancelled
 		}
 		t.resolve(reason, nil)
 		if t.settled != nil {
@@ -454,11 +441,11 @@ func (t *turn) handleMessageUpdate(raw json.RawMessage) {
 	switch ame.Type {
 	case "text_delta":
 		if ame.Delta != "" {
-			t.emit(acpsdk.UpdateAgentMessageText(ame.Delta))
+			t.emit(acp.UpdateAgentMessageText(ame.Delta))
 		}
 	case "thinking_delta":
 		if ame.Delta != "" {
-			t.emit(acpsdk.UpdateAgentThoughtText(ame.Delta))
+			t.emit(acp.UpdateAgentThoughtText(ame.Delta))
 		}
 	case "toolcall_start", "toolcall_delta", "toolcall_end":
 		tc := ame.ToolCall
@@ -477,9 +464,9 @@ func (t *turn) handleMessageUpdate(raw json.RawMessage) {
 		}
 		args := toolArgs(tc)
 		presentation := presentTool(tc.Name, args, t.sess.cwd)
-		t.emit(acpsdk.StartToolCall(
-			acpsdk.ToolCallId(tc.ID), presentation.title,
-			startToolOptions(presentation, acpsdk.ToolCallStatusPending)...,
+		t.emit(acp.StartToolCall(
+			acp.ToolCallId(tc.ID), presentation.title,
+			startToolOptions(presentation, acp.ToolCallStatusPending)...,
 		))
 	}
 }
@@ -503,32 +490,32 @@ func (t *turn) handleToolStart(raw json.RawMessage) {
 	t.tools[p.ToolCallID] = true
 
 	if !seen {
-		t.emit(acpsdk.StartToolCall(
-			acpsdk.ToolCallId(p.ToolCallID), presentation.title,
-			startToolOptions(presentation, acpsdk.ToolCallStatusInProgress)...,
+		t.emit(acp.StartToolCall(
+			acp.ToolCallId(p.ToolCallID), presentation.title,
+			startToolOptions(presentation, acp.ToolCallStatusInProgress)...,
 		))
 		return
 	}
 
-	opts := []acpsdk.ToolCallUpdateOpt{
-		acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusInProgress),
-		acpsdk.WithUpdateTitle(presentation.title),
-		acpsdk.WithUpdateKind(presentation.kind),
+	opts := []acp.ToolCallUpdateOpt{
+		acp.WithUpdateStatus(acp.ToolCallStatusInProgress),
+		acp.WithUpdateTitle(presentation.title),
+		acp.WithUpdateKind(presentation.kind),
 	}
 	if presentation.rawInput != nil {
-		opts = append(opts, acpsdk.WithUpdateRawInput(presentation.rawInput))
+		opts = append(opts, acp.WithUpdateRawInput(presentation.rawInput))
 	} else if args != nil || len(presentation.locations) > 0 {
 		// A streamed partial call may have exposed partialArgs. Replace it with
 		// an empty object once the complete call is represented solely by a chip.
-		opts = append(opts, acpsdk.WithUpdateRawInput(map[string]any{}))
+		opts = append(opts, acp.WithUpdateRawInput(map[string]any{}))
 	}
 	if len(presentation.locations) > 0 {
-		opts = append(opts, acpsdk.WithUpdateLocations(presentation.locations))
+		opts = append(opts, acp.WithUpdateLocations(presentation.locations))
 	}
-	t.emit(acpsdk.UpdateToolCall(acpsdk.ToolCallId(p.ToolCallID), opts...))
+	t.emit(acp.UpdateToolCall(acp.ToolCallId(p.ToolCallID), opts...))
 }
 
-func (t *turn) snapshotFileMutation(toolName, toolCallID string, args map[string]any, locs []acpsdk.ToolCallLocation) {
+func (t *turn) snapshotFileMutation(toolName, toolCallID string, args map[string]any, locs []acp.ToolCallLocation) {
 	if toolName != "edit" && toolName != "write" {
 		return
 	}
@@ -563,13 +550,13 @@ func (t *turn) handleToolUpdate(raw json.RawMessage) {
 	}
 	t.ensureToolStarted(p.ToolCallID)
 
-	opts := []acpsdk.ToolCallUpdateOpt{acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusInProgress)}
+	opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(acp.ToolCallStatusInProgress)}
 	if !t.mutations[p.ToolCallID] {
 		if text := toolResultToText(p.PartialResult); text != "" {
-			opts = append(opts, acpsdk.WithUpdateContent([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(text))}))
+			opts = append(opts, acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(text))}))
 		}
 	}
-	t.emit(acpsdk.UpdateToolCall(acpsdk.ToolCallId(p.ToolCallID), opts...))
+	t.emit(acp.UpdateToolCall(acp.ToolCallId(p.ToolCallID), opts...))
 }
 
 func (t *turn) handleToolEnd(raw json.RawMessage) {
@@ -583,18 +570,17 @@ func (t *turn) handleToolEnd(raw json.RawMessage) {
 	}
 	t.ensureToolStarted(p.ToolCallID)
 
-	status := acpsdk.ToolCallStatusCompleted
+	status := acp.ToolCallStatusCompleted
 	if p.IsError {
-		status = acpsdk.ToolCallStatusFailed
+		status = acp.ToolCallStatusFailed
 	}
 
-	var content []acpsdk.ToolCallContent
+	var content []acp.ToolCallContent
 	if snap, ok := t.snapshots[p.ToolCallID]; ok && !p.IsError {
 		if data, err := os.ReadFile(absPath(snap.path, t.sess.cwd)); err == nil {
 			newText := string(data)
 			if snap.oldText == nil || newText != *snap.oldText {
-				content = []acpsdk.ToolCallContent{{Diff: &acpsdk.ToolCallContentDiff{
-					Type:    "diff",
+				content = []acp.ToolCallContent{{Replacement: &acp.FileReplacement{
 					Path:    snap.path,
 					OldText: snap.oldText,
 					NewText: newText,
@@ -604,15 +590,15 @@ func (t *turn) handleToolEnd(raw json.RawMessage) {
 	}
 	if content == nil {
 		if text := toolResultToText(p.Result); text != "" {
-			content = []acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(text))}
+			content = []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(text))}
 		}
 	}
 
-	opts := []acpsdk.ToolCallUpdateOpt{acpsdk.WithUpdateStatus(status)}
+	opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(status)}
 	if len(content) > 0 {
-		opts = append(opts, acpsdk.WithUpdateContent(content))
+		opts = append(opts, acp.WithUpdateContent(content))
 	}
-	t.emit(acpsdk.UpdateToolCall(acpsdk.ToolCallId(p.ToolCallID), opts...))
+	t.emit(acp.UpdateToolCall(acp.ToolCallId(p.ToolCallID), opts...))
 
 	delete(t.tools, p.ToolCallID)
 	delete(t.mutations, p.ToolCallID)
@@ -625,9 +611,9 @@ func (t *turn) ensureToolStarted(id string) {
 		t.tools[id] = true
 	}
 	if !seen {
-		t.emit(acpsdk.StartToolCall(acpsdk.ToolCallId(id), "Tool call",
-			acpsdk.WithStartKind(acpsdk.ToolKindOther),
-			acpsdk.WithStartStatus(acpsdk.ToolCallStatusInProgress),
+		t.emit(acp.StartToolCall(acp.ToolCallId(id), "Tool call",
+			acp.WithStartKind(acp.ToolKindOther),
+			acp.WithStartStatus(acp.ToolCallStatusInProgress),
 		))
 	}
 }
@@ -659,12 +645,12 @@ func (t *turn) handleExtensionUI(raw json.RawMessage) {
 
 	case "notify":
 		if p.Message != "" {
-			u := acpsdk.UpdateAgentMessageText(p.Message + "\n\n")
+			u := acp.UpdateAgentMessageText(p.Message + "\n\n")
 			level := p.NotifyType
 			if level == "" {
 				level = "info"
 			}
-			u.AgentMessageChunk.Meta = acpjson.Metadata(map[string]any{"piAcp": map[string]any{"notify": map[string]any{"level": level}}})
+			u.AgentMessageChunk.Meta = acp.Meta{"piAcp": map[string]any{"notify": map[string]any{"level": level}}}
 			t.emit(u)
 		}
 
@@ -684,25 +670,25 @@ func (t *turn) askConfirm(id, title, message string) bool {
 	if tcTitle == "" {
 		tcTitle = "Confirm"
 	}
-	status := acpsdk.ToolCallStatusPending
-	kind := acpsdk.ToolKindOther
-	tc := acpsdk.ToolCallUpdate{
-		ToolCallId: acpsdk.ToolCallId("pi-ui-" + id),
-		Title:      acpsdk.PatchSet(tcTitle),
-		Kind:       acpsdk.PatchSet(kind),
-		Status:     acpsdk.PatchSet(status),
+	status := acp.ToolCallStatusPending
+	kind := acp.ToolKindOther
+	tc := acp.ToolCallUpdate{
+		ToolCallId: acp.ToolCallId("pi-ui-" + id),
+		Title:      acp.PatchSet(tcTitle),
+		Kind:       acp.PatchSet(kind),
+		Status:     acp.PatchSet(status),
 	}
 	if message != "" {
-		tc.Content = acpsdk.PatchSet([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(message))})
+		tc.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(message))})
 	}
 
-	resp, err := acp.Call(t.ctx, func() (acpsdk.RequestPermissionResponse, error) {
-		return t.conn.RequestPermission(t.ctx, acpsdk.RequestPermissionRequest{
+	resp, err := acp.Call(t.ctx, func() (acp.RequestPermissionResponse, error) {
+		return t.conn.RequestPermission(t.ctx, acp.RequestPermissionRequest{
 			SessionId: t.sess.id,
-			ToolCall:  tc,
-			Options: []acpsdk.PermissionOption{
-				{OptionId: "yes", Name: "Yes", Kind: acpsdk.PermissionOptionKindAllowOnce},
-				{OptionId: "no", Name: "No", Kind: acpsdk.PermissionOptionKindRejectOnce},
+			Subject:   acp.ToolCallSubject(tc),
+			Options: []acp.PermissionOption{
+				{OptionId: "yes", Name: "Yes", Kind: acp.PermissionOptionKindAllowOnce},
+				{OptionId: "no", Name: "No", Kind: acp.PermissionOptionKindRejectOnce},
 			},
 		})
 	})
@@ -720,28 +706,28 @@ func (t *turn) askSelect(id, title string, options []string) (string, bool) {
 	if tcTitle == "" {
 		tcTitle = "Select"
 	}
-	status := acpsdk.ToolCallStatusPending
-	kind := acpsdk.ToolKindOther
-	tc := acpsdk.ToolCallUpdate{
-		ToolCallId: acpsdk.ToolCallId("pi-ui-" + id),
-		Title:      acpsdk.PatchSet(tcTitle),
-		Kind:       acpsdk.PatchSet(kind),
-		Status:     acpsdk.PatchSet(status),
+	status := acp.ToolCallStatusPending
+	kind := acp.ToolKindOther
+	tc := acp.ToolCallUpdate{
+		ToolCallId: acp.ToolCallId("pi-ui-" + id),
+		Title:      acp.PatchSet(tcTitle),
+		Kind:       acp.PatchSet(kind),
+		Status:     acp.PatchSet(status),
 	}
 
-	opts := make([]acpsdk.PermissionOption, 0, len(options))
+	opts := make([]acp.PermissionOption, 0, len(options))
 	for i, name := range options {
-		opts = append(opts, acpsdk.PermissionOption{
-			OptionId: acpsdk.PermissionOptionId(choiceID(i)),
+		opts = append(opts, acp.PermissionOption{
+			OptionId: acp.PermissionOptionId(choiceID(i)),
 			Name:     name,
-			Kind:     acpsdk.PermissionOptionKindAllowOnce,
+			Kind:     acp.PermissionOptionKindAllowOnce,
 		})
 	}
 
-	resp, err := acp.Call(t.ctx, func() (acpsdk.RequestPermissionResponse, error) {
-		return t.conn.RequestPermission(t.ctx, acpsdk.RequestPermissionRequest{
+	resp, err := acp.Call(t.ctx, func() (acp.RequestPermissionResponse, error) {
+		return t.conn.RequestPermission(t.ctx, acp.RequestPermissionRequest{
 			SessionId: t.sess.id,
-			ToolCall:  tc,
+			Subject:   acp.ToolCallSubject(tc),
 			Options:   opts,
 		})
 	})
@@ -790,24 +776,24 @@ func toolPath(args map[string]any) string {
 	return ""
 }
 
-func toolLocations(args map[string]any, cwd string) []acpsdk.ToolCallLocation {
+func toolLocations(args map[string]any, cwd string) []acp.ToolCallLocation {
 	path := toolPath(args)
 	if path == "" {
 		return nil
 	}
-	location := acpsdk.ToolCallLocation{Path: acp.ResolvePath(path, cwd)}
+	location := acp.ToolCallLocation{Path: acp.ResolvePath(path, cwd)}
 	if offset, ok := tool.IntArg(args, "offset"); ok && offset > 0 {
 		location.Line = new(int64(offset))
 	}
-	return []acpsdk.ToolCallLocation{location}
+	return []acp.ToolCallLocation{location}
 }
 
 type toolPresentation struct {
 	name      string
 	title     string
-	kind      acpsdk.ToolKind
+	kind      acp.ToolKind
 	rawInput  any
-	locations []acpsdk.ToolCallLocation
+	locations []acp.ToolCallLocation
 }
 
 func presentTool(name string, args map[string]any, cwd string) toolPresentation {
@@ -869,17 +855,16 @@ func compactToolArgs(args map[string]any, omit ...string) any {
 	return display
 }
 
-func startToolOptions(p toolPresentation, status acpsdk.ToolCallStatus) []acpsdk.ToolCallStartOpt {
-	opts := []acpsdk.ToolCallStartOpt{acpsdk.WithStartName(p.name),
-		acpsdk.WithStartKind(p.kind),
-		acpsdk.WithStartStatus(status),
+func startToolOptions(p toolPresentation, status acp.ToolCallStatus) []acp.ToolCallStartOpt {
+	opts := []acp.ToolCallStartOpt{acp.WithStartName(p.name),
+		acp.WithStartKind(p.kind),
+		acp.WithStartStatus(status),
 	}
 	if len(p.locations) > 0 {
-		opts = append(opts, acpsdk.WithStartLocations(p.locations))
+		opts = append(opts, acp.WithStartLocations(p.locations))
 	}
-	// Apply rawInput after locations to undo the SDK's synthetic path mirror.
-	if p.rawInput != nil || len(p.locations) > 0 {
-		opts = append(opts, acpsdk.WithStartRawInput(p.rawInput))
+	if p.rawInput != nil {
+		opts = append(opts, acp.WithStartRawInput(p.rawInput))
 	}
 	return opts
 }
@@ -924,20 +909,20 @@ func findUniqueLine(text, needle string) *int {
 	return &line
 }
 
-func toolKind(name string) acpsdk.ToolKind {
+func toolKind(name string) acp.ToolKind {
 	switch strings.ToLower(name) {
 	case "read":
-		return acpsdk.ToolKindRead
+		return acp.ToolKindRead
 	case "write", "edit":
-		return acpsdk.ToolKindEdit
+		return acp.ToolKindEdit
 	case "bash", "shell", "exec", "exec_command":
-		return acpsdk.ToolKindExecute
+		return acp.ToolKindExecute
 	case "grep", "glob":
-		return acpsdk.ToolKindSearch
+		return acp.ToolKindSearch
 	case "view_image":
-		return acpsdk.ToolKindRead
+		return acp.ToolKindRead
 	default:
-		return acpsdk.ToolKindOther
+		return acp.ToolKindOther
 	}
 }
 
@@ -958,7 +943,7 @@ type piImage struct {
 	Data     string `json:"data"`
 }
 
-func promptToPi(blocks []acpsdk.ContentBlock) (string, []piImage) {
+func promptToPi(blocks []acp.ContentBlock) (string, []piImage) {
 	var b strings.Builder
 	var images []piImage
 
@@ -1007,7 +992,7 @@ func promptToPi(blocks []acpsdk.ContentBlock) (string, []piImage) {
 	return b.String(), images
 }
 
-func promptTitle(blocks []acpsdk.ContentBlock) string {
+func promptTitle(blocks []acp.ContentBlock) string {
 	var texts []string
 	for _, block := range blocks {
 		if block.Text != nil {

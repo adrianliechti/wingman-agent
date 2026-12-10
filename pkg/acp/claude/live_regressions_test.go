@@ -11,15 +11,14 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
-
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
 const livePermissionModeProbe = "ACP_LIVE_PERMISSION_MODE_PROBE: Reply with exactly READY. Do not use tools."
 
-// Check the real CLI's mode on the next prompt, not just the adapter's
-// current_mode_update. UserPromptSubmit supplies the mode in its hook input.
+// Check the real CLI's mode on the next prompt, not just the mode the adapter
+// reports. UserPromptSubmit supplies the mode in its hook input.
 func TestLiveExitPlanModeEnablesBypass(t *testing.T) {
 	var selected atomic.Int32
 	client := &liveClient{pick: func(p acp.RequestPermissionRequest) acp.PermissionOptionId {
@@ -55,12 +54,12 @@ func TestLiveExitPlanModeEnablesBypass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
-	if _, err := cc.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: ns.SessionId, ModeId: planModeID}); err != nil {
+	if err := setLiveMode(ctx, cc, ns.SessionId, planModeID); err != nil {
 		t.Fatalf("select Plan mode: %v", err)
 	}
 	resp, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(
 		"This is a permission-mode protocol test. Make a one-sentence plan for creating hello.txt, then call ExitPlanMode exactly once. Write a plan file if the tool requires it. After the user accepts, reply PLAN_ACCEPTED and stop. Do not implement the plan or inspect the workspace.",
-	)}})
+	)}}, nil)
 	if err != nil || resp.StopReason != acp.StopReasonEndTurn {
 		t.Fatalf("planning prompt: stop=%s err=%v", resp.StopReason, err)
 	}
@@ -68,7 +67,7 @@ func TestLiveExitPlanModeEnablesBypass(t *testing.T) {
 	if selected.Load() == 0 || !slices.Contains(modes, bypassModeID) {
 		t.Fatalf("bypass was not selected through ACP: selections=%d modes=%v", selected.Load(), modes)
 	}
-	resp, err = cc.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(livePermissionModeProbe)}})
+	resp, err = cc.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(livePermissionModeProbe)}}, nil)
 	if err != nil || resp.StopReason != acp.StopReasonEndTurn {
 		t.Fatalf("permission-mode probe: stop=%s err=%v", resp.StopReason, err)
 	}

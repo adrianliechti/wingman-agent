@@ -2,17 +2,13 @@ package claude
 
 import (
 	"context"
-	"net"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 )
 
 // toolStateClient approves every permission and records each tool call's
@@ -45,14 +41,13 @@ func (c *toolStateClient) RequestPermission(_ context.Context, p acp.RequestPerm
 	return acp.RequestPermissionResponse{Outcome: acp.RequestPermissionOutcome{Cancelled: &acp.RequestPermissionOutcomeCancelled{}}}, nil
 }
 
-func claudeMetaString(meta any, key string) string {
-	m, _ := meta.(map[string]any)
-	claude, _ := m["claudeCode"].(map[string]any)
+func claudeMetaString(meta acp.Meta, key string) string {
+	claude, _ := meta["claudeCode"].(map[string]any)
 	value, _ := claude[key].(string)
 	return value
 }
 
-func (c *toolStateClient) record(id acp.ToolCallId, status *acp.ToolCallStatus, meta any) {
+func (c *toolStateClient) record(id acp.ToolCallId, status *acp.ToolCallStatus, meta acp.Meta) {
 	if name := claudeMetaString(meta, "toolName"); name != "" {
 		c.name[id] = name
 	}
@@ -76,10 +71,11 @@ func (c *toolStateClient) SessionUpdate(_ context.Context, n acp.SessionNotifica
 	}
 	if u := n.Update.ToolCall; u != nil {
 		status := u.Status
-		c.record(u.ToolCallId, &status, acpjson.Object(u.Meta))
+		c.record(u.ToolCallId, &status, u.Meta)
 	}
 	if u := n.Update.ToolCallUpdate; u != nil {
-		c.record(u.ToolCallId, u.Status.Ptr(), acpjson.Object(u.Meta))
+		meta, _ := u.Meta.Value()
+		c.record(u.ToolCallId, u.Status.Ptr(), meta)
 	}
 	return nil
 }
@@ -99,7 +95,9 @@ func (c *toolStateClient) runningBash(wantSubagent bool) bool {
 // TestLiveCancelEndsEveryToolCall cancels a running root Bash call and a
 // running subagent Bash call through the installed Claude CLI. Every tool call
 // must end, and none may be finalized twice. It makes short model requests,
-// preferring a Haiku model when the CLI offers one.
+// preferring a Haiku model when the CLI offers one. The client is handed the
+// adapter's updates directly: the names and parents of tool calls travel in
+// metadata that a connection does not pass on.
 func TestLiveCancelEndsEveryToolCall(t *testing.T) {
 	if os.Getenv("CLAUDE_ACP_LIVE") == "" {
 		t.Skip("set CLAUDE_ACP_LIVE=1 to run the live claude cancel test")
@@ -117,32 +115,31 @@ func TestLiveCancelEndsEveryToolCall(t *testing.T) {
 		{"subagent bash", "Use the Agent tool with run_in_background explicitly set to false to start one general-purpose subagent in the foreground. Instruct it to use its Bash tool with run_in_background explicitly false to run exactly this command: for i in $(seq 1 90); do echo tick $i; sleep 1; done. Wait for the subagent to finish before replying. Do not run anything yourself.", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			agentSide, clientSide := net.Pipe()
-			t.Cleanup(func() { _ = agentSide.Close(); _ = clientSide.Close() })
 			agent := New(Options{Env: os.Environ(), Path: path})
-			conn := acp.NewAgentSideConnection(agent, agentSide, agentSide)
-			agent.SetAgentConnection(conn)
+			t.Cleanup(func() { _ = agent.Close() })
 			client := newToolStateClient()
-			cc := acp.NewClientSideConnection(client, clientSide, clientSide)
+			agent.SetClientConnection(newDirectConn(client))
 
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			if _, err := cc.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}); err != nil {
+			if _, err := agent.Initialize(ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber, Info: liveClientInfo}); err != nil {
 				t.Fatalf("initialize: %v", err)
 			}
 			cwd := t.TempDir()
-			ns, err := cc.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
+			ns, err := agent.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd})
 			if err != nil {
 				t.Fatalf("new session: %v", err)
 			}
-			defer func() { _, _ = cc.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: ns.SessionId}) }()
+			defer func() {
+				_, _ = agent.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: ns.SessionId})
+			}()
 			for _, option := range ns.ConfigOptions {
-				if option.Select == nil || option.Select.Id != modelConfigID || option.Select.Options.Ungrouped == nil {
+				if option.Select == nil || option.Select.ConfigId != modelConfigID || option.Select.Options.Ungrouped == nil {
 					continue
 				}
 				for _, value := range *option.Select.Options.Ungrouped {
 					if strings.Contains(strings.ToLower(string(value.Value)), "haiku") {
-						if _, err := cc.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+						if _, err := agent.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
 							SessionId: ns.SessionId, ConfigId: modelConfigID, Value: value.Value,
 						}}); err != nil {
 							t.Fatalf("select %s: %v", value.Value, err)
@@ -154,12 +151,15 @@ func TestLiveCancelEndsEveryToolCall(t *testing.T) {
 			}
 
 			type outcome struct {
-				resp acp.PromptResponse
+				resp acp.TurnResult
 				err  error
 			}
 			done := make(chan outcome, 1)
+			// Cancelling a session ends the context of its prompt.
+			promptCtx, cancelPrompt := context.WithCancel(ctx)
+			defer cancelPrompt()
 			go func() {
-				resp, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(tt.prompt)}})
+				resp, err := agent.Prompt(promptCtx, acp.PromptRequest{SessionId: ns.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(tt.prompt)}})
 				done <- outcome{resp, err}
 			}()
 
@@ -178,15 +178,13 @@ func TestLiveCancelEndsEveryToolCall(t *testing.T) {
 				}
 			}
 			time.Sleep(3 * time.Second) // let the command run
-			if err := cc.Cancel(ctx, acp.CancelNotification{SessionId: ns.SessionId}); err != nil {
-				t.Fatalf("cancel: %v", err)
-			}
+			cancelPrompt()
 			r := <-done
 			if r.err != nil || r.resp.StopReason != acp.StopReasonCancelled {
 				t.Fatalf("prompt = %+v, %v; want cancelled", r.resp, r.err)
 			}
 
-			// Notifications sent before the response can be handled after it.
+			// The reader of the CLI can still end a tool call just after the prompt.
 			for wait := time.Now().Add(3 * time.Second); time.Now().Before(wait); time.Sleep(100 * time.Millisecond) {
 				client.mu.Lock()
 				open := false

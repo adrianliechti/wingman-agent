@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
@@ -309,11 +309,11 @@ func replayMessages(send func(acp.SessionUpdate), data json.RawMessage, cwd stri
 			if messageID != "" {
 				switch {
 				case update.UserMessageChunk != nil:
-					update.UserMessageChunk.MessageId = new(acp.MessageId(messageID))
+					update.UserMessageChunk.MessageId = acp.MessageId(messageID)
 				case update.AgentMessageChunk != nil:
-					update.AgentMessageChunk.MessageId = new(acp.MessageId(messageID))
+					update.AgentMessageChunk.MessageId = acp.MessageId(messageID)
 				case update.AgentThoughtChunk != nil:
-					update.AgentThoughtChunk.MessageId = new(acp.MessageId(messageID + "-thought"))
+					update.AgentThoughtChunk.MessageId = acp.MessageId(messageID + "-thought")
 				}
 			}
 			send(update)

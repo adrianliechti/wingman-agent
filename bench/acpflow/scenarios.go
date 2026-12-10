@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 var allGoScenarios = []string{
@@ -476,10 +478,10 @@ func gitWorkingTreeClean(root string) bool {
 	return err == nil && strings.TrimSpace(string(out)) == ""
 }
 
-func runPlanThenBuildScenario(ctx context.Context, client *benchClient, session benchSession, root string) ([]benchTurn, bool, string) {
+func runPlanThenBuildScenario(ctx context.Context, client *benchClient, session acp.NewSessionResponse, root string) ([]benchTurn, bool, string) {
 	var turns []benchTurn
 
-	_, modes := session.modes()
+	_, modes := modeOption(session.ConfigOptions)
 	hasPlanMode := slices.Contains(modes, "plan")
 	if hasPlanMode {
 		if err := client.setMode(ctx, session, "plan"); err != nil {

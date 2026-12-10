@@ -10,8 +10,6 @@ import (
 	"os/exec"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/process"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	codexcli "github.com/adrianliechti/wingman-agent/pkg/external/codex"
@@ -108,7 +106,7 @@ func (a *Agent) Close() error {
 		for _, s := range a.sessions {
 			sessions = append(sessions, s)
 		}
-		a.sessions = make(map[acpsdk.SessionId]*session)
+		a.sessions = make(map[acp.SessionId]*session)
 		a.mu.Unlock()
 		for _, s := range sessions {
 			s.markClosed()

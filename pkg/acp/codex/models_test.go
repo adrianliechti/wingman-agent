@@ -1,6 +1,10 @@
 package codex
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
+)
 
 func TestNormalizeSessionConfig(t *testing.T) {
 	models := []modelEntry{
@@ -20,12 +24,17 @@ func TestNormalizeSessionConfig(t *testing.T) {
 }
 
 func TestSessionModesExposeNormalizedPolicies(t *testing.T) {
-	state := buildSessionModeState("")
-	if state.CurrentModeId != "agent" {
-		t.Fatalf("current mode = %q, want agent", state.CurrentModeId)
+	option := modeConfigOption("").Select
+	if option == nil || option.ConfigId != acp.ModeConfigID || option.CurrentValue != "agent" {
+		t.Fatalf("mode option = %#v, want the mode select at agent", option)
 	}
-	if len(state.AvailableModes) != 3 || state.AvailableModes[0].Id != "agent" || state.AvailableModes[1].Id != "plan" || state.AvailableModes[2].Id != "unattended" {
-		t.Fatalf("available modes = %#v, want agent, plan, unattended", state.AvailableModes)
+	modes := acp.ConfigValues(option.Options)
+	if len(modes) != 3 || modes[0].Value != "agent" || modes[1].Value != "plan" || modes[2].Value != "unattended" {
+		t.Fatalf("available modes = %#v, want agent, plan, unattended", modes)
+	}
+	// The mode select comes last, where clients look for it.
+	if options := buildConfigOptions(nil, "default", "default", defaultCollaborationMode, "plan"); len(options) == 0 || options[len(options)-1].Select == nil || options[len(options)-1].Select.ConfigId != acp.ModeConfigID || options[len(options)-1].Select.CurrentValue != "plan" {
+		t.Fatalf("config options = %#v, want the mode select last at plan", options)
 	}
 	if mode := modeFor("plan"); mode.approvalPolicy != "on-request" || mode.sandboxPolicy.(map[string]any)["type"] != "readOnly" {
 		t.Fatalf("plan policy = %#v", mode)

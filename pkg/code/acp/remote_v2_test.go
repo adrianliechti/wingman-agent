@@ -160,9 +160,6 @@ func TestExternalClientNegotiatesAndDrainsForeground(t *testing.T) {
 			if usage := a.Usage(sid); usage.LastInputTokens != 24 || usage.ContextWindow != 0 {
 				t.Fatalf("usage after clearing context size = %+v", usage)
 			}
-			if commands := a.Commands(sid); len(commands) != 1 || commands[0].Name != "review" {
-				t.Fatalf("setup commands = %v", commands)
-			}
 			var got []string
 			for _, m := range a.Messages(sid) {
 				for _, c := range m.Content {
@@ -171,6 +168,9 @@ func TestExternalClientNegotiatesAndDrainsForeground(t *testing.T) {
 			}
 			if strings.Join(got, "|") != "hello|first answer|second" {
 				t.Fatalf("messages after idle = %q", got)
+			}
+			if commands := a.Commands(sid); len(commands) != 1 || commands[0].Name != "review" {
+				t.Fatalf("setup commands = %v", commands)
 			}
 		})
 	}

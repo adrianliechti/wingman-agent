@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"bytes"
 	"context"
 	"io"
 	"os"
@@ -11,11 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestStoreSessionClosesReplacedSession(t *testing.T) {
@@ -49,13 +47,6 @@ func TestStoreSessionClosesReplacedSession(t *testing.T) {
 func TestBypassModeHonorsHostOptOutAndSettings(t *testing.T) {
 	testenv.UserHome(t)
 	a := New(Options{Path: filepath.Join(t.TempDir(), "missing-claude"), Stderr: io.Discard})
-	modeIDs := func(state *acp.SessionModeState) []string {
-		var ids []string
-		for _, m := range state.AvailableModes {
-			ids = append(ids, string(m.Id))
-		}
-		return ids
-	}
 	checkBypassFlag := func(id acp.SessionId, want bool) {
 		t.Helper()
 		s := a.lookup(id)
@@ -72,21 +63,21 @@ func TestBypassModeHonorsHostOptOutAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(modeIDs(resp.Modes), bypassModeID) {
-		t.Fatalf("modes = %v, want bypass offered by default", modeIDs(resp.Modes))
+	if modes := modeValues(resp.ConfigOptions); !slices.Contains(modes, bypassModeID) {
+		t.Fatalf("modes = %v, want bypass offered by default", modes)
 	}
 	checkBypassFlag(resp.SessionId, true)
 
-	optOut := map[string]any{"claudeCode": map[string]any{"options": map[string]any{"allowDangerouslySkipPermissions": false}}}
-	resp, err = a.NewSession(context.Background(), acp.NewSessionRequest{Cwd: open, McpServers: []acp.McpServer{}, Meta: acpjson.Metadata(optOut)})
+	optOut := acp.Meta{"claudeCode": map[string]any{"options": map[string]any{"allowDangerouslySkipPermissions": false}}}
+	resp, err = a.NewSession(context.Background(), acp.NewSessionRequest{Cwd: open, McpServers: []acp.McpServer{}, Meta: optOut})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(modeIDs(resp.Modes), bypassModeID) {
-		t.Fatalf("modes = %v, want bypass removed by host opt-out", modeIDs(resp.Modes))
+	if modes := modeValues(resp.ConfigOptions); slices.Contains(modes, bypassModeID) {
+		t.Fatalf("modes = %v, want bypass removed by host opt-out", modes)
 	}
 	checkBypassFlag(resp.SessionId, false)
-	if _, err := a.SetSessionMode(context.Background(), acp.SetSessionModeRequest{SessionId: resp.SessionId, ModeId: bypassModeID}); err == nil {
+	if _, err := setMode(context.Background(), a, resp.SessionId, bypassModeID); err == nil {
 		t.Fatal("bypass mode was accepted after host opt-out")
 	}
 
@@ -101,10 +92,52 @@ func TestBypassModeHonorsHostOptOutAndSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(modeIDs(resp.Modes), bypassModeID) {
-		t.Fatalf("modes = %v, want bypass removed by disableBypassPermissionsMode", modeIDs(resp.Modes))
+	if modes := modeValues(resp.ConfigOptions); slices.Contains(modes, bypassModeID) {
+		t.Fatalf("modes = %v, want bypass removed by disableBypassPermissionsMode", modes)
 	}
 	checkBypassFlag(resp.SessionId, false)
+}
+
+// setMode selects a session's mode through its config option.
+func setMode(ctx context.Context, a *Agent, sid acp.SessionId, mode string) (acp.SetSessionConfigOptionResponse, error) {
+	return a.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+		SessionId: sid, ConfigId: acp.ModeConfigID, Value: acp.SessionConfigValueId(mode),
+	}})
+}
+
+// Selecting a mode answers with every option of the session, the mode last.
+func TestSetModeReturnsAllConfigOptions(t *testing.T) {
+	testenv.UserHome(t)
+	ctx := context.Background()
+	a := New(Options{Path: filepath.Join(t.TempDir(), "missing-claude"), Stderr: io.Discard})
+	conn, rec := recordUpdates()
+	a.SetClientConnection(conn)
+	created, err := a.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := currentMode(created.ConfigOptions); got != defaultModeID {
+		t.Fatalf("mode of a new session = %q, want %q", got, defaultModeID)
+	}
+	resp, err := setMode(ctx, a, created.SessionId, planModeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.ConfigOptions) != len(created.ConfigOptions) || resp.ConfigOptions[len(resp.ConfigOptions)-1].ID() != acp.ModeConfigID || currentMode(resp.ConfigOptions) != planModeID {
+		t.Fatalf("config options = %+v, want all of them with mode %s last", resp.ConfigOptions, planModeID)
+	}
+	var reported []string
+	for _, update := range rec.snapshot() {
+		if u := update.ConfigOptionUpdate; u != nil {
+			reported = append(reported, currentMode(u.ConfigOptions))
+		}
+	}
+	if !slices.Equal(reported, []string{planModeID}) {
+		t.Fatalf("reported modes = %v, want one update with %s", reported, planModeID)
+	}
+	if _, err := setMode(ctx, a, created.SessionId, "no-such-mode"); err == nil {
+		t.Fatal("an unknown mode was accepted")
+	}
 }
 
 func TestPlanModeRemembersPreviousMode(t *testing.T) {
@@ -130,15 +163,15 @@ func TestResumeKeepsUnpromptedLiveSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.SetSessionMode(ctx, acp.SetSessionModeRequest{SessionId: created.SessionId, ModeId: planModeID}); err != nil {
+	if _, err := setMode(ctx, a, created.SessionId, planModeID); err != nil {
 		t.Fatal(err)
 	}
 	resumed, err := a.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: created.SessionId, Cwd: cwd, AdditionalDirectories: []string{added}})
 	if err != nil {
 		t.Fatalf("resume of a session that was never prompted: %v", err)
 	}
-	if resumed.Modes == nil || resumed.Modes.CurrentModeId != planModeID {
-		t.Fatalf("modes = %+v, want the live session's plan mode", resumed.Modes)
+	if got := currentMode(resumed.ConfigOptions); got != planModeID {
+		t.Fatalf("mode = %q, want the live session's plan mode", got)
 	}
 	s := a.lookup(created.SessionId)
 	s.mu.Lock()
@@ -152,15 +185,12 @@ func TestResumeKeepsUnpromptedLiveSession(t *testing.T) {
 	}
 }
 
-func TestLoadOfUnpromptedForkReplaysItsSource(t *testing.T) {
+func TestResumeOfUnpromptedForkReplaysItsSource(t *testing.T) {
 	testenv.UserHome(t)
 	ctx := context.Background()
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	defer writer.Close()
-	wire := &bytes.Buffer{}
 	a := New(Options{Path: filepath.Join(t.TempDir(), "missing-claude"), Stderr: io.Discard})
-	a.SetAgentConnection(acp.NewAgentSideConnection(a, wire, reader))
+	conn, rec := recordUpdates()
+	a.SetClientConnection(conn)
 	cwd := t.TempDir()
 	source := uuid.NewString()
 	dir := projectDirsFor(cwd, nil)[0]
@@ -172,15 +202,15 @@ func TestLoadOfUnpromptedForkReplaysItsSource(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, source+".jsonl"), []byte(transcript), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fork, err := a.UnstableForkSession(ctx, acp.UnstableForkSessionRequest{SessionId: acp.SessionId(source), Cwd: cwd})
+	fork, err := a.ForkSession(ctx, acp.ForkSessionRequest{SessionId: acp.SessionId(source), Cwd: cwd})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.LoadSession(ctx, acp.LoadSessionRequest{SessionId: fork.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}}); err != nil {
-		t.Fatalf("load of a fork that was never prompted: %v", err)
+	if _, err := a.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: fork.SessionId, Cwd: cwd, ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}}}); err != nil {
+		t.Fatalf("resume with history of a fork that was never prompted: %v", err)
 	}
 	var user, agent string
-	for _, update := range readTranscriptUpdates(t, wire.Bytes()) {
+	for _, update := range rec.snapshot() {
 		if chunk := update.UserMessageChunk; chunk != nil && chunk.Content.Text != nil {
 			user += chunk.Content.Text.Text
 		}

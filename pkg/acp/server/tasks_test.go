@@ -11,8 +11,7 @@ import (
 	"testing"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 )
@@ -141,31 +140,49 @@ func taskNotices(users []string) []string {
 	return notices
 }
 
+// taskClient keeps the user messages it is shown apart by how they arrive: a
+// prompt of its own comes back whole when the agent accepts it, and history
+// is replayed in chunks.
 type taskClient struct {
 	streamingClient
-	userMu sync.Mutex
-	user   strings.Builder
+	userMu   sync.Mutex
+	accepted strings.Builder
+	replayed strings.Builder
 }
 
-func (c *taskClient) SessionUpdate(ctx context.Context, notification acpsdk.SessionNotification) error {
-	if chunk := notification.Update.UserMessageChunk; chunk != nil && chunk.Content.Text != nil {
-		c.userMu.Lock()
-		c.user.WriteString(chunk.Content.Text.Text + "\n")
-		c.userMu.Unlock()
+func (c *taskClient) SessionUpdate(ctx context.Context, notification acp.SessionNotification) error {
+	c.userMu.Lock()
+	if message := notification.Update.UserMessage; message != nil {
+		content, _ := message.Content.Value()
+		for _, block := range content {
+			if block.Text != nil {
+				c.accepted.WriteString(block.Text.Text + "\n")
+			}
+		}
 	}
+	if chunk := notification.Update.UserMessageChunk; chunk != nil && chunk.Content.Text != nil {
+		c.replayed.WriteString(chunk.Content.Text.Text + "\n")
+	}
+	c.userMu.Unlock()
 	return c.streamingClient.SessionUpdate(ctx, notification)
 }
 
-func (c *taskClient) userText() string {
+func (c *taskClient) acceptedText() string {
 	c.userMu.Lock()
 	defer c.userMu.Unlock()
-	return c.user.String()
+	return c.accepted.String()
 }
 
-func taskPrompt(ctx context.Context, t *testing.T, conn *acpsdk.ClientSideConnection, id acpsdk.SessionId, text string) {
+func (c *taskClient) replayedText() string {
+	c.userMu.Lock()
+	defer c.userMu.Unlock()
+	return c.replayed.String()
+}
+
+func taskPrompt(ctx context.Context, t *testing.T, conn *acp.ClientSideConnection, id acp.SessionId, text string) {
 	t.Helper()
-	result, err := conn.Prompt(ctx, acpsdk.PromptRequest{SessionId: id, Prompt: []acpsdk.ContentBlock{acpsdk.TextBlock(text)}})
-	if err != nil || result.StopReason != acpsdk.StopReasonEndTurn {
+	result, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock(text)}}, nil)
+	if err != nil || result.StopReason != acp.StopReasonEndTurn {
 		t.Fatalf("prompt %q: result=%+v error=%v", text, result, err)
 	}
 }
@@ -220,8 +237,11 @@ func TestACPBackgroundResultReachesActiveTurn(t *testing.T) {
 	if got := client.receivedText(); !strings.HasSuffix(got, "relayed") {
 		t.Fatalf("turn output = %q, want the model's reply to the result", got)
 	}
-	if strings.Contains(client.receivedText(), taskNoticeTag) || strings.Contains(client.userText(), taskNoticeTag) {
-		t.Fatalf("hidden notification was shown to the client: agent=%q user=%q", client.receivedText(), client.userText())
+	if got := client.acceptedText(); !strings.Contains(got, "launch the probe") {
+		t.Fatalf("accepted prompt was not reported as a user message: %q", got)
+	}
+	if strings.Contains(client.receivedText(), taskNoticeTag) || strings.Contains(client.acceptedText(), taskNoticeTag) {
+		t.Fatalf("hidden notification was shown to the client: agent=%q user=%q", client.receivedText(), client.acceptedText())
 	}
 	if held := heldTaskEvents(s.lookupSession(id).tasks); len(held) != 0 {
 		t.Fatalf("delivered result is still held: %+v", held)
@@ -250,7 +270,7 @@ func TestACPBackgroundResultWaitsForNextPrompt(t *testing.T) {
 	}
 
 	// A prompt whose turn never starts gives the result back.
-	if _, err := s.Prompt(ctx, acpsdk.PromptRequest{SessionId: id}); err == nil {
+	if _, err := s.Prompt(ctx, acp.PromptRequest{SessionId: id}); err == nil {
 		t.Fatal("empty prompt started a turn")
 	}
 	if held := heldTaskEvents(pump); len(held) != 1 {
@@ -283,13 +303,22 @@ func TestACPBackgroundResultWaitsForNextPrompt(t *testing.T) {
 	sess.agent.Tasks(string(id)).Publish(task.Event{ID: "exec-9", Kind: task.KindCommand, AgentType: "exec", Description: "make", Seq: 1, Status: task.StatusDone, Result: "exit status 0"})
 	waitTaskCondition(t, "the command exit to be held", func() bool { return len(heldTaskEvents(pump)) == 1 })
 
+	// Nothing is replayed unless the client asks, and the injected result
+	// never came back with an accepted prompt.
+	if replayed := client.replayedText(); replayed != "" {
+		t.Fatalf("history was replayed during live turns: %q", replayed)
+	}
+	if accepted := client.acceptedText(); !strings.Contains(accepted, "anything new?") || strings.Contains(accepted, taskNoticeTag) {
+		t.Fatalf("accepted user messages = %q", accepted)
+	}
+
 	// Replaying history shows the user's prompts without the injected result.
 	cwd := sess.workspace.ws.RootPath
-	if _, err := conn.LoadSession(ctx, acpsdk.LoadSessionRequest{SessionId: id, Cwd: cwd, McpServers: []acpsdk.McpServer{}}); err != nil {
+	if _, err := conn.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: id, Cwd: cwd, ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}}}); err != nil {
 		t.Fatal(err)
 	}
-	waitTaskCondition(t, "the replayed history", func() bool { return strings.Contains(client.userText(), "thanks") })
-	if replayed := client.userText(); !strings.Contains(replayed, "anything new?") || strings.Contains(replayed, taskNoticeTag) {
+	waitTaskCondition(t, "the replayed history", func() bool { return strings.Contains(client.replayedText(), "thanks") })
+	if replayed := client.replayedText(); !strings.Contains(replayed, "anything new?") || strings.Contains(replayed, taskNoticeTag) {
 		t.Fatalf("replayed user messages = %q", replayed)
 	}
 
@@ -302,7 +331,7 @@ func TestACPBackgroundResultWaitsForNextPrompt(t *testing.T) {
 	if held := heldTaskEvents(reloaded); len(held) != 1 || held[0].ID != "exec-9" {
 		t.Fatalf("reload lost the held command exit: %+v", held)
 	}
-	if _, err := conn.CloseSession(ctx, acpsdk.CloseSessionRequest{SessionId: id}); err != nil {
+	if _, err := conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: id}); err != nil {
 		t.Fatal(err)
 	}
 	if !taskPumpStopped(reloaded) {

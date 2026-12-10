@@ -4,12 +4,10 @@ import (
 	"encoding/json"
 	"net"
 	"reflect"
-	"strings"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestUserInputFormSchemaAndAnswers(t *testing.T) {
@@ -83,32 +81,38 @@ func TestUserInputRoundTripThroughACPElicitation(t *testing.T) {
 			})
 			agent := newAgent(client, "default", "")
 			agent.sessions[session.id] = session
+			capabilities := `{}`
 			if tt.form {
-				agent.clientCapabilities.Elicitation = &acp.ElicitationCapabilities{Form: &acp.ElicitationFormCapabilities{}}
+				capabilities = `{"elicitation":{"form":{}}}`
 			}
-			peer := newProtocolPeer(t, agent)
+			peer := newPresetPeer(t, agent, capabilities)
 			peer.send(t, `"prompt"`, "session/prompt", `{"sessionId":"thread-1","prompt":[{"type":"text","text":"Ask me"}]}`)
 			for {
 				frame := peer.next(t)
-				switch frame.Method {
-				case "elicitation/create":
-					var params acp.CreateElicitationForm
-					_ = json.Unmarshal(frame.Params, &params)
-					if params.Session == nil || params.Session.SessionId != "thread-1" || params.Session.ToolCallId == nil || *params.Session.ToolCallId != "ask" || params.RequestedSchema.Properties["q"].String == nil {
+				end := turnEnd(frame)
+				switch {
+				case frame.Method == "elicitation/create":
+					var request acp.CreateElicitationRequest
+					_ = json.Unmarshal(frame.Params, &request)
+					if form := request.Form; form == nil || form.Session == nil || form.Session.SessionId != "thread-1" || form.Session.ToolCallId == nil || *form.Session.ToolCallId != "ask" || form.RequestedSchema.Properties["q"].String == nil {
 						t.Fatalf("elicitation = %s", frame.Params)
 					}
 					if tt.reply != "" {
 						peer.reply(t, frame.ID, tt.reply)
 					}
-				case "session/update", "$/cancel_request":
-				case "":
-					if string(frame.ID) != `"prompt"` || frame.Error != nil || !strings.Contains(string(frame.Result), "end_turn") {
-						t.Fatalf("prompt = %+v", frame)
+				case end != nil:
+					if stopReason(end) != acp.StopReasonEndTurn || end.Error != nil {
+						t.Fatalf("turn end = %s", frame.Params)
 					}
 					if got := <-answered; got != tt.want {
 						t.Fatalf("answers = %s, want %s", got, tt.want)
 					}
 					return
+				case frame.Method == "session/update", frame.Method == "$/cancel_request":
+				case frame.Method == "":
+					if string(frame.ID) != `"prompt"` || frame.Error != nil {
+						t.Fatalf("prompt receipt = %+v", frame)
+					}
 				default:
 					t.Fatalf("unexpected frame %+v", frame)
 				}

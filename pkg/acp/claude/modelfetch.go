@@ -9,9 +9,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/process"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func (a *Agent) fetchModels(ctx context.Context) ([]ModelEntry, []acp.AvailableCommand, error) {
@@ -120,7 +119,7 @@ func commandsFromCLI(list []cliCommand) []acp.AvailableCommand {
 		}
 		cmd := acp.AvailableCommand{Name: c.Name, Description: c.Description}
 		if c.ArgumentHint != "" {
-			cmd.Input = &acp.AvailableCommandInput{Unstructured: &acp.UnstructuredCommandInput{Hint: c.ArgumentHint}}
+			cmd.Input = &acp.AvailableCommandInput{Text: &acp.TextCommandInput{Hint: c.ArgumentHint}}
 		}
 		out = append(out, cmd)
 	}

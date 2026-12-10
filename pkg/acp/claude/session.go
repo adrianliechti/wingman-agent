@@ -14,17 +14,15 @@ import (
 	"sync"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/internal/process"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
 type session struct {
-	id    acpsdk.SessionId
+	id    acp.SessionId
 	cwd   string
 	agent *Agent
 
@@ -37,7 +35,7 @@ type session struct {
 	mode           string
 	prePlanMode    string
 	allowBypass    bool
-	mcpServers     []acpsdk.McpServer
+	mcpServers     []acp.McpServer
 	additionalDirs []string
 	resumeFrom     string
 	forkOnResume   bool
@@ -47,7 +45,7 @@ type session struct {
 	proc           *claudeProc
 }
 
-func (a *Agent) newSession(id acpsdk.SessionId, cwd, model, effort string, additionalDirs []string) *session {
+func (a *Agent) newSession(id acp.SessionId, cwd, model, effort string, additionalDirs []string) *session {
 	s := &session{
 		id:             id,
 		cwd:            cwd,
@@ -73,6 +71,16 @@ func (s *session) setModeLocked(modeID string) {
 	s.mode = modeID
 }
 
+func (s *session) configOptions(models []ModelEntry) []acp.SessionConfigOption {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configOptionsLocked(models)
+}
+
+func (s *session) configOptionsLocked(models []ModelEntry) []acp.SessionConfigOption {
+	return buildConfigOptions(models, s.modelID, s.effort, s.mode, s.allowBypass)
+}
+
 // Before the first prompt, the client's model and mode choices exist only in memory.
 func (s *session) inheritConfig(from *session) {
 	from.mu.Lock()
@@ -90,15 +98,6 @@ func (s *session) currentPrePlanMode() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.prePlanMode
-}
-
-func (s *session) cancelTurn() {
-	s.mu.Lock()
-	cancel := s.cancel
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
 }
 
 func (s *session) close() {
@@ -131,11 +130,11 @@ func (s *session) isClosed() bool {
 	return s.closed
 }
 
-func (s *session) runTurn(ctx context.Context, prompt []acpsdk.ContentBlock) (acpsdk.StopReason, *acpsdk.Usage, error) {
+func (s *session) runTurn(ctx context.Context, prompt []acp.ContentBlock) (acp.StopReason, *acp.Usage, error) {
 	p, err := s.ensureProc()
 	if err != nil {
 		if s.isClosed() {
-			return acpsdk.StopReasonCancelled, nil, nil
+			return acp.StopReasonCancelled, nil, nil
 		}
 		return "", nil, err
 	}
@@ -145,7 +144,7 @@ func (s *session) runTurn(ctx context.Context, prompt []acpsdk.ContentBlock) (ac
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return acpsdk.StopReasonCancelled, nil, nil
+		return acp.StopReasonCancelled, nil, nil
 	}
 	s.cancel = cancel
 	s.mu.Unlock()
@@ -177,18 +176,18 @@ func (s *session) runTurn(ctx context.Context, prompt []acpsdk.ContentBlock) (ac
 		select {
 		case r := <-p.results:
 			p.closeCancelledToolCalls(ctx, s.agent.conn, s.id, true)
-			return acpsdk.StopReasonCancelled, r.usage, nil
+			return acp.StopReasonCancelled, r.usage, nil
 		case <-p.dead:
 		case <-time.After(5 * time.Second):
 			s.dropProc(p)
 		}
 		// No further results can arrive from a dead or dropped process.
 		p.closeCancelledToolCalls(ctx, s.agent.conn, s.id, false)
-		return acpsdk.StopReasonCancelled, nil, nil
+		return acp.StopReasonCancelled, nil, nil
 	case r := <-p.results:
 		if turnCtx.Err() != nil {
 			p.closeCancelledToolCalls(ctx, s.agent.conn, s.id, true)
-			return acpsdk.StopReasonCancelled, r.usage, nil
+			return acp.StopReasonCancelled, r.usage, nil
 		}
 		if r.err != nil {
 			s.dropProc(p)
@@ -199,7 +198,7 @@ func (s *session) runTurn(ctx context.Context, prompt []acpsdk.ContentBlock) (ac
 	case <-p.dead:
 		if turnCtx.Err() != nil {
 			p.closeCancelledToolCalls(ctx, s.agent.conn, s.id, false)
-			return acpsdk.StopReasonCancelled, nil, nil
+			return acp.StopReasonCancelled, nil, nil
 		}
 		// Preserve a result already read immediately before process EOF.
 		select {
@@ -242,12 +241,11 @@ func (s *session) pushTitleUpdate(ctx context.Context) {
 
 	t := title
 	updatedAt := time.Now().UTC().Format(time.RFC3339)
-	_ = s.agent.conn.SessionUpdate(ctx, acpsdk.SessionNotification{
+	_ = s.agent.conn.SessionUpdate(ctx, acp.SessionNotification{
 		SessionId: s.id,
-		Update: acpsdk.SessionUpdate{SessionInfoUpdate: &acpsdk.SessionSessionInfoUpdate{
-			SessionUpdate: "session_info_update",
-			Title:         acpsdk.PatchSet(t),
-			UpdatedAt:     acpsdk.PatchSet(updatedAt),
+		Update: acp.SessionUpdate{SessionInfoUpdate: &acp.SessionInfoUpdate{
+			Title:     acp.PatchSet(t),
+			UpdatedAt: acp.PatchSet(updatedAt),
 		}},
 	})
 }
@@ -462,9 +460,9 @@ func (p *claudeProc) withdrawRequest(requestID string) {
 }
 
 type turnResult struct {
-	stop  acpsdk.StopReason
+	stop  acp.StopReason
 	err   error
-	usage *acpsdk.Usage
+	usage *acp.Usage
 }
 
 func (p *claudeProc) isDead() bool {
@@ -493,7 +491,7 @@ func (p *claudeProc) shutdown() {
 	})
 }
 
-func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, r io.Reader) {
+func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, r io.Reader) {
 	defer close(p.dead)
 	// Claude parses its command line before emitting protocol messages.
 	// Also clean up on EOF when startup failed before the first message.
@@ -554,7 +552,7 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 				if isSyntheticLoginMessage(message) {
 					if p.finishTurn() {
 						select {
-						case p.results <- turnResult{err: acpsdk.NewAuthRequired(nil)}:
+						case p.results <- turnResult{err: acp.NewAuthRequired(nil)}:
 						default:
 						}
 					}
@@ -626,10 +624,10 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 				continue
 			}
 			// Cached answers may arrive only in result, with no generated tokens.
-			if fallback && result.Subtype == "success" && tr.err == nil && tr.stop == acpsdk.StopReasonEndTurn &&
+			if fallback && result.Subtype == "success" && tr.err == nil && tr.stop == acp.StopReasonEndTurn &&
 				(result.Usage == nil || result.Usage.OutputTokens == 0) {
 				if text, ok := stripMarkerTags(result.Result); ok {
-					if err := acp.Notify(ctx, conn, sid, acpsdk.UpdateAgentMessageText(text)); err != nil {
+					if err := acp.Notify(ctx, conn, sid, acp.UpdateAgentMessageText(text)); err != nil {
 						tr.err = fmt.Errorf("send result text: %w", err)
 					}
 				}
@@ -645,7 +643,7 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 			}
 		case "rate_limit_event":
 			if note := rateLimitNote(env); note != "" {
-				if err := acp.Notify(ctx, conn, sid, acpsdk.UpdateAgentMessageText(note)); err != nil {
+				if err := acp.Notify(ctx, conn, sid, acp.UpdateAgentMessageText(note)); err != nil {
 					p.failTurn(fmt.Errorf("send rate limit notice: %w", err))
 					return
 				}
@@ -713,7 +711,7 @@ func taskProgressNote(env cliEnvelope) string {
 }
 
 // reportLoadErrors surfaces system/init's mcp_server_errors and plugin_errors.
-func reportLoadErrors(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, env cliEnvelope) {
+func reportLoadErrors(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, env cliEnvelope) {
 	var lines []string
 	for _, e := range env.MCPServerErrors {
 		lines = append(lines, fmt.Sprintf("- MCP server %q skipped (%s): %s", e.label(), e.Type, e.Message))
@@ -729,11 +727,11 @@ func reportLoadErrors(ctx context.Context, conn acp.ClientConnection, sid acpsdk
 	if len(lines) == 0 {
 		return
 	}
-	_ = conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: sid,
-		Update: acpsdk.UpdateAgentMessageText("Startup warnings:\n" + strings.Join(lines, "\n") + "\n\n")})
+	_ = conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: sid,
+		Update: acp.UpdateAgentMessageText("Startup warnings:\n" + strings.Join(lines, "\n") + "\n\n")})
 }
 
-func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, env cliEnvelope) {
+func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, env cliEnvelope) {
 	switch env.Subtype {
 	case "init":
 		p.contextUsage.setModel(env.Model)
@@ -765,7 +763,7 @@ func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection
 		}
 		if env.State == "idle" && p.finishTurn() {
 			select {
-			case p.results <- turnResult{err: acpsdk.NewInternalError("claude went idle without producing a result; partial output may be incomplete")}:
+			case p.results <- turnResult{err: acp.NewInternalError("claude went idle without producing a result; partial output may be incomplete")}:
 			default:
 			}
 		}
@@ -786,7 +784,7 @@ func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection
 		if env.RefusalExplanation != "" {
 			message += "\n\n" + env.RefusalExplanation
 		}
-		_ = acp.Notify(ctx, conn, sid, acpsdk.UpdateAgentMessageText(message))
+		_ = acp.Notify(ctx, conn, sid, acp.UpdateAgentMessageText(message))
 		if env.Direction != "revert" {
 			p.applyFallbackModel(ctx, conn, sid, env.FallbackModel)
 		}
@@ -806,7 +804,7 @@ func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection
 		}
 		if text != "" {
 			p.markTurnOutput(false, true)
-			_ = acp.Notify(ctx, conn, sid, acpsdk.UpdateAgentMessageText(text))
+			_ = acp.Notify(ctx, conn, sid, acp.UpdateAgentMessageText(text))
 		}
 
 	case "compact_boundary":
@@ -832,8 +830,8 @@ func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection
 		if env.Level != "" && env.Level != "info" {
 			text = "**" + strings.ToUpper(env.Level[:1]) + env.Level[1:] + ":** " + content
 		}
-		update := acpsdk.UpdateAgentMessageText(text)
-		update.AgentMessageChunk.Meta = acpjson.Metadata(map[string]any{"claudeCode": map[string]any{"kind": "informational", "level": env.Level}})
+		update := acp.UpdateAgentMessageText(text)
+		update.AgentMessageChunk.Meta = acp.Meta{"claudeCode": map[string]any{"kind": "informational", "level": env.Level}}
 		p.markTurnOutput(true, false)
 		_ = acp.Notify(ctx, conn, sid, update)
 
@@ -841,7 +839,7 @@ func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection
 		var out string
 		if json.Unmarshal(env.Content, &out) == nil && strings.TrimSpace(out) != "" {
 			p.markTurnOutput(true, false)
-			_ = acp.Notify(ctx, conn, sid, acpsdk.UpdateAgentMessageText(out))
+			_ = acp.Notify(ctx, conn, sid, acp.UpdateAgentMessageText(out))
 		}
 
 	case "permission_denied":
@@ -855,9 +853,9 @@ func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection
 			if json.Unmarshal(env.Message, &detail) == nil && detail != "" {
 				msg = "Permission denied: " + detail
 			}
-			_ = conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: sid, Update: acpsdk.UpdateToolCall(acpsdk.ToolCallId(toolCallID),
-				acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusFailed),
-				acpsdk.WithUpdateContent([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(msg))}),
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: sid, Update: acp.UpdateToolCall(acp.ToolCallId(toolCallID),
+				acp.WithUpdateStatus(acp.ToolCallStatusFailed),
+				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(msg))}),
 			)})
 		}
 
@@ -871,16 +869,16 @@ func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection
 	case "task_progress":
 		if toolCallID := p.subagentParent(env.TaskID, env.ToolUseID); p.canReportTask(toolCallID, env.TaskType) {
 			if note := taskProgressNote(env); note != "" {
-				_ = conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: sid, Update: acpsdk.UpdateToolCall(acpsdk.ToolCallId(toolCallID),
-					acpsdk.WithUpdateContent([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(note))}),
+				_ = conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: sid, Update: acp.UpdateToolCall(acp.ToolCallId(toolCallID),
+					acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(note))}),
 				)})
 			}
 		}
 
 	case "task_notification":
 		if toolCallID := p.subagentParent(env.TaskID, env.ToolUseID); p.canReportTask(toolCallID, env.TaskType) && strings.TrimSpace(env.Summary) != "" {
-			_ = conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: sid, Update: acpsdk.UpdateToolCall(acpsdk.ToolCallId(toolCallID),
-				acpsdk.WithUpdateContent([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock(strings.TrimSpace(env.Summary)))}),
+			_ = conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: sid, Update: acp.UpdateToolCall(acp.ToolCallId(toolCallID),
+				acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(strings.TrimSpace(env.Summary)))}),
 			)})
 		}
 		p.subagentMu.Lock()
@@ -928,7 +926,7 @@ func (p *claudeProc) runsInBackground(agentToolUseID string) bool {
 // subagent's interrupted result is written only to its own transcript, and a
 // dead or dropped process reports nothing. While the process lives, calls of
 // a background subagent stay open because that subagent keeps running.
-func (p *claudeProc) closeCancelledToolCalls(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, keepBackground bool) {
+func (p *claudeProc) closeCancelledToolCalls(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, keepBackground bool) {
 	// A result can win the select even when EOF is already ready. Session
 	// close also makes the process unavailable before its reader reports EOF.
 	keepBackground = keepBackground && !p.isDead() && (p.session == nil || !p.session.isClosed())
@@ -940,9 +938,9 @@ func (p *claudeProc) closeCancelledToolCalls(ctx context.Context, conn acp.Clien
 		return keepBackground && call.parentToolUseID != "" && p.runsInBackground(call.parentToolUseID)
 	})
 	for _, call := range closed {
-		u := acpsdk.UpdateToolCall(acpsdk.ToolCallId(call.id),
-			acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusFailed),
-			acpsdk.WithUpdateContent([]acpsdk.ToolCallContent{acpsdk.ToolContent(acpsdk.TextBlock("The turn was cancelled before this tool call returned a result."))}),
+		u := acp.UpdateToolCall(acp.ToolCallId(call.id),
+			acp.WithUpdateStatus(acp.ToolCallStatusFailed),
+			acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock("The turn was cancelled before this tool call returned a result."))}),
 		)
 		withClaudeToolMeta(&u, call.name, call.parentToolUseID)
 		_ = acp.Notify(ctx, conn, sid, u)
@@ -953,7 +951,7 @@ func (p *claudeProc) canReportTask(toolCallID, taskType string) bool {
 	return p.emitted.has(toolCallID) && p.tools[toolCallID] != "Monitor" && taskType != "local_monitor"
 }
 
-func (p *claudeProc) handleToolProgress(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, env cliEnvelope) error {
+func (p *claudeProc) handleToolProgress(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, env cliEnvelope) error {
 	toolCallID := env.ToolUseID
 	if !p.emitted.has(toolCallID) {
 		toolCallID = env.ParentToolUseID
@@ -965,7 +963,7 @@ func (p *claudeProc) handleToolProgress(ctx context.Context, conn acp.ClientConn
 	if name == "" {
 		name = p.tools[toolCallID]
 	}
-	update := acpsdk.UpdateToolCall(acpsdk.ToolCallId(toolCallID), acpsdk.WithUpdateStatus(acpsdk.ToolCallStatusInProgress))
+	update := acp.UpdateToolCall(acp.ToolCallId(toolCallID), acp.WithUpdateStatus(acp.ToolCallStatusInProgress))
 	claudeMeta := map[string]any{"toolName": name, "toolResponse": map[string]any{"elapsedTimeSeconds": env.ElapsedTimeSeconds}}
 	if env.SubagentType != "" {
 		claudeMeta["toolResponse"].(map[string]any)["subagentType"] = env.SubagentType
@@ -974,12 +972,12 @@ func (p *claudeProc) handleToolProgress(ctx context.Context, conn acp.ClientConn
 		claudeMeta["toolResponse"].(map[string]any)["subagentRetry"] = env.SubagentRetry
 	}
 	if update.ToolCallUpdate != nil {
-		update.ToolCallUpdate.Meta = acpsdk.PatchSet(acpjson.Metadata(map[string]any{"claudeCode": claudeMeta}))
+		update.ToolCallUpdate.Meta = acp.PatchSet(acp.Meta{"claudeCode": claudeMeta})
 	}
 	return acp.Notify(ctx, conn, sid, update)
 }
 
-func (p *claudeProc) applyFallbackModel(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, fallback string) {
+func (p *claudeProc) applyFallbackModel(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, fallback string) {
 	modelID := fallback
 	if m := resolveModel(p.models, fallback); m != nil {
 		modelID = m.ID
@@ -992,16 +990,13 @@ func (p *claudeProc) applyFallbackModel(ctx context.Context, conn acp.ClientConn
 		p.session.effort = "default"
 	}
 	p.sig = p.session.spawnSigLocked()
-	effort := p.session.effort
+	options := p.session.configOptionsLocked(p.models)
 	p.session.mu.Unlock()
 
-	_ = acp.Notify(ctx, conn, sid, acpsdk.SessionUpdate{ConfigOptionUpdate: &acpsdk.SessionConfigOptionUpdate{
-		SessionUpdate: "config_option_update",
-		ConfigOptions: buildConfigOptions(p.models, modelID, effort),
-	}})
+	_ = acp.Notify(ctx, conn, sid, acp.SessionUpdate{ConfigOptionUpdate: &acp.ConfigOptionUpdate{ConfigOptions: options}})
 }
 
-func (p *claudeProc) applyMode(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, modeID string) {
+func (p *claudeProc) applyMode(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, modeID string) {
 	if findMode(modeID) == nil {
 		return
 	}
@@ -1009,14 +1004,13 @@ func (p *claudeProc) applyMode(ctx context.Context, conn acp.ClientConnection, s
 	changed := p.session.mode != modeID
 	p.session.setModeLocked(modeID)
 	p.sig = p.session.spawnSigLocked()
+	options := p.session.configOptionsLocked(p.models)
 	p.session.mu.Unlock()
 	if !changed {
 		return
 	}
-	_ = acp.Notify(ctx, conn, sid, acpsdk.SessionUpdate{CurrentModeUpdate: &acpsdk.SessionCurrentModeUpdate{
-		SessionUpdate: "current_mode_update",
-		CurrentModeId: acpsdk.SessionModeId(modeID),
-	}})
+	// The mode is one of the session's options, which are always reported in full.
+	_ = acp.Notify(ctx, conn, sid, acp.SessionUpdate{ConfigOptionUpdate: &acp.ConfigOptionUpdate{ConfigOptions: options}})
 }
 
 // A reply to merged user messages lists each of them in user_message_uuids.
@@ -1056,40 +1050,40 @@ func resultToTurn(line []byte) turnResult {
 
 func resultOutcome(r cliResult) turnResult {
 	if r.IsError && requiresLogin(r.Result) {
-		return turnResult{err: acpsdk.NewAuthRequired(nil)}
+		return turnResult{err: acp.NewAuthRequired(nil)}
 	}
 	switch r.Subtype {
 	case "success", "error_during_execution":
 		if r.StopReason == "max_tokens" {
-			return turnResult{stop: acpsdk.StopReasonMaxTokens}
+			return turnResult{stop: acp.StopReasonMaxTokens}
 		}
 		if r.StopReason == "refusal" {
-			return turnResult{stop: acpsdk.StopReasonRefusal}
+			return turnResult{stop: acp.StopReasonRefusal}
 		}
 		if r.IsError {
-			return turnResult{err: acpsdk.NewInternalError(resultErrMessage(r))}
+			return turnResult{err: acp.NewInternalError(resultErrMessage(r))}
 		}
-		return turnResult{stop: acpsdk.StopReasonEndTurn}
+		return turnResult{stop: acp.StopReasonEndTurn}
 	case "error_max_budget_usd", "error_max_turns", "error_max_structured_output_retries":
 		if r.IsError {
-			return turnResult{err: acpsdk.NewInternalError(resultErrMessage(r))}
+			return turnResult{err: acp.NewInternalError(resultErrMessage(r))}
 		}
-		return turnResult{stop: acpsdk.StopReasonMaxTurnRequests}
+		return turnResult{stop: acp.StopReasonMaxTurnRequests}
 	default:
 		if r.IsError {
-			return turnResult{err: acpsdk.NewInternalError(resultErrMessage(r))}
+			return turnResult{err: acp.NewInternalError(resultErrMessage(r))}
 		}
-		return turnResult{stop: acpsdk.StopReasonEndTurn}
+		return turnResult{stop: acp.StopReasonEndTurn}
 	}
 }
 
-func resultUsage(r cliResult) *acpsdk.Usage {
+func resultUsage(r cliResult) *acp.Usage {
 	if r.Usage == nil {
 		return nil
 	}
 	u := *r.Usage
 	cacheRead, cacheWrite := u.CacheReadInputTokens, u.CacheCreationInputTokens
-	return &acpsdk.Usage{
+	return &acp.Usage{
 		InputTokens:       int64(u.InputTokens),
 		OutputTokens:      int64(u.OutputTokens),
 		CachedReadTokens:  new(int64(cacheRead)),
@@ -1177,7 +1171,7 @@ func (s *session) cliArgsLocked() []string {
 	return args
 }
 
-func promptMessage(blocks []acpsdk.ContentBlock) cliInput {
+func promptMessage(blocks []acp.ContentBlock) cliInput {
 	in := cliInput{Type: "user", Message: cliInputMessage{Role: "user"}}
 	add := func(c cliInputContent) { in.Message.Content = append(in.Message.Content, c) }
 	var contextBlocks []cliInputContent

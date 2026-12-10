@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestNextPromptWaitsForCancelledBackendTurnCleanup(t *testing.T) {
@@ -63,7 +63,7 @@ func TestNextPromptWaitsForCancelledBackendTurnCleanup(t *testing.T) {
 					}
 				}()
 				type result struct {
-					response acp.PromptResponse
+					response acp.TurnResult
 					err      error
 				}
 				first, second := make(chan result, 1), make(chan result, 1)
@@ -115,7 +115,7 @@ func TestNextPromptWaitsForCancelledBackendTurnCleanup(t *testing.T) {
 func TestUnacknowledgedTurnStartRetiresBackend(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		session, client := faultBackend(t, func(net.Conn, rpcMessage) {})
-		_, _, err := session.runTurn(context.Background(), nil, client, acp.ClientCapabilities{}, nil, nil)
+		_, err := session.runTurn(context.Background(), nil, client, acp.ClientCapabilities{}, nil, nil)
 		if err == nil {
 			t.Fatal("unacknowledged turn/start succeeded")
 		}

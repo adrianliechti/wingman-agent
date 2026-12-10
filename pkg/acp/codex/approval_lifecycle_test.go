@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 type delayedApprovalClient struct {
@@ -57,9 +57,10 @@ func TestCancelAndSteerDuringApprovalAllowNextPrompt(t *testing.T) {
 		wireMu.Unlock()
 		return agentIO.Write(data)
 	})
-	a.SetAgentConnection(acp.NewAgentSideConnection(a, writer, agentIO))
-	_ = acp.NewClientSideConnection(viewer, clientIO, clientIO)
+	acp.NewAgentConnection(presetAgent{a}, writer, agentIO)
+	cc := acp.NewClientSideConnection(viewer, clientIO, clientIO)
 	rpc.start()
+	openPresetSessions(t, cc, a, nil)
 	approval := make(chan execApprovalResponse, 1)
 	go func() {
 		scanner := bufio.NewScanner(backendIO)
@@ -95,9 +96,9 @@ func TestCancelAndSteerDuringApprovalAllowNextPrompt(t *testing.T) {
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	first := make(chan acp.PromptResponse, 1)
+	first := make(chan acp.TurnResult, 1)
 	go func() {
-		response, _ := a.Prompt(ctx, acp.PromptRequest{SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("first prompt")}})
+		response, _ := cc.Prompt(ctx, acp.PromptRequest{SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("first prompt")}}, nil)
 		first <- response
 	}()
 	var permissionCtx context.Context
@@ -109,7 +110,7 @@ func TestCancelAndSteerDuringApprovalAllowNextPrompt(t *testing.T) {
 	wireMu.Lock()
 	toolIndex, permissionIndex := -1, -1
 	for index, frame := range frames {
-		if frame.Method == "session/update" && strings.Contains(string(frame.Params), `"sessionUpdate":"tool_call"`) {
+		if frame.Method == "session/update" && strings.Contains(string(frame.Params), `"sessionUpdate":"tool_call_update"`) && toolIndex < 0 {
 			toolIndex = index
 		}
 		if frame.Method == "session/request_permission" {
@@ -118,7 +119,7 @@ func TestCancelAndSteerDuringApprovalAllowNextPrompt(t *testing.T) {
 	}
 	wireMu.Unlock()
 	if toolIndex < 0 || permissionIndex <= toolIndex {
-		t.Fatalf("permission preceded its tool-start update: tool=%d permission=%d", toolIndex, permissionIndex)
+		t.Fatalf("permission preceded its tool call: tool=%d permission=%d", toolIndex, permissionIndex)
 	}
 	if err := a.Steer(ctx, "thread-1", []acp.ContentBlock{acp.TextBlock("also check tests")}, "steer-1"); err != nil {
 		t.Fatal(err)
@@ -126,7 +127,7 @@ func TestCancelAndSteerDuringApprovalAllowNextPrompt(t *testing.T) {
 	if permissionCtx.Err() != nil {
 		t.Fatal("steering cancelled the open approval")
 	}
-	if err := a.Cancel(ctx, acp.CancelNotification{SessionId: "thread-1"}); err != nil {
+	if err := cc.Cancel(ctx, acp.CancelNotification{SessionId: "thread-1"}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -146,18 +147,11 @@ func TestCancelAndSteerDuringApprovalAllowNextPrompt(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("backend approval request was not settled")
 	}
-	response, err := a.Prompt(ctx, acp.PromptRequest{SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("next prompt")}})
+	response, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("next prompt")}}, nil)
 	if err != nil || response.StopReason != acp.StopReasonEndTurn {
 		t.Fatalf("next prompt = %+v, %v", response, err)
 	}
-	text, _ := viewer.snapshot()
-	// SessionUpdate is sent before the prompt returns, but the client's handler
-	// runs asynchronously when calling Agent.Prompt directly.
-	for !strings.Contains(text, "next answer") && ctx.Err() == nil {
-		time.Sleep(time.Millisecond)
-		text, _ = viewer.snapshot()
-	}
-	if !strings.Contains(text, "next answer") {
+	if text, _ := viewer.snapshot(); !strings.Contains(text, "next answer") {
 		t.Fatalf("follow-up answer = %q", text)
 	}
 }
@@ -170,7 +164,7 @@ func TestCancelledQueuedPromptDoesNotWaitForActivePrompt(t *testing.T) {
 	defer func() { <-s.promptGate }()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	done := make(chan acp.PromptResponse, 1)
+	done := make(chan acp.TurnResult, 1)
 	go func() {
 		response, _ := a.Prompt(ctx, acp.PromptRequest{SessionId: s.id})
 		done <- response
@@ -215,17 +209,13 @@ func TestPlanApprovalStartsANewTurnAndHonorsCancellation(t *testing.T) {
 			name = "cancel"
 		}
 		t.Run(name, func(t *testing.T) {
-			agentIO, viewerIO := net.Pipe()
 			appIO, backendIO := net.Pipe()
 			t.Cleanup(func() {
-				_ = agentIO.Close()
-				_ = viewerIO.Close()
 				_ = appIO.Close()
 				_ = backendIO.Close()
 			})
 			viewer := &planReviewClient{block: cancelPlan, requested: make(chan struct{}), configured: make(chan struct{}, 1)}
-			conn := acp.NewAgentSideConnection(nil, agentIO, agentIO)
-			_ = acp.NewClientSideConnection(viewer, viewerIO, viewerIO)
+			conn := newDirectConn(viewer)
 			rpc := newRPCClient(appIO, appIO)
 			client := newCodexClient(rpc)
 			rpc.start()
@@ -263,8 +253,8 @@ func TestPlanApprovalStartsANewTurnAndHonorsCancellation(t *testing.T) {
 			}
 			done := make(chan result, 1)
 			go func() {
-				stop, _, err := s.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("plan")})
-				done <- result{stop, err}
+				turn, err := s.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("plan")})
+				done <- result{turn.StopReason, err}
 			}()
 			select {
 			case <-viewer.requested:

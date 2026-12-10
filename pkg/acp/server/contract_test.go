@@ -1,9 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,9 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 )
@@ -22,35 +21,43 @@ func TestACPContract(t *testing.T) {
 	acptest.Run(t, newContractServer)
 }
 
-type cancelOnProgressWriter struct {
+// cancelOnProgressConnection is a client that cancels the turn while it is
+// being told about the turn's first output.
+type cancelOnProgressConnection struct {
+	acptest.NoElicitation
 	cancel func()
 	called atomic.Bool
 }
 
-func (w *cancelOnProgressWriter) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), acptest.CancelText) && w.called.CompareAndSwap(false, true) {
-		w.cancel()
+func (c *cancelOnProgressConnection) Done() <-chan struct{} { return nil }
+
+func (c *cancelOnProgressConnection) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	chunk := n.Update.AgentMessageChunk
+	if chunk != nil && chunk.Content.Text != nil && strings.Contains(chunk.Content.Text.Text, acptest.CancelText) && c.called.CompareAndSwap(false, true) {
+		c.cancel()
 	}
-	return len(p), nil
+	return nil
+}
+
+func (c *cancelOnProgressConnection) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
 }
 
 func TestPromptCancellationDuringNotification(t *testing.T) {
 	s := newContractServer(t).(*contractServer)
 	t.Cleanup(func() { _ = s.Close() })
-	reader, peer := net.Pipe()
-	t.Cleanup(func() { _ = reader.Close(); _ = peer.Close() })
-	writer := &cancelOnProgressWriter{}
-	s.SetAgentConnection(acpsdk.NewAgentSideConnection(s, writer, reader))
-	ctx := t.Context()
-	session, err := s.NewSession(ctx, acpsdk.NewSessionRequest{Cwd: t.TempDir()})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := &cancelOnProgressConnection{cancel: cancel}
+	s.SetClientConnection(client)
+	session, err := s.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer.cancel = func() { _ = s.Cancel(ctx, acpsdk.CancelNotification{SessionId: session.SessionId}) }
 
-	response, err := s.Prompt(ctx, acpsdk.PromptRequest{SessionId: session.SessionId, Prompt: []acpsdk.ContentBlock{acpsdk.TextBlock(acptest.CancelPrompt)}})
-	if !writer.called.Load() || err != nil || response.StopReason != acpsdk.StopReasonCancelled {
-		t.Fatalf("cancelled=%t response=%+v error=%v", writer.called.Load(), response, err)
+	result, err := s.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock(acptest.CancelPrompt)}})
+	if !client.called.Load() || err != nil || result.StopReason != acp.StopReasonCancelled {
+		t.Fatalf("cancelled=%t result=%+v error=%v", client.called.Load(), result, err)
 	}
 }
 
@@ -81,16 +88,12 @@ func newContractServer(t *testing.T) acptest.Agent {
 	return &contractServer{
 		Server: &Server{
 			config:      cfg,
-			sessions:    map[acpsdk.SessionId]*sessionEntry{},
-			sessionDirs: map[acpsdk.SessionId]string{},
+			sessions:    map[acp.SessionId]*sessionEntry{},
+			sessionDirs: map[acp.SessionId]string{},
 			workspaces:  map[string]*workspaceEntry{},
 		},
 		model: model,
 	}
-}
-
-func (s *contractServer) SetAgentConnection(conn *acpsdk.AgentSideConnection) {
-	s.conn = conn
 }
 
 func (s *contractServer) Close() error {

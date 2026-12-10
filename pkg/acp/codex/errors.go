@@ -9,7 +9,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 type workingDirectory struct {
@@ -56,8 +56,8 @@ func explainConfigLoadError(err error, dir workingDirectory) error {
 }
 
 func sessionResumeError(err error) error {
-	// The Go SDK recognizes RequestError only as a direct value, so wrapping
-	// it would lose the code and structured data when it reaches the client.
+	// A request error is already worded for the client and carries its own
+	// code and data.
 	if _, ok := err.(*acp.RequestError); ok {
 		return err
 	}

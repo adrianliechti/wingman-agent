@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -11,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestScanSessionMetadataPrefersLatestAITitle(t *testing.T) {
@@ -130,10 +129,7 @@ func TestReplayUserText(t *testing.T) {
 }
 
 func TestReplayHidesInjectedAndLoginText(t *testing.T) {
-	reader, writer := io.Pipe()
-	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
-	wire := &bytes.Buffer{}
-	conn := acp.NewAgentSideConnection(New(Options{Stderr: io.Discard}), wire, reader)
+	conn, rec := recordUpdates()
 	history := strings.Join([]string{
 		`{"type":"user","message":{"role":"user","content":"is that right?<system-reminder>Do not mention this reminder.</system-reminder>"}}`,
 		`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<command-name>/review</command-name><command-args>now</command-args>"}]}}`,
@@ -144,7 +140,7 @@ func TestReplayHidesInjectedAndLoginText(t *testing.T) {
 		t.Fatal(err)
 	}
 	var user []string
-	updates := readTranscriptUpdates(t, wire.Bytes())
+	updates := rec.snapshot()
 	for _, u := range updates {
 		if u.UserMessageChunk != nil && u.UserMessageChunk.Content.Text != nil {
 			user = append(user, u.UserMessageChunk.Content.Text.Text)
@@ -238,10 +234,8 @@ func TestHistoryUsesSubprocessEnvironment(t *testing.T) {
 			a := New(Options{Env: tc.env, Stderr: io.Discard})
 			a.modelsLoaded = true
 			t.Cleanup(func() { _ = a.Close() })
-			reader, writer := io.Pipe()
-			t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
-			wire := &bytes.Buffer{}
-			a.SetAgentConnection(acp.NewAgentSideConnection(a, wire, reader))
+			conn, rec := recordUpdates()
+			a.SetClientConnection(conn)
 			ctx := context.Background()
 
 			listed, err := a.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &cwd})
@@ -251,12 +245,12 @@ func TestHistoryUsesSubprocessEnvironment(t *testing.T) {
 			if _, err := a.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: id, Cwd: cwd}); err != nil {
 				t.Fatalf("resume: %v", err)
 			}
-			if _, err := a.LoadSession(ctx, acp.LoadSessionRequest{SessionId: id, Cwd: cwd}); err != nil {
-				t.Fatalf("load: %v", err)
+			if _, err := a.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: id, Cwd: cwd, ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}}}); err != nil {
+				t.Fatalf("resume with history: %v", err)
 			}
 			a.lookup(id).pushTitleUpdate(ctx)
 			var replayed, title string
-			for _, update := range readTranscriptUpdates(t, wire.Bytes()) {
+			for _, update := range rec.snapshot() {
 				if chunk := update.UserMessageChunk; chunk != nil && chunk.Content.Text != nil {
 					replayed += chunk.Content.Text.Text
 				}

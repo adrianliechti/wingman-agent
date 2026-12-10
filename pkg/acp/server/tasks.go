@@ -9,8 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
@@ -28,7 +27,7 @@ import (
 // report its outcome and is dropped by clients such as Wingman's own. Such
 // events are held and ride along with the client's next prompt instead.
 type taskPump struct {
-	id    acpsdk.SessionId
+	id    acp.SessionId
 	reg   *task.Registry
 	steer func(code.TurnInput) error
 
@@ -43,7 +42,7 @@ type taskPump struct {
 
 // startTaskPump returns nil when the session has no task registry; every
 // method accepts a nil pump.
-func startTaskPump(a *agent.Agent, id acpsdk.SessionId) *taskPump {
+func startTaskPump(a *agent.Agent, id acp.SessionId) *taskPump {
 	reg := a.Tasks(string(id))
 	if reg == nil {
 		return nil
@@ -53,7 +52,7 @@ func startTaskPump(a *agent.Agent, id acpsdk.SessionId) *taskPump {
 	})
 }
 
-func newTaskPump(id acpsdk.SessionId, reg *task.Registry, steer func(code.TurnInput) error) *taskPump {
+func newTaskPump(id acp.SessionId, reg *task.Registry, steer func(code.TurnInput) error) *taskPump {
 	p := &taskPump{
 		id: id, reg: reg, steer: steer,
 		quit: make(chan struct{}), done: make(chan struct{}),
@@ -167,8 +166,8 @@ func (p *taskPump) stop() []task.Event {
 }
 
 // close stops the pump when its ACP session closes. Undelivered events return
-// to the registry, which buffers them for the pump of a later session/load or
-// session/resume for as long as the agent keeps the session in memory.
+// to the registry, which buffers them for the pump of a later session/resume
+// for as long as the agent keeps the session in memory.
 func (p *taskPump) close() {
 	if p == nil {
 		return

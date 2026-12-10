@@ -81,8 +81,7 @@ v2. Custom ACP agents can be registered in `agents.json`.
 
 In the December 10, 2026 compatibility check, the upstream Codex and Claude
 adapters both selected v2. The standalone Pi adapter at v0.0.36 selected v1.
-Use `wingman acp pi` for Pi over v2. The in-process adapters use the Go SDK's
-v1 interface. [Codex adapter](https://github.com/agentclientprotocol/codex-acp/tree/c3d7d7c40eeae74d94f41688c415f2ac1cd3818c),
+Use `wingman acp pi` for Pi over v2. [Codex adapter](https://github.com/agentclientprotocol/codex-acp/tree/c3d7d7c40eeae74d94f41688c415f2ac1cd3818c),
 [Claude adapter](https://github.com/agentclientprotocol/claude-agent-acp/tree/ab30ab98227ef607afdbd74f6269addeb534bf21),
 [Pi adapter](https://github.com/svkozak/pi-acp/tree/v0.0.36).
 
@@ -98,6 +97,30 @@ backend connection, reconnect before sending another prompt.
 
 To use installed agents directly in Wingman's own terminal or browser UI, see
 [Get started](../../README.md#get-started).
+
+## Go package
+
+`pkg/acp` is Wingman's own ACP v2 implementation. Its types mirror the v2
+schema and encode to the wire format directly, and its JSON-RPC transport
+handles framing, request ids, cancellation, and message ordering. The four
+adapters, Wingman's agent host, and the in-process connections between them
+all use it, so no ACP v1 path remains.
+
+An agent implements `acp.Agent` and is served with `acp.NewAgentConnection`.
+That runtime owns the protocol's bookkeeping: prompt queueing and idempotency,
+cancellation, message ids, tool call state, replay ordering, and session state
+updates. A client implements `acp.Client` and connects with
+`acp.NewClientSideConnection`, whose `Prompt` returns when the session is idle
+again.
+
+```go
+// Serve an agent on stdio.
+conn := acp.NewAgentConnection(agent, os.Stdout, os.Stdin)
+<-conn.Done()
+
+// Connect a client to an agent process.
+client := acp.NewClientSideConnection(handler, stdin, stdout)
+```
 
 ## Protocol tests
 

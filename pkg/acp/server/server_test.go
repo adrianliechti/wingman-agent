@@ -14,15 +14,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
@@ -31,29 +30,32 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/session"
 )
 
+// recordingClient is the client's end of a connection. It counts a tool call
+// as started by the update that gives it a title, which is how the agent
+// announces one, and as completed by the update that sets that status.
 type recordingClient struct {
 	acptest.NoElicitation
 
 	mu            sync.Mutex
 	toolStarts    int
 	toolCompletes int
-	startIDs      []acpsdk.ToolCallId
-	completeIDs   []acpsdk.ToolCallId
-	permissionIDs []acpsdk.ToolCallId
+	startIDs      []acp.ToolCallId
+	completeIDs   []acp.ToolCallId
+	permissionIDs []acp.ToolCallId
 	updates       chan struct{}
 }
 
 func TestNotifyContentPreservesToolFailureStatus(t *testing.T) {
-	var update acpsdk.SessionUpdate
-	notifyContent(func(got acpsdk.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
+	var update acp.SessionUpdate
+	notifyContent(func(got acp.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
 		ToolResult: &harness.ToolResult{ID: "call-1", Name: "shell", Content: tool.TextContent("failed"), IsError: true},
 	})
 
 	if update.ToolCallUpdate == nil || update.ToolCallUpdate.Status.Ptr() == nil {
 		t.Fatalf("tool update = %+v", update.ToolCallUpdate)
 	}
-	if got := *update.ToolCallUpdate.Status.Ptr(); got != acpsdk.ToolCallStatusFailed {
-		t.Fatalf("tool status = %q, want %q", got, acpsdk.ToolCallStatusFailed)
+	if got := *update.ToolCallUpdate.Status.Ptr(); got != acp.ToolCallStatusFailed {
+		t.Fatalf("tool status = %q, want %q", got, acp.ToolCallStatusFailed)
 	}
 }
 
@@ -67,12 +69,12 @@ func TestNotifyContentPreservesOrderedToolImages(t *testing.T) {
 		{Image: &tool.ImageContent{MIMEType: "image/png", Data: pngBytes.Bytes()}},
 		tool.TextBlock("after"),
 	}
-	var update acpsdk.SessionUpdate
-	notifyContent(func(got acpsdk.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
+	var update acp.SessionUpdate
+	notifyContent(func(got acp.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
 		ToolResult: &harness.ToolResult{ID: "image-call", Content: content, IsError: true},
 	})
 	call := update.ToolCallUpdate
-	if call == nil || call.ToolCallId != "image-call" || call.Status.Ptr() == nil || *call.Status.Ptr() != acpsdk.ToolCallStatusFailed || len(acptest.Value(call.Content)) != 3 {
+	if call == nil || call.ToolCallId != "image-call" || call.Status.Ptr() == nil || *call.Status.Ptr() != acp.ToolCallStatusFailed || len(acptest.Value(call.Content)) != 3 {
 		t.Fatalf("unexpected update: %+v", call)
 	}
 	for i, block := range acptest.Value(call.Content) {
@@ -88,7 +90,7 @@ func TestNotifyContentPreservesOrderedToolImages(t *testing.T) {
 
 func TestNotifyContentIgnoresPartialToolCall(t *testing.T) {
 	called := false
-	notifyContent(func(acpsdk.SessionUpdate) { called = true }, harness.RoleAssistant, harness.Content{
+	notifyContent(func(acp.SessionUpdate) { called = true }, harness.RoleAssistant, harness.Content{
 		ToolCall: &harness.ToolCall{ID: "call-1", Name: "shell", Partial: true},
 	})
 	if called {
@@ -97,8 +99,8 @@ func TestNotifyContentIgnoresPartialToolCall(t *testing.T) {
 }
 
 func TestNotifyContentPreservesMixedTextAndImage(t *testing.T) {
-	var updates []acpsdk.SessionUpdate
-	notifyContent(func(update acpsdk.SessionUpdate) { updates = append(updates, update) }, harness.RoleUser, harness.Content{
+	var updates []acp.SessionUpdate
+	notifyContent(func(update acp.SessionUpdate) { updates = append(updates, update) }, harness.RoleUser, harness.Content{
 		Text: "describe this",
 		File: &harness.File{Data: "data:image/png;base64,AA=="},
 	})
@@ -110,8 +112,8 @@ func TestNotifyContentPreservesMixedTextAndImage(t *testing.T) {
 }
 
 func TestNotifyContentPreservesAssistantImage(t *testing.T) {
-	var update acpsdk.SessionUpdate
-	notifyContent(func(got acpsdk.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
+	var update acp.SessionUpdate
+	notifyContent(func(got acp.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
 		File: &harness.File{Data: "data:image/png;base64,AA=="},
 	})
 	if update.AgentMessageChunk == nil || update.AgentMessageChunk.Content.Image == nil ||
@@ -121,8 +123,8 @@ func TestNotifyContentPreservesAssistantImage(t *testing.T) {
 }
 
 func TestNotifyContentUsesCompactFilePresentation(t *testing.T) {
-	var update acpsdk.SessionUpdate
-	notifyContent(func(got acpsdk.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
+	var update acp.SessionUpdate
+	notifyContent(func(got acp.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
 		ToolCall: &harness.ToolCall{
 			ID: "read-1", Name: "read",
 			Args: `{"file_path":"/workspace/main.go","offset":12,"limit":4}`,
@@ -130,22 +132,22 @@ func TestNotifyContentUsesCompactFilePresentation(t *testing.T) {
 	})
 
 	call := update.ToolCall
-	if call == nil || call.Title != "Read file" || call.Kind != acpsdk.ToolKindRead {
+	if call == nil || call.Title != "Read file" || call.Kind != acp.ToolKindRead {
 		t.Fatalf("tool call = %#v", call)
 	}
 	if len(call.Locations) != 1 || call.Locations[0].Path != "/workspace/main.go" ||
 		call.Locations[0].Line == nil || *call.Locations[0].Line != 12 {
 		t.Fatalf("locations = %#v", call.Locations)
 	}
-	args := acpjson.Object(call.RawInput)
+	args := jsonObject(call.RawInput)
 	if args == nil || args["limit"] != json.Number("4") || args["offset"] != nil || args["file_path"] != nil || args["path"] != nil {
 		t.Fatalf("display input = %#v", call.RawInput)
 	}
 }
 
 func TestNotifyContentDoesNotRepeatEditPayload(t *testing.T) {
-	var update acpsdk.SessionUpdate
-	notifyContent(func(got acpsdk.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
+	var update acp.SessionUpdate
+	notifyContent(func(got acp.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
 		ToolCall: &harness.ToolCall{
 			ID: "edit-1", Name: "edit",
 			Args: `{"file_path":"/workspace/main.go","old_string":"before","new_string":"after"}`,
@@ -162,9 +164,9 @@ func TestNotifyContentDoesNotRepeatEditPayload(t *testing.T) {
 }
 
 func TestRetainSessionQueuesPromptsAndHonorsWaitingContext(t *testing.T) {
-	const id = acpsdk.SessionId("session-1")
+	const id = acp.SessionId("session-1")
 	w := &workspaceEntry{refs: 1}
-	s := &Server{sessions: map[acpsdk.SessionId]*sessionEntry{
+	s := &Server{sessions: map[acp.SessionId]*sessionEntry{
 		id: {id: id, workspace: w},
 	}}
 	s.workspaceRefs.Add(w.refs)
@@ -212,15 +214,15 @@ func TestRetainSessionQueuesPromptsAndHonorsWaitingContext(t *testing.T) {
 }
 
 func TestReplaceLoadedSessionSwapsWorkspaceAndRejectsBusySession(t *testing.T) {
-	const id = acpsdk.SessionId("session-1")
+	const id = acp.SessionId("session-1")
 	oldAgent := &agent.Agent{}
 	newAgent := &agent.Agent{}
 	oldWorkspace := &workspaceEntry{agent: oldAgent, key: "old", refs: 2}
 	newWorkspace := &workspaceEntry{agent: newAgent, key: "new", refs: 1}
 	oldSession := &sessionEntry{id: id, agent: oldAgent, workspace: oldWorkspace}
 	s := &Server{
-		sessions:    map[acpsdk.SessionId]*sessionEntry{id: oldSession},
-		sessionDirs: map[acpsdk.SessionId]string{id: "old-dir"},
+		sessions:    map[acp.SessionId]*sessionEntry{id: oldSession},
+		sessionDirs: map[acp.SessionId]string{id: "old-dir"},
 		workspaces: map[string]*workspaceEntry{
 			"old": oldWorkspace,
 			"new": newWorkspace,
@@ -249,27 +251,29 @@ func TestReplaceLoadedSessionSwapsWorkspaceAndRejectsBusySession(t *testing.T) {
 	}
 }
 
-func (c *recordingClient) RequestPermission(_ context.Context, p acpsdk.RequestPermissionRequest) (acpsdk.RequestPermissionResponse, error) {
+func (c *recordingClient) RequestPermission(_ context.Context, p acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	c.mu.Lock()
-	c.permissionIDs = append(c.permissionIDs, p.ToolCall.ToolCallId)
+	if p.Subject != nil && p.Subject.ToolCall != nil {
+		c.permissionIDs = append(c.permissionIDs, p.Subject.ToolCall.ToolCall.ToolCallId)
+	}
 	c.mu.Unlock()
 	if len(p.Options) == 0 {
-		return acpsdk.RequestPermissionResponse{Outcome: acpsdk.RequestPermissionOutcome{
-			Cancelled: &acpsdk.RequestPermissionOutcomeCancelled{},
-		}}, nil
+		return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeCancelled()}, nil
 	}
-	return acpsdk.RequestPermissionResponse{Outcome: acpsdk.RequestPermissionOutcome{
-		Selected: &acpsdk.RequestPermissionOutcomeSelected{OptionId: p.Options[0].OptionId},
-	}}, nil
+	return acp.RequestPermissionResponse{Outcome: acp.NewRequestPermissionOutcomeSelected(p.Options[0].OptionId)}, nil
 }
 
-func (c *recordingClient) SessionUpdate(_ context.Context, n acpsdk.SessionNotification) error {
-	c.mu.Lock()
-	if n.Update.ToolCall != nil {
-		c.toolStarts++
-		c.startIDs = append(c.startIDs, n.Update.ToolCall.ToolCallId)
+func (c *recordingClient) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	u := n.Update.ToolCallUpdate
+	if u == nil {
+		return nil
 	}
-	if u := n.Update.ToolCallUpdate; u != nil && u.Status.Ptr() != nil && *u.Status.Ptr() == acpsdk.ToolCallStatusCompleted {
+	c.mu.Lock()
+	if !u.Title.IsUnset() {
+		c.toolStarts++
+		c.startIDs = append(c.startIDs, u.ToolCallId)
+	}
+	if acptest.Value(u.Status) == acp.ToolCallStatusCompleted {
 		c.toolCompletes++
 		c.completeIDs = append(c.completeIDs, u.ToolCallId)
 	}
@@ -281,16 +285,10 @@ func (c *recordingClient) SessionUpdate(_ context.Context, n acpsdk.SessionNotif
 }
 
 func TestACPConfirmAnnouncesPermissionLifecycle(t *testing.T) {
-	agentSide, clientSide := net.Pipe()
-	defer agentSide.Close()
-	defer clientSide.Close()
-
-	s := &Server{}
-	s.conn = acpsdk.NewAgentSideConnection(s, agentSide, agentSide)
 	client := &recordingClient{updates: make(chan struct{}, 2)}
-	_ = acpsdk.NewClientSideConnection(client, clientSide, clientSide)
+	s, _, id := e2eConnection(t, client, func(http.ResponseWriter, *http.Request) {})
 
-	ctx, cancel := context.WithTimeout(code.WithSessionID(context.Background(), "session-1"), 2*time.Second)
+	ctx, cancel := context.WithTimeout(code.WithSessionID(context.Background(), string(id)), 2*time.Second)
 	defer cancel()
 	allowed, err := s.Confirm(ctx, "Run command?")
 	if err != nil {
@@ -323,9 +321,9 @@ func TestACPAdvertisedElicitationFailureCancelsInsteadOfAcceptingDefaults(t *tes
 	defer clientSide.Close()
 
 	s := &Server{}
-	s.conn = acpsdk.NewAgentSideConnection(s, agentSide, agentSide)
+	acp.NewAgentConnection(s, agentSide, agentSide)
 	s.formElicitation.Store(true)
-	_ = acpsdk.NewClientSideConnection(&recordingClient{}, clientSide, clientSide)
+	_ = acp.NewClientSideConnection(&recordingClient{}, clientSide, clientSide)
 
 	ctx, cancel := context.WithTimeout(code.WithSessionID(context.Background(), "session-1"), 2*time.Second)
 	defer cancel()
@@ -339,34 +337,6 @@ func TestACPAdvertisedElicitationFailureCancelsInsteadOfAcceptingDefaults(t *tes
 	if result.Action != tool.ElicitCancel {
 		t.Fatalf("elicitation action = %q, want cancel", result.Action)
 	}
-}
-
-func (*recordingClient) ReadTextFile(context.Context, acpsdk.ReadTextFileRequest) (acpsdk.ReadTextFileResponse, error) {
-	return acpsdk.ReadTextFileResponse{}, errors.ErrUnsupported
-}
-
-func (*recordingClient) WriteTextFile(context.Context, acpsdk.WriteTextFileRequest) (acpsdk.WriteTextFileResponse, error) {
-	return acpsdk.WriteTextFileResponse{}, errors.ErrUnsupported
-}
-
-func (*recordingClient) CreateTerminal(context.Context, acpsdk.CreateTerminalRequest) (acpsdk.CreateTerminalResponse, error) {
-	return acpsdk.CreateTerminalResponse{}, errors.ErrUnsupported
-}
-
-func (*recordingClient) KillTerminal(context.Context, acpsdk.KillTerminalRequest) (acpsdk.KillTerminalResponse, error) {
-	return acpsdk.KillTerminalResponse{}, errors.ErrUnsupported
-}
-
-func (*recordingClient) TerminalOutput(context.Context, acpsdk.TerminalOutputRequest) (acpsdk.TerminalOutputResponse, error) {
-	return acpsdk.TerminalOutputResponse{}, errors.ErrUnsupported
-}
-
-func (*recordingClient) ReleaseTerminal(context.Context, acpsdk.ReleaseTerminalRequest) (acpsdk.ReleaseTerminalResponse, error) {
-	return acpsdk.ReleaseTerminalResponse{}, errors.ErrUnsupported
-}
-
-func (*recordingClient) WaitForTerminalExit(context.Context, acpsdk.WaitForTerminalExitRequest) (acpsdk.WaitForTerminalExitResponse, error) {
-	return acpsdk.WaitForTerminalExitResponse{}, errors.ErrUnsupported
 }
 
 func TestACPDeleteListedSessionWithoutLoading(t *testing.T) {
@@ -384,17 +354,17 @@ func TestACPDeleteListedSessionWithoutLoading(t *testing.T) {
 	}
 
 	s := &Server{
-		sessions:   map[acpsdk.SessionId]*sessionEntry{},
+		sessions:   map[acp.SessionId]*sessionEntry{},
 		workspaces: map[string]*workspaceEntry{},
 	}
-	init, err := s.Initialize(context.Background(), acpsdk.InitializeRequest{})
+	init, err := s.Initialize(context.Background(), acp.InitializeRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if init.AgentCapabilities.SessionCapabilities.Delete == nil {
+	if init.Capabilities == nil || init.Capabilities.Session == nil || init.Capabilities.Session.Delete == nil {
 		t.Fatal("session/delete is not advertised")
 	}
-	listed, err := s.ListSessions(context.Background(), acpsdk.ListSessionsRequest{Cwd: &cwd})
+	listed, err := s.ListSessions(context.Background(), acp.ListSessionsRequest{Cwd: &cwd})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +372,7 @@ func TestACPDeleteListedSessionWithoutLoading(t *testing.T) {
 		t.Fatalf("listed sessions = %+v, want %q", listed.Sessions, id)
 	}
 
-	params := acpsdk.DeleteSessionRequest{SessionId: id}
+	params := acp.DeleteSessionRequest{SessionId: id}
 	if _, err := s.DeleteSession(context.Background(), params); err != nil {
 		t.Fatal(err)
 	}
@@ -478,38 +448,38 @@ func TestACPTaskTurnWritesFileAndReportsUsage(t *testing.T) {
 	}
 	s := &Server{
 		config:     cfg,
-		sessions:   map[acpsdk.SessionId]*sessionEntry{},
+		sessions:   map[acp.SessionId]*sessionEntry{},
 		workspaces: map[string]*workspaceEntry{},
 	}
 
 	agentSide, clientSide := net.Pipe()
 	defer agentSide.Close()
 	defer clientSide.Close()
-	s.conn = acpsdk.NewAgentSideConnection(s, agentSide, agentSide)
+	acp.NewAgentConnection(s, agentSide, agentSide)
 	client := &recordingClient{}
-	conn := acpsdk.NewClientSideConnection(client, clientSide, clientSide)
+	conn := acp.NewClientSideConnection(client, clientSide, clientSide)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := conn.Initialize(ctx, acpsdk.InitializeRequest{ProtocolVersion: acpsdk.ProtocolVersionNumber}); err != nil {
+	if _, err := conn.Initialize(ctx, testClientInfo); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
-	session, err := conn.NewSession(ctx, acpsdk.NewSessionRequest{Cwd: workdir, McpServers: []acpsdk.McpServer{}})
+	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: workdir})
 	if err != nil {
 		t.Fatalf("new session: %v", err)
 	}
-	response, err := conn.Prompt(ctx, acpsdk.PromptRequest{
+	response, err := conn.Prompt(ctx, acp.PromptRequest{
 		SessionId: session.SessionId,
-		Prompt:    []acpsdk.ContentBlock{acpsdk.TextBlock("Create solution.txt for the benchmark.")},
-	})
+		Prompt:    []acp.ContentBlock{acp.TextBlock("Create solution.txt for the benchmark.")},
+	}, nil)
 	if err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
-	if response.StopReason != acpsdk.StopReasonEndTurn {
+	if response.StopReason != acp.StopReasonEndTurn {
 		t.Fatalf("stop reason = %q, want end_turn", response.StopReason)
 	}
 	if response.Usage == nil {
-		t.Fatal("prompt response did not include usage")
+		t.Fatal("turn result did not include usage")
 	}
 	if response.Usage.InputTokens != 15 || response.Usage.OutputTokens != 5 || response.Usage.TotalTokens != 32 {
 		t.Fatalf("usage = %+v, want input=15 output=5 total=32", *response.Usage)
@@ -536,7 +506,7 @@ func TestACPTaskTurnWritesFileAndReportsUsage(t *testing.T) {
 	if starts != 1 || completes != 1 {
 		t.Fatalf("tool events = starts:%d completes:%d, want 1 each", starts, completes)
 	}
-	if _, err := conn.CloseSession(ctx, acpsdk.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
+	if _, err := conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {
 		t.Fatalf("close session: %v", err)
 	}
 	if got := responseCalls.Load(); got != 2 {
@@ -603,5 +573,71 @@ func TestTokenCountSaturates(t *testing.T) {
 	}
 	if got := tokenCount(42); got != 42 {
 		t.Fatalf("ordinary token count = %d, want 42", got)
+	}
+}
+
+// The session's mode is its last config option, and is set like the others.
+func TestSessionModeIsTheLastConfigOption(t *testing.T) {
+	s := newContractServer(t).(*contractServer)
+	t.Cleanup(func() { _ = s.Close() })
+	ctx := t.Context()
+	created, err := s.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := func(options []acp.SessionConfigOption) *acp.SessionConfigOptionSelect {
+		t.Helper()
+		if len(options) == 0 {
+			t.Fatal("no config options")
+		}
+		last := options[len(options)-1].Select
+		if last == nil || last.ConfigId != acp.ModeConfigID || last.Category == nil || *last.Category != acp.SessionConfigOptionCategoryMode {
+			t.Fatalf("last config option = %+v, want the mode select", options[len(options)-1])
+		}
+		for _, option := range options[:len(options)-1] {
+			if option.ID() == acp.ModeConfigID {
+				t.Fatalf("mode option is listed twice: %+v", options)
+			}
+		}
+		return last
+	}
+	initial := mode(created.ConfigOptions)
+	var values []acp.SessionConfigValueId
+	for _, choice := range acp.ConfigValues(initial.Options) {
+		if choice.Name == "" || choice.Description == nil || *choice.Description == "" {
+			t.Fatalf("mode choice = %+v", choice)
+		}
+		values = append(values, choice.Value)
+	}
+	if initial.CurrentValue != code.AgentModeID || !slices.Equal(values, []acp.SessionConfigValueId{code.AgentModeID, code.PlanModeID}) {
+		t.Fatalf("mode select = current %q of %q", initial.CurrentValue, values)
+	}
+
+	set := func(value acp.SessionConfigValueId) (acp.SetSessionConfigOptionResponse, error) {
+		return s.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: created.SessionId, ConfigId: acp.ModeConfigID, Value: value,
+		}})
+	}
+	changed, err := set(code.PlanModeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mode(changed.ConfigOptions).CurrentValue; got != code.PlanModeID || len(changed.ConfigOptions) != len(created.ConfigOptions) {
+		t.Fatalf("after selecting plan: mode %q, options %+v", got, changed.ConfigOptions)
+	}
+	if modes, current := s.lookupSession(created.SessionId).agent.Modes(string(created.SessionId)); current != code.PlanModeID {
+		t.Fatalf("agent mode = %q of %+v", current, modes)
+	}
+
+	var rpcErr *acp.RequestError
+	if _, err := set("no-such-mode"); !errors.As(err, &rpcErr) || rpcErr.Code != acp.CodeInvalidParams {
+		t.Fatalf("unknown mode: %v", err)
+	}
+	resumed, err := s.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: created.SessionId, Cwd: s.lookupSession(created.SessionId).workspace.ws.RootPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mode(resumed.ConfigOptions).CurrentValue; got != code.PlanModeID {
+		t.Fatalf("resumed session reports mode %q", got)
 	}
 }

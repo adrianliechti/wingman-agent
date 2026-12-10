@@ -1,17 +1,18 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 )
 
 func TestRequestedMCPConfigConvertsStdio(t *testing.T) {
-	servers, err := requestedMCPConfig([]acpsdk.McpServer{{Stdio: &acpsdk.McpServerStdio{
+	servers, err := requestedMCPConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{
 		Name: "files", Command: "server", Args: []string{"--stdio"},
-		Env: []acpsdk.EnvVariable{{Name: "TOKEN", Value: "secret"}},
+		Env: []acp.EnvVariable{{Name: "TOKEN", Value: "secret"}},
 	}}})
 	if err != nil {
 		t.Fatal(err)
@@ -22,31 +23,39 @@ func TestRequestedMCPConfigConvertsStdio(t *testing.T) {
 	}
 }
 
-func TestRequestedMCPConfigConvertsRemoteTransports(t *testing.T) {
-	servers, err := requestedMCPConfig([]acpsdk.McpServer{
-		{Http: &acpsdk.McpServerHttpInline{
-			Name: "remote", Url: "https://example.invalid/mcp",
-			Headers: []acpsdk.HttpHeader{{Name: "Authorization", Value: "Bearer t"}},
-		}},
-		{Sse: &acpsdk.McpServerSseInline{Name: "events", Url: "https://example.invalid/sse"}},
-	})
+func TestRequestedMCPConfigConvertsHTTP(t *testing.T) {
+	servers, err := requestedMCPConfig([]acp.McpServer{{Http: &acp.McpServerHttp{
+		Name: "remote", Url: "https://example.invalid/mcp",
+		Headers: []acp.HttpHeader{{Name: "Authorization", Value: "Bearer t"}},
+	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := servers["remote"]; got.Transport != "streamable-http" || got.URL != "https://example.invalid/mcp" || got.Headers["Authorization"] != "Bearer t" {
 		t.Fatalf("http config = %#v", got)
 	}
-	if got := servers["events"]; got.Transport != "sse" || got.URL != "https://example.invalid/sse" {
-		t.Fatalf("sse config = %#v", got)
+}
+
+// HTTP is the only remote transport of the protocol. A server of any other
+// type is refused rather than left out of the session without a word.
+func TestRequestedMCPConfigRejectsUnknownTransport(t *testing.T) {
+	var events acp.McpServer
+	if err := json.Unmarshal([]byte(`{"type":"sse","name":"events","url":"https://example.invalid/sse"}`), &events); err != nil {
+		t.Fatal(err)
+	}
+	servers, err := requestedMCPConfig([]acp.McpServer{events})
+	var rpcErr *acp.RequestError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != acp.CodeInvalidParams || len(servers) != 0 {
+		t.Fatalf("sse server: config = %#v, error = %v", servers, err)
 	}
 }
 
 func TestWorkspaceKeyIncludesRequestedMCPConfig(t *testing.T) {
-	a, err := requestedMCPConfig([]acpsdk.McpServer{{Stdio: &acpsdk.McpServerStdio{Name: "a", Command: "one"}}})
+	a, err := requestedMCPConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "a", Command: "one"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := requestedMCPConfig([]acpsdk.McpServer{{Stdio: &acpsdk.McpServerStdio{Name: "a", Command: "two"}}})
+	b, err := requestedMCPConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "a", Command: "two"}}})
 	if err != nil {
 		t.Fatal(err)
 	}

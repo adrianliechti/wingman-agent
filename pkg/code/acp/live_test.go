@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
@@ -64,9 +62,7 @@ func TestLiveWebPipelineAskUserQuestion(t *testing.T) {
 	}
 
 	srv := claude.New(claude.Options{Path: path, Env: os.Environ(), Cwd: dir})
-	a, err := NewInProcess(context.Background(), ws, code.AgentDef{Name: "claude"}, srv, func(conn *acpsdk.AgentSideConnection) {
-		srv.SetAgentConnection(conn)
-	}, srv.Close)
+	a, err := NewInProcess(context.Background(), ws, code.AgentDef{Name: "claude"}, srv, srv.Close)
 	if err != nil {
 		t.Fatalf("new in-process agent: %v", err)
 	}

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 const maxCLIMessageSize = 32 * 1024 * 1024
@@ -33,11 +33,14 @@ func mcpConfigJSON(servers []acp.McpServer) string {
 			for _, e := range s.Stdio.Env {
 				env[e.Name] = e.Value
 			}
-			out[s.Stdio.Name] = map[string]any{"type": "stdio", "command": s.Stdio.Command, "args": s.Stdio.Args, "env": env}
+			// A server without arguments still needs a list in the CLI's config.
+			args := s.Stdio.Args
+			if args == nil {
+				args = []string{}
+			}
+			out[s.Stdio.Name] = map[string]any{"type": "stdio", "command": s.Stdio.Command, "args": args, "env": env}
 		case s.Http != nil:
 			out[s.Http.Name] = map[string]any{"type": "http", "url": s.Http.Url, "headers": headerMap(s.Http.Headers)}
-		case s.Sse != nil:
-			out[s.Sse.Name] = map[string]any{"type": "sse", "url": s.Sse.Url, "headers": headerMap(s.Sse.Headers)}
 		}
 	}
 	if len(out) == 0 {

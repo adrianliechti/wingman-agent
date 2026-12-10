@@ -15,7 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func faultBackend(t *testing.T, respond func(net.Conn, rpcMessage)) (*session, *codexClient) {
@@ -61,7 +61,8 @@ func TestLateCompletionMustNotFinishNextPrompt(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			stop, _, err := session.runTurn(ctx, nil, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("next prompt")})
+			turn, err := session.runTurn(ctx, nil, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("next prompt")})
+			stop := turn.StopReason
 			if err != nil || stop != acp.StopReasonEndTurn {
 				t.Fatalf("new prompt consumed old turn's completion: stop=%q err=%v; want end_turn for new-turn", stop, err)
 			}
@@ -81,7 +82,7 @@ func TestBackendEOFMustSettlePrompt(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, _, err := session.runTurn(ctx, nil, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+			_, err := session.runTurn(ctx, nil, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
 			done <- err
 		}()
 		// Wait until turn/start has completed and the prompt is awaiting events.
@@ -106,7 +107,8 @@ func TestFailedTurnMustReturnError(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	stop, _, err := session.runTurn(ctx, nil, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+	turn, err := session.runTurn(ctx, nil, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+	stop := turn.StopReason
 	if err == nil || !strings.Contains(err.Error(), "stream disconnected") {
 		t.Fatalf("backend failure was reported as stop=%q err=%v; expected the turn error", stop, err)
 	}
@@ -126,16 +128,13 @@ func (w *blockedClientWriter) Write(p []byte) (int, error) {
 
 func TestBlockedIDEWriteMustNotBlockCodexReplies(t *testing.T) {
 	agentIO, serverIO := net.Pipe()
-	acpRead, acpInput := io.Pipe()
 	writer := &blockedClientWriter{entered: make(chan struct{}), release: make(chan struct{})}
 	t.Cleanup(func() {
 		close(writer.release)
 		_ = agentIO.Close()
 		_ = serverIO.Close()
-		_ = acpRead.Close()
-		_ = acpInput.Close()
 	})
-	conn := acp.NewAgentSideConnection(nil, writer, acpRead)
+	conn := newFrameConn(writer)
 	rpc := newRPCClient(agentIO, agentIO)
 	client := newCodexClient(rpc)
 	rpc.start()
@@ -158,7 +157,8 @@ func TestBlockedIDEWriteMustNotBlockCodexReplies(t *testing.T) {
 	session := newSession("thread-1", "default", "default", nil)
 	done := make(chan acp.StopReason, 1)
 	go func() {
-		stop, _, _ := session.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+		turn, _ := session.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+		stop := turn.StopReason
 		done <- stop
 	}()
 	select {
@@ -192,13 +192,8 @@ func (w *countingClientWriter) Write(p []byte) (int, error) {
 }
 
 func TestCommandOutputTraffic(t *testing.T) {
-	reader, input := io.Pipe()
-	t.Cleanup(func() {
-		_ = reader.Close()
-		_ = input.Close()
-	})
 	writer := &countingClientWriter{}
-	conn := acp.NewAgentSideConnection(nil, writer, reader)
+	conn := newFrameConn(writer)
 	dispatcher := newEventDispatcher(context.Background(), conn, "thread-1")
 	const chunks, chunkSize = 256, 4096
 	for range chunks {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestParseBuiltinCommand(t *testing.T) {
@@ -42,7 +42,7 @@ func TestAvailableCommandsIncludeRenameInput(t *testing.T) {
 		if command.Name != "rename" {
 			continue
 		}
-		if command.Input == nil || command.Input.Unstructured == nil || command.Input.Unstructured.Hint != "new name" {
+		if command.Input == nil || command.Input.Text == nil || command.Input.Text.Hint != "new name" {
 			t.Fatalf("rename command input = %#v", command.Input)
 		}
 		return
@@ -61,11 +61,8 @@ func (c *titleUpdateClient) SessionUpdate(_ context.Context, notification acp.Se
 }
 
 func TestNameNotificationsReachIdleSessions(t *testing.T) {
-	agentIO, clientIO := net.Pipe()
 	appAgentIO, appServerIO := net.Pipe()
 	t.Cleanup(func() {
-		_ = agentIO.Close()
-		_ = clientIO.Close()
 		_ = appAgentIO.Close()
 		_ = appServerIO.Close()
 	})
@@ -77,9 +74,8 @@ func TestNameNotificationsReachIdleSessions(t *testing.T) {
 	agent.sessions["thread-1"] = newSession("thread-1", "default", "", nil)
 	agent.mu.Unlock()
 	rpc.start()
-	agent.SetAgentConnection(acp.NewAgentSideConnection(agent, agentIO, agentIO))
 	recorder := &titleUpdateClient{updates: make(chan acp.SessionNotification, 1)}
-	_ = acp.NewClientSideConnection(recorder, clientIO, clientIO)
+	agent.SetClientConnection(newDirectConn(recorder))
 
 	writeRPCMessage(appServerIO, rpcMessage{Jsonrpc: "2.0", Method: "thread/name/updated", Params: json.RawMessage(`{"threadId":"thread-1","threadName":"Sprint cleanup"}`)})
 	select {

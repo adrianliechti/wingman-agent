@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func replayUserBlocks(t *testing.T, inputs ...any) []acp.ContentBlock {
@@ -16,7 +16,7 @@ func replayUserBlocks(t *testing.T, inputs ...any) []acp.ContentBlock {
 	}
 	var blocks []acp.ContentBlock
 	replayItem(func(u acp.SessionUpdate) {
-		if u.UserMessageChunk == nil || u.UserMessageChunk.MessageId == nil || *u.UserMessageChunk.MessageId != "message" {
+		if u.UserMessageChunk == nil || u.UserMessageChunk.MessageId != "message" {
 			t.Fatalf("lost user message identity: %+v", u)
 		}
 		blocks = append(blocks, u.UserMessageChunk.Content)

@@ -3,21 +3,17 @@ package codex
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestEarlyEventsKeepTheirTurnAndTheirOrder(t *testing.T) {
-	reader, input := io.Pipe()
-	defer reader.Close()
-	defer input.Close()
 	var output strings.Builder
-	conn := acp.NewAgentSideConnection(nil, &output, reader)
+	conn := newFrameConn(&output)
 	session, client := faultBackend(t, func(backend net.Conn, request rpcMessage) {
 		for _, event := range []rpcMessage{
 			{Method: "item/agentMessage/delta", Params: json.RawMessage(`{"threadId":"thread-1","turnId":"old-turn","itemId":"old","delta":"STALE"}`)},
@@ -32,7 +28,8 @@ func TestEarlyEventsKeepTheirTurnAndTheirOrder(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	stop, _, err := session.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+	turn, err := session.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+	stop := turn.StopReason
 	if err != nil || stop != acp.StopReasonEndTurn {
 		t.Fatalf("early events/EOF lost the result: stop=%q err=%v", stop, err)
 	}
@@ -93,11 +90,8 @@ func TestTurnQueueReleasesCapacityAndPreservesBarriers(t *testing.T) {
 }
 
 func TestBurstCommandOutputDoesNotOverflowDeliveryQueue(t *testing.T) {
-	reader, input := io.Pipe()
-	defer reader.Close()
-	defer input.Close()
 	writer := &countingClientWriter{}
-	conn := acp.NewAgentSideConnection(nil, writer, reader)
+	conn := newFrameConn(writer)
 	session, client := faultBackend(t, func(backend net.Conn, request rpcMessage) {
 		replyTurnStarted(backend, request)
 		params, _ := json.Marshal(map[string]any{"threadId": "thread-1", "turnId": "new-turn", "itemId": "command", "delta": strings.Repeat("x", 4096)})
@@ -109,7 +103,8 @@ func TestBurstCommandOutputDoesNotOverflowDeliveryQueue(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	stop, _, err := session.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("large command")})
+	turn, err := session.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("large command")})
+	stop := turn.StopReason
 	if err != nil || stop != acp.StopReasonEndTurn {
 		t.Fatalf("output burst interrupted a healthy turn: stop=%q err=%v", stop, err)
 	}
@@ -136,10 +131,7 @@ func TestTurnErrorsDistinguishRetriesFromTerminalFailures(t *testing.T) {
 		{"legacy", `{"turnId":"new-turn","error":{"message":"connection failed"}}`, `{"id":"new-turn","status":"failed"}`, "connection failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reader, input := io.Pipe()
-			defer reader.Close()
-			defer input.Close()
-			conn := acp.NewAgentSideConnection(nil, io.Discard, reader)
+			conn := discardingConn(t)
 			session, client := faultBackend(t, func(backend net.Conn, request rpcMessage) {
 				replyTurnStarted(backend, request)
 				writeRPCMessage(backend, rpcMessage{Method: "error", Params: json.RawMessage(`{"threadId":"thread-1",` + tc.event[1:])})
@@ -149,7 +141,8 @@ func TestTurnErrorsDistinguishRetriesFromTerminalFailures(t *testing.T) {
 			})
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			stop, _, err := session.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+			turn, err := session.runTurn(ctx, conn, client, acp.ClientCapabilities{}, nil, []acp.ContentBlock{acp.TextBlock("hello")})
+			stop := turn.StopReason
 			if tc.wantError == "" {
 				if err != nil || stop != acp.StopReasonEndTurn {
 					t.Fatalf("retry ended the turn: stop=%q err=%v", stop, err)

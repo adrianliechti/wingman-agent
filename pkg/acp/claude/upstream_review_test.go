@@ -8,9 +8,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/coder/acp-go-sdk"
-
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
@@ -116,7 +114,7 @@ func TestCancelClosesToolCallsWithoutResults(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, conn, wire := newTranscriptProcess(t)
+				p, conn, rec := newTranscriptProcess(t)
 				reader, writer := io.Pipe()
 				defer reader.Close()
 				defer writer.Close()
@@ -124,7 +122,7 @@ func TestCancelClosesToolCallsWithoutResults(t *testing.T) {
 				go p.read(context.Background(), conn, "s", reader)
 				_, _ = io.WriteString(writer, transcript)
 				synctest.Wait()
-				before := len(readTranscriptUpdates(t, wire.Bytes()))
+				before := len(rec.snapshot())
 
 				// session/cancel has already cancelled the prompt request context.
 				promptCtx, cancelPrompt := context.WithCancel(context.Background())
@@ -137,7 +135,7 @@ func TestCancelClosesToolCallsWithoutResults(t *testing.T) {
 				synctest.Wait()
 
 				closed := map[string]string{}
-				for _, update := range readTranscriptUpdates(t, wire.Bytes())[before:] {
+				for _, update := range rec.snapshot()[before:] {
 					u := update.ToolCallUpdate
 					if u == nil {
 						t.Fatalf("unexpected update after cancel: %+v", update)
@@ -149,7 +147,7 @@ func TestCancelClosesToolCallsWithoutResults(t *testing.T) {
 						t.Fatalf("tool call %s status = %v, want failed", u.ToolCallId, u.Status)
 					}
 					parent := ""
-					if meta, ok := acpjson.Object(u.Meta)["claudeCode"].(map[string]any); ok {
+					if meta, ok := acptest.Value(u.Meta)["claudeCode"].(map[string]any); ok {
 						parent, _ = meta["parentToolUseId"].(string)
 					}
 					closed[string(u.ToolCallId)] = parent
@@ -169,7 +167,7 @@ func TestCancelClosesToolCallsWithoutResults(t *testing.T) {
 
 func TestCancelDoesNotFinalizePermissionDeniedCallAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p, conn, wire := newTranscriptProcess(t)
+		p, conn, rec := newTranscriptProcess(t)
 		if err := emitAssistant(context.Background(), conn, "s", json.RawMessage(`{"content":[{"type":"tool_use","id":"denied","name":"Bash","input":{}}]}`), p.cwd, p.tools, p.emitted, p.streamedContent, ""); err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +180,7 @@ func TestCancelDoesNotFinalizePermissionDeniedCallAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 		synctest.Wait()
-		updates := readTranscriptUpdates(t, wire.Bytes())
+		updates := rec.snapshot()
 		if len(updates) != 2 || updates[1].ToolCallUpdate == nil {
 			t.Fatalf("updates = %+v, want one start and one denial", updates)
 		}

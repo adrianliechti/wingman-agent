@@ -6,13 +6,20 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
-// Metadata encodes optional, backend-supplied JSON metadata.
+// Metadata returns optional, backend-supplied metadata for a _meta field. It
+// is nil for no fields, and for fields that do not encode as JSON: metadata
+// must not keep the message that carries it from being sent.
 func Metadata(fields map[string]any) acp.Meta {
-	meta, _ := acp.NewMeta(fields)
-	return meta
+	if len(fields) == 0 {
+		return nil
+	}
+	if _, err := json.Marshal(fields); err != nil {
+		return nil
+	}
+	return fields
 }
 
 // Object reads a JSON object without rounding integer IDs or token counts.
@@ -39,7 +46,7 @@ func Raw(value any) json.RawMessage {
 	return raw
 }
 
-// Properties converts the built-in tool's dynamic form fields to the SDK union.
+// Properties converts the built-in tool's dynamic form fields to the schema union.
 func Properties(fields map[string]any) (map[string]acp.ElicitationPropertySchema, error) {
 	data, err := json.Marshal(fields)
 	if err != nil {

@@ -12,7 +12,8 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
-// RunV2 tests the public wire contract with the same backend fixtures as v1.
+// RunV2 tests the wire contract with the backend fixtures of Run: it speaks
+// raw frames and checks what the agent sends against the protocol schema.
 func RunV2(t *testing.T, factory Factory) {
 	for _, cancelTurn := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cancel=%v", cancelTurn), func(t *testing.T) {
@@ -105,7 +106,7 @@ func RunV2(t *testing.T, factory Factory) {
 			for _, v := range options {
 				o := v.(map[string]any)
 				if o["configId"] == nil || o["id"] != nil {
-					t.Fatalf("v1 config leaked: %v", o)
+					t.Fatalf("config option without configId: %v", o)
 				}
 			}
 			prompt := NormalPrompt
@@ -154,7 +155,7 @@ func RunV2(t *testing.T, factory Factory) {
 						t.Fatalf("tool without id: %v", u)
 					}
 				case "tool_call", "current_mode_update", "plan":
-					t.Fatalf("v1 entity leaked: %v", u)
+					t.Fatalf("update of a kind the protocol does not have: %v", u)
 				case "state_update":
 					if u["state"] == "running" {
 						running = true

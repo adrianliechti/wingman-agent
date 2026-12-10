@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -19,10 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	acpsdk "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
@@ -44,8 +43,8 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	}()
 	s := &Server{
 		config:      cfg,
-		sessions:    map[acpsdk.SessionId]*sessionEntry{},
-		sessionDirs: map[acpsdk.SessionId]string{},
+		sessions:    map[acp.SessionId]*sessionEntry{},
+		sessionDirs: map[acp.SessionId]string{},
 		workspaces:  map[string]*workspaceEntry{},
 	}
 	writer := acp.NewConnectionWriter(out, 0)
@@ -63,15 +62,23 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	return writer.Err()
 }
 
-var serverMCPCapabilities = acpsdk.McpCapabilities{Http: true, Sse: true}
+// Stdio MCP servers are part of the protocol's baseline; HTTP is the one
+// remote transport this agent adds.
+var serverMCPCapabilities = acp.McpCapabilities{Http: &acp.Capability{}}
+
+var (
+	_ acp.Agent          = (*Server)(nil)
+	_ acp.SessionDeleter = (*Server)(nil)
+	_ acp.SessionForker  = (*Server)(nil)
+)
 
 type Server struct {
 	conn   acp.ClientConnection
 	config agent.Config
 
 	mu          sync.Mutex
-	sessions    map[acpsdk.SessionId]*sessionEntry
-	sessionDirs map[acpsdk.SessionId]string
+	sessions    map[acp.SessionId]*sessionEntry
+	sessionDirs map[acp.SessionId]string
 	workspaces  map[string]*workspaceEntry
 	closing     bool
 
@@ -87,13 +94,13 @@ func (s *Server) close() {
 	sessionIDs := slices.Collect(maps.Keys(s.sessions))
 	s.mu.Unlock()
 	for _, id := range sessionIDs {
-		_, _ = s.CloseSession(context.Background(), acpsdk.CloseSessionRequest{SessionId: id})
+		_, _ = s.CloseSession(context.Background(), acp.CloseSessionRequest{SessionId: id})
 	}
 	s.workspaceRefs.Wait()
 }
 
 type sessionEntry struct {
-	id         acpsdk.SessionId
+	id         acp.SessionId
 	agent      *agent.Agent
 	workspace  *workspaceEntry
 	cancel     context.CancelFunc
@@ -115,40 +122,40 @@ type workspaceEntry struct {
 	err   error
 }
 
-func (s *Server) Initialize(_ context.Context, params acpsdk.InitializeRequest) (acpsdk.InitializeResponse, error) {
-	capabilities := params.ClientCapabilities.Elicitation
-	s.formElicitation.Store(capabilities != nil && capabilities.Form != nil)
-	return acpsdk.InitializeResponse{
-		ProtocolVersion: acpsdk.ProtocolVersionNumber,
-		AgentInfo: &acpsdk.Implementation{
+func (s *Server) Initialize(_ context.Context, params acp.InitializeRequest) (acp.InitializeResponse, error) {
+	var elicitation *acp.ElicitationCapabilities
+	if params.Capabilities != nil {
+		elicitation = params.Capabilities.Elicitation
+	}
+	s.formElicitation.Store(elicitation != nil && elicitation.Form != nil)
+	mcpCapabilities := serverMCPCapabilities
+	return acp.InitializeResponse{
+		ProtocolVersion: acp.ProtocolVersionNumber,
+		Info: acp.Implementation{
 			Name:    "wingman-agent",
 			Title:   new("Wingman Agent"),
 			Version: "0.1.0",
 		},
-		AgentCapabilities: acpsdk.AgentCapabilities{
-			LoadSession:     true,
-			McpCapabilities: serverMCPCapabilities,
-			PromptCapabilities: acpsdk.PromptCapabilities{
-				Image:           true,
-				EmbeddedContext: true,
-			},
-			SessionCapabilities: acpsdk.SessionCapabilities{
-				List:   &acpsdk.SessionListCapabilities{},
-				Resume: &acpsdk.SessionResumeCapabilities{},
-				Close:  &acpsdk.SessionCloseCapabilities{},
-				Delete: &acpsdk.SessionDeleteCapabilities{},
-				Fork:   &acpsdk.SessionForkCapabilities{},
+		Capabilities: &acp.AgentCapabilities{
+			Session: &acp.SessionCapabilities{
+				Prompt: &acp.PromptCapabilities{
+					Image:           &acp.Capability{},
+					EmbeddedContext: &acp.Capability{},
+				},
+				Mcp:    &mcpCapabilities,
+				Delete: &acp.Capability{},
+				Fork:   &acp.Capability{},
 			},
 		},
 	}, nil
 }
 
-func (s *Server) Authenticate(_ context.Context, _ acpsdk.AuthenticateRequest) (acpsdk.AuthenticateResponse, error) {
-	return acpsdk.AuthenticateResponse{}, nil
+func (s *Server) Login(_ context.Context, _ acp.LoginRequest) (acp.LoginResponse, error) {
+	return acp.LoginResponse{}, nil
 }
 
-func (s *Server) Logout(_ context.Context, _ acpsdk.LogoutRequest) (acpsdk.LogoutResponse, error) {
-	return acpsdk.LogoutResponse{}, nil
+func (s *Server) Logout(_ context.Context, _ acp.LogoutRequest) (acp.LogoutResponse, error) {
+	return acp.LogoutResponse{}, nil
 }
 
 func (s *Server) Elicit(ctx context.Context, req tool.ElicitRequest) (tool.ElicitResult, error) {
@@ -166,14 +173,14 @@ func (s *Server) Elicit(ctx context.Context, req tool.ElicitRequest) (tool.Elici
 	if err != nil {
 		return tool.ElicitResult{Action: tool.ElicitCancel}, err
 	}
-	params := acpsdk.CreateElicitationRequest{Form: &acpsdk.CreateElicitationForm{
-		Mode: "form", RequestedSchema: schema, Message: req.Message,
-		Session: &acpsdk.ElicitationSessionScope{SessionId: acpsdk.SessionId(code.SessionIDFromContext(ctx))},
+	params := acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{
+		RequestedSchema: schema, Message: req.Message,
+		Session: &acp.ElicitationSessionScope{SessionId: acp.SessionId(code.SessionIDFromContext(ctx))},
 	}}
 	if params.Form.Message == "" {
 		params.Form.Message = "Additional input is needed."
 	}
-	response, err := acp.Call(ctx, func() (acpsdk.CreateElicitationResponse, error) {
+	response, err := acp.Call(ctx, func() (acp.CreateElicitationResponse, error) {
 		return s.conn.CreateElicitation(ctx, params)
 	})
 	if err != nil {
@@ -188,7 +195,7 @@ func (s *Server) Elicit(ctx context.Context, req tool.ElicitRequest) (tool.Elici
 	}
 	switch {
 	case response.Accept != nil:
-		return elicitationAnswers(req, acpjson.Object(response.Accept.Content)), nil
+		return elicitationAnswers(req, jsonObject(response.Accept.Content)), nil
 	case response.Decline != nil:
 		return tool.ElicitResult{Action: tool.ElicitDecline}, nil
 	default:
@@ -232,7 +239,7 @@ func elicitationFallback(req tool.ElicitRequest) tool.ElicitResult {
 	return tool.ElicitResult{Action: tool.ElicitAccept, Content: content}
 }
 
-func elicitationSchema(req tool.ElicitRequest) (acpsdk.ElicitationSchema, error) {
+func elicitationSchema(req tool.ElicitRequest) (acp.ElicitationSchema, error) {
 	companions := customAnswerFields(req)
 	properties := make(map[string]any, len(req.Fields)+len(companions))
 	var required []string
@@ -261,11 +268,7 @@ func elicitationSchema(req tool.ElicitRequest) (acpsdk.ElicitationSchema, error)
 			property["default"] = field.Default
 		}
 		if field.CustomAnswerFor != "" {
-			property["_meta"] = map[string]any{
-				"wingman": map[string]any{
-					"customAnswerFor": field.CustomAnswerFor,
-				},
-			}
+			property["_meta"] = map[string]any{acp.MetaKey("customAnswerFor"): field.CustomAnswerFor}
 		}
 		properties[field.Name] = property
 		if companion, ok := companions[field.Name]; ok {
@@ -275,11 +278,41 @@ func elicitationSchema(req tool.ElicitRequest) (acpsdk.ElicitationSchema, error)
 		}
 	}
 
-	fields, err := acpjson.Properties(properties)
+	fields, err := elicitationProperties(properties)
 	if err != nil {
-		return acpsdk.ElicitationSchema{}, err
+		return acp.ElicitationSchema{}, err
 	}
-	return acpsdk.ElicitationSchema{Type: acpsdk.ElicitationSchemaTypeObject, Properties: fields, Required: required}, nil
+	return acp.ElicitationSchema{Type: acp.ElicitationSchemaTypeObject, Properties: fields, Required: required}, nil
+}
+
+// elicitationProperties gives the form fields, which are built as plain JSON
+// Schema objects, the typed shape of the protocol.
+func elicitationProperties(fields map[string]any) (map[string]acp.ElicitationPropertySchema, error) {
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return nil, fmt.Errorf("encode elicitation fields: %w", err)
+	}
+	var properties map[string]acp.ElicitationPropertySchema
+	if err := json.Unmarshal(data, &properties); err != nil {
+		return nil, fmt.Errorf("invalid elicitation fields: %w", err)
+	}
+	return properties, nil
+}
+
+// jsonObject reads a value as a JSON object. Numbers stay json.Number, so an
+// integer answer is not rounded on its way to the tool that asked.
+func jsonObject(value any) map[string]any {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var fields map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if decoder.Decode(&fields) != nil {
+		return nil
+	}
+	return fields
 }
 
 // ACP multi-select items are a closed set. Present a separate text field
@@ -357,86 +390,86 @@ func (s *Server) Confirm(ctx context.Context, message string) (bool, error) {
 		return false, nil
 	}
 
-	const allow = acpsdk.PermissionOptionId("allow")
-	toolCallID := acpsdk.ToolCallId("permission-" + uuid.NewString())
-	start := acpsdk.StartToolCall(
+	const allow = acp.PermissionOptionId("allow")
+	toolCallID := acp.ToolCallId("permission-" + uuid.NewString())
+	start := acp.StartToolCall(
 		toolCallID,
 		message,
-		acpsdk.WithStartKind(acpsdk.ToolKindOther),
-		acpsdk.WithStartStatus(acpsdk.ToolCallStatusPending),
+		acp.WithStartKind(acp.ToolKindOther),
+		acp.WithStartStatus(acp.ToolCallStatusPending),
 	)
-	if err := acp.Notify(ctx, s.conn, acpsdk.SessionId(sid), start); err != nil {
+	if err := acp.Notify(ctx, s.conn, acp.SessionId(sid), start); err != nil {
 		return false, err
 	}
 
-	response, err := acp.Call(ctx, func() (acpsdk.RequestPermissionResponse, error) {
-		return s.conn.RequestPermission(ctx, acpsdk.RequestPermissionRequest{
-			SessionId: acpsdk.SessionId(sid),
-			ToolCall: acpsdk.ToolCallUpdate{
+	response, err := acp.Call(ctx, func() (acp.RequestPermissionResponse, error) {
+		return s.conn.RequestPermission(ctx, acp.RequestPermissionRequest{
+			SessionId: acp.SessionId(sid),
+			Title:     message,
+			Subject: acp.ToolCallSubject(acp.ToolCallUpdate{
 				ToolCallId: toolCallID,
-				Title:      acpsdk.PatchSet(message),
-				Kind:       acpsdk.PatchSet(acpsdk.ToolKindOther),
-				Status:     acpsdk.PatchSet(acpsdk.ToolCallStatusPending),
-			},
-			Options: []acpsdk.PermissionOption{
-				{Kind: acpsdk.PermissionOptionKindAllowOnce, Name: "Allow", OptionId: allow},
-				{Kind: acpsdk.PermissionOptionKindRejectOnce, Name: "Reject", OptionId: "reject"},
+				Title:      acp.PatchSet(message),
+				Kind:       acp.PatchSet(acp.ToolKindOther),
+				Status:     acp.PatchSet(acp.ToolCallStatusPending),
+			}),
+			Options: []acp.PermissionOption{
+				{Kind: acp.PermissionOptionKindAllowOnce, Name: "Allow", OptionId: allow},
+				{Kind: acp.PermissionOptionKindRejectOnce, Name: "Reject", OptionId: "reject"},
 			},
 		})
 	})
 	if err != nil {
-		s.finishPermissionToolCall(ctx, acpsdk.SessionId(sid), toolCallID, acpsdk.ToolCallStatusFailed)
+		s.finishPermissionToolCall(ctx, acp.SessionId(sid), toolCallID, acp.ToolCallStatusFailed)
 		return false, err
 	}
 	allowed := response.Outcome.Selected != nil && response.Outcome.Selected.OptionId == allow
-	status := acpsdk.ToolCallStatusFailed
+	status := acp.ToolCallStatusFailed
 	if allowed {
-		status = acpsdk.ToolCallStatusCompleted
+		status = acp.ToolCallStatusCompleted
 	}
-	if err := s.finishPermissionToolCall(ctx, acpsdk.SessionId(sid), toolCallID, status); err != nil {
+	if err := s.finishPermissionToolCall(ctx, acp.SessionId(sid), toolCallID, status); err != nil {
 		return false, err
 	}
 	return allowed, nil
 }
 
-func (s *Server) finishPermissionToolCall(ctx context.Context, sid acpsdk.SessionId, id acpsdk.ToolCallId, status acpsdk.ToolCallStatus) error {
+func (s *Server) finishPermissionToolCall(ctx context.Context, sid acp.SessionId, id acp.ToolCallId, status acp.ToolCallStatus) error {
 	// Finish an announced lifecycle even if the permission request consumed the
 	// caller's deadline. Keep this cleanup bounded in case the client is gone.
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	return acp.Notify(finishCtx, s.conn, sid, acpsdk.UpdateToolCall(id, acpsdk.WithUpdateStatus(status)))
+	return acp.Notify(finishCtx, s.conn, sid, acp.UpdateToolCall(id, acp.WithUpdateStatus(status)))
 }
 
-func (s *Server) NewSession(ctx context.Context, params acpsdk.NewSessionRequest) (acpsdk.NewSessionResponse, error) {
+func (s *Server) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
 	cwd, err := normalizeCwd(params.Cwd)
 	if err != nil {
-		return acpsdk.NewSessionResponse{}, err
+		return acp.NewSessionResponse{}, err
 	}
 	w, err := s.acquireWorkspace(ctx, cwd, params.McpServers)
 	if err != nil {
-		return acpsdk.NewSessionResponse{}, err
+		return acp.NewSessionResponse{}, err
 	}
 
 	sid, err := w.agent.NewSession(ctx)
 	if err != nil {
 		s.releaseWorkspace(w)
-		return acpsdk.NewSessionResponse{}, err
+		return acp.NewSessionResponse{}, err
 	}
-	acpSid := acpsdk.SessionId(sid)
+	acpSid := acp.SessionId(sid)
 	if err := s.registerSession(acpSid, w); err != nil {
 		s.releaseWorkspace(w)
-		return acpsdk.NewSessionResponse{}, err
+		return acp.NewSessionResponse{}, err
 	}
 
 	s.pushAvailableCommands(ctx, acpSid, w.agent)
-	return acpsdk.NewSessionResponse{
+	return acp.NewSessionResponse{
 		SessionId:     acpSid,
-		Modes:         modeState(w.agent, sid),
 		ConfigOptions: sessionConfigOptions(w.agent, sid),
 	}, nil
 }
 
-func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServers []acpsdk.McpServer) (*workspaceEntry, error) {
+func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServers []acp.McpServer) (*workspaceEntry, error) {
 	requested, err := requestedMCPConfig(requestedServers)
 	if err != nil {
 		return nil, err
@@ -521,7 +554,7 @@ func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServ
 	return s.awaitWorkspace(ctx, w)
 }
 
-func requestedMCPConfig(servers []acpsdk.McpServer) (map[string]mcp.ServerConfig, error) {
+func requestedMCPConfig(servers []acp.McpServer) (map[string]mcp.ServerConfig, error) {
 	if err := acp.ValidateMCPServers(servers, serverMCPCapabilities); err != nil {
 		return nil, err
 	}
@@ -545,18 +578,12 @@ func requestedMCPConfig(servers []acpsdk.McpServer) (map[string]mcp.ServerConfig
 				URL:       server.Http.Url,
 				Headers:   headerMap(server.Http.Headers),
 			}
-		case server.Sse != nil:
-			result[server.Sse.Name] = mcp.ServerConfig{
-				Transport: "sse",
-				URL:       server.Sse.Url,
-				Headers:   headerMap(server.Sse.Headers),
-			}
 		}
 	}
 	return result, nil
 }
 
-func headerMap(headers []acpsdk.HttpHeader) map[string]string {
+func headerMap(headers []acp.HttpHeader) map[string]string {
 	m := make(map[string]string, len(headers))
 	for _, h := range headers {
 		m[h.Name] = h.Value
@@ -611,14 +638,14 @@ func (s *Server) releaseWorkspace(w *workspaceEntry) {
 	w.ws.Close()
 }
 
-func (s *Server) registerSession(id acpsdk.SessionId, w *workspaceEntry) error {
+func (s *Server) registerSession(id acp.SessionId, w *workspaceEntry) error {
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
 		return errors.New("ACP connection is closing")
 	}
 	if s.sessionDirs == nil {
-		s.sessionDirs = map[acpsdk.SessionId]string{}
+		s.sessionDirs = map[acp.SessionId]string{}
 	}
 	s.sessionDirs[id] = w.agent.SessionsDir()
 	_, exists := s.sessions[id]
@@ -633,7 +660,7 @@ func (s *Server) registerSession(id acpsdk.SessionId, w *workspaceEntry) error {
 	return nil
 }
 
-func (s *Server) replaceLoadedSession(id acpsdk.SessionId, w *workspaceEntry) error {
+func (s *Server) replaceLoadedSession(id acp.SessionId, w *workspaceEntry) error {
 	s.mu.Lock()
 	if s.closing {
 		s.mu.Unlock()
@@ -645,7 +672,7 @@ func (s *Server) replaceLoadedSession(id acpsdk.SessionId, w *workspaceEntry) er
 		return fmt.Errorf("session %s has a prompt in progress or is closing", id)
 	}
 	if s.sessionDirs == nil {
-		s.sessionDirs = map[acpsdk.SessionId]string{}
+		s.sessionDirs = map[acp.SessionId]string{}
 	}
 	s.sessionDirs[id] = w.agent.SessionsDir()
 	sess := &sessionEntry{id: id, agent: w.agent, workspace: w, tasks: startTaskPump(w.agent, id)}
@@ -665,12 +692,12 @@ func normalizeCwd(cwd string) (string, error) {
 	return cwd, err
 }
 
-func (s *Server) CloseSession(_ context.Context, params acpsdk.CloseSessionRequest) (acpsdk.CloseSessionResponse, error) {
+func (s *Server) CloseSession(_ context.Context, params acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	s.mu.Lock()
 	sess := s.sessions[params.SessionId]
 	if sess == nil || sess.closing {
 		s.mu.Unlock()
-		return acpsdk.CloseSessionResponse{}, nil
+		return acp.CloseSessionResponse{}, nil
 	}
 	cancel := sess.cancel
 	if cancel != nil {
@@ -685,10 +712,10 @@ func (s *Server) CloseSession(_ context.Context, params acpsdk.CloseSessionReque
 	}
 	sess.tasks.close()
 	s.releaseWorkspace(sess.workspace)
-	return acpsdk.CloseSessionResponse{}, nil
+	return acp.CloseSessionResponse{}, nil
 }
 
-func (s *Server) DeleteSession(ctx context.Context, params acpsdk.DeleteSessionRequest) (acpsdk.DeleteSessionResponse, error) {
+func (s *Server) DeleteSession(ctx context.Context, params acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
 	s.mu.Lock()
 	sess := s.sessions[params.SessionId]
 	dir := s.sessionDirs[params.SessionId]
@@ -721,22 +748,22 @@ func (s *Server) DeleteSession(ctx context.Context, params acpsdk.DeleteSessionR
 		s.releaseWorkspace(sess.workspace)
 	}
 	if err != nil && !os.IsNotExist(err) {
-		return acpsdk.DeleteSessionResponse{}, err
+		return acp.DeleteSessionResponse{}, err
 	}
 
 	s.mu.Lock()
 	delete(s.sessionDirs, params.SessionId)
 	s.mu.Unlock()
-	return acpsdk.DeleteSessionResponse{}, nil
+	return acp.DeleteSessionResponse{}, nil
 }
 
-func (s *Server) lookupSession(id acpsdk.SessionId) *sessionEntry {
+func (s *Server) lookupSession(id acp.SessionId) *sessionEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sessions[id]
 }
 
-func (s *Server) retainSession(ctx context.Context, id acpsdk.SessionId, cancel context.CancelFunc) (*sessionEntry, func(), error) {
+func (s *Server) retainSession(ctx context.Context, id acp.SessionId, cancel context.CancelFunc) (*sessionEntry, func(), error) {
 	for {
 		s.mu.Lock()
 		if err := ctx.Err(); err != nil {
@@ -795,20 +822,7 @@ func (s *Server) retainSession(ctx context.Context, id acpsdk.SessionId, cancel 
 	}
 }
 
-func (s *Server) Cancel(_ context.Context, params acpsdk.CancelNotification) error {
-	s.mu.Lock()
-	var cancel context.CancelFunc
-	if sess := s.sessions[params.SessionId]; sess != nil {
-		cancel = sess.cancel
-	}
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	return nil
-}
-
-func (s *Server) pushAvailableCommands(ctx context.Context, sid acpsdk.SessionId, ag *agent.Agent) {
+func (s *Server) pushAvailableCommands(ctx context.Context, sid acp.SessionId, ag *agent.Agent) {
 	if s.conn == nil || ag == nil {
 		return
 	}
@@ -816,15 +830,15 @@ func (s *Server) pushAvailableCommands(ctx context.Context, sid acpsdk.SessionId
 	if len(cmds) == 0 {
 		return
 	}
-	available := make([]acpsdk.AvailableCommand, 0, len(cmds))
+	available := make([]acp.AvailableCommand, 0, len(cmds))
 	for _, cmd := range cmds {
-		ac := acpsdk.AvailableCommand{
+		ac := acp.AvailableCommand{
 			Name:        strings.TrimPrefix(cmd.Name, "/"),
 			Description: cmd.Description,
 		}
 		if cmd.InputHint != "" {
-			ac.Input = &acpsdk.AvailableCommandInput{
-				Unstructured: &acpsdk.UnstructuredCommandInput{Hint: cmd.InputHint},
+			ac.Input = &acp.AvailableCommandInput{
+				Text: &acp.TextCommandInput{Hint: cmd.InputHint},
 			}
 		}
 		available = append(available, ac)
@@ -850,26 +864,26 @@ func (s *Server) pushSessionInfo(ctx context.Context, sess *sessionEntry) {
 	sess.lastTitle = info.Title
 
 	title := info.Title
-	update := acpsdk.SessionSessionInfoUpdate{SessionUpdate: "session_info_update", Title: acpsdk.PatchSet(title)}
+	update := acp.SessionInfoUpdate{Title: acp.PatchSet(title)}
 	if !info.UpdatedAt.IsZero() {
 		u := info.UpdatedAt.UTC().Format(time.RFC3339)
-		update.UpdatedAt = acpsdk.PatchSet(u)
+		update.UpdatedAt = acp.PatchSet(u)
 	}
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	_ = s.conn.SessionUpdate(sendCtx, acpsdk.SessionNotification{
+	_ = s.conn.SessionUpdate(sendCtx, acp.SessionNotification{
 		SessionId: sess.id,
-		Update:    acpsdk.SessionUpdate{SessionInfoUpdate: &update},
+		Update:    acp.SessionUpdate{SessionInfoUpdate: &update},
 	})
 }
 
-func (s *Server) Prompt(ctx context.Context, params acpsdk.PromptRequest) (response acpsdk.PromptResponse, err error) {
+func (s *Server) Prompt(ctx context.Context, params acp.PromptRequest) (result acp.TurnResult, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	sess, unregister, err := s.retainSession(ctx, params.SessionId, cancel)
 	if err != nil {
-		return acpsdk.PromptResponse{}, err
+		return acp.TurnResult{}, err
 	}
 	defer s.releaseWorkspace(sess.workspace)
 	defer unregister()
@@ -877,7 +891,7 @@ func (s *Server) Prompt(ctx context.Context, params acpsdk.PromptRequest) (respo
 		// Cancellation can reach setup, a notification write, or inference.
 		// All three are the same terminal outcome for an accepted prompt.
 		if errors.Is(err, context.Canceled) {
-			response = promptResponse(sess, acpsdk.StopReasonCancelled)
+			result = turnResult(sess, acp.StopReasonCancelled)
 			err = nil
 		}
 	}()
@@ -891,12 +905,12 @@ func (s *Server) Prompt(ctx context.Context, params acpsdk.PromptRequest) (respo
 	}()
 
 	var notifyErr error
-	notify := func(u acpsdk.SessionUpdate) {
+	notify := func(u acp.SessionUpdate) {
 		if notifyErr != nil {
 			return
 		}
 		sendCtx := ctx
-		// Finish tool calls already announced in_progress; the SDK won't write on a cancelled ctx.
+		// Finish tool calls already announced in_progress; a cancelled ctx is not written.
 		if ctx.Err() != nil {
 			detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer cancel()
@@ -921,36 +935,36 @@ func (s *Server) Prompt(ctx context.Context, params acpsdk.PromptRequest) (respo
 	stream, err := sess.agent.Send(ctx, string(sess.id), input)
 	if err != nil {
 		sess.tasks.restore(held)
-		return acpsdk.PromptResponse{}, err
+		return acp.TurnResult{}, err
 	}
 	// The turn accepts steering from here on; pick up what arrived meanwhile.
 	sess.tasks.flush()
 	acp.PromptAccepted(ctx, "")
 	for msg, err := range stream {
 		if notifyErr != nil {
-			return acpsdk.PromptResponse{}, notifyErr
+			return acp.TurnResult{}, notifyErr
 		}
 		if err != nil {
-			return acpsdk.PromptResponse{}, err
+			return acp.TurnResult{}, err
 		}
 		for _, c := range msg.Content {
 			notifyContent(notify, harness.RoleAssistant, c)
 		}
 	}
 	if notifyErr != nil {
-		return acpsdk.PromptResponse{}, notifyErr
+		return acp.TurnResult{}, notifyErr
 	}
-	return promptResponse(sess, acpsdk.StopReasonEndTurn), nil
+	return turnResult(sess, acp.StopReasonEndTurn), nil
 }
 
-func promptResponse(sess *sessionEntry, reason acpsdk.StopReason) acpsdk.PromptResponse {
+func turnResult(sess *sessionEntry, reason acp.StopReason) acp.TurnResult {
 	u := sess.agent.Usage(string(sess.id))
 	input := tokenCount(u.InputTokens)
 	cacheRead := min(tokenCount(u.CacheReadInputTokens), input)
 	cacheWrite := min(tokenCount(u.CacheCreationInputTokens), input-cacheRead)
 	output := tokenCount(u.OutputTokens)
 	reasoning := min(tokenCount(u.ReasoningTokens), output)
-	usage := &acpsdk.Usage{
+	usage := &acp.Usage{
 		InputTokens:  int64(input - cacheRead - cacheWrite),
 		OutputTokens: int64(output - reasoning),
 		TotalTokens:  int64(addTokenCounts(input, output)),
@@ -964,7 +978,7 @@ func promptResponse(sess *sessionEntry, reason acpsdk.StopReason) acpsdk.PromptR
 	if reasoning > 0 {
 		usage.ThoughtTokens = new(int64(reasoning))
 	}
-	return acpsdk.PromptResponse{StopReason: reason, Usage: usage}
+	return acp.TurnResult{StopReason: reason, Usage: usage}
 }
 
 func tokenCount(n int64) int {
@@ -986,29 +1000,29 @@ func addTokenCounts(a, b int) int {
 	return a + b
 }
 
-func (s *Server) ListSessions(_ context.Context, params acpsdk.ListSessionsRequest) (acpsdk.ListSessionsResponse, error) {
+func (s *Server) ListSessions(_ context.Context, params acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
 	if params.Cursor != nil {
-		return acpsdk.ListSessionsResponse{}, acpsdk.NewInvalidParams("unknown session list cursor")
+		return acp.ListSessionsResponse{}, acp.NewInvalidParams("unknown session list cursor")
 	}
 	if params.Cwd != nil && !filepath.IsAbs(*params.Cwd) {
-		return acpsdk.ListSessionsResponse{}, acpsdk.NewInvalidParams("cwd must be absolute")
+		return acp.ListSessionsResponse{}, acp.NewInvalidParams("cwd must be absolute")
 	}
 	if params.Cwd == nil || *params.Cwd == "" {
-		return acpsdk.ListSessionsResponse{Sessions: []acpsdk.SessionInfo{}}, nil
+		return acp.ListSessionsResponse{Sessions: []acp.SessionInfo{}}, nil
 	}
 	cwd, err := normalizeCwd(*params.Cwd)
 	if err != nil {
-		return acpsdk.ListSessionsResponse{}, err
+		return acp.ListSessionsResponse{}, err
 	}
 
 	infos, err := session.List(code.SessionsDir(cwd))
 	if err != nil {
-		return acpsdk.ListSessionsResponse{}, err
+		return acp.ListSessionsResponse{}, err
 	}
-	out := make([]acpsdk.SessionInfo, 0, len(infos))
+	out := make([]acp.SessionInfo, 0, len(infos))
 	for _, si := range infos {
-		info := acpsdk.SessionInfo{
-			SessionId: acpsdk.SessionId(si.ID),
+		info := acp.SessionInfo{
+			SessionId: acp.SessionId(si.ID),
 			Cwd:       cwd,
 		}
 		if si.Title != "" {
@@ -1023,77 +1037,67 @@ func (s *Server) ListSessions(_ context.Context, params acpsdk.ListSessionsReque
 	}
 	s.mu.Lock()
 	if s.sessionDirs == nil {
-		s.sessionDirs = map[acpsdk.SessionId]string{}
+		s.sessionDirs = map[acp.SessionId]string{}
 	}
 	for _, info := range out {
 		s.sessionDirs[info.SessionId] = code.SessionsDir(cwd)
 	}
 	s.mu.Unlock()
-	return acpsdk.ListSessionsResponse{Sessions: out}, nil
+	return acp.ListSessionsResponse{Sessions: out}, nil
 }
 
-func (s *Server) ResumeSession(ctx context.Context, params acpsdk.ResumeSessionRequest) (acpsdk.ResumeSessionResponse, error) {
-	w, _, err := s.loadAndAttach(ctx, params.Cwd, params.SessionId, params.McpServers)
+// ResumeSession attaches a stored session to this connection. A request that
+// asks for a replay gets the session's history as updates before the response.
+func (s *Server) ResumeSession(ctx context.Context, params acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	w, messages, err := s.loadAndAttach(ctx, params.Cwd, params.SessionId, params.McpServers)
 	if err != nil {
-		return acpsdk.ResumeSessionResponse{}, err
+		return acp.ResumeSessionResponse{}, err
+	}
+	if params.ReplayFrom != nil {
+		if err := s.replayMessages(ctx, params.SessionId, messages); err != nil {
+			return acp.ResumeSessionResponse{}, err
+		}
 	}
 	s.pushAvailableCommands(ctx, params.SessionId, w.agent)
-	return acpsdk.ResumeSessionResponse{
-		Modes:         modeState(w.agent, string(params.SessionId)),
+	return acp.ResumeSessionResponse{
 		ConfigOptions: sessionConfigOptions(w.agent, string(params.SessionId)),
 	}, nil
 }
 
-func (s *Server) UnstableForkSession(ctx context.Context, params acpsdk.UnstableForkSessionRequest) (acpsdk.UnstableForkSessionResponse, error) {
+func (s *Server) ForkSession(ctx context.Context, params acp.ForkSessionRequest) (acp.ForkSessionResponse, error) {
 	cwd, err := normalizeCwd(params.Cwd)
 	if err != nil {
-		return acpsdk.UnstableForkSessionResponse{}, err
+		return acp.ForkSessionResponse{}, err
 	}
 	servers := params.McpServers
 	if err := acp.ValidateMCPServers(servers, serverMCPCapabilities); err != nil {
-		return acpsdk.UnstableForkSessionResponse{}, err
+		return acp.ForkSessionResponse{}, err
 	}
 	w, err := s.acquireWorkspace(ctx, cwd, servers)
 	if err != nil {
-		return acpsdk.UnstableForkSessionResponse{}, err
+		return acp.ForkSessionResponse{}, err
 	}
 	sid, err := w.agent.ForkSession(ctx, string(params.SessionId), "")
 	if err != nil {
 		s.releaseWorkspace(w)
 		if errors.Is(err, fs.ErrNotExist) {
-			return acpsdk.UnstableForkSessionResponse{}, sessionNotFound(params.SessionId)
+			return acp.ForkSessionResponse{}, acp.SessionNotFound(params.SessionId)
 		}
-		return acpsdk.UnstableForkSessionResponse{}, err
+		return acp.ForkSessionResponse{}, err
 	}
-	acpSid := acpsdk.SessionId(sid)
+	acpSid := acp.SessionId(sid)
 	if err := s.registerSession(acpSid, w); err != nil {
 		s.releaseWorkspace(w)
-		return acpsdk.UnstableForkSessionResponse{}, err
+		return acp.ForkSessionResponse{}, err
 	}
 	s.pushAvailableCommands(ctx, acpSid, w.agent)
-	return acpsdk.UnstableForkSessionResponse{
+	return acp.ForkSessionResponse{
 		SessionId:     acpSid,
-		Modes:         modeState(w.agent, sid),
 		ConfigOptions: sessionConfigOptions(w.agent, sid),
 	}, nil
 }
 
-func (s *Server) LoadSession(ctx context.Context, params acpsdk.LoadSessionRequest) (acpsdk.LoadSessionResponse, error) {
-	w, messages, err := s.loadAndAttach(ctx, params.Cwd, params.SessionId, params.McpServers)
-	if err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	if err := s.replayMessages(ctx, params.SessionId, messages); err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	s.pushAvailableCommands(ctx, params.SessionId, w.agent)
-	return acpsdk.LoadSessionResponse{
-		Modes:         modeState(w.agent, string(params.SessionId)),
-		ConfigOptions: sessionConfigOptions(w.agent, string(params.SessionId)),
-	}, nil
-}
-
-func (s *Server) loadAndAttach(ctx context.Context, cwdParam string, id acpsdk.SessionId, servers []acpsdk.McpServer) (*workspaceEntry, []harness.Message, error) {
+func (s *Server) loadAndAttach(ctx context.Context, cwdParam string, id acp.SessionId, servers []acp.McpServer) (*workspaceEntry, []harness.Message, error) {
 	cwd, err := normalizeCwd(cwdParam)
 	if err != nil {
 		return nil, nil, err
@@ -1105,7 +1109,7 @@ func (s *Server) loadAndAttach(ctx context.Context, cwdParam string, id acpsdk.S
 	if err := w.agent.LoadSession(ctx, string(id)); err != nil {
 		s.releaseWorkspace(w)
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, sessionNotFound(id)
+			return nil, nil, acp.SessionNotFound(id)
 		}
 		return nil, nil, fmt.Errorf("session %s not found: %w", id, err)
 	}
@@ -1116,12 +1120,12 @@ func (s *Server) loadAndAttach(ctx context.Context, cwdParam string, id acpsdk.S
 	return w, w.agent.Messages(string(id)), nil
 }
 
-func (s *Server) replayMessages(ctx context.Context, sid acpsdk.SessionId, messages []harness.Message) error {
+func (s *Server) replayMessages(ctx context.Context, sid acp.SessionId, messages []harness.Message) error {
 	var notifyErr error
 	for _, m := range messages {
-		notify := func(u acpsdk.SessionUpdate) {
+		notify := func(u acp.SessionUpdate) {
 			if u.UserMessageChunk != nil && m.InputID != "" {
-				u.UserMessageChunk.MessageId = new(acpsdk.MessageId(m.InputID))
+				u.UserMessageChunk.MessageId = acp.MessageId(m.InputID)
 			}
 			if notifyErr == nil {
 				notifyErr = acp.Notify(ctx, s.conn, sid, u)
@@ -1144,7 +1148,7 @@ func (s *Server) replayMessages(ctx context.Context, sid acpsdk.SessionId, messa
 	return ctx.Err()
 }
 
-func notifyContent(notify func(acpsdk.SessionUpdate), role harness.MessageRole, c harness.Content) {
+func notifyContent(notify func(acp.SessionUpdate), role harness.MessageRole, c harness.Content) {
 	switch {
 	case c.ToolCall != nil:
 		if c.ToolCall.Partial {
@@ -1163,134 +1167,106 @@ func notifyContent(notify func(acpsdk.SessionUpdate), role harness.MessageRole, 
 		if title == "" {
 			title = "Tool call"
 		}
-		kind := acpsdk.ToolKind(presentation.Kind)
+		kind := acp.ToolKind(presentation.Kind)
 		if kind == "" {
-			kind = acpsdk.ToolKindOther
+			kind = acp.ToolKindOther
 		}
-		rawInput := parseRawInput(presentation.Args)
-		locations := sdkToolLocations(presentation.Locations)
-		opts := []acpsdk.ToolCallStartOpt{
-			acpsdk.WithStartName(c.ToolCall.Name),
-			acpsdk.WithStartKind(kind),
-			acpsdk.WithStartStatus(acpsdk.ToolCallStatusInProgress),
+		opts := []acp.ToolCallStartOpt{
+			acp.WithStartName(c.ToolCall.Name),
+			acp.WithStartKind(kind),
+			acp.WithStartStatus(acp.ToolCallStatusInProgress),
 		}
-		if len(locations) > 0 {
-			opts = append(opts, acpsdk.WithStartLocations(locations))
+		// Locations are rendered as file chips, so the display input does not
+		// repeat them.
+		if locations := toolLocations(presentation.Locations); len(locations) > 0 {
+			opts = append(opts, acp.WithStartLocations(locations))
 		}
-		// Locations are rendered as file chips. Apply the compact display input
-		// afterwards so the SDK cannot mirror a lone location back into args.
-		if rawInput != nil || len(locations) > 0 {
-			opts = append(opts, acpsdk.WithStartRawInput(rawInput))
+		if rawInput := parseRawInput(presentation.Args); rawInput != nil {
+			opts = append(opts, acp.WithStartRawInput(rawInput))
 		}
-		notify(acpsdk.StartToolCall(
-			acpsdk.ToolCallId(c.ToolCall.ID),
+		notify(acp.StartToolCall(
+			acp.ToolCallId(c.ToolCall.ID),
 			title,
 			opts...,
 		))
 		return
 	case c.ToolResult != nil:
-		var content []acpsdk.ToolCallContent
+		var content []acp.ToolCallContent
 		for _, block := range c.ToolResult.Content {
 			if block.Text != nil {
-				content = append(content, acpsdk.ToolContent(acpsdk.TextBlock(*block.Text)))
+				content = append(content, acp.ToolContent(acp.TextBlock(*block.Text)))
 			}
 			if block.Image != nil && block.Image.Valid() {
-				content = append(content, acpsdk.ToolContent(acpsdk.ImageBlock(base64.StdEncoding.EncodeToString(block.Image.Data), block.Image.MIMEType)))
+				content = append(content, acp.ToolContent(acp.ImageBlock(base64.StdEncoding.EncodeToString(block.Image.Data), block.Image.MIMEType)))
 			}
 		}
-		status := acpsdk.ToolCallStatusCompleted
+		status := acp.ToolCallStatusCompleted
 		if c.ToolResult.IsError {
-			status = acpsdk.ToolCallStatusFailed
+			status = acp.ToolCallStatusFailed
 		}
-		notify(acpsdk.UpdateToolCall(
-			acpsdk.ToolCallId(c.ToolResult.ID),
-			acpsdk.WithUpdateStatus(status),
-			acpsdk.WithUpdateContent(content),
-		))
+		opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(status)}
+		// A result without content keeps what the call has shown so far.
+		if content != nil {
+			opts = append(opts, acp.WithUpdateContent(content))
+		}
+		notify(acp.UpdateToolCall(acp.ToolCallId(c.ToolResult.ID), opts...))
 		return
 	}
 
 	if c.Reasoning != nil && c.Reasoning.Summary != "" {
-		notify(acpsdk.UpdateAgentThoughtText(c.Reasoning.Summary))
+		notify(acp.UpdateAgentThoughtText(c.Reasoning.Summary))
 	}
 	for _, block := range acp.ContentToBlocks([]harness.Content{c}) {
 		if role == harness.RoleUser {
-			notify(acpsdk.UpdateUserMessage(block))
+			notify(acp.UpdateUserMessage(block))
 		} else {
-			notify(acpsdk.UpdateAgentMessage(block))
+			notify(acp.UpdateAgentMessage(block))
 		}
 	}
 }
 
-func (s *Server) SetSessionConfigOption(ctx context.Context, params acpsdk.SetSessionConfigOptionRequest) (acpsdk.SetSessionConfigOptionResponse, error) {
+func (s *Server) SetSessionConfigOption(ctx context.Context, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
 	if params.ValueId == nil {
-		return acpsdk.SetSessionConfigOptionResponse{}, acpsdk.NewInvalidParams("expected select value")
+		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams("expected select value")
 	}
 	p := params.ValueId
 	sess := s.lookupSession(p.SessionId)
 	if sess == nil {
-		return acpsdk.SetSessionConfigOptionResponse{}, acp.SessionNotFound(p.SessionId)
+		return acp.SetSessionConfigOptionResponse{}, acp.SessionNotFound(p.SessionId)
 	}
 	for _, option := range sessionConfigOptions(sess.agent, string(p.SessionId)) {
 		selectOption := option.Select
-		if selectOption != nil && selectOption.Id == p.ConfigId && selectOption.Options.Ungrouped != nil && !slices.ContainsFunc(*selectOption.Options.Ungrouped, func(o acpsdk.SessionConfigSelectOption) bool { return o.Value == p.Value }) {
-			return acpsdk.SetSessionConfigOptionResponse{}, acpsdk.NewInvalidParams("unknown config value")
+		if selectOption != nil && selectOption.ConfigId == p.ConfigId && selectOption.Options.Ungrouped != nil && !slices.ContainsFunc(*selectOption.Options.Ungrouped, func(o acp.SessionConfigSelectOption) bool { return o.Value == p.Value }) {
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams("unknown config value")
 		}
 	}
-	switch string(p.ConfigId) {
+	switch p.ConfigId {
+	case acp.ModeConfigID:
+		if err := sess.agent.SetMode(ctx, string(p.SessionId), string(p.Value)); err != nil {
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(err.Error())
+		}
 	case "model":
 		if err := sess.agent.SetModel(ctx, string(p.SessionId), string(p.Value)); err != nil {
-			return acpsdk.SetSessionConfigOptionResponse{}, err
+			return acp.SetSessionConfigOptionResponse{}, err
 		}
 	case "effort":
 		if err := sess.agent.SetEffort(ctx, string(p.SessionId), string(p.Value)); err != nil {
-			return acpsdk.SetSessionConfigOptionResponse{}, err
+			return acp.SetSessionConfigOptionResponse{}, err
 		}
 	case "unattended":
 		if p.Value != "on" && p.Value != "off" {
-			return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("unattended must be on or off")
+			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("unattended must be on or off")
 		}
 		if err := sess.agent.SetUnattended(ctx, string(p.SessionId), p.Value == "on"); err != nil {
-			return acpsdk.SetSessionConfigOptionResponse{}, err
+			return acp.SetSessionConfigOptionResponse{}, err
 		}
 	default:
-		return acpsdk.SetSessionConfigOptionResponse{}, acpsdk.NewInvalidParams(fmt.Sprintf("unknown config id: %s", p.ConfigId))
+		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(fmt.Sprintf("unknown config id: %s", p.ConfigId))
 	}
 
-	return acpsdk.SetSessionConfigOptionResponse{
+	return acp.SetSessionConfigOptionResponse{
 		ConfigOptions: sessionConfigOptions(sess.agent, string(p.SessionId)),
 	}, nil
-}
-
-func (s *Server) SetSessionMode(ctx context.Context, params acpsdk.SetSessionModeRequest) (acpsdk.SetSessionModeResponse, error) {
-	sess := s.lookupSession(params.SessionId)
-	if sess == nil {
-		return acpsdk.SetSessionModeResponse{}, acp.SessionNotFound(params.SessionId)
-	}
-	if err := sess.agent.SetMode(ctx, string(params.SessionId), string(params.ModeId)); err != nil {
-		return acpsdk.SetSessionModeResponse{}, acpsdk.NewInvalidParams(err.Error())
-	}
-	return acpsdk.SetSessionModeResponse{}, nil
-}
-
-func modeState(a *agent.Agent, sid string) *acpsdk.SessionModeState {
-	modes, current := a.Modes(sid)
-	if len(modes) == 0 {
-		return nil
-	}
-	out := make([]acpsdk.SessionMode, 0, len(modes))
-	for _, m := range modes {
-		mode := acpsdk.SessionMode{Id: acpsdk.SessionModeId(m.ID), Name: m.Name}
-		if m.Description != "" {
-			desc := m.Description
-			mode.Description = &desc
-		}
-		out = append(out, mode)
-	}
-	return &acpsdk.SessionModeState{
-		AvailableModes: out,
-		CurrentModeId:  acpsdk.SessionModeId(current),
-	}
 }
 
 func parseRawInput(args string) any {
@@ -1303,77 +1279,83 @@ func parseRawInput(args string) any {
 	return args
 }
 
-func sessionConfigOptions(a *agent.Agent, sid string) []acpsdk.SessionConfigOption {
-	return []acpsdk.SessionConfigOption{
+// sessionConfigOptions lists everything a client can set on a session. The
+// mode select is last.
+func sessionConfigOptions(a *agent.Agent, sid string) []acp.SessionConfigOption {
+	options := []acp.SessionConfigOption{
 		modelConfigOption(a, sid),
 		effortConfigOption(a, sid),
 		unattendedConfigOption(a, sid),
 	}
+	if modes, current := a.Modes(sid); len(modes) > 0 {
+		infos := make([]acp.ModeInfo, 0, len(modes))
+		for _, m := range modes {
+			infos = append(infos, acp.ModeInfo{ID: m.ID, Name: m.Name, Description: m.Description})
+		}
+		options = append(options, acp.ModeConfigOption(infos, current, code.AgentModeID))
+	}
+	return options
 }
 
-func modelConfigOption(a *agent.Agent, sid string) acpsdk.SessionConfigOption {
+func modelConfigOption(a *agent.Agent, sid string) acp.SessionConfigOption {
 	available, current := a.Models(sid)
-	opts := make(acpsdk.SessionConfigSelectOptionsUngrouped, 0, len(available))
+	opts := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(available))
 	foundCurrent := false
 	for _, m := range available {
 		foundCurrent = foundCurrent || m.ID == current
-		opts = append(opts, acpsdk.SessionConfigSelectOption{
-			Value: acpsdk.SessionConfigValueId(m.ID),
+		opts = append(opts, acp.SessionConfigSelectOption{
+			Value: acp.SessionConfigValueId(m.ID),
 			Name:  m.Name,
 		})
 	}
 	// Custom gateways can return a model that is not in Wingman's built-in
 	// catalog. ACP requires a select's current value to be one of its options.
 	if current != "" && !foundCurrent {
-		opts = append(opts, acpsdk.SessionConfigSelectOption{
-			Value: acpsdk.SessionConfigValueId(current),
+		opts = append(opts, acp.SessionConfigSelectOption{
+			Value: acp.SessionConfigValueId(current),
 			Name:  current,
 		})
 	}
 	return acp.SelectConfigOption("model", "Model", current, opts)
 }
 
-func effortConfigOption(a *agent.Agent, sid string) acpsdk.SessionConfigOption {
+func effortConfigOption(a *agent.Agent, sid string) acp.SessionConfigOption {
 	current, values := a.Effort(sid)
-	opts := make(acpsdk.SessionConfigSelectOptionsUngrouped, 0, len(values))
+	opts := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(values))
 	for _, v := range values {
-		opts = append(opts, acpsdk.SessionConfigSelectOption{
-			Value: acpsdk.SessionConfigValueId(v),
+		opts = append(opts, acp.SessionConfigSelectOption{
+			Value: acp.SessionConfigValueId(v),
 			Name:  acp.TitleCase(v),
 		})
 	}
 	return acp.SelectConfigOption("effort", "Effort", current, opts)
 }
 
-func unattendedConfigOption(a *agent.Agent, sid string) acpsdk.SessionConfigOption {
+func unattendedConfigOption(a *agent.Agent, sid string) acp.SessionConfigOption {
 	current := "off"
 	if a.Unattended(sid) {
 		current = "on"
 	}
-	opts := acpsdk.SessionConfigSelectOptionsUngrouped{
+	opts := acp.SessionConfigSelectOptionsUngrouped{
 		{Value: "off", Name: "Off"},
 		{Value: "on", Name: "On"},
 	}
 	return acp.SelectConfigOption("unattended", "Unattended", current, opts)
 }
 
-func sdkToolLocations(locations []harness.ToolLocation) []acpsdk.ToolCallLocation {
-	result := make([]acpsdk.ToolCallLocation, 0, len(locations))
+func toolLocations(locations []harness.ToolLocation) []acp.ToolCallLocation {
+	result := make([]acp.ToolCallLocation, 0, len(locations))
 	for _, location := range locations {
 		if location.Path == "" {
 			continue
 		}
-		mapped := acpsdk.ToolCallLocation{Path: location.Path}
+		mapped := acp.ToolCallLocation{Path: location.Path}
 		if location.Line > 0 {
 			mapped.Line = new(int64(location.Line))
 		}
 		result = append(result, mapped)
 	}
 	return result
-}
-
-func sessionNotFound(id acpsdk.SessionId) *acpsdk.RequestError {
-	return &acpsdk.RequestError{Code: -32002, Message: "Resource not found", Data: acpjson.Raw(map[string]any{"sessionId": string(id)})}
 }
 
 func (s *Server) SetClientConnection(conn acp.ClientConnection) { s.conn = conn }

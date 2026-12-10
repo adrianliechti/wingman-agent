@@ -3,8 +3,6 @@ package claude
 import (
 	"strings"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
@@ -108,16 +106,17 @@ const (
 	effortConfigID = "effort"
 )
 
-func buildConfigOptions(models []ModelEntry, currentModelID, currentEffort string) []acpsdk.SessionConfigOption {
-	opts := []acpsdk.SessionConfigOption{modelConfigOption(models, currentModelID)}
+// buildConfigOptions lists a session's options. The mode comes last.
+func buildConfigOptions(models []ModelEntry, currentModelID, currentEffort, currentMode string, allowBypass bool) []acp.SessionConfigOption {
+	opts := []acp.SessionConfigOption{modelConfigOption(models, currentModelID)}
 	if effort := effortConfigOption(models, currentModelID, currentEffort); effort != nil {
 		opts = append(opts, *effort)
 	}
-	return opts
+	return append(opts, modeConfigOption(currentMode, allowBypass))
 }
 
-func modelConfigOption(models []ModelEntry, currentID string) acpsdk.SessionConfigOption {
-	ungrouped := make(acpsdk.SessionConfigSelectOptionsUngrouped, 0, len(models))
+func modelConfigOption(models []ModelEntry, currentID string) acp.SessionConfigOption {
+	ungrouped := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(models))
 	for _, m := range models {
 		desc := m.Description
 		if m.ID == "default" && m.ResolvedModel != "" {
@@ -129,8 +128,8 @@ func modelConfigOption(models []ModelEntry, currentID string) acpsdk.SessionConf
 				}
 			}
 		}
-		opt := acpsdk.SessionConfigSelectOption{
-			Value: acpsdk.SessionConfigValueId(m.ID),
+		opt := acp.SessionConfigSelectOption{
+			Value: acp.SessionConfigValueId(m.ID),
 			Name:  m.Name,
 		}
 		if desc != "" {
@@ -142,14 +141,14 @@ func modelConfigOption(models []ModelEntry, currentID string) acpsdk.SessionConf
 		currentID = models[0].ID
 	}
 	if currentID != "" && findModel(models, currentID) == nil {
-		ungrouped = append(acpsdk.SessionConfigSelectOptionsUngrouped{
-			{Value: acpsdk.SessionConfigValueId(currentID), Name: currentID},
+		ungrouped = append(acp.SessionConfigSelectOptionsUngrouped{
+			{Value: acp.SessionConfigValueId(currentID), Name: currentID},
 		}, ungrouped...)
 	}
 	return acp.SelectConfigOption(modelConfigID, "Model", currentID, ungrouped)
 }
 
-func effortConfigOption(models []ModelEntry, currentModelID, currentEffort string) *acpsdk.SessionConfigOption {
+func effortConfigOption(models []ModelEntry, currentModelID, currentEffort string) *acp.SessionConfigOption {
 	m := findModel(models, currentModelID)
 	if m == nil {
 		return nil
@@ -195,7 +194,7 @@ func findMode(id string) *sessionMode {
 	return nil
 }
 
-func buildSessionModeState(currentID string, allowBypass bool) *acpsdk.SessionModeState {
+func modeConfigOption(currentID string, allowBypass bool) acp.SessionConfigOption {
 	infos := make([]acp.ModeInfo, 0, len(sessionModes))
 	for _, m := range sessionModes {
 		if m.id == bypassModeID && !allowBypass {
@@ -203,5 +202,5 @@ func buildSessionModeState(currentID string, allowBypass bool) *acpsdk.SessionMo
 		}
 		infos = append(infos, acp.ModeInfo{ID: m.id, Name: m.name, Description: m.description})
 	}
-	return acp.SessionModeState(infos, currentID, defaultModeID)
+	return acp.ModeConfigOption(infos, currentID, defaultModeID)
 }

@@ -9,9 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
@@ -19,7 +18,7 @@ import (
 // scenario sends a model prompt: settings and MCP startup are CLI operations.
 func TestLiveCodexUnpromptedPlanMode(t *testing.T) {
 	cc, ctx, cwd := startLiveCodex(t, &liveClient{}, 60*time.Second)
-	for _, operation := range []string{"resume", "load"} {
+	for _, operation := range []string{"resume", "replay"} {
 		t.Run(operation, func(t *testing.T) {
 			ns, err := cc.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{}})
 			if err != nil {
@@ -45,9 +44,9 @@ func TestLiveCodexUnpromptedPlanMode(t *testing.T) {
 				}
 				options = resp.ConfigOptions
 			} else {
-				resp, err := cc.LoadSession(ctx, acp.LoadSessionRequest{SessionId: ns.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}})
+				resp, err := cc.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: ns.SessionId, Cwd: cwd, McpServers: []acp.McpServer{}, ReplayFrom: replayFromStart()})
 				if err != nil {
-					t.Fatalf("load unprompted session: %v", err)
+					t.Fatalf("replay unprompted session: %v", err)
 				}
 				options = resp.ConfigOptions
 			}
@@ -60,7 +59,7 @@ func TestLiveCodexUnpromptedPlanMode(t *testing.T) {
 
 func liveCollaborationMode(options []acp.SessionConfigOption) string {
 	for _, option := range options {
-		if option.Select != nil && option.Select.Id == collaborationModeConfigID {
+		if option.Select != nil && option.Select.ConfigId == collaborationModeConfigID {
 			return string(option.Select.CurrentValue)
 		}
 	}

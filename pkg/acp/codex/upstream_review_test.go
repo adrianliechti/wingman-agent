@@ -10,12 +10,15 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestSessionInUseReportsActionableErrorAndCanRetry(t *testing.T) {
-	for _, method := range []string{"session/resume", "session/load"} {
-		t.Run(method, func(t *testing.T) {
+	for _, tt := range []struct{ name, replay string }{
+		{"session/resume", ""},
+		{"session/resume with replay", `,"replayFrom":{"type":"start"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			var held atomic.Bool
 			held.Store(true)
 			agent, _ := scriptedAgent(t, func(s *contractAppServer, req rpcMessage) {
@@ -33,8 +36,9 @@ func TestSessionInUseReportsActionableErrorAndCanRetry(t *testing.T) {
 				}
 			})
 			peer := newProtocolPeer(t, agent)
-			params := `{"sessionId":"locked-session","cwd":` + contractCwdJSON + `,"mcpServers":[]}`
-			peer.send(t, `"held"`, method, params)
+			peer.initialize(t, `{}`)
+			params := `{"sessionId":"locked-session","cwd":` + contractCwdJSON + `,"mcpServers":[]` + tt.replay + `}`
+			peer.send(t, `"held"`, "session/resume", params)
 			frame := peer.response(t, `"held"`)
 			if frame.Error == nil || frame.Error.Code != -32600 || !strings.Contains(frame.Error.Message, "another Codex client") {
 				t.Fatalf("session in use error = %+v", frame.Error)
@@ -47,7 +51,7 @@ func TestSessionInUseReportsActionableErrorAndCanRetry(t *testing.T) {
 				t.Fatal("failed resume installed a session")
 			}
 			held.Store(false)
-			peer.send(t, `"retry"`, method, params)
+			peer.send(t, `"retry"`, "session/resume", params)
 			if frame := peer.response(t, `"retry"`); frame.Error != nil {
 				t.Fatalf("retry after lock released: %+v", frame.Error)
 			}
@@ -57,15 +61,14 @@ func TestSessionInUseReportsActionableErrorAndCanRetry(t *testing.T) {
 
 func TestServiceErrorEnvelopeIsReadableInTurnFailure(t *testing.T) {
 	const service = `{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"This model is unavailable.","code":null,"param":"model"}}`
-	a := newAgent(&codexClient{}, "default", "")
-	peer := newProtocolPeer(t, a)
-	d := newEventDispatcher(context.Background(), a.connection(), "s")
+	var output strings.Builder
+	d := newEventDispatcher(context.Background(), newFrameConn(&output), "s")
 	raw, _ := json.Marshal(map[string]any{"error": map[string]any{"message": service}, "willRetry": false})
 	d.handle("error", raw)
+	var frame rpcMessage
 	var notification acp.SessionNotification
-	frame := peer.next(t)
-	if json.Unmarshal(frame.Params, &notification) != nil || notification.Update.AgentMessageChunk == nil || notification.Update.AgentMessageChunk.Content.Text.Text != "This model is unavailable.\n\n" {
-		t.Fatalf("error update = %s", frame.Params)
+	if json.Unmarshal([]byte(output.String()), &frame) != nil || json.Unmarshal(frame.Params, &notification) != nil || notification.Update.AgentMessageChunk == nil || notification.Update.AgentMessageChunk.Content.Text.Text != "This model is unavailable.\n\n" {
+		t.Fatalf("error update = %s", output.String())
 	}
 	if err := (&turnError{Message: service, AdditionalDetails: "choose another model"}).Error(); err != "This model is unavailable.: choose another model" {
 		t.Fatalf("failure message = %q", err)
@@ -89,69 +92,59 @@ func TestServiceErrorsPreserveUnrecognizedDiagnostics(t *testing.T) {
 }
 
 func TestBlockingHooksSurfaceOnlyReasonsFromTheCurrentTurn(t *testing.T) {
-	for _, variant := range []string{"notices", "legacy"} {
-		t.Run(variant, func(t *testing.T) {
-			agent, _ := scriptedAgent(t, func(s *contractAppServer, req rpcMessage) {
-				if req.Method != "turn/start" {
-					s.respond(req, map[string]any{})
-					return
-				}
-				s.respond(req, turnStartResponse{Turn: turn{ID: "live", Status: "inProgress"}})
-				hook := func(turnID, event, status string) {
-					s.notify("hook/completed", map[string]any{"threadId": "s", "turnId": turnID, "run": map[string]any{
-						"eventName": event, "status": status, "entries": []any{
-							map[string]string{"kind": "context", "text": "internal model context"},
-							map[string]string{"kind": "feedback", "text": "  Workspace policy  "},
-						},
-					}})
-				}
-				hook("old", "userPromptSubmit", "blocked")
-				hook("live", "preToolUse", "completed")
-				hook("live", "preToolUse", "blocked")
-				hook("live", "stop", "stopped")
-				s.notify("turn/completed", map[string]any{"threadId": "s", "turn": turn{ID: "live", Status: "completed"}})
-			})
-			peer := newProtocolPeer(t, agent)
-			caps := `{}`
-			if variant == "notices" {
-				caps = `{"session":{"notices":{}}}`
+	agent, _ := scriptedAgent(t, func(s *contractAppServer, req rpcMessage) {
+		if req.Method != "turn/start" {
+			s.respond(req, map[string]any{})
+			return
+		}
+		s.respond(req, turnStartResponse{Turn: turn{ID: "live", Status: "inProgress"}})
+		hook := func(turnID, event, status string) {
+			s.notify("hook/completed", map[string]any{"threadId": "s", "turnId": turnID, "run": map[string]any{
+				"eventName": event, "status": status, "entries": []any{
+					map[string]string{"kind": "context", "text": "internal model context"},
+					map[string]string{"kind": "feedback", "text": "  Workspace policy  "},
+				},
+			}})
+		}
+		hook("old", "userPromptSubmit", "blocked")
+		hook("live", "preToolUse", "completed")
+		hook("live", "preToolUse", "blocked")
+		hook("live", "stop", "stopped")
+		s.notify("turn/completed", map[string]any{"threadId": "s", "turn": turn{ID: "live", Status: "completed"}})
+	})
+	agent.registerSession("s", t.TempDir(), "default", "", "", nil)
+	peer := newPresetPeer(t, agent, `{}`)
+	peer.send(t, `"p"`, "session/prompt", `{"sessionId":"s","prompt":[{"type":"text","text":"go"}]}`)
+	var titles []string
+	for {
+		frame := peer.next(t)
+		if string(frame.ID) == `"p"` {
+			if frame.Error != nil {
+				t.Fatal(frame.Error)
 			}
-			peer.send(t, `"init"`, "initialize", `{"protocolVersion":1,"clientCapabilities":`+caps+`}`)
-			if reply := peer.response(t, `"init"`); reply.Error != nil {
-				t.Fatal(reply.Error)
+			continue
+		}
+		var n acp.SessionNotification
+		if err := json.Unmarshal(frame.Params, &n); err != nil {
+			t.Fatal(err)
+		}
+		if notice := n.Update.Notice; notice != nil {
+			if notice.Severity != "warning" || notice.Description == nil || *notice.Description != "Workspace policy" {
+				t.Fatalf("unexpected notice %+v", notice)
 			}
-			agent.registerSession("s", t.TempDir(), "default", "", "", nil)
-			peer.send(t, `"p"`, "session/prompt", `{"sessionId":"s","prompt":[{"type":"text","text":"go"}]}`)
-			var titles []string
-			for {
-				frame := peer.next(t)
-				if string(frame.ID) == `"p"` {
-					if frame.Error != nil {
-						t.Fatal(frame.Error)
-					}
-					break
-				}
-				var n acp.SessionNotification
-				if err := json.Unmarshal(frame.Params, &n); err != nil {
-					t.Fatal(err)
-				}
-				if notice := n.Update.Notice; notice != nil {
-					if variant != "notices" || notice.Severity != "warning" || notice.Description == nil || *notice.Description != "Workspace policy" {
-						t.Fatalf("unexpected notice %+v", notice)
-					}
-					titles = append(titles, notice.Title)
-				} else if chunk := n.Update.AgentMessageChunk; chunk != nil {
-					title, ok := strings.CutSuffix(chunk.Content.Text.Text, ": Workspace policy\n\n")
-					if variant != "legacy" || !ok {
-						t.Fatalf("unexpected text %q", chunk.Content.Text.Text)
-					}
-					titles = append(titles, title)
-				}
+			titles = append(titles, notice.Title)
+		} else if chunk := n.Update.AgentMessageChunk; chunk != nil {
+			t.Fatalf("unexpected text %q", chunk.Content.Text.Text)
+		}
+		if end := turnEnd(frame); end != nil {
+			if end.Error != nil {
+				t.Fatal(end.Error)
 			}
-			if !slices.Equal(titles, []string{"PreToolUse hook blocked the tool call", "Stop hook stopped the turn"}) {
-				t.Fatalf("hook updates = %v", titles)
-			}
-		})
+			break
+		}
+	}
+	if !slices.Equal(titles, []string{"PreToolUse hook blocked the tool call", "Stop hook stopped the turn"}) {
+		t.Fatalf("hook updates = %v", titles)
 	}
 }
 
@@ -164,9 +157,10 @@ func TestUnrelatedThreadLockErrorsKeepTheirDiagnostics(t *testing.T) {
 		}
 	})
 	peer := newProtocolPeer(t, agent)
-	peer.send(t, `"load"`, "session/load", `{"sessionId":"s","cwd":`+contractCwdJSON+`,"mcpServers":[]}`)
-	frame := peer.response(t, `"load"`)
-	if frame.Error == nil || frame.Error.Code != -32603 || !strings.Contains(string(frame.Error.Data), "failed to acquire thread writer lock") {
+	peer.initialize(t, `{}`)
+	peer.send(t, `"replay"`, "session/resume", `{"sessionId":"s","cwd":`+contractCwdJSON+`,"mcpServers":[],"replayFrom":{"type":"start"}}`)
+	frame := peer.response(t, `"replay"`)
+	if frame.Error == nil || frame.Error.Code != -32603 || !strings.Contains(frame.Error.Message, "failed to acquire thread writer lock") {
 		t.Fatalf("unrelated lock error = %+v", frame.Error)
 	}
 }
@@ -243,15 +237,16 @@ func TestConfigLoadErrorNamesDeletedWorkingDirectory(t *testing.T) {
 					t.Fatal(err)
 				}
 				peer := newProtocolPeer(t, agent)
+				peer.initialize(t, `{}`)
 				peer.send(t, `"open"`, req.method, req.params)
 				frame := peer.response(t, `"open"`)
 				if frame.Error == nil {
 					t.Fatalf("%s succeeded", req.method)
 				}
-				data := string(frame.Error.Data)
-				explained := strings.Contains(data, "working directory "+strings.Trim(jsonString(dir), `"`)+" was deleted or replaced")
-				if explained != tt.explain || explained == strings.Contains(data, req.failure) {
-					t.Fatalf("error data = %s", data)
+				message := frame.Error.Message
+				explained := strings.Contains(message, "working directory "+dir+" was deleted or replaced")
+				if explained != tt.explain || explained == strings.Contains(message, req.failure) {
+					t.Fatalf("error message = %s", message)
 				}
 			})
 		}

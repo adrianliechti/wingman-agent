@@ -9,10 +9,8 @@ import (
 	"slices"
 	"sync"
 
-	acpsdk "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
-	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	claudecli "github.com/adrianliechti/wingman-agent/pkg/external/claude"
 )
@@ -39,7 +37,7 @@ type Agent struct {
 	conn acp.ClientConnection
 
 	mu              sync.Mutex
-	sessions        map[acpsdk.SessionId]*session
+	sessions        map[acp.SessionId]*session
 	formElicitation bool
 
 	defaultModel  string
@@ -53,10 +51,14 @@ type Agent struct {
 	modelsMu     sync.Mutex
 	modelsLoaded bool
 	models       []ModelEntry
-	commands     []acpsdk.AvailableCommand
+	commands     []acp.AvailableCommand
 }
 
-var _ acpsdk.Agent = (*Agent)(nil)
+var (
+	_ acp.Agent          = (*Agent)(nil)
+	_ acp.SessionDeleter = (*Agent)(nil)
+	_ acp.SessionForker  = (*Agent)(nil)
+)
 
 func New(opts Options) *Agent {
 	model := opts.Model
@@ -76,7 +78,7 @@ func New(opts Options) *Agent {
 		args = claudecli.BuildArgs(nil)
 	}
 	return &Agent{
-		sessions:      make(map[acpsdk.SessionId]*session),
+		sessions:      make(map[acp.SessionId]*session),
 		defaultModel:  model,
 		defaultEffort: opts.Effort,
 		defaultCwd:    opts.Cwd,
@@ -95,7 +97,7 @@ func (a *Agent) Close() error {
 	for _, s := range a.sessions {
 		sessions = append(sessions, s)
 	}
-	a.sessions = make(map[acpsdk.SessionId]*session)
+	a.sessions = make(map[acp.SessionId]*session)
 	a.mu.Unlock()
 	for _, s := range sessions {
 		s.close()
@@ -109,7 +111,7 @@ func (a *Agent) supportsFormElicitation() bool {
 	return a.formElicitation
 }
 
-func (a *Agent) lookup(id acpsdk.SessionId) *session {
+func (a *Agent) lookup(id acp.SessionId) *session {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.sessions[id]
@@ -147,152 +149,124 @@ func (a *Agent) sendAvailableCommands(s *session) {
 		if a.lookup(s.id) != s || a.conn == nil {
 			return
 		}
-		_ = a.conn.SessionUpdate(context.Background(), acpsdk.SessionNotification{
+		_ = a.conn.SessionUpdate(context.Background(), acp.SessionNotification{
 			SessionId: s.id,
 			Update:    acp.UpdateAvailableCommands(cmds),
 		})
 	}()
 }
 
-func (a *Agent) Initialize(_ context.Context, params acpsdk.InitializeRequest) (acpsdk.InitializeResponse, error) {
+// mcpCapabilities lists the MCP transports the CLI is handed besides stdio.
+func mcpCapabilities() acp.McpCapabilities {
+	return acp.McpCapabilities{Http: &acp.Capability{}}
+}
+
+func (a *Agent) Initialize(_ context.Context, params acp.InitializeRequest) (acp.InitializeResponse, error) {
 	a.mu.Lock()
-	a.formElicitation = params.ClientCapabilities.Elicitation != nil && params.ClientCapabilities.Elicitation.Form != nil
+	a.formElicitation = params.Capabilities != nil && params.Capabilities.Elicitation != nil && params.Capabilities.Elicitation.Form != nil
 	a.mu.Unlock()
 
 	title := "Claude (ACP)"
-	return acpsdk.InitializeResponse{
-		ProtocolVersion: acpsdk.ProtocolVersionNumber,
-		AgentInfo: &acpsdk.Implementation{
+	mcp := mcpCapabilities()
+	return acp.InitializeResponse{
+		Info: acp.Implementation{
 			Name:    "claude-acp",
 			Title:   &title,
 			Version: "0.1.0",
 		},
-		AgentCapabilities: acpsdk.AgentCapabilities{
-			LoadSession: true,
-			McpCapabilities: acpsdk.McpCapabilities{
-				Http: true,
-				Sse:  true,
-			},
-			PromptCapabilities: acpsdk.PromptCapabilities{
-				Image:           true,
-				EmbeddedContext: true,
-			},
-			SessionCapabilities: acpsdk.SessionCapabilities{
-				AdditionalDirectories: &acpsdk.SessionAdditionalDirectoriesCapabilities{},
-				Close:                 &acpsdk.SessionCloseCapabilities{},
-				List:                  &acpsdk.SessionListCapabilities{},
-				Resume:                &acpsdk.SessionResumeCapabilities{},
-				Fork:                  &acpsdk.SessionForkCapabilities{},
-				Delete:                &acpsdk.SessionDeleteCapabilities{},
+		Capabilities: &acp.AgentCapabilities{
+			Session: &acp.SessionCapabilities{
+				Prompt: &acp.PromptCapabilities{
+					Image:           &acp.Capability{},
+					EmbeddedContext: &acp.Capability{},
+				},
+				Mcp:                   &mcp,
+				AdditionalDirectories: &acp.Capability{},
+				Fork:                  &acp.Capability{},
+				Delete:                &acp.Capability{},
 			},
 		},
 	}, nil
 }
 
-func (a *Agent) Authenticate(context.Context, acpsdk.AuthenticateRequest) (acpsdk.AuthenticateResponse, error) {
-	return acpsdk.AuthenticateResponse{}, nil
+func (a *Agent) Login(context.Context, acp.LoginRequest) (acp.LoginResponse, error) {
+	return acp.LoginResponse{}, nil
 }
 
-func (a *Agent) Logout(context.Context, acpsdk.LogoutRequest) (acpsdk.LogoutResponse, error) {
-	return acpsdk.LogoutResponse{}, nil
+func (a *Agent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
+	return acp.LogoutResponse{}, nil
 }
 
-func (a *Agent) NewSession(ctx context.Context, params acpsdk.NewSessionRequest) (acpsdk.NewSessionResponse, error) {
-	if err := acp.ValidateMCPServers(params.McpServers, acpsdk.McpCapabilities{Http: true, Sse: true}); err != nil {
-		return acpsdk.NewSessionResponse{}, err
+func (a *Agent) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	if err := acp.ValidateMCPServers(params.McpServers, mcpCapabilities()); err != nil {
+		return acp.NewSessionResponse{}, err
 	}
 	cwd, additional, err := acp.NormalizeSessionRoots(params.Cwd, params.AdditionalDirectories)
 	if err != nil {
-		return acpsdk.NewSessionResponse{}, err
+		return acp.NewSessionResponse{}, err
 	}
 	a.ensureModels(ctx)
-	id := acpsdk.SessionId(uuid.NewString())
+	id := acp.SessionId(uuid.NewString())
 	modelID, effort := normalizeSessionConfig(a.models, a.defaultModel, a.defaultEffort)
 	s := a.newSession(id, cwd, modelID, effort, additional)
 	s.mcpServers = params.McpServers
-	s.allowBypass = a.bypassAllowed(cwd, acpjson.Object(params.Meta))
+	s.allowBypass = a.bypassAllowed(cwd, params.Meta)
 	a.storeSession(s)
 	a.sendAvailableCommands(s)
 
-	return acpsdk.NewSessionResponse{
+	return acp.NewSessionResponse{
 		SessionId:     id,
-		Modes:         buildSessionModeState(s.mode, s.allowBypass),
-		ConfigOptions: buildConfigOptions(a.models, s.modelID, s.effort),
+		ConfigOptions: s.configOptions(a.models),
 	}, nil
 }
 
-func (a *Agent) Prompt(ctx context.Context, params acpsdk.PromptRequest) (acpsdk.PromptResponse, error) {
+func (a *Agent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.TurnResult, error) {
 	s := a.lookup(params.SessionId)
 	if s == nil {
-		return acpsdk.PromptResponse{}, acp.SessionNotFound(params.SessionId)
+		return acp.TurnResult{}, acp.SessionNotFound(params.SessionId)
 	}
 	if err := s.promptMu.Lock(ctx); err != nil {
-		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
+		return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 	}
 	defer s.promptMu.Unlock()
 	// A prompt that raced session/close ends like one the close cancelled.
 	if s.isClosed() {
-		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
+		return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 	}
 	if ctx.Err() != nil {
-		return acpsdk.PromptResponse{StopReason: acpsdk.StopReasonCancelled}, nil
+		return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 	}
 	stop, usage, err := s.runTurn(ctx, params.Prompt)
 	if err != nil {
-		return acpsdk.PromptResponse{}, err
+		return acp.TurnResult{}, err
 	}
-	return acpsdk.PromptResponse{StopReason: stop, Usage: usage}, nil
+	return acp.TurnResult{StopReason: stop, Usage: usage}, nil
 }
 
-func (a *Agent) Cancel(_ context.Context, params acpsdk.CancelNotification) error {
-	if s := a.lookup(params.SessionId); s != nil {
-		s.cancelTurn()
-	}
-	return nil
-}
-
-func (a *Agent) SetSessionMode(_ context.Context, params acpsdk.SetSessionModeRequest) (acpsdk.SetSessionModeResponse, error) {
-	s := a.lookup(params.SessionId)
-	if s == nil {
-		return acpsdk.SetSessionModeResponse{}, acp.SessionNotFound(params.SessionId)
-	}
-	id := string(params.ModeId)
-	if findMode(id) == nil {
-		return acpsdk.SetSessionModeResponse{}, acpsdk.NewInvalidParams(fmt.Sprintf("unknown mode %q", id))
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id == bypassModeID && !s.allowBypass {
-		return acpsdk.SetSessionModeResponse{}, fmt.Errorf("mode %q is not available in this session", id)
-	}
-	s.setModeLocked(id)
-	return acpsdk.SetSessionModeResponse{}, nil
-}
-
-func (a *Agent) SetSessionConfigOption(ctx context.Context, params acpsdk.SetSessionConfigOptionRequest) (response acpsdk.SetSessionConfigOptionResponse, err error) {
+func (a *Agent) SetSessionConfigOption(ctx context.Context, params acp.SetSessionConfigOptionRequest) (response acp.SetSessionConfigOptionResponse, err error) {
 	if params.ValueId == nil {
-		return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("only value-id config options supported")
+		return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("only value-id config options supported")
 	}
 	v := params.ValueId
 	s := a.lookup(v.SessionId)
 	if s == nil {
-		return acpsdk.SetSessionConfigOptionResponse{}, acp.SessionNotFound(v.SessionId)
+		return acp.SetSessionConfigOptionResponse{}, acp.SessionNotFound(v.SessionId)
 	}
 	value := string(v.Value)
 
 	s.mu.Lock()
-	before := buildConfigOptions(a.models, s.modelID, s.effort)
+	before := s.configOptionsLocked(a.models)
 	defer func() {
 		s.mu.Unlock()
 		if err == nil && a.lookup(s.id) == s {
 			err = acp.NotifyConfig(ctx, a.conn, s.id, before, response.ConfigOptions)
 		}
 	}()
-	switch string(v.ConfigId) {
+	switch v.ConfigId {
 	case modelConfigID:
 		m := resolveModel(a.models, value)
 		if m == nil && value != s.modelID {
-			return acpsdk.SetSessionConfigOptionResponse{}, acpsdk.NewInvalidParams(fmt.Sprintf("unknown model %q", value))
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(fmt.Sprintf("unknown model %q", value))
 		}
 		if m != nil {
 			s.modelID = m.ID
@@ -304,18 +278,26 @@ func (a *Agent) SetSessionConfigOption(ctx context.Context, params acpsdk.SetSes
 	case effortConfigID:
 		m := findModel(a.models, s.modelID)
 		if m == nil || !acp.IsValidEffort(m.EffortLevels, value) {
-			return acpsdk.SetSessionConfigOptionResponse{}, fmt.Errorf("effort %q invalid for model %s", value, s.modelID)
+			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("effort %q invalid for model %s", value, s.modelID)
 		}
 		s.effort = value
+	case acp.ModeConfigID:
+		if findMode(value) == nil {
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(fmt.Sprintf("unknown mode %q", value))
+		}
+		if value == bypassModeID && !s.allowBypass {
+			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("mode %q is not available in this session", value)
+		}
+		s.setModeLocked(value)
 	default:
-		return acpsdk.SetSessionConfigOptionResponse{}, acpsdk.NewInvalidParams(fmt.Sprintf("unknown configId %q", v.ConfigId))
+		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(fmt.Sprintf("unknown configId %q", v.ConfigId))
 	}
-	return acpsdk.SetSessionConfigOptionResponse{
-		ConfigOptions: buildConfigOptions(a.models, s.modelID, s.effort),
+	return acp.SetSessionConfigOptionResponse{
+		ConfigOptions: s.configOptionsLocked(a.models),
 	}, nil
 }
 
-func (a *Agent) CloseSession(_ context.Context, params acpsdk.CloseSessionRequest) (acpsdk.CloseSessionResponse, error) {
+func (a *Agent) CloseSession(_ context.Context, params acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
 	a.mu.Lock()
 	s := a.sessions[params.SessionId]
 	delete(a.sessions, params.SessionId)
@@ -323,10 +305,10 @@ func (a *Agent) CloseSession(_ context.Context, params acpsdk.CloseSessionReques
 	if s != nil {
 		s.close()
 	}
-	return acpsdk.CloseSessionResponse{}, nil
+	return acp.CloseSessionResponse{}, nil
 }
 
-func (a *Agent) DeleteSession(_ context.Context, params acpsdk.DeleteSessionRequest) (acpsdk.DeleteSessionResponse, error) {
+func (a *Agent) DeleteSession(_ context.Context, params acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
 	a.mu.Lock()
 	s := a.sessions[params.SessionId]
 	delete(a.sessions, params.SessionId)
@@ -335,17 +317,17 @@ func (a *Agent) DeleteSession(_ context.Context, params acpsdk.DeleteSessionRequ
 		s.close()
 	}
 	if err := deleteProjectSession(params.SessionId, a.env); err != nil {
-		return acpsdk.DeleteSessionResponse{}, err
+		return acp.DeleteSessionResponse{}, err
 	}
-	return acpsdk.DeleteSessionResponse{}, nil
+	return acp.DeleteSessionResponse{}, nil
 }
 
-func (a *Agent) ListSessions(_ context.Context, params acpsdk.ListSessionsRequest) (acpsdk.ListSessionsResponse, error) {
+func (a *Agent) ListSessions(_ context.Context, params acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
 	if params.Cursor != nil {
-		return acpsdk.ListSessionsResponse{}, acpsdk.NewInvalidParams("unknown session list cursor")
+		return acp.ListSessionsResponse{}, acp.NewInvalidParams("unknown session list cursor")
 	}
 	if params.Cwd != nil && !filepath.IsAbs(*params.Cwd) {
-		return acpsdk.ListSessionsResponse{}, acpsdk.NewInvalidParams("cwd must be absolute")
+		return acp.ListSessionsResponse{}, acp.NewInvalidParams("cwd must be absolute")
 	}
 	cwd := ""
 	if params.Cwd != nil {
@@ -353,75 +335,54 @@ func (a *Agent) ListSessions(_ context.Context, params acpsdk.ListSessionsReques
 	}
 	sessions, err := listProjectSessions(cwd, a.env)
 	if err != nil {
-		return acpsdk.ListSessionsResponse{}, err
+		return acp.ListSessionsResponse{}, err
 	}
-	return acpsdk.ListSessionsResponse{Sessions: sessions}, nil
+	return acp.ListSessionsResponse{Sessions: sessions}, nil
 }
 
-func (a *Agent) ResumeSession(ctx context.Context, params acpsdk.ResumeSessionRequest) (acpsdk.ResumeSessionResponse, error) {
-	if err := acp.ValidateMCPServers(params.McpServers, acpsdk.McpCapabilities{Http: true, Sse: true}); err != nil {
-		return acpsdk.ResumeSessionResponse{}, err
+// ResumeSession makes a stored session active again. With ReplayFrom it
+// first replays the session's transcript to the client.
+func (a *Agent) ResumeSession(ctx context.Context, params acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	if err := acp.ValidateMCPServers(params.McpServers, mcpCapabilities()); err != nil {
+		return acp.ResumeSessionResponse{}, err
 	}
 	cwd, additional, err := acp.NormalizeSessionRoots(params.Cwd, params.AdditionalDirectories)
 	if err != nil {
-		return acpsdk.ResumeSessionResponse{}, err
+		return acp.ResumeSessionResponse{}, err
 	}
 	src, err := a.resumeSourceFor(cwd, params.SessionId)
 	if err != nil {
-		return acpsdk.ResumeSessionResponse{}, err
+		return acp.ResumeSessionResponse{}, err
 	}
 	a.ensureModels(ctx)
-	s := a.adoptSession(params.SessionId, cwd, additional, params.McpServers, acpjson.Object(params.Meta), src)
-	a.sendAvailableCommands(s)
-	return acpsdk.ResumeSessionResponse{
-		Modes:         buildSessionModeState(s.mode, s.allowBypass),
-		ConfigOptions: buildConfigOptions(a.models, s.modelID, s.effort),
-	}, nil
-}
-
-func (a *Agent) LoadSession(ctx context.Context, params acpsdk.LoadSessionRequest) (acpsdk.LoadSessionResponse, error) {
-	if err := acp.ValidateMCPServers(params.McpServers, acpsdk.McpCapabilities{Http: true, Sse: true}); err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	cwd, additional, err := acp.NormalizeSessionRoots(params.Cwd, params.AdditionalDirectories)
-	if err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	src, err := a.resumeSourceFor(cwd, params.SessionId)
-	if err != nil {
-		return acpsdk.LoadSessionResponse{}, err
-	}
-	a.ensureModels(ctx)
-	s := a.adoptSession(params.SessionId, cwd, additional, params.McpServers, acpjson.Object(params.Meta), src)
-	if src.from != "" {
+	s := a.adoptSession(params.SessionId, cwd, additional, params.McpServers, params.Meta, src)
+	if params.ReplayFrom != nil && src.from != "" {
 		if err := replayHistory(ctx, a.conn, params.SessionId, cwd, src.from, a.env); err != nil {
-			return acpsdk.LoadSessionResponse{}, fmt.Errorf("replay history: %w", err)
+			return acp.ResumeSessionResponse{}, fmt.Errorf("replay history: %w", err)
 		}
 	}
 	a.sendAvailableCommands(s)
-	return acpsdk.LoadSessionResponse{
-		Modes:         buildSessionModeState(s.mode, s.allowBypass),
-		ConfigOptions: buildConfigOptions(a.models, s.modelID, s.effort),
+	return acp.ResumeSessionResponse{
+		ConfigOptions: s.configOptions(a.models),
 	}, nil
 }
 
-func (a *Agent) UnstableForkSession(_ context.Context, params acpsdk.UnstableForkSessionRequest) (acpsdk.UnstableForkSessionResponse, error) {
+func (a *Agent) ForkSession(_ context.Context, params acp.ForkSessionRequest) (acp.ForkSessionResponse, error) {
 	servers := params.McpServers
-	if err := acp.ValidateMCPServers(servers, acpsdk.McpCapabilities{Http: true, Sse: true}); err != nil {
-		return acpsdk.UnstableForkSessionResponse{}, err
+	if err := acp.ValidateMCPServers(servers, mcpCapabilities()); err != nil {
+		return acp.ForkSessionResponse{}, err
 	}
 	cwd, additional, err := acp.NormalizeSessionRoots(params.Cwd, params.AdditionalDirectories)
 	if err != nil {
-		return acpsdk.UnstableForkSessionResponse{}, err
+		return acp.ForkSessionResponse{}, err
 	}
-	newID := acpsdk.SessionId(uuid.NewString())
-	s := a.adoptSession(newID, cwd, additional, servers, acpjson.Object(params.Meta), resumeSource{from: string(params.SessionId), fork: true})
+	newID := acp.SessionId(uuid.NewString())
+	s := a.adoptSession(newID, cwd, additional, servers, params.Meta, resumeSource{from: string(params.SessionId), fork: true})
 	a.sendAvailableCommands(s)
 
-	return acpsdk.UnstableForkSessionResponse{
+	return acp.ForkSessionResponse{
 		SessionId:     newID,
-		Modes:         buildSessionModeState(s.mode, s.allowBypass),
-		ConfigOptions: buildConfigOptions(a.models, s.modelID, s.effort),
+		ConfigOptions: s.configOptions(a.models),
 	}, nil
 }
 
@@ -431,7 +392,7 @@ type resumeSource struct {
 	live *session
 }
 
-func (a *Agent) resumeSourceFor(cwd string, id acpsdk.SessionId) (resumeSource, error) {
+func (a *Agent) resumeSourceFor(cwd string, id acp.SessionId) (resumeSource, error) {
 	src := resumeSource{from: string(id)}
 	if live := a.lookup(id); live != nil {
 		live.mu.Lock()
@@ -448,7 +409,7 @@ func (a *Agent) resumeSourceFor(cwd string, id acpsdk.SessionId) (resumeSource, 
 	return src, nil
 }
 
-func (a *Agent) adoptSession(id acpsdk.SessionId, cwd string, additionalDirs []string, mcpServers []acpsdk.McpServer, meta map[string]any, src resumeSource) *session {
+func (a *Agent) adoptSession(id acp.SessionId, cwd string, additionalDirs []string, mcpServers []acp.McpServer, meta map[string]any, src resumeSource) *session {
 	modelID, effort := normalizeSessionConfig(a.models, a.defaultModel, a.defaultEffort)
 	s := a.newSession(id, cwd, modelID, effort, additionalDirs)
 	resumeFrom := src.from
@@ -492,5 +453,3 @@ func (a *Agent) storeSession(s *session) {
 		old.close()
 	}
 }
-
-func (a *Agent) SetAgentConnection(conn *acpsdk.AgentSideConnection) { a.SetClientConnection(conn) }

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 const taskPrompt = `Fix the invoice-total bug reported in this repository: tax must be calculated on the discounted subtotal, not on the original subtotal. Begin by searching for the relevant symbols, inspect the implementation and focused tests, make the smallest correct code change, and run the focused test. Do not use subagents. Finish with a concise summary.`
@@ -442,7 +442,7 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 
 	client := newBenchClient(stdin, stdout)
 	started := time.Now()
-	_, err = client.Initialize(ctx, &acp.Implementation{Name: "harness-bench", Version: "1"}, map[string]any{})
+	_, err = client.Initialize(ctx, acp.InitializeRequest{Info: acp.Implementation{Name: "harness-bench", Version: "1"}, Capabilities: &acp.ClientCapabilities{}})
 	result.InitMS = time.Since(started).Milliseconds()
 	if err != nil {
 		result.Error = "initialize: " + err.Error()
@@ -450,7 +450,7 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 		return result
 	}
 	started = time.Now()
-	session, err := acp.SendRequest[benchSession](client.Connection, ctx, "session/new", map[string]any{"cwd": fixture})
+	session, err := client.NewSession(ctx, acp.NewSessionRequest{Cwd: fixture})
 	result.NewSessionMS = time.Since(started).Milliseconds()
 	if err != nil {
 		result.Error = "new session: " + err.Error()

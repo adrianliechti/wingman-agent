@@ -17,6 +17,8 @@ import (
 	"strings"
 
 	"golang.org/x/image/draw"
+
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 // Prompts never name a tool or a mode rule; checks look only at the resulting workspace and answer.
@@ -69,7 +71,7 @@ var scriptedScenarios = map[string]scriptedScenario{
 	}},
 }
 
-func runScriptedScenario(ctx context.Context, client *benchClient, recorder *requestRecorder, session benchSession, root string, script scriptedScenario) []benchTurn {
+func runScriptedScenario(ctx context.Context, client *benchClient, recorder *requestRecorder, session acp.NewSessionResponse, root string, script scriptedScenario) []benchTurn {
 	var turns []benchTurn
 	for _, step := range script.steps {
 		turn := benchTurn{Name: step.name}

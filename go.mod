@@ -8,7 +8,6 @@ require (
 	github.com/adrianliechti/go-shell v0.1.12
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
-	github.com/coder/acp-go-sdk v0.20.0
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/fswatcher/fswatcher v0.1.0

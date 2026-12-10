@@ -8,13 +8,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
@@ -32,10 +33,10 @@ func (c *recordingClient) SessionUpdate(_ context.Context, n acp.SessionNotifica
 	return nil
 }
 
-func (c *recordingClient) titles() []*acp.SessionSessionInfoUpdate {
+func (c *recordingClient) titles() []*acp.SessionInfoUpdate {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var out []*acp.SessionSessionInfoUpdate
+	var out []*acp.SessionInfoUpdate
 	for _, n := range c.updates {
 		if n.Update.SessionInfoUpdate != nil {
 			out = append(out, n.Update.SessionInfoUpdate)
@@ -53,16 +54,58 @@ func (c *recordingClient) last() acp.SessionUpdate {
 	return c.updates[len(c.updates)-1].Update
 }
 
+func (c *recordingClient) kinds() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, 0, len(c.updates))
+	for _, n := range c.updates {
+		out = append(out, n.Update.Kind())
+	}
+	return out
+}
+
+func (c *recordingClient) usage() *acp.UsageUpdate {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, n := range c.updates {
+		if n.Update.UsageUpdate != nil {
+			return n.Update.UsageUpdate
+		}
+	}
+	return nil
+}
+
+func (c *recordingClient) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.updates = nil
+}
+
 func connectClient(t *testing.T, a *Agent) (*acp.ClientSideConnection, *recordingClient) {
 	t.Helper()
-	agentSide, clientSide := net.Pipe()
-	t.Cleanup(func() {
-		_ = agentSide.Close()
-		_ = clientSide.Close()
-	})
-	a.SetAgentConnection(acp.NewAgentSideConnection(a, agentSide, agentSide))
 	client := &recordingClient{}
-	return acp.NewClientSideConnection(client, clientSide, clientSide), client
+	cc := acptest.Connect(t, a, client)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := cc.Initialize(ctx, acp.InitializeRequest{Info: acp.Implementation{Name: "pi-test", Version: "1"}}); err != nil {
+		t.Fatal(err)
+	}
+	return cc, client
+}
+
+// attachSession makes a session that was handed to the agent directly known
+// to the connection, as resuming it does for a client.
+func attachSession(t *testing.T, cc *acp.ClientSideConnection, client *recordingClient, s *session) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := cc.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: s.id, Cwd: s.cwd}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(client.kinds(), " "); got != "session_info_update state_update" {
+		t.Fatalf("updates on resume = %q", got)
+	}
+	client.reset()
 }
 
 type piRequest struct {
@@ -97,11 +140,11 @@ func piOK(id string, data any) map[string]any {
 	return map[string]any{"type": "response", "id": id, "success": true, "data": data}
 }
 
-func titleValues(updates []*acp.SessionSessionInfoUpdate) []string {
+func titleValues(updates []*acp.SessionInfoUpdate) []string {
 	var out []string
 	for _, u := range updates {
-		if u.Title.Ptr() != nil {
-			out = append(out, *u.Title.Ptr())
+		if title, ok := u.Title.Value(); ok {
+			out = append(out, title)
 		}
 	}
 	return out
@@ -150,14 +193,15 @@ func TestFirstPromptNamesSession(t *testing.T) {
 			s.autoTitle = true
 			a.sessions[s.id] = s
 			cc, client := connectClient(t, a)
+			attachSession(t, cc, client, s)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 
 			prompt := []acp.ContentBlock{acp.TextBlock("  Fix   thread\n🚀"), acp.ImageBlock("AA==", "image/png"), acp.TextBlock("titles ")}
 			for _, p := range [][]acp.ContentBlock{prompt, {acp.TextBlock("Second prompt")}} {
-				resp, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: s.id, Prompt: p})
-				if err != nil || resp.StopReason != acp.StopReasonEndTurn {
-					t.Fatalf("prompt = %+v, %v", resp, err)
+				result, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: s.id, Prompt: p}, nil)
+				if err != nil || result.StopReason != acp.StopReasonEndTurn {
+					t.Fatalf("prompt = %+v, %v", result, err)
 				}
 			}
 
@@ -171,7 +215,7 @@ func TestFirstPromptNamesSession(t *testing.T) {
 				t.Fatalf("titles = %q, want %q", got, tc.wantTitles)
 			}
 			for _, u := range titles {
-				if u.UpdatedAt.Ptr() == nil {
+				if _, ok := u.UpdatedAt.Value(); !ok {
 					t.Fatal("live title change carried no updatedAt")
 				}
 			}
@@ -206,10 +250,11 @@ func TestSessionInfoChangedForwardsValidNames(t *testing.T) {
 	s.promptTitle = "First prompt"
 	a.sessions[s.id] = s
 	cc, client := connectClient(t, a)
+	attachSession(t, cc, client, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if _, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: s.id, Prompt: []acp.ContentBlock{acp.TextBlock("go")}}); err != nil {
+	if _, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: s.id, Prompt: []acp.ContentBlock{acp.TextBlock("go")}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	// A cleared name falls back to the first prompt, as Pi lists it.
@@ -218,7 +263,7 @@ func TestSessionInfoChangedForwardsValidNames(t *testing.T) {
 	}
 }
 
-func TestTurnReportsContextUsageBeforeResponse(t *testing.T) {
+func TestTurnReportsContextUsageBeforeTurnEnds(t *testing.T) {
 	proc := fakePiProcess(t, func(req piRequest, send func(any)) {
 		switch req.Type {
 		case "prompt":
@@ -235,15 +280,23 @@ func TestTurnReportsContextUsageBeforeResponse(t *testing.T) {
 	s := newSession("s", t.TempDir(), proc)
 	a.sessions[s.id] = s
 	cc, client := connectClient(t, a)
+	attachSession(t, cc, client, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if _, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: s.id, Prompt: []acp.ContentBlock{acp.TextBlock("go")}}); err != nil {
-		t.Fatal(err)
+	result, err := cc.Prompt(ctx, acp.PromptRequest{SessionId: s.id, Prompt: []acp.ContentBlock{acp.TextBlock("go")}}, nil)
+	if err != nil || result.StopReason != acp.StopReasonEndTurn {
+		t.Fatalf("prompt = %+v, %v", result, err)
 	}
-	usage := client.last().UsageUpdate
-	if usage == nil || usage.Used != 1200 || usage.Size != 200000 || usage.Cost == nil || usage.Cost.Amount != 0.25 || usage.Cost.Currency != "USD" {
-		t.Fatalf("last update before the response = %+v", client.last())
+	// The idle state ends the turn, so the usage has to be out before it.
+	kinds := client.kinds()
+	if end := client.last().StateUpdate; end == nil || end.State != acp.SessionStateIdle || !slices.Contains(kinds[:len(kinds)-1], "usage_update") {
+		t.Fatalf("updates of the turn = %q", kinds)
+	}
+	usage := client.usage()
+	cost, _ := usage.Cost.Value()
+	if acptest.Value(usage.Used) != 1200 || acptest.Value(usage.Size) != 200000 || cost.Amount != 0.25 || cost.Currency != "USD" {
+		t.Fatalf("usage update = %+v", usage)
 	}
 }
 
@@ -297,7 +350,7 @@ func TestParseContextUsage(t *testing.T) {
 		if (u != nil) != want {
 			t.Errorf("parseContextUsage(%s) = %+v, want update=%v", data, u, want)
 		}
-		if u != nil && u.UsageUpdate.Cost != nil {
+		if u != nil && !u.UsageUpdate.Cost.IsUnset() {
 			t.Errorf("zero cost reported for %s", data)
 		}
 	}
@@ -400,14 +453,20 @@ func TestLoadSessionRestoresTitleWithoutActivity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if _, err := cc.LoadSession(ctx, acp.LoadSessionRequest{SessionId: contractSessionID, Cwd: dir, McpServers: []acp.McpServer{}}); err != nil {
+	if _, err := cc.ResumeSession(ctx, acp.ResumeSessionRequest{
+		SessionId: contractSessionID, Cwd: dir, ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}},
+	}); err != nil {
 		t.Fatal(err)
 	}
+	// The history is empty. What follows it is the session as it is now.
+	if got := strings.Join(client.kinds(), " "); got != "replay_complete usage_update session_info_update state_update" {
+		t.Fatalf("updates on load = %q", got)
+	}
 	titles := client.titles()
-	if len(titles) != 1 || titles[0].Title.Ptr() == nil || *titles[0].Title.Ptr() != "Saved title" || titles[0].UpdatedAt.Ptr() != nil {
+	if len(titles) != 1 || acptest.Value(titles[0].Title) != "Saved title" || !titles[0].UpdatedAt.IsUnset() {
 		t.Fatalf("restored titles = %+v", titles)
 	}
-	if usage := client.last().UsageUpdate; usage == nil || usage.Used != 42 || usage.Size != 1000 {
-		t.Fatalf("load did not report context usage: %+v", client.last())
+	if usage := client.usage(); acptest.Value(usage.Used) != 42 || acptest.Value(usage.Size) != 1000 {
+		t.Fatalf("load did not report context usage: %+v", usage)
 	}
 }

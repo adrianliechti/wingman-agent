@@ -5,21 +5,19 @@ import (
 	"fmt"
 	"io"
 
-	acpsdk "github.com/coder/acp-go-sdk"
-
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 const clientWriteTimeout = acp.WriteTimeout
 
-// The ACP SDK checks contexts before writes, but an io.Writer can then block
-// indefinitely. Bound the stdio write itself and retire a broken transport.
+// The ACP connection checks contexts before writes, but an io.Writer can then
+// block indefinitely. Bound the stdio write itself and retire a broken transport.
 func newClientWriter(w io.Writer) *acp.ConnectionWriter {
 	return acp.NewConnectionWriter(w, clientWriteTimeout)
 }
 
 // Also honor cancellation when an embedding host supplies its own ACP
-// connection. SDK calls may be waiting to acquire its shared write mutex.
+// connection. Its calls may be waiting to acquire a shared write mutex.
 func callClient[T any](ctx context.Context, conn acp.ClientConnection, call func() (T, error)) (T, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -44,11 +42,11 @@ func callClient[T any](ctx context.Context, conn acp.ClientConnection, call func
 	}
 }
 
-func notifyClient(ctx context.Context, conn acp.ClientConnection, sid acpsdk.SessionId, update acpsdk.SessionUpdate) error {
+func notifyClient(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, update acp.SessionUpdate) error {
 	ctx, cancel := context.WithTimeout(ctx, clientWriteTimeout)
 	defer cancel()
 	_, err := callClient(ctx, conn, func() (struct{}, error) {
-		return struct{}{}, conn.SessionUpdate(ctx, acpsdk.SessionNotification{SessionId: sid, Update: update})
+		return struct{}{}, conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: sid, Update: update})
 	})
 	return err
 }

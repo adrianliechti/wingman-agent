@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestForkSessionPreservesRequestedConfiguration(t *testing.T) {
@@ -17,12 +17,12 @@ func TestForkSessionPreservesRequestedConfiguration(t *testing.T) {
 	t.Cleanup(func() { _ = a.Close() })
 	cwd := t.TempDir()
 	additional := t.TempDir()
-	server := acp.McpServer{Http: &acp.McpServerHttpInline{
-		Name: "remote", Type: "http", Url: "https://example.test/mcp",
+	server := acp.McpServer{Http: &acp.McpServerHttp{
+		Name: "remote", Url: "https://example.test/mcp",
 		Headers: []acp.HttpHeader{{Name: "Authorization", Value: "Bearer " + strings.Repeat("test-token", 20000)}},
 	}}
 
-	resp, err := a.UnstableForkSession(context.Background(), acp.UnstableForkSessionRequest{
+	resp, err := a.ForkSession(context.Background(), acp.ForkSessionRequest{
 		SessionId:             "source-session",
 		Cwd:                   cwd,
 		AdditionalDirectories: []string{additional},
@@ -80,7 +80,7 @@ func TestFailedLaunchRemovesMCPConfig(t *testing.T) {
 	}
 	a := New(Options{Path: filepath.Join(dir, "missing")})
 	s := a.newSession("s", dir, "", "", nil)
-	s.mcpServers = []acp.McpServer{{Http: &acp.McpServerHttpInline{Name: "remote", Url: "https://example.test/mcp"}}}
+	s.mcpServers = []acp.McpServer{{Http: &acp.McpServerHttp{Name: "remote", Url: "https://example.test/mcp"}}}
 	if _, err := s.ensureProc(); err == nil {
 		t.Fatal("missing executable started")
 	}

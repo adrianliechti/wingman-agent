@@ -2,8 +2,6 @@ package acp
 
 import (
 	"slices"
-
-	acpsdk "github.com/coder/acp-go-sdk"
 )
 
 const EffortConfigID = "effort"
@@ -17,23 +15,23 @@ type ModeInfo struct {
 	Description string
 }
 
-func SessionModeState(modes []ModeInfo, currentID, defaultID string) *acpsdk.SessionModeState {
+// ModeConfigID is the config option that selects a session's mode.
+const ModeConfigID SessionConfigId = "mode"
+
+// ModeConfigOption builds the mode select of a session.
+func ModeConfigOption(modes []ModeInfo, currentID, defaultID string) SessionConfigOption {
 	if currentID == "" {
 		currentID = defaultID
 	}
-	available := make([]acpsdk.SessionMode, 0, len(modes))
+	choices := make(SessionConfigSelectOptionsUngrouped, 0, len(modes))
 	for _, m := range modes {
 		desc := m.Description
-		available = append(available, acpsdk.SessionMode{
-			Id:          acpsdk.SessionModeId(m.ID),
-			Name:        m.Name,
-			Description: &desc,
-		})
+		choices = append(choices, SessionConfigSelectOption{Value: SessionConfigValueId(m.ID), Name: m.Name, Description: &desc})
 	}
-	return &acpsdk.SessionModeState{
-		AvailableModes: available,
-		CurrentModeId:  acpsdk.SessionModeId(currentID),
-	}
+	option := SelectConfigOption(ModeConfigID, "Mode", currentID, choices)
+	category := SessionConfigOptionCategoryMode
+	option.Select.Category = &category
+	return option
 }
 
 func IsValidEffort(levels []string, level string) bool {
@@ -44,23 +42,23 @@ func IsValidEffort(levels []string, level string) bool {
 }
 
 // SelectConfigOption builds a flat select using the adapter's labels and choices.
-func SelectConfigOption(id acpsdk.SessionConfigId, name, current string, choices acpsdk.SessionConfigSelectOptionsUngrouped) acpsdk.SessionConfigOption {
-	option := acpsdk.NewSessionConfigOptionSelect(acpsdk.SessionConfigValueId(current), acpsdk.SessionConfigSelectOptions{Ungrouped: &choices})
-	option.Select.Id = id
-	option.Select.Name = name
-	return option
+func SelectConfigOption(id SessionConfigId, name, current string, choices SessionConfigSelectOptionsUngrouped) SessionConfigOption {
+	return SessionConfigOption{Select: &SessionConfigOptionSelect{
+		ConfigId: id, Name: name, CurrentValue: SessionConfigValueId(current),
+		Options: SessionConfigSelectOptions{Ungrouped: &choices},
+	}}
 }
 
 // ConfigValues returns the choices of a select in display order, across groups.
 // Callers must treat the returned slice as read-only.
-func ConfigValues(options acpsdk.SessionConfigSelectOptions) []acpsdk.SessionConfigSelectOption {
+func ConfigValues(options SessionConfigSelectOptions) []SessionConfigSelectOption {
 	if options.Ungrouped != nil {
 		return *options.Ungrouped
 	}
 	if options.Grouped == nil {
 		return nil
 	}
-	var result []acpsdk.SessionConfigSelectOption
+	var result []SessionConfigSelectOption
 	for _, group := range *options.Grouped {
 		result = append(result, group.Options...)
 	}
@@ -69,17 +67,17 @@ func ConfigValues(options acpsdk.SessionConfigSelectOptions) []acpsdk.SessionCon
 
 // EffortConfigOption renders the reasoning-effort selector for a model, or nil
 // when the model exposes no effort levels.
-func EffortConfigOption(levels []string, currentEffort string) *acpsdk.SessionConfigOption {
+func EffortConfigOption(levels []string, currentEffort string) *SessionConfigOption {
 	if len(levels) == 0 {
 		return nil
 	}
 
-	ungrouped := acpsdk.SessionConfigSelectOptionsUngrouped{
+	ungrouped := SessionConfigSelectOptionsUngrouped{
 		{Value: "default", Name: "Default"},
 	}
 	for _, lvl := range levels {
-		ungrouped = append(ungrouped, acpsdk.SessionConfigSelectOption{
-			Value: acpsdk.SessionConfigValueId(lvl),
+		ungrouped = append(ungrouped, SessionConfigSelectOption{
+			Value: SessionConfigValueId(lvl),
 			Name:  TitleCase(lvl),
 		})
 	}
@@ -90,7 +88,7 @@ func EffortConfigOption(levels []string, currentEffort string) *acpsdk.SessionCo
 	}
 	opt := SelectConfigOption(EffortConfigID, "Effort", current, ungrouped)
 	desc := "Reasoning effort for the selected model"
-	cat := acpsdk.SessionConfigOptionCategoryThoughtLevel
+	cat := SessionConfigOptionCategoryThoughtLevel
 	opt.Select.Description = &desc
 	opt.Select.Category = &cat
 	return &opt

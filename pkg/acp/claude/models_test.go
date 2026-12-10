@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/coder/acp-go-sdk"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func TestNormalizeSessionConfig(t *testing.T) {
@@ -46,8 +46,8 @@ func TestHaiku55SessionConfig(t *testing.T) {
 					t.Fatalf("CLI args = %v, want %s %s", args, flag, want)
 				}
 			}
-			if len(response.ConfigOptions) != 2 || response.ConfigOptions[1].Select.CurrentValue != acp.SessionConfigValueId(effort) {
-				t.Fatalf("session config = %+v, want Haiku effort %s", response.ConfigOptions, effort)
+			if len(response.ConfigOptions) != 3 || response.ConfigOptions[1].Select.CurrentValue != acp.SessionConfigValueId(effort) || response.ConfigOptions[2].ID() != acp.ModeConfigID {
+				t.Fatalf("session config = %+v, want Haiku effort %s and the mode", response.ConfigOptions, effort)
 			}
 		})
 	}
@@ -117,17 +117,56 @@ func TestDefaultModelDescriptionShowsResolvedModel(t *testing.T) {
 	}
 }
 
+// modeOption returns the mode select among a session's config options.
+func modeOption(options []acp.SessionConfigOption) *acp.SessionConfigOptionSelect {
+	for _, option := range options {
+		if option.ID() == acp.ModeConfigID {
+			return option.Select
+		}
+	}
+	return nil
+}
+
+// currentMode returns the mode a session's config options report, or "".
+func currentMode(options []acp.SessionConfigOption) string {
+	if mode := modeOption(options); mode != nil {
+		return string(mode.CurrentValue)
+	}
+	return ""
+}
+
+// modeValues returns the modes a session's config options offer.
+func modeValues(options []acp.SessionConfigOption) []string {
+	mode := modeOption(options)
+	if mode == nil {
+		return nil
+	}
+	var ids []string
+	for _, value := range acp.ConfigValues(mode.Options) {
+		ids = append(ids, string(value.Value))
+	}
+	return ids
+}
+
 func TestSessionModesExposeNormalizedModes(t *testing.T) {
-	state := buildSessionModeState("", true)
-	if state.CurrentModeId != "agent" {
-		t.Fatalf("current mode = %q, want agent", state.CurrentModeId)
+	options := []acp.SessionConfigOption{modeConfigOption("", true)}
+	if got := currentMode(options); got != "agent" {
+		t.Fatalf("current mode = %q, want agent", got)
 	}
-	if len(state.AvailableModes) != 3 || state.AvailableModes[0].Id != "agent" || state.AvailableModes[1].Id != "plan" || state.AvailableModes[2].Id != "unattended" {
-		t.Fatalf("available modes = %#v, want agent, plan, unattended", state.AvailableModes)
+	if got := modeValues(options); !slices.Equal(got, []string{"agent", "plan", "unattended"}) {
+		t.Fatalf("available modes = %v, want agent, plan, unattended", got)
 	}
-	state = buildSessionModeState("", false)
-	if len(state.AvailableModes) != 2 || state.AvailableModes[1].Id != "plan" {
-		t.Fatalf("modes without bypass = %#v, want agent, plan", state.AvailableModes)
+	if got := modeValues([]acp.SessionConfigOption{modeConfigOption("", false)}); !slices.Equal(got, []string{"agent", "plan"}) {
+		t.Fatalf("modes without bypass = %v, want agent, plan", got)
+	}
+}
+
+// The mode select comes last, after the model's own options.
+func TestModeIsTheLastConfigOption(t *testing.T) {
+	models := []ModelEntry{{ID: "sonnet", Name: "Sonnet", EffortLevels: []string{"low", "high"}}}
+	options := buildConfigOptions(models, "sonnet", "high", planModeID, true)
+	if len(options) != 3 || options[2].ID() != acp.ModeConfigID || currentMode(options) != planModeID {
+		t.Fatalf("config options = %+v, want model, effort and mode %s", options, planModeID)
 	}
 }
 
