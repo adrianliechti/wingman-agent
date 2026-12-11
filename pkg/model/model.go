@@ -89,6 +89,7 @@ var gpt61TerraEfforts = []string{"none", "low", "medium", "high", "xhigh", "max"
 var claudeAlwaysThinkingEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 var claudeHaiku55Efforts = []string{"none", "low", "medium", "high", "xhigh", "max"}
 var qwen38Efforts = []string{"none", "low", "medium", "xhigh"}
+var qwen4Efforts = []string{"none", "low", "high", "xhigh"}
 var nemotronEfforts = []string{"none", "medium", "high"}
 var nemotron3SuperEfforts = []string{"none", "low", "high"}
 var nemotronThinkingEfforts = []string{"none", "high"}
@@ -871,6 +872,29 @@ var Models = []Model{
 	// Alibaba
 
 	{
+		ID:        "qwen4-max",
+		Namespace: "qwen",
+		Name:      "Qwen 4 Max",
+		Class:     ClassLarge,
+
+		Output:  131_072,
+		Context: 1_000_000,
+
+		Efforts: qwen4Efforts,
+	},
+	{
+		ID:        "qwen4-35b-a3b",
+		Aliases:   []string{"qwen4-35b"},
+		Namespace: "qwen",
+		Name:      "Qwen4 35B",
+		Class:     ClassSmall,
+
+		Output:  131_072,
+		Context: 1_000_000,
+
+		Efforts: qwen4Efforts,
+	},
+	{
 		ID:        "qwen3.8-max",
 		Aliases:   []string{"qwen3.8-2.4t-a95b", "qwen3.8-max-0902"},
 		Namespace: "qwen",
@@ -1069,6 +1093,36 @@ var Models = []Model{
 
 		Output:  64_000,
 		Context: 256_000,
+	},
+
+	// Wingman
+
+	{
+		ID:        "wingman",
+		Namespace: "wingman",
+		Name:      "Wingman",
+		Class:     ClassMedium,
+
+		Output:  128_000,
+		Context: 400_000,
+	},
+	{
+		ID:        "wingman-cyber",
+		Namespace: "wingman",
+		Name:      "Wingman Cyber",
+		Class:     ClassMedium,
+
+		Output:  128_000,
+		Context: 400_000,
+	},
+	{
+		ID:        "wingman-mini",
+		Namespace: "wingman",
+		Name:      "Wingman Mini",
+		Class:     ClassSmall,
+
+		Output:  128_000,
+		Context: 400_000,
 	},
 }
 

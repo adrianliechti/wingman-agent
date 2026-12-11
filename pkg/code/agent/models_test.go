@@ -173,6 +173,8 @@ func TestModelSelectionPreservesConfiguredAliases(t *testing.T) {
 		{"MAI-Cyber-Flash", []string{"MAI-Cyber-Flash", "MAI-Cyber-2-Flash"}, "MAI-Cyber-Flash"},
 		{"GPT-6-SOL", []string{"openai/gpt-6-sol"}, "openai/gpt-6-sol"},
 		{"gpt-6-sol", []string{"gpt-6-sol", "openai/gpt-6-sol"}, "gpt-6-sol"},
+		{"qwen4-35b-a3b", []string{"qwen4-35b"}, "qwen4-35b"},
+		{"wingman-cyber", []string{"wingman", "wingman/Wingman-Cyber", "wingman-mini"}, "wingman/Wingman-Cyber"},
 		{"custom-deployment", []string{"custom-deployment"}, "custom-deployment"},
 	} {
 		t.Run(tc.configured, func(t *testing.T) {

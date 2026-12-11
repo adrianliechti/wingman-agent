@@ -15,6 +15,9 @@ func TestCurrentProviderModels(t *testing.T) {
 		context int
 		output  int
 	}{
+		{"wingman", "Wingman", ClassMedium, 400_000, 128_000},
+		{"wingman-mini", "Wingman Mini", ClassSmall, 400_000, 128_000},
+		{"wingman-cyber", "Wingman Cyber", ClassMedium, 400_000, 128_000},
 		{"thinkingmachines/Inkling-2-Small", "Inkling 2 Small", ClassSmall, 1_048_576, 131_072},
 		{"thinkingmachines/Inkling-2-Mini", "Inkling 2 Mini", ClassSmall, 1_048_576, 131_072},
 		{"microsoft/MAI-Cyber-2-Flash", "MAI Cyber 2 Flash", ClassMedium, 1_000_000, 64_000},
@@ -35,6 +38,8 @@ func TestCurrentProviderModels(t *testing.T) {
 		{"glm-5.3-flash", "GLM 5.3 Flash", ClassSmall, 1_000_000, 131_072},
 		{"deepseek-v4.1-flash", "DeepSeek V4.1 Flash", ClassSmall, 1_000_000, 384_000},
 		{"mistral-large-4", "Mistral Large 4", ClassLarge, 1_048_576, 262_144},
+		{"qwen/qwen4-max", "Qwen 4 Max", ClassLarge, 1_000_000, 131_072},
+		{"Qwen/Qwen4-35B-A3B", "Qwen4 35B", ClassSmall, 1_000_000, 131_072},
 		{"qwen3.8-flash", "Qwen 3.8 Flash", ClassSmall, 1_000_000, 131_072},
 		{"claude-sonnet-5-5", "Claude Sonnet 5.5", ClassMedium, 1_000_000, 128_000},
 		{"claude-haiku-5-5", "Claude Haiku 5.5", ClassSmall, 1_000_000, 128_000},
@@ -80,6 +85,9 @@ func TestCurrentProviderModelAvailability(t *testing.T) {
 		"glm-5.3":            true,
 		"MiniMax-M3":         true,
 		"grok-4.6":           true,
+		"qwen/qwen4-max":     true,
+		"qwen4-35b-a3b":      true,
+		"qwen3.8-max":        true,
 		"inkling-2-mini":     true,
 		"inkling-2-small":    true,
 
@@ -97,11 +105,38 @@ func TestCurrentProviderModelAvailability(t *testing.T) {
 		"gpt-6.2-astra", "openai/gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
 		"gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5-mini",
 		"claude-sonnet-5-5", "glm-5.3", "kimi-k3", "MiniMax-M3", "grok-4.6",
+		"qwen/qwen4-max", "qwen4-35b-a3b", "qwen3.8-max",
 		"inkling-2-small", "inkling-2-mini",
 		"MAI-Cyber-2-Flash", "MAI-Cyber-1.1-Flash", "MAI-Cyber-1-Flash",
 	}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("Available() ids = %v, want %v", ids, want)
+	}
+}
+
+func TestWingmanDeployments(t *testing.T) {
+	const cyber = "~wingman/WINGMAN-CYBER:latest"
+	available := Available(map[string]bool{
+		"wingman":              true,
+		"wingman-cyber":        true,
+		cyber:                  true,
+		"wingman-mini":         true,
+		"wingman-experimental": true,
+		"openai/wingman-cyber": true,
+		"gpt-6.2-sol":          true,
+	})
+	var ids []string
+	for _, m := range available {
+		ids = append(ids, m.ID)
+		if m.Namespace == "wingman" && (m.ContextTokens() != 400_000 || m.OutputTokens() != 128_000 || m.InputTokens() != 272_000) {
+			t.Errorf("unexpected limits for %q: %+v", m.ID, m)
+		}
+	}
+	if want := []string{"gpt-6.2-sol", "wingman", cyber, "wingman-mini"}; !slices.Equal(ids, want) {
+		t.Fatalf("Available() IDs = %v, want %v", ids, want)
+	}
+	if got := CanonicalID(cyber); got != "wingman-cyber" {
+		t.Errorf("CanonicalID(%q) = %q, want wingman-cyber", cyber, got)
 	}
 }
 
@@ -338,6 +373,7 @@ func TestCanonicalID(t *testing.T) {
 		"~openai/GPT-6-ASTRA:latest":         "gpt-6-astra",
 		"~openai/GPT-6.1-SOL:latest":         "gpt-6.1-sol",
 		"~openai/GPT-6.1-TERRA:latest":       "gpt-6.1-terra",
+		"qwen/qwen4-35b":                     "qwen4-35b-a3b",
 		"qwen/qwen3.8-27b:Q4_K_M":            "qwen3.8",
 		"anthropic/claude-sonnet-5-5:latest": "claude-sonnet-5-5",
 		"MiniMax-M3":                         "minimax-m3",
@@ -455,6 +491,7 @@ func TestRemovedModelsAreNotInCatalog(t *testing.T) {
 		"qwen3-coder-next",
 		"qwen3-coder-plus",
 		"qwen3-coder-flash",
+		"qwen4-35b-a3b-fp8",
 	} {
 		if _, ok := Find(id); ok {
 			t.Errorf("removed model %q is still in the catalog", id)
