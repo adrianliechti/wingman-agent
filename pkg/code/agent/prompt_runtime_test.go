@@ -242,13 +242,13 @@ func TestSharedPromptReferencesRegisteredToolSchemas(t *testing.T) {
 	// Base instructions and tool schemas stay invariant across unattended/plan
 	// mode switches to preserve prompt-cache prefixes; active restrictions move
 	// to session context and tool execution guards.
-	baseBefore := s.instructions()
+	baseBefore := s.baseInstructions()
 	assertTools(t, a, id, nil, []string{"elicit"})
 	if err := a.SetUnattended(t.Context(), id, true); err != nil {
 		t.Fatal(err)
 	}
 	assertTools(t, a, id, nil, []string{"elicit", "read"})
-	if s.instructions() != baseBefore {
+	if s.baseInstructions() != baseBefore {
 		t.Fatal("toggling unattended mutated cached base instructions")
 	}
 	if !strings.Contains(s.contextInstructions(), "# Unattended operation") {
@@ -279,7 +279,7 @@ func TestPromptGuidanceFollowsConfiguredTools(t *testing.T) {
 			var baseline string
 			for _, unattended := range []bool{false, true} {
 				s.unattended.Store(unattended)
-				got := s.instructions()
+				got := s.baseInstructions()
 				if baseline == "" {
 					baseline = got
 				} else if got != baseline {
@@ -301,6 +301,7 @@ func TestPromptGuidanceFollowsConfiguredTools(t *testing.T) {
 
 func TestDelegatedRequestsIncludeRuntimeAndActiveMode(t *testing.T) {
 	ws := newOptionsTestWorkspace(t)
+	writeInstructions(t, filepath.Join(ws.RootPath, "AGENTS.md"), "Project rule for all agents.")
 	type request struct {
 		Instructions string `json:"instructions"`
 		Tools        []struct {

@@ -37,7 +37,7 @@ var allGoScenarios = []string{
 	"adopt_sibling",
 	"edit_sibling",
 	"migrate_all",
-	"nested_rules",
+	"project_rules",
 }
 
 const refactorMovePrompt = `Refactor this repository cleanly:

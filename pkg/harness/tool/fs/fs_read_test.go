@@ -87,7 +87,7 @@ func TestReadTool(t *testing.T) {
 		}
 	})
 
-	t.Run("read honors limit larger than DefaultMaxLines", func(t *testing.T) {
+	t.Run("read uses byte budget and honors explicit line limits", func(t *testing.T) {
 
 		var b strings.Builder
 		for i := 1; i <= 3000; i++ {
@@ -95,6 +95,10 @@ func TestReadTool(t *testing.T) {
 		}
 		os.WriteFile(filepath.Join(tmpDir, "long.txt"), []byte(b.String()), 0644)
 
+		all, err := readTool.Execute(t.Context(), map[string]any{"file_path": "long.txt"})
+		if err != nil || !strings.Contains(all.Content.Text(), "3000\tL3000") {
+			t.Fatalf("short lines were omitted: %v", err)
+		}
 		result, err := readTool.Execute(context.Background(), map[string]any{
 			"file_path": "long.txt",
 			"limit":     2500,
@@ -105,7 +109,7 @@ func TestReadTool(t *testing.T) {
 		}
 
 		if !strings.Contains(result.Content.Text(), "2500\tL2500") {
-			t.Errorf("expected line 2500 in output (DefaultMaxLines was 2000), got: %s", result.Content.Text()[max(0, len(result.Content.Text())-200):])
+			t.Errorf("expected line 2500 in output, got: %s", result.Content.Text()[max(0, len(result.Content.Text())-200):])
 		}
 		if strings.Contains(result.Content.Text(), "2501\tL2501") {
 			t.Errorf("limit=2500 should stop at line 2500, got: %s", result.Content.Text()[max(0, len(result.Content.Text())-200):])

@@ -20,8 +20,9 @@ func TestLocalShellAndTimezoneFromEnvironment(t *testing.T) {
 	}
 }
 
-func TestProjectInstructionsRootFirstAndDeduped(t *testing.T) {
+func TestInstructionsRootFirstAndDeduped(t *testing.T) {
 	root := t.TempDir()
+	writeInstructions(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main")
 	sub := filepath.Join(root, "sub")
 	if err := os.Mkdir(sub, 0755); err != nil {
 		t.Fatal(err)
@@ -38,7 +39,7 @@ func TestProjectInstructionsRootFirstAndDeduped(t *testing.T) {
 	write(filepath.Join(sub, "AGENTS.md"), "sub rules")
 	write(filepath.Join(sub, "CLAUDE.md"), "sub rules")
 
-	found := findProjectInstructions(sub)
+	found := findInstructions(sub)
 	if len(found) != 3 {
 		t.Fatalf("expected 3 entries, got %d", len(found))
 	}
@@ -49,7 +50,7 @@ func TestProjectInstructionsRootFirstAndDeduped(t *testing.T) {
 		t.Fatalf("expected AGENTS.md before CLAUDE.md within a directory, got %s", found[1].path)
 	}
 
-	rendered, files, warnings := renderProjectInstructions(found, nil)
+	rendered, files, warnings := renderInstructions(found, nil)
 	if len(files) != 3 || len(warnings) != 0 {
 		t.Fatalf("cached files=%d warnings=%v", len(files), warnings)
 	}
@@ -61,14 +62,15 @@ func TestProjectInstructionsRootFirstAndDeduped(t *testing.T) {
 	}
 }
 
-func TestProjectInstructionsBudgetKeepsMostSpecific(t *testing.T) {
+func TestInstructionsPreserveLargeSources(t *testing.T) {
 	root := t.TempDir()
+	writeInstructions(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main")
 	sub := filepath.Join(root, "sub")
 	if err := os.Mkdir(sub, 0755); err != nil {
 		t.Fatal(err)
 	}
 
-	huge := strings.Repeat("general guidance line\n", projectInstructionsMaxBytes/20)
+	huge := strings.Repeat("general guidance line\n", 3000)
 	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte(huge), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -76,16 +78,16 @@ func TestProjectInstructionsBudgetKeepsMostSpecific(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rendered, _, _ := renderProjectInstructions(findProjectInstructions(sub), nil)
+	rendered, _, _ := renderInstructions(findInstructions(sub), nil)
 	if !strings.Contains(rendered, "subproject-specific rule") {
 		t.Fatal("the most specific instruction file must survive the budget cut")
 	}
-	if !strings.Contains(rendered, "omitted") {
-		t.Fatalf("expected an omission notice, got:\n%.200s", rendered)
+	if !strings.Contains(rendered, strings.TrimSpace(huge)) {
+		t.Fatalf("expected complete root guidance, got:\n%.200s", rendered)
 	}
 }
 
-func TestProjectInstructionsRetainFailedSourcesAndRefreshOthers(t *testing.T) {
+func TestInstructionsRetainFailedSourcesAndRefreshOthers(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "AGENTS.md")
 	other := filepath.Join(root, "CLAUDE.md")
@@ -97,7 +99,7 @@ func TestProjectInstructionsRetainFailedSourcesAndRefreshOthers(t *testing.T) {
 	}
 	write(path, "old-a")
 	write(other, "rule-b")
-	var cache projectInstructionCache
+	var cache instructionCache
 	initial, warnings := cache.load(root)
 	if !strings.Contains(initial, "old-a") || !strings.Contains(initial, "rule-b") || len(warnings) != 0 {
 		t.Fatalf("initial=%q warnings=%v", initial, warnings)
@@ -163,38 +165,38 @@ func TestProjectInstructionsRetainFailedSourcesAndRefreshOthers(t *testing.T) {
 	}
 }
 
-func TestProjectInstructionsStatFailureAndReadRace(t *testing.T) {
+func TestInstructionsStatFailureAndReadRace(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "AGENTS.md")
 	if err := os.WriteFile(path, []byte("retained"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	entries := findProjectInstructions(root)
-	_, previous, _ := renderProjectInstructions(entries, nil)
+	entries := findInstructions(root)
+	_, previous, _ := renderInstructions(entries, nil)
 	entries[0].err = &os.PathError{Op: "stat", Path: path, Err: os.ErrPermission}
-	got, files, warnings := renderProjectInstructions(entries, previous)
+	got, files, warnings := renderInstructions(entries, previous)
 	if !strings.Contains(got, "retained") || len(warnings) != 1 || files[path].warning == "" {
 		t.Fatalf("stat failure=%q files=%+v warnings=%v", got, files, warnings)
 	}
-	if got, _, warnings := renderProjectInstructions(entries, nil); got != "" || len(warnings) != 1 {
+	if got, _, warnings := renderInstructions(entries, nil); got != "" || len(warnings) != 1 {
 		t.Fatalf("initial stat failure invented guidance: %q %v", got, warnings)
 	}
 	entries[0].err = nil
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if got, files, warnings := renderProjectInstructions(entries, files); got != "" || len(files) != 0 || len(warnings) != 0 {
+	if got, files, warnings := renderInstructions(entries, files); got != "" || len(files) != 0 || len(warnings) != 0 {
 		t.Fatalf("discovery/read deletion race retained guidance: %q %v", got, warnings)
 	}
 }
 
-func TestProjectInstructionsInitialFailureIsRetried(t *testing.T) {
+func TestInstructionsInitialFailureIsRetried(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "AGENTS.md")
 	if err := os.Mkdir(path, 0755); err != nil {
 		t.Fatal(err)
 	}
-	var cache projectInstructionCache
+	var cache instructionCache
 	for attempt := range 2 {
 		got, warnings := cache.load(root)
 		if got != "" || len(warnings) != 1-attempt {

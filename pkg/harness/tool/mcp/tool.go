@@ -28,7 +28,7 @@ const (
 
 	// maxDescriptionBytes bounds what a single MCP tool can permanently add to
 	// every request; verbose servers otherwise inflate the prompt unbounded.
-	maxDescriptionBytes = 2 * 1024
+	maxDescriptionBytes = 4 * 1024
 
 	maxApprovalArgumentBytes = 4 * 1024
 )

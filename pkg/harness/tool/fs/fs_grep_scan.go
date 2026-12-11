@@ -124,11 +124,23 @@ func countFileMatches(ctx context.Context, fsys fs.FS, path string, re *regexp.R
 	return count, grepScanError(ctx, scanner)
 }
 
-func grepDisplayLine(line string) string {
-	if len(line) > MaxLineDisplayLength {
-		return text.HeadBytes(line, MaxLineDisplayLength-3) + "..."
+// On exceptionally long lines, show the first match with surrounding context.
+// Leave space for the path, line number and pagination notice.
+func grepDisplayLine(line string, match int) string {
+	const size = searchResultBudget / 2
+	if len(line) <= size {
+		return line
 	}
-	return line
+	match = min(max(match, 0), len(line))
+	before := text.TailBytes(line[:match], max(size/8, size-(len(line)-match)))
+	after := text.HeadBytes(line[match:], size-len(before))
+	if len(before) < match {
+		before = "..." + before
+	}
+	if match+len(after) < len(line) {
+		after += "..."
+	}
+	return before + after
 }
 
 func searchFileWithContext(ctx context.Context, fsys fs.FS, path, display string, cfg *grepArgs, emit func(string) bool) error {
@@ -145,7 +157,7 @@ func searchFileWithContext(ctx context.Context, fsys fs.FS, path, display string
 				return err
 			}
 			line++
-			if cfg.re.Match(scanner.Bytes()) && !emit(formatGrepLine(display, line, true, grepDisplayLine(scanner.Text()), cfg.showLineNumbers)) {
+			if match := cfg.re.FindIndex(scanner.Bytes()); match != nil && !emit(formatGrepLine(display, line, true, grepDisplayLine(scanner.Text(), match[0]), cfg.showLineNumbers)) {
 				return errGrepPageFull
 			}
 		}
@@ -157,7 +169,7 @@ func searchFileWithContext(ctx context.Context, fsys fs.FS, path, display string
 		return err
 	}
 	var lines []string
-	var matched []bool
+	var matches []int // Byte offset of first match, or -1 for context.
 	if cfg.multiline {
 		// Match the original bytes, including CRLF and the final newline. Only
 		// display formatting removes line terminators.
@@ -166,10 +178,11 @@ func searchFileWithContext(ctx context.Context, fsys fs.FS, path, display string
 		if strings.HasSuffix(full, "\n") {
 			lines = lines[:len(lines)-1]
 		}
-		matched = make([]bool, len(lines))
+		matches = make([]int, len(lines))
 		starts := make([]int, len(lines))
 		offset := 0
 		for i, line := range lines {
+			matches[i] = -1
 			starts[i] = offset
 			offset += len(line) + 1
 		}
@@ -180,7 +193,9 @@ func searchFileWithContext(ctx context.Context, fsys fs.FS, path, display string
 			first := lineContaining(starts, span[0])
 			last := lineContaining(starts, max(span[0], span[1]-1))
 			for i := first; i <= last; i++ {
-				matched[i] = true
+				if matches[i] < 0 {
+					matches[i] = max(0, span[0]-starts[i])
+				}
 			}
 		}
 	} else {
@@ -191,7 +206,11 @@ func searchFileWithContext(ctx context.Context, fsys fs.FS, path, display string
 			}
 			line := scanner.Text()
 			lines = append(lines, line)
-			matched = append(matched, cfg.re.MatchString(line))
+			offset := -1
+			if hit := cfg.re.FindStringIndex(line); hit != nil {
+				offset = hit[0]
+			}
+			matches = append(matches, offset)
 		}
 		if err := grepScanError(ctx, scanner); err != nil {
 			return err
@@ -203,7 +222,7 @@ func searchFileWithContext(ctx context.Context, fsys fs.FS, path, display string
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !matched[i] {
+		if matches[i] < 0 {
 			continue
 		}
 		start := max(0, i-cfg.beforeContext)
@@ -212,8 +231,8 @@ func searchFileWithContext(ctx context.Context, fsys fs.FS, path, display string
 			return errGrepPageFull
 		}
 		for j := max(start, lastPrinted+1); j <= end; j++ {
-			line := grepDisplayLine(strings.TrimSuffix(lines[j], "\r"))
-			if !emit(formatGrepLine(display, j+1, matched[j], line, cfg.showLineNumbers)) {
+			line := grepDisplayLine(strings.TrimSuffix(lines[j], "\r"), matches[j])
+			if !emit(formatGrepLine(display, j+1, matches[j] >= 0, line, cfg.showLineNumbers)) {
 				return errGrepPageFull
 			}
 			lastPrinted = j

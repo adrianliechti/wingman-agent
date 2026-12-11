@@ -28,7 +28,8 @@ const (
 	// MaxConcurrent guards provider rate limits, not local resources — the
 	// runs are IO-bound model streams, so CPU count is irrelevant.
 	MaxConcurrent = 16
-	MaxPerSession = 50
+	// MaxHistory bounds completed tasks available for inspection and follow-up.
+	MaxHistory = 50
 )
 
 type Task struct {
@@ -369,11 +370,10 @@ type Registry struct {
 
 	events chan Event
 
-	mu       sync.Mutex
-	tasks    []*Task
-	running  int
-	launched int
-	stateCh  chan struct{}
+	mu      sync.Mutex
+	tasks   []*Task
+	running int
+	stateCh chan struct{}
 
 	// A blocked Wait returns a finished task's result inline. Its completion
 	// event is held meanwhile so the same report is not also delivered as a
@@ -400,7 +400,7 @@ func newRegistry(path string) *Registry {
 	return &Registry{
 		ctx:      ctx,
 		cancel:   cancel,
-		events:   make(chan Event, MaxPerSession),
+		events:   make(chan Event, MaxHistory),
 		stateCh:  make(chan struct{}),
 		waiting:  map[*Task]int{},
 		deferred: map[*Task]Event{},
@@ -463,8 +463,7 @@ func (r *Registry) LaunchAgent(agentID, description, agentType string, prepare f
 
 // RunAgent tracks a synchronous call from its start, including activity,
 // cancellation and durable history. Its result is returned inline, so it emits
-// no completion notification. At the session limit it runs without tracking,
-// preserving synchronous calls as a fallback when background work is capped.
+// no completion notification.
 func (r *Registry) RunAgent(ctx context.Context, agentID, description, agentType string, prepare func(*Task) error, run func(context.Context, *Task) (string, error)) (*Task, string, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -473,10 +472,6 @@ func (r *Registry) RunAgent(ctx context.Context, agentID, description, agentType
 	t, err := r.start(agentID, description, agentType, cancel, false, prepare)
 	if err != nil {
 		return nil, "", err
-	}
-	if t == nil {
-		out, err := run(ctx, nil)
-		return nil, out, err
 	}
 	out, err := r.execute(ctx, cancel, t, false, run)
 	return t, out, err
@@ -492,23 +487,14 @@ func (r *Registry) start(agentID, description, agentType string, cancel context.
 		r.mu.Unlock()
 		return nil, fmt.Errorf("too many background agents running (max %d); wait for one to finish or run this agent synchronously", MaxConcurrent)
 	}
-	if r.launched >= MaxPerSession {
-		r.mu.Unlock()
-		if !background {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("background agent limit reached for this session (max %d)", MaxPerSession)
-	}
-
 	if agentID == "" {
 		agentID = uuid.NewString()
 	}
-	if r.hasAgentIDLocked(agentID) {
+	taskID, err := r.uniqueTaskIDLocked(agentID)
+	if err != nil {
 		r.mu.Unlock()
-		cancel()
-		return nil, fmt.Errorf("background agent identity %s already exists", agentID)
+		return nil, err
 	}
-	taskID := r.uniqueTaskIDLocked(agentID)
 	t := &Task{
 		ID:          taskID,
 		AgentID:     agentID,
@@ -522,7 +508,6 @@ func (r *Registry) start(agentID, description, agentType string, cancel context.
 	}
 	r.tasks = append(r.tasks, t)
 	r.running++
-	r.launched++
 	r.mu.Unlock()
 	ready := false
 	defer func() {
@@ -530,7 +515,6 @@ func (r *Registry) start(agentID, description, agentType string, cancel context.
 			r.mu.Lock()
 			r.removeTaskLocked(t)
 			r.running--
-			r.launched--
 			r.mu.Unlock()
 			cancel()
 		}
@@ -553,8 +537,7 @@ func (r *Registry) start(agentID, description, agentType string, cancel context.
 
 // Adopt registers an already-finished run (a synchronous agent call) so it can
 // be inspected and resumed like a background task. It emits no event — the
-// result was already delivered inline. Returns nil when the registry is closed
-// or at capacity; the caller then skips follow-up support.
+// result was already delivered inline. Returns nil when the registry is closed.
 func (r *Registry) Adopt(description, agentType, result string, elapsed time.Duration) *Task {
 	t, _ := r.AdoptAgent(uuid.NewString(), description, agentType, result, elapsed, nil)
 	return t
@@ -564,7 +547,7 @@ func (r *Registry) Adopt(description, agentType, result string, elapsed time.Dur
 // visible to agent_send or UI readers.
 func (r *Registry) AdoptAgent(agentID, description, agentType, result string, elapsed time.Duration, prepare func(*Task) error) (*Task, error) {
 	r.mu.Lock()
-	if r.ctx.Err() != nil || r.launched >= MaxPerSession {
+	if r.ctx.Err() != nil {
 		r.mu.Unlock()
 		return nil, nil
 	}
@@ -573,11 +556,11 @@ func (r *Registry) AdoptAgent(agentID, description, agentType, result string, el
 	if agentID == "" {
 		agentID = uuid.NewString()
 	}
-	if r.hasAgentIDLocked(agentID) {
+	taskID, err := r.uniqueTaskIDLocked(agentID)
+	if err != nil {
 		r.mu.Unlock()
-		return nil, fmt.Errorf("background agent identity %s already exists", agentID)
+		return nil, err
 	}
-	taskID := r.uniqueTaskIDLocked(agentID)
 	t := &Task{
 		ID:          taskID,
 		AgentID:     agentID,
@@ -587,18 +570,17 @@ func (r *Registry) AdoptAgent(agentID, description, agentType, result string, el
 		status:      StatusDone,
 		result:      result,
 		finished:    now,
+		finishing:   true,
 		seq:         1,
 		registry:    r,
 	}
 	r.tasks = append(r.tasks, t)
-	r.launched++
 	r.mu.Unlock()
 	ready := false
 	defer func() {
 		if !ready {
 			r.mu.Lock()
 			r.removeTaskLocked(t)
-			r.launched--
 			r.mu.Unlock()
 		}
 	}()
@@ -607,6 +589,10 @@ func (r *Registry) AdoptAgent(agentID, description, agentType, result string, el
 			return nil, err
 		}
 	}
+	t.mu.Lock()
+	t.finishing = false
+	t.mu.Unlock()
+	r.trimHistory()
 	if err := r.persist(); err != nil {
 		return nil, err
 	}
@@ -617,22 +603,50 @@ func (r *Registry) AdoptAgent(agentID, description, agentType, result string, el
 	return t, nil
 }
 
+// Trim only completed runs. A follow-up refreshes the completion time even
+// though the task keeps its original position in the registry.
+func (r *Registry) trimHistory() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.tasks) <= MaxHistory {
+		return
+	}
+	type completed struct {
+		task *Task
+		at   time.Time
+	}
+	var done []completed
+	for _, t := range r.tasks {
+		t.mu.Lock()
+		if t.status != StatusRunning {
+			done = append(done, completed{t, t.finished})
+		}
+		t.mu.Unlock()
+	}
+	if len(done) <= MaxHistory {
+		return
+	}
+	slices.SortStableFunc(done, func(a, b completed) int { return a.at.Compare(b.at) })
+	for _, old := range done[:len(done)-MaxHistory] {
+		if r.waiting[old.task] == 0 && old.task.Status() != StatusRunning {
+			r.removeTaskLocked(old.task)
+			r.agentJournals.Delete(old.task.ID)
+		}
+	}
+}
+
 func (r *Registry) removeTaskLocked(target *Task) {
 	if i := slices.Index(r.tasks, target); i >= 0 {
 		r.tasks = slices.Delete(r.tasks, i, i+1)
 	}
 }
 
-func (r *Registry) hasAgentIDLocked(agentID string) bool {
+func (r *Registry) uniqueTaskIDLocked(agentID string) (string, error) {
 	for _, task := range r.tasks {
 		if task.AgentID == agentID {
-			return true
+			return "", fmt.Errorf("background agent identity %s already exists", agentID)
 		}
 	}
-	return false
-}
-
-func (r *Registry) uniqueTaskIDLocked(agentID string) string {
 	base := agentID
 	if len(base) > 8 {
 		base = base[:8]
@@ -647,7 +661,13 @@ func (r *Registry) uniqueTaskIDLocked(agentID string) string {
 			}
 		}
 		if available {
-			return candidate
+			archived, err := r.hasArchivedJournal(candidate)
+			if err != nil {
+				return "", err
+			}
+			if !archived {
+				return candidate, nil
+			}
 		}
 		candidate = fmt.Sprintf("%s-%d", base, suffix)
 	}
@@ -666,9 +686,9 @@ func (r *Registry) Relaunch(t *Task, run func(ctx context.Context, t *Task) (str
 		r.mu.Unlock()
 		return fmt.Errorf("too many background agents running (max %d); wait for one to finish", MaxConcurrent)
 	}
-	if r.launched >= MaxPerSession {
+	if !slices.Contains(r.tasks, t) {
 		r.mu.Unlock()
-		return fmt.Errorf("background agent limit reached for this session (max %d)", MaxPerSession)
+		return fmt.Errorf("agent is no longer in the session history")
 	}
 
 	t.mu.Lock()
@@ -697,7 +717,6 @@ func (r *Registry) Relaunch(t *Task, run func(ctx context.Context, t *Task) (str
 	t.mu.Unlock()
 
 	r.running++
-	r.launched++
 	r.mu.Unlock()
 	started := false
 	defer func() {
@@ -716,7 +735,6 @@ func (r *Registry) Relaunch(t *Task, run func(ctx context.Context, t *Task) (str
 		t.mu.Unlock()
 		r.mu.Lock()
 		r.running--
-		r.launched--
 		r.mu.Unlock()
 		cancel()
 	}()
@@ -773,6 +791,7 @@ func (r *Registry) execute(ctx context.Context, cancel context.CancelFunc, t *Ta
 	t.result = result
 	t.mu.Unlock()
 
+	r.trimHistory()
 	persistErr := r.persistCompletion()
 	t.mu.Lock()
 	if persistErr != nil && r.ctx.Err() == nil {

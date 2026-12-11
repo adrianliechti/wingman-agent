@@ -125,7 +125,7 @@ func (s *sessionState) configureHarness() {
 	sessionCfg.PinTools = true
 	sessionCfg.FilterTools = s.filterTools
 	s.harness.PrepareTurn = s.prepareTurn
-	sessionCfg.Instructions = s.instructions
+	sessionCfg.Instructions = s.baseInstructions
 	sessionCfg.ContextInstructions = s.contextInstructions
 	sessionCfg.ContextSections = s.contextSections
 	sessionCfg.PermissionMode = s.permissionMode

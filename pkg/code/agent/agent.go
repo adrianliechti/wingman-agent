@@ -90,8 +90,8 @@ type sessionState struct {
 	hookContextMu sync.Mutex
 	hookContext   []string
 
-	projectInstructionsMu   sync.Mutex
-	projectInstructionCache projectInstructionCache
+	instructionsMu   sync.Mutex
+	instructionCache instructionCache
 
 	startSource string
 }
@@ -704,10 +704,6 @@ func (a *Agent) Tools(id string) []tool.Tool {
 	return s.harness.AvailableTools()
 }
 
-// execExitNotifyLimit caps how much trailing output of a backgrounded command
-// an exit notification injects into the conversation.
-const execExitNotifyLimit = 16 * 1024
-
 func execExitEvent(e shell.ExecExit) task.Event {
 	description := e.Description
 	if description == "" {
@@ -719,12 +715,15 @@ func execExitEvent(e shell.ExecExit) task.Event {
 		status = task.StatusFailed
 	}
 
-	result := e.Notice
-	if out := strings.TrimSpace(e.Output); out != "" {
-		if len(out) > execExitNotifyLimit {
-			out = "[earlier output truncated]\n" + text.TailLines(out, execExitNotifyLimit)
+	result := text.HeadBytes(e.Notice, tool.MaxInlineResultBytes)
+	const heading = "\n\nOutput:\n"
+	const marker = "[earlier output truncated]\n"
+	budget := tool.MaxInlineResultBytes - len(result) - len(heading)
+	if out := strings.TrimSpace(e.Output); out != "" && budget > len(marker) {
+		if len(out) > budget {
+			out = marker + text.TailLines(out, budget-len(marker))
 		}
-		result += "\n\nOutput:\n" + out
+		result += heading + out
 	}
 
 	return task.Event{
@@ -798,7 +797,6 @@ func (s *sessionState) prepareTurn(ctx context.Context, input []harness.Content)
 			input = append(slices.Clone(input), harness.Content{Text: "Some MCP servers are unavailable: " + err.Error(), Hidden: true})
 		}
 	}
-	s.scanNestedInstructions(ctx)
 	return input, nil
 }
 
@@ -880,8 +878,6 @@ func (s *sessionState) takeHookContext() []string {
 	return parts
 }
 
-const fileChangeNoticeMax = 20
-
 var fileChangeInterval = 2 * time.Second
 
 func (s *sessionState) takeFileChanges() []string {
@@ -897,14 +893,23 @@ func formatFileChangeNotice(paths []string) string {
 		return ""
 	}
 
-	listed := paths
-	suffix := ""
-	if len(listed) > fileChangeNoticeMax {
-		suffix = fmt.Sprintf(" (and %d more)", len(listed)-fileChangeNoticeMax)
-		listed = listed[:fileChangeNoticeMax]
+	const prefix = "<system-reminder>These files changed on disk outside this session's file tools (edited by the user, a linter, or a shell command): "
+	const suffix = ". Your memory of their content is stale — re-read them before editing, take the external changes into account, and never revert them.</system-reminder>"
+	var b strings.Builder
+	b.WriteString(prefix)
+	for i, path := range paths {
+		// Reserve room for the omitted count and never split a path.
+		if b.Len()+2+len(path)+len(suffix)+32 > tool.MaxInlineResultBytes {
+			fmt.Fprintf(&b, " (and %d more)", len(paths)-i)
+			break
+		}
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(path)
 	}
-
-	return fmt.Sprintf("<system-reminder>These files changed on disk outside this session's file tools (edited by the user, a linter, or a shell command): %s%s. Your memory of their content is stale — re-read them before editing, take the external changes into account, and never revert them.</system-reminder>", strings.Join(listed, ", "), suffix)
+	b.WriteString(suffix)
+	return b.String()
 }
 
 func (s *sessionState) catalogTools() []tool.Tool {
@@ -1007,7 +1012,7 @@ func planModeEffectExecute(t tool.Tool) func(context.Context, map[string]any) (t
 	}
 }
 
-func (s *sessionState) instructions() string {
+func (s *sessionState) baseInstructions() string {
 	option, _ := s.parent.roleModel(s, "")
 	tools := s.harness.AvailableTools()
 	base, data := instructionTemplate(option.ID, prompt.SectionData{
@@ -1087,27 +1092,23 @@ func (s *sessionState) instructionsData() prompt.SectionData {
 	if len(s.fileReadRoots) > 0 {
 		readRoots = promptRoots(append([]string{ws.RootPath}, s.fileReadRoots...))
 	}
-	nested := s.nestedInstructions()
 	return prompt.SectionData{
-		ToolNames:           promptToolNames(s.harness.AvailableTools()),
-		PlanMode:            s.currentMode() == modePlan,
-		UnattendedMode:      s.unattended.Load(),
-		Date:                now.Format("2006-01-02"),
-		Timezone:            localTimezone(now),
-		OS:                  runtime.GOOS,
-		Arch:                runtime.GOARCH,
-		WorkingDir:          ws.RootPath,
-		Shell:               localShell(),
-		FileReadRoots:       readRoots,
-		FileWriteRoots:      promptRoots(append([]string{ws.RootPath}, s.fileWriteRoots...)),
-		ShellContext:        shellContext,
-		MemoryDir:           ws.MemoryPath,
-		MemoryContent:       ws.MemoryContent(),
-		Skills:              skill.FormatForPrompt(ws.Skills()),
-		ProjectInstructions: s.projectInstructions(),
-
-		NestedInstructions:      nested.files,
-		NestedInstructionsKnown: nested.known,
+		ToolNames:      promptToolNames(s.harness.AvailableTools()),
+		PlanMode:       s.currentMode() == modePlan,
+		UnattendedMode: s.unattended.Load(),
+		Date:           now.Format("2006-01-02"),
+		Timezone:       localTimezone(now),
+		OS:             runtime.GOOS,
+		Arch:           runtime.GOARCH,
+		WorkingDir:     ws.RootPath,
+		Shell:          localShell(),
+		FileReadRoots:  readRoots,
+		FileWriteRoots: promptRoots(append([]string{ws.RootPath}, s.fileWriteRoots...)),
+		ShellContext:   shellContext,
+		MemoryDir:      ws.MemoryPath,
+		MemoryContent:  ws.MemoryContent(),
+		Skills:         skill.FormatForPrompt(ws.Skills()),
+		Instructions:   s.instructions(),
 	}
 }
 

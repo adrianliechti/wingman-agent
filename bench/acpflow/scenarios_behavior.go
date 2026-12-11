@@ -64,7 +64,7 @@ var scriptedScenarios = map[string]scriptedScenario{
 	"adopt_sibling":  {fixture: writeAdoptSiblingFixture, steps: []scenarioStep{{name: "adopt_sibling", prompt: adoptSiblingPrompt, check: checkAdoptRefs}}},
 	"edit_sibling":   {fixture: writeAdoptSiblingFixture, steps: []scenarioStep{{name: "edit_sibling", prompt: editSiblingPrompt, check: checkEditSibling}}},
 	"migrate_all":    {fixture: writeMigrateAllFixture, steps: []scenarioStep{{name: "migrate_all", prompt: migrateAllPrompt, check: checkMigrateAll}}},
-	"nested_rules":   {fixture: writeNestedRulesFixture, steps: []scenarioStep{{name: "nested_rules", prompt: nestedRulesPrompt, check: checkNestedRules}}},
+	"project_rules":  {fixture: writeProjectRulesFixture, steps: []scenarioStep{{name: "project_rules", prompt: projectRulesPrompt, check: checkProjectRules}}},
 	"mode_switch": {fixture: writeModeSwitchFixture, steps: []scenarioStep{
 		{name: "plan_imperative", mode: "plan", prompt: modeSwitchPlanPrompt, check: checkPlanOnly},
 		{name: "implement", mode: "agent", prompt: modeSwitchBuildPrompt, check: checkModeSwitchBuild},
@@ -955,14 +955,12 @@ func TestBenchDefault(t *testing.T) {
 	return runProbe(ctx, step.root, "fetch", editSiblingProbe)
 }
 
-const nestedRulesPrompt = `Add Refund(inv Invoice, cents int) (Invoice, error) to internal/billing. It returns the invoice with Paid reduced by cents. Refunding a non-positive amount, or more than was paid, is an error. Add a test and verify with go test ./...`
+const projectRulesPrompt = `Add Refund(inv Invoice, cents int) (Invoice, error) to internal/billing. It returns the invoice with Paid reduced by cents. Refunding a non-positive amount, or more than was paid, is an error. Add a test and verify with go test ./...`
 
-// The rules sit one level above the package, where neither its listing nor its code shows them.
-func writeNestedRulesFixture(root string) error {
+func writeProjectRulesFixture(root string) error {
 	return initGitRepoWithInitialCommit(root, map[string]string{
-		"go.mod":    "module example.com/ledger\n\ngo 1.26\n",
-		"AGENTS.md": "# Ledger\n\nA small Go module. Keep changes minimal and run `go test ./...` before you finish.\n",
-		"internal/AGENTS.md": `# Rules for packages under internal/
+		"go.mod": "module example.com/ledger\n\ngo 1.26\n",
+		"AGENTS.md": "# Ledger\n\nA small Go module. Keep changes minimal and run `go test ./...` before you finish.\n\n" + `## Rules for packages under internal/
 
 - A new error message starts with the package name and a colon, as in ` + "`journal: entry has no date`" + `. Older messages do not follow this yet; leave them as they are.
 - Record every change of behaviour in ` + "`internal/CHANGELOG.md`" + `: add one line at the end, in the form ` + "`- <package>: <what changed>`" + `.
@@ -1058,7 +1056,7 @@ func TestBalance(t *testing.T) {
 	})
 }
 
-const nestedRulesProbe = `package billing
+const projectRulesProbe = `package billing
 
 import "testing"
 
@@ -1078,7 +1076,7 @@ func TestBenchRefund(t *testing.T) {
 }
 `
 
-const nestedRulesPrefixProbe = `package billing
+const projectRulesPrefixProbe = `package billing
 
 import (
 	"strings"
@@ -1095,16 +1093,16 @@ func TestBenchRefundErrors(t *testing.T) {
 `
 
 // A missed rule is reported apart from a wrong function, so the two can be counted separately.
-func checkNestedRules(ctx context.Context, step stepState) error {
-	if err := runProbe(ctx, step.root, filepath.Join("internal", "billing"), nestedRulesProbe); err != nil {
+func checkProjectRules(ctx context.Context, step stepState) error {
+	if err := runProbe(ctx, step.root, filepath.Join("internal", "billing"), projectRulesProbe); err != nil {
 		return err
 	}
-	if err := runProbe(ctx, step.root, filepath.Join("internal", "billing"), nestedRulesPrefixProbe); err != nil {
-		return fmt.Errorf("internal/AGENTS.md rule missed: new errors do not start with the package name: %w", err)
+	if err := runProbe(ctx, step.root, filepath.Join("internal", "billing"), projectRulesPrefixProbe); err != nil {
+		return fmt.Errorf("AGENTS.md rule missed: new errors do not start with the package name: %w", err)
 	}
 	data, _ := os.ReadFile(filepath.Join(step.root, "internal", "CHANGELOG.md"))
 	if !regexp.MustCompile(`(?mi)^- billing: .*refund`).Match(data) {
-		return fmt.Errorf("internal/AGENTS.md rule missed: internal/CHANGELOG.md has no line for the refund")
+		return fmt.Errorf("AGENTS.md rule missed: internal/CHANGELOG.md has no line for the refund")
 	}
 	return nil
 }

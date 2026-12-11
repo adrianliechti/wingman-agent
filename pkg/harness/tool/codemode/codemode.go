@@ -44,7 +44,6 @@ const (
 	maxProgressBytes = 120
 	// maxSignatureBytes bounds the return types listed in the description.
 	maxSignatureBytes = 6 * 1024
-	maxFindings       = 5
 
 	// prelude runs before every script, so the modules scripts reach for
 	// need no import.
@@ -133,17 +132,13 @@ func Annotate(offered []tool.Tool) []tool.Tool {
 	if len(names) == 0 {
 		return offered
 	}
-	// Whole signatures only: the ones over the budget are named instead.
-	shown := len(names)
-	for shown > 0 && len(registry.Signatures(names[:shown]...)) > maxSignatureBytes {
-		shown--
-	}
+	// Render shared type definitions once. Large catalogs still list every
+	// tool by name and provide exact signatures on a rejected call.
 	section := "\nThese tools return values, not text:"
-	if shown > 0 {
-		section += "\n```python\n" + strings.TrimSpace(registry.Signatures(names[:shown]...)) + "\n```"
-	}
-	if rest := names[shown:]; len(rest) > 0 {
-		section += "\nAlso " + strings.Join(rest, ", ") + ": a rejected script shows their signatures."
+	if signatures := registry.Signatures(names...); len(signatures) <= maxSignatureBytes {
+		section += "\n```python\n" + strings.TrimSpace(signatures) + "\n```"
+	} else {
+		section += " " + strings.Join(names, ", ") + ". A rejected script shows the signatures of the tools it calls."
 	}
 	offered = slices.Clone(offered)
 	offered[index].Description += section
@@ -451,7 +446,7 @@ func hints(registry *tools.Registry, code, traceback, findings string) string {
 	for _, finding := range strings.Split(findings, "\n") {
 		// script.py:LINE:COLUMN: severity[rule] message
 		parts := strings.SplitN(finding, ":", 3)
-		if len(parts) == 3 && lines[parts[1]] && len(flagged) < maxFindings {
+		if len(parts) == 3 && lines[parts[1]] {
 			flagged = append(flagged, strings.TrimSpace(finding))
 		}
 	}

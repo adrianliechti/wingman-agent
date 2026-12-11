@@ -191,25 +191,22 @@ type SectionData struct {
 	EditCheck bool
 	// ModeInstructions follows shared tool guidance so Plan and unattended
 	// restrictions retain precedence over the model's implementation defaults.
-	ModeInstructions    string
-	PlanMode            bool
-	UnattendedMode      bool
-	Date                string
-	Timezone            string
-	OS                  string
-	Arch                string
-	WorkingDir          string
-	Shell               string
-	FileReadRoots       []string
-	FileWriteRoots      []string
-	ShellContext        string
-	MemoryDir           string
-	MemoryContent       string
-	Skills              string
-	ProjectInstructions string
-	// NestedInstructions lists the instruction files below the working directory. When NestedInstructionsKnown is false the model looks for them itself.
-	NestedInstructions      []string
-	NestedInstructionsKnown bool
+	ModeInstructions string
+	PlanMode         bool
+	UnattendedMode   bool
+	Date             string
+	Timezone         string
+	OS               string
+	Arch             string
+	WorkingDir       string
+	Shell            string
+	FileReadRoots    []string
+	FileWriteRoots   []string
+	ShellContext     string
+	MemoryDir        string
+	MemoryContent    string
+	Skills           string
+	Instructions     string
 }
 
 func (d SectionData) HasTools(names ...string) bool {

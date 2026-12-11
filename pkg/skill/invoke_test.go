@@ -114,6 +114,19 @@ func TestStackedSlashSkillsShareTrailingArguments(t *testing.T) {
 	}
 }
 
+func TestLongSkillStackSharesArguments(t *testing.T) {
+	skills := []Skill{{Name: "a"}, {Name: "b"}, {Name: "c"}, {Name: "d"}, {Name: "e"}, {Name: "f"}, {Name: "g"}, {Name: "h"}}
+	invs := Invocations("/a $b /c $d /e $f /g $h shared arguments", skills)
+	if len(invs) != len(skills) {
+		t.Fatalf("got %d invocations, want %d", len(invs), len(skills))
+	}
+	for i, inv := range invs {
+		if inv.Skill.Name != skills[i].Name || inv.Args != "shared arguments" {
+			t.Errorf("invocation %d: %s args = %q", i, inv.Skill.Name, inv.Args)
+		}
+	}
+}
+
 func TestLeadingDollarSkillsReceiveTrailingArguments(t *testing.T) {
 	skills := []Skill{{Name: "speckit-specify"}, {Name: "speckit-plan"}}
 	invs := Invocations(`$speckit-specify $speckit-plan "authentication flow"`, skills)

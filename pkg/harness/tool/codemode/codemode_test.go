@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-monty/tools"
+
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
@@ -408,6 +410,32 @@ func TestOutputSchemaReturnsValues(t *testing.T) {
 	}
 	if same := Annotate([]tool.Tool{issues, plain}); len(same) != 2 {
 		t.Error("tools changed without the code tool")
+	}
+}
+
+func TestLargeCatalogListsEveryValueToolByName(t *testing.T) {
+	catalog := []tool.Tool{codeTool}
+	for i := range 180 {
+		entry := textTool(fmt.Sprintf("lookup_%03d", i), tool.EffectReadOnly, map[string]any{"key": str}, nil)
+		entry.OutputSchema = map[string]any{"type": "object", "properties": map[string]any{"value": str}}
+		catalog = append(catalog, entry)
+	}
+	description := Annotate(catalog)[0].Description
+	if strings.Contains(description, "async def lookup_") {
+		t.Fatal("large catalog included full signatures")
+	}
+	for _, entry := range catalog[1:] {
+		if !strings.Contains(description, entry.Name) {
+			t.Fatalf("missing %s", entry.Name)
+		}
+	}
+}
+
+func TestHintsKeepAllFindingsOnFailingLines(t *testing.T) {
+	findings := strings.Repeat("script.py:3:1: error\n", 7) + "script.py:4:1: unrelated"
+	got := hints(tools.New(), "", "line 3", findings)
+	if strings.Count(got, "script.py:3:") != 7 || strings.Contains(got, "unrelated") {
+		t.Fatalf("unexpected hints %q", got)
 	}
 }
 

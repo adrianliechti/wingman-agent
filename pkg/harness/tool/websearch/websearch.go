@@ -29,8 +29,7 @@ const (
 	maxQueryRunes  = 2048
 	maxDomains     = 4
 
-	defaultResults = 8
-	maxResults     = 10
+	defaultResults = 10
 )
 
 var domainNames = idna.New(idna.MapForLookup(), idna.BidiRule(), idna.VerifyDNSLength(true))
@@ -62,7 +61,7 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 				"query":       map[string]any{"type": "string", "minLength": 1, "maxLength": maxQueryRunes, "description": "Short keywords for one topic; quote exact errors/phrases."},
 				"domains":     map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1, "maxItems": maxDomains, "description": "Restrict results to these hostnames and their subdomains, e.g. [\"go.dev\"]. Each domain gets its own search."},
 				"time_range":  map[string]any{"type": "string", "enum": []string{"day", "week", "month", "year"}, "description": "Ask DuckDuckGo for results from the past day, week, month, or year."},
-				"max_results": map[string]any{"type": "integer", "minimum": 1, "description": fmt.Sprintf("Maximum results to return (default %d, capped at %d).", defaultResults, maxResults)},
+				"max_results": map[string]any{"type": "integer", "minimum": 1, "description": fmt.Sprintf("Maximum results to return (default %d, subject to the output byte budget).", defaultResults)},
 			},
 
 			"required":             []string{"query"},
@@ -93,7 +92,7 @@ func execute(ctx context.Context, args map[string]any, elicit *tool.Elicitation,
 		if err != nil {
 			return tool.Result{}, err
 		}
-		limit = min(value, maxResults)
+		limit = value
 	}
 
 	domains := []string{""} // one unrestricted search by default

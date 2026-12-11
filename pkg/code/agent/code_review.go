@@ -15,6 +15,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
+	"github.com/adrianliechti/wingman-agent/pkg/text"
 )
 
 const reviewCommandDescription = "Run an isolated read-only code review on uncommitted, branch, or commit changes"
@@ -26,6 +27,7 @@ Review the target changes with high precision for concrete, actionable defects, 
 
 Rules:
 - Do NOT modify any files or run mutating commands. Use read-only tools (` + "`read`" + `, ` + "`grep`" + `, ` + "`glob`" + `, ` + "`lsp`" + `, or read-only ` + "`git`" + ` commands) to inspect surrounding context, callers, and contracts before reporting a finding.
+- For a working tree review, check staged and unstaged changes separately when both exist. Include relevant untracked files and distinguish pre-existing issues from regressions.
 - Order findings by severity using priority tags:
   - ` + "`[P0]`" + ` Critical: security vulnerability, data loss/corruption, crash/panic on reachable path, or broken build.
   - ` + "`[P1]`" + ` High: wrong behavior, broken API/contract, race condition, or subtle regression under realistic inputs.
@@ -73,8 +75,6 @@ func parseReviewSlashInput(input []harness.Content) (args string, rest []harness
 	}
 	return "", nil, false
 }
-
-const maxInlineReviewDiffBytes = 48 * 1024
 
 func buildReviewTargetContext(ctx context.Context, rootPath, rawArgs string) string {
 	var b strings.Builder
@@ -133,13 +133,13 @@ func buildReviewTargetContext(ctx context.Context, rootPath, rawArgs string) str
 	if len(diffOut) > 0 {
 		raw := string(diffOut)
 		truncated := false
-		if len(raw) > maxInlineReviewDiffBytes {
-			raw = raw[:maxInlineReviewDiffBytes]
+		if len(raw) > tool.MaxInlineResultBytes {
+			raw = text.HeadBytes(raw, tool.MaxInlineResultBytes)
 			truncated = true
 		}
 		fmt.Fprintf(&b, "## Diff Snapshot (`%s`)\n```diff\n%s\n```\n", diffLabel, strings.TrimRight(raw, "\n"))
 		if truncated {
-			b.WriteString("\n[Diff truncated at 48 KiB; use `read`, `grep`, or read-only `git diff` commands to inspect remaining files.]\n")
+			fmt.Fprintf(&b, "\n[Diff truncated at %d KiB; use `read`, `grep`, or read-only `git diff` commands to inspect remaining files.]\n", tool.MaxInlineResultBytes/1024)
 		}
 	} else {
 		b.WriteString("No uncommitted git diff was detected automatically; use read-only tools (`git status`, `git log -n 5`, `read`, `grep`) to inspect the requested scope.\n")

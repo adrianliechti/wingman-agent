@@ -11,10 +11,8 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/lsp"
 )
 
-const (
-	editDiagnosticsWait = 2 * time.Second
-	editDiagnosticsShow = 10
-)
+// EditDiagnosticsWait bounds the time spent waiting for language servers after an edit.
+const EditDiagnosticsWait = 2 * time.Second
 
 // FileDiagnostics returns an open document's diagnostics. The boolean is
 // false when the server has not reported any yet.
@@ -38,13 +36,13 @@ func (s *Service) EditDiagnostics(ctx context.Context, filePath, editedText stri
 	if server := s.manager.FindServer(filePath); server == nil || !server.ReportsDiagnostics() {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(ctx, editDiagnosticsWait)
+	ctx, cancel := context.WithTimeout(ctx, EditDiagnosticsWait)
 	defer cancel()
 	session, err := s.manager.GetSession(ctx, filePath)
 	if err != nil {
 		return ""
 	}
-	report := session.DiagnosticsForEdit(ctx, filePath, editedText, editDiagnosticsWait)
+	report := session.DiagnosticsForEdit(ctx, filePath, editedText, EditDiagnosticsWait)
 	var errors, warnings []lsp.Diagnostic
 	for _, value := range report {
 		switch value.Severity {
@@ -64,7 +62,7 @@ func (s *Service) EditDiagnostics(ctx context.Context, filePath, editedText stri
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "lsp diagnostics for %s (%d errors, %d warnings):", path, len(errors), len(warnings))
-	for _, value := range found[:min(len(found), editDiagnosticsShow)] {
+	for _, value := range found {
 		severity := "Error"
 		if value.Severity == lsp.DiagnosticSeverityWarning {
 			severity = "Warning"
@@ -79,9 +77,6 @@ func (s *Service) EditDiagnostics(ctx context.Context, filePath, editedText stri
 		case *lsp.MarkupContent:
 			out.WriteString(message.Value)
 		}
-	}
-	if len(found) > editDiagnosticsShow {
-		fmt.Fprintf(&out, "\n  ... and %d more", len(found)-editDiagnosticsShow)
 	}
 	return out.String()
 }

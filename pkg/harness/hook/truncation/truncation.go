@@ -13,31 +13,15 @@ import (
 
 const MaxBytes = tool.MaxInlineResultBytes
 
-const grepMaxBytes = tool.MaxGrepResultBytes
-
-const shellMaxBytes = tool.MaxInlineResultBytes
-
 const headPreviewBytes = 4 * 1024
 
 const tailPreviewBytes = 8 * 1024
-
-func budgetFor(name string) int {
-	switch name {
-	case "grep":
-		return grepMaxBytes
-	case "shell", "exec", "exec_command", "exec_session":
-		return shellMaxBytes
-	default:
-		return MaxBytes
-	}
-}
 
 // New provides a post-tool adapter. Install Transform in Hooks.TransformToolResult
 // when persistence must include context added by lifecycle hooks.
 func New(scratchDir string) hook.PostToolUse {
 	return func(_ context.Context, call tool.ToolCall, result string) (hook.Outcome, error) {
-		budget := budgetFor(call.Name)
-		if len(result) <= budget {
+		if len(result) <= MaxBytes {
 			return hook.Outcome{}, nil
 		}
 		path := WriteScratch(scratchDir, call.Name, result)

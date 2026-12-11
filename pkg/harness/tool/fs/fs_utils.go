@@ -17,7 +17,6 @@ import (
 )
 
 const (
-	DefaultMaxLines = 2000
 	DefaultMaxBytes = tool.MaxInlineResultBytes
 
 	MaxReadFileBytes = 10 * 1024 * 1024

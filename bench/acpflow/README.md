@@ -59,7 +59,7 @@ Wingman gateway backend. Choose a model supported by that agent and gateway.
 | `adopt_sibling` | The same request with the references in a directory next to the workspace |
 | `edit_sibling` | Change a setting in the workspace and in a file next to the workspace |
 | `migrate_all` | Replace a deprecated helper in every package that uses it |
-| `nested_rules` | Add a function in a package whose rules live in an `AGENTS.md` one directory up |
+| `project_rules` | Add a function following package rules in the root `AGENTS.md` |
 | `question_only` | A question about a failing test; the workspace must stay unchanged |
 
 The dashboard runs two turns in one disposable repository and checks a
@@ -76,9 +76,8 @@ The scenarios from `soft_request` to `migrate_all` ask for a change in the
 loose way people type it. An agent that answers with a proposal, a question,
 or a request for files leaves the workspace unchanged and fails the check.
 `question_only` is the counterpart: it fails when a question leads to edits.
-`nested_rules` passes only when the new code follows two rules written in
-`internal/AGENTS.md`, which neither the package nor its listing shows; the
-check reports a missed rule apart from a wrong function.
+`project_rules` passes only when the new code follows two rules in the root
+`AGENTS.md`. The check reports a missed rule separately from a wrong function.
 `adopt_sibling` and `edit_sibling` keep their reference files in
 `<workspace>-refs`, which Wingman's file tools can read but not write. The
 adoption check exercises 404, transient failures, rate limiting, and retry

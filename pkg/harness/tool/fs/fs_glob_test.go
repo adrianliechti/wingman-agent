@@ -362,7 +362,7 @@ func TestGlobTool(t *testing.T) {
 		}
 	})
 
-	t.Run("glob returns modified order when results exceed limit", func(t *testing.T) {
+	t.Run("glob returns more than 100 paths in modification order", func(t *testing.T) {
 		newRoot, newTmp, newCleanup := createTestRoot(t)
 		defer newCleanup()
 
@@ -382,16 +382,14 @@ func TestGlobTool(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		for _, want := range []string{"f119.tmp", "f118.tmp", "f117.tmp"} {
-			if !strings.Contains(result.Content.Text(), want) {
-				t.Errorf("expected newest file %s in result, got: %s", want, result.Content.Text())
+		paths := strings.Fields(result.Content.Text())
+		if len(paths) != 120 {
+			t.Fatalf("got %d paths, want 120", len(paths))
+		}
+		for i, got := range paths {
+			if want := fmt.Sprintf("f%03d.tmp", 119-i); got != want {
+				t.Fatalf("path %d = %q, want %q", i, got, want)
 			}
-		}
-		if strings.Contains(result.Content.Text(), "f000.tmp") || strings.Contains(result.Content.Text(), "f001.tmp") {
-			t.Errorf("oldest files leaked in despite limit, got: %s", result.Content.Text())
-		}
-		if !strings.Contains(result.Content.Text(), "(Results are truncated. Consider using a more specific path or pattern.)") {
-			t.Errorf("expected truncation notice, got: %s", result.Content.Text())
 		}
 	})
 }

@@ -100,8 +100,8 @@ func NewFileRegistry(path string) (*Registry, error) {
 			})
 		}
 		r.tasks = append(r.tasks, t)
-		r.launched += t.seq
 	}
+	r.trimHistory()
 	if err := r.persist(); err != nil {
 		r.Close()
 		return nil, err
@@ -194,6 +194,15 @@ func (t *Task) snapshot() taskSnapshot {
 
 func (r *Registry) agentLedgerDir() string {
 	return filepath.Join(filepath.Dir(r.path), "agents")
+}
+
+// The follow-up index is bounded, but the parent session owns its child
+// transcripts. Never attach a new task to an older task's journal.
+func (r *Registry) hasArchivedJournal(id string) (bool, error) {
+	if r.path == "" {
+		return false, nil
+	}
+	return session.Exists(r.agentLedgerDir(), id)
 }
 
 func (r *Registry) childJournal(id string) (*session.Journal, error) {

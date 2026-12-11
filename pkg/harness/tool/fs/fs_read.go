@@ -28,7 +28,7 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
 
 		Description: strings.Join([]string{
-			fmt.Sprintf("Reads a file from the local filesystem. Text results use cat -n format with 1-based line numbers. By default reads the first %d lines; text output is capped at %dKB, with a trailing notice telling you which offset to continue from.", DefaultMaxLines, DefaultMaxBytes/1024),
+			fmt.Sprintf("Reads a file from the local filesystem. Text results use cat -n format with 1-based line numbers. Text output is capped at %d KiB, with a trailing notice telling you which offset to continue from.", DefaultMaxBytes/1024),
 			fmt.Sprintf("- PNG, JPEG, GIF, and WebP images are attached so you can see them (screenshots, mockups, diagrams, etc.). Sources up to %dMB and 64 megapixels are supported; large images are resized to fit attachment limits. Resized GIFs show the first frame; animated WebP must already fit attachment limits. offset and limit apply only to text, not images.", tool.MaxImageSourceBytes/(1024*1024)),
 			"- PDF, RTF, supported Word, Excel, and PowerPoint documents (including macro-enabled files, templates, and slide shows), EML, and Outlook MSG files are converted to Markdown. `offset` and `limit` select lines from that Markdown just like any text file.",
 			"- Use `offset` and `limit` for long files or known ranges. `offset` is a 1-based start line, not a result skip count.",
@@ -201,12 +201,10 @@ func formatReadWithin(content []byte, startLine, limit, budget int) string {
 		return fmt.Sprintf("<system-reminder>Warning: the file exists but is shorter than the provided offset (%d). The file has %d lines.</system-reminder>", startLine, total)
 	}
 
-	maxLines := DefaultMaxLines
+	end := total
 	if limit > 0 {
-		maxLines = limit
+		end = offset + min(total-offset, limit)
 	}
-
-	end := offset + min(total-offset, maxLines)
 
 	var numbered []string
 	selectedBytes := 0
@@ -269,11 +267,6 @@ func readTextWindow(ctx context.Context, source io.Reader, pathArg string, fileS
 		return "", fmt.Errorf("cannot read %s: file appears to be binary. Use the shell tool with an appropriate viewer if you really need to inspect it", pathArg)
 	}
 
-	maxLines := DefaultMaxLines
-	if limit > 0 {
-		maxLines = limit
-	}
-
 	var numbered []string
 	size := 0
 	lineNum := 0
@@ -305,7 +298,7 @@ func readTextWindow(ctx context.Context, source io.Reader, pathArg string, fileS
 			size += len(row) + 1
 		}
 
-		if sawEOF || len(numbered) >= maxLines || size >= DefaultMaxBytes {
+		if sawEOF || (limit > 0 && len(numbered) >= limit) || size >= DefaultMaxBytes {
 			break
 		}
 	}

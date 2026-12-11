@@ -556,7 +556,7 @@ func (w *Workspace) LanguageService() *language.Service {
 	return w.language
 }
 
-const maxEditDiagnosticFiles = 8
+const editDiagnosticConcurrency = 8
 
 // WithLanguageSync keeps language servers current with the files tools change and adds their diagnostics to edit results.
 func (w *Workspace) WithLanguageSync(tools []tool.Tool) []tool.Tool {
@@ -580,7 +580,7 @@ func (w *Workspace) WithLanguageSync(tools []tool.Tool) []tool.Tool {
 				service.FilesChanged(ctx, w.languageFileChanges(changes))
 			}
 			if err == nil && name == "edit" {
-				if note := w.editDiagnostics(ctx, service, changes); note != "" {
+				if note := w.editDiagnostics(ctx, service, changes, tool.MaxInlineResultBytes-len(out.Content.Text())-2); note != "" {
 					out.Content.AppendText("\n\n" + note)
 				}
 			}
@@ -591,23 +591,57 @@ func (w *Workspace) WithLanguageSync(tools []tool.Tool) []tool.Tool {
 }
 
 // Each file may wait for its server, so the files of a batched edit are checked together.
-func (w *Workspace) editDiagnostics(ctx context.Context, service *language.Service, changes []tool.FileChange) string {
+func (w *Workspace) editDiagnostics(ctx context.Context, service *language.Service, changes []tool.FileChange, budget int) string {
 	files, _ := tool.NetFileChanges(changes)
 	files = slices.DeleteFunc(files, func(change tool.FileChange) bool {
 		return !change.AfterExists || change.AfterRef != nil
 	})
-	files = files[:min(len(files), maxEditDiagnosticFiles)]
-	notes := make([]string, len(files))
-	var wg sync.WaitGroup
-	for i, change := range files {
+	ctx, cancel := context.WithTimeout(ctx, language.EditDiagnosticsWait)
+	defer cancel()
+	return collectEditDiagnostics(ctx, files, budget, func(change tool.FileChange) string {
 		path := change.Path
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(w.RootPath, path)
 		}
-		wg.Go(func() { notes[i] = service.EditDiagnostics(ctx, path, change.After) })
+		return service.EditDiagnostics(ctx, path, change.After)
+	})
+}
+
+// Preserve edit order and bound both parallel requests and buffered reports.
+func collectEditDiagnostics(ctx context.Context, files []tool.FileChange, budget int, check func(tool.FileChange) string) string {
+	const omitted = "\n[Additional diagnostics omitted]"
+	if budget < len(omitted) {
+		return ""
 	}
-	wg.Wait()
-	return strings.Join(slices.DeleteFunc(notes, func(note string) bool { return note == "" }), "\n\n")
+	var out strings.Builder
+	for batch := range slices.Chunk(files, editDiagnosticConcurrency) {
+		if ctx.Err() != nil {
+			out.WriteString(omitted)
+			break
+		}
+		notes := make([]string, len(batch))
+		var wg sync.WaitGroup
+		for i, change := range batch {
+			wg.Go(func() { notes[i] = check(change) })
+		}
+		wg.Wait()
+		for _, note := range notes {
+			if note == "" {
+				continue
+			}
+			if out.Len() > 0 {
+				note = "\n\n" + note
+			}
+			remaining := budget - out.Len() - len(omitted)
+			if len(note) > remaining {
+				out.WriteString(text.HeadLines(note, remaining))
+				out.WriteString(omitted)
+				return out.String()
+			}
+			out.WriteString(note)
+		}
+	}
+	return out.String()
 }
 
 func (w *Workspace) languageFileChanges(changes []tool.FileChange) []lsp.FileChange {
@@ -885,27 +919,26 @@ func (w *Workspace) MemoryContent() string {
 		return w.memoryCache
 	}
 
-	var lines []string
+	var index strings.Builder
+	const warning = "\n\n> WARNING: memory index truncated. Use glob to list all memory files."
 	for _, f := range files {
 		line := fmt.Sprintf("- [%s](%s)", memoryTitle(f.name), f.name)
 		if hook := extractMemoryHook(filepath.Join(w.MemoryPath, f.name)); hook != "" {
 			line += " — " + hook
 		}
-		lines = append(lines, line)
-	}
-
-	content := strings.Join(lines, "\n")
-	if len(content) > memoryMaxBytes {
-		content = text.HeadBytes(content, memoryMaxBytes)
-		if idx := strings.LastIndex(content, "\n"); idx > 0 {
-			content = content[:idx]
+		if index.Len()+len(line)+1 > memoryMaxBytes-len(warning) {
+			index.WriteString(warning)
+			break
 		}
-		content += "\n\n> WARNING: memory index exceeded 25KB and was truncated."
+		if index.Len() > 0 {
+			index.WriteByte('\n')
+		}
+		index.WriteString(line)
 	}
 
-	w.memoryCache = content
+	w.memoryCache = index.String()
 	w.memoryFingerprint = fp.String()
-	return content
+	return w.memoryCache
 }
 
 type memoryFile struct {

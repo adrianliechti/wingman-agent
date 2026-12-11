@@ -448,7 +448,7 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 		lines = append(lines,
 			"",
 			"`background: true` returns a task id immediately and delivers the result later as a task notification. Use `agent_wait` to block on one (`mode: \"any\"`) or all (`mode: \"all\"`) background agents when your next step depends on their results. Never assume a running agent's result or start work that overlaps its scope. Give background editing agents a file scope disjoint from yours, and tell them to leave changes outside their scope alone.",
-			"Tracked runs carry a task id: `agent_output` checks status, `agent_wait` waits for completion, `agent_stop` requests cancellation, and `agent_send` continues a finished agent with its context intact. At the session tracking limit, synchronous runs still work but have no task id or follow-up support.",
+			"Tracked runs carry a task id: `agent_output` checks status, `agent_wait` waits for completion, `agent_stop` requests cancellation, and `agent_send` continues a finished agent with its context intact. The most recent 50 completed agents remain available for follow-up.",
 		)
 	}
 

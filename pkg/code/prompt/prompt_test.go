@@ -410,17 +410,17 @@ func TestFallbackModesRenderModelTemplate(t *testing.T) {
 
 func TestBuildInstructionsSharedSections(t *testing.T) {
 	got := BuildInstructions("base\n\n# Last Model Section\n\nbody", SectionData{
-		ToolNames:           allPromptTools(),
-		Date:                "2026-08-15",
-		Timezone:            "Europe/Berlin",
-		OS:                  "darwin",
-		Arch:                "arm64",
-		WorkingDir:          "/repo",
-		Shell:               "zsh",
-		MemoryDir:           "/memory",
-		MemoryContent:       "- [Preferences](preferences.md) — coding preferences",
-		Skills:              "<available_skills><skill><name>review</name><location>/skills/review/SKILL.md</location></skill></available_skills>",
-		ProjectInstructions: "From AGENTS.md:\n\nproject rule",
+		ToolNames:     allPromptTools(),
+		Date:          "2026-08-15",
+		Timezone:      "Europe/Berlin",
+		OS:            "darwin",
+		Arch:          "arm64",
+		WorkingDir:    "/repo",
+		Shell:         "zsh",
+		MemoryDir:     "/memory",
+		MemoryContent: "- [Preferences](preferences.md) — coding preferences",
+		Skills:        "<available_skills><skill><name>review</name><location>/skills/review/SKILL.md</location></skill></available_skills>",
+		Instructions:  "From AGENTS.md:\n\nproject rule",
 	})
 
 	for _, title := range []string{"Code intelligence", "Project Guidelines", "Skills", "Memory", "Environment"} {
@@ -433,7 +433,7 @@ func TestBuildInstructionsSharedSections(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		"deeper files override broader ones",
+		"From AGENTS.md:\n\nproject rule",
 		"request clearly matches its description",
 		"read the skill's `<location>` completely",
 		"Saved memory index, newest first — a locator only",
@@ -460,55 +460,16 @@ func TestBuildInstructionsSharedSections(t *testing.T) {
 	}
 }
 
-func TestBuildInstructionsAlwaysExplainsProjectInstructionScope(t *testing.T) {
-	for _, id := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.2", "gpt-5.1-codex"} {
-		t.Run(id, func(t *testing.T) {
-			got := BuildInstructions(VariantFor(id).Agent, SectionData{})
-			if !strings.Contains(got, "# Project Guidelines\n") || !strings.Contains(got, "check for applicable instruction files") {
-				t.Fatalf("instructions missing project-file discovery policy: %q", got)
-			}
-			if strings.Contains(got, "## Project instruction files") {
-				t.Fatal("model prompt duplicates the shared project-file policy")
-			}
-		})
-	}
-}
-
-func TestProjectSectionNamesNestedInstructionFiles(t *testing.T) {
-	section := func(data SectionData) string {
-		for _, section := range BuildSessionContextSections(data) {
-			if section.Title == "Project Guidelines" {
-				return section.Content
-			}
+func TestProjectGuidelinesOnlyIncludeLoadedInstructions(t *testing.T) {
+	for _, build := range []func(SectionData) string{BuildSessionContext, BuildAgentContext} {
+		if got := build(SectionData{}); strings.Contains(got, "# Project Guidelines") {
+			t.Errorf("empty project guidelines: %s", got)
 		}
-		t.Fatal("no project section")
-		return ""
-	}
-	const (
-		look    = "Before editing files in a deeper or different directory, check for applicable instruction files there."
-		outside = "Before editing files outside the working directory, check for applicable instruction files there."
-	)
-	// Without a complete list the model has to look for itself.
-	for _, data := range []SectionData{{}, {NestedInstructions: []string{"pkg/AGENTS.md"}}} {
-		if got := section(data); !strings.HasSuffix(got, look) || strings.Contains(got, "pkg/AGENTS.md") {
-			t.Fatalf("unknown tree: %q", got)
+		const rules = "From AGENTS.md:\n\nproject rule"
+		got := build(SectionData{Instructions: rules})
+		if !strings.Contains(got, "# Project Guidelines") || strings.Count(got, rules) != 1 || strings.Contains(got, "check for applicable instruction files") {
+			t.Errorf("unexpected project guidelines: %s", got)
 		}
-	}
-	none := section(SectionData{NestedInstructionsKnown: true})
-	if !strings.HasSuffix(none, "No instruction files exist below the working directory, so there are none to look for. "+outside) || strings.Contains(none, look) {
-		t.Fatalf("no nested files: %q", none)
-	}
-	listed := section(SectionData{NestedInstructionsKnown: true, NestedInstructions: []string{"pkg/api/AGENTS.md", "web/CLAUDE.md"}, ProjectInstructions: "From AGENTS.md:\n\nroot rule"})
-	for _, want := range []string{
-		"read the ones that apply before editing in their directories: `pkg/api/AGENTS.md`, `web/CLAUDE.md`. " + outside + "\n\nInstructions already loaded",
-		"root rule",
-	} {
-		if !strings.Contains(listed, want) {
-			t.Fatalf("listed files: missing %q in %q", want, listed)
-		}
-	}
-	if strings.Contains(listed, look) || strings.Contains(listed, "none to look for") {
-		t.Fatalf("listed files: %q", listed)
 	}
 }
 

@@ -1,60 +1,19 @@
 package fs
 
 import (
-	"container/heap"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"os"
 	pathpkg "path"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
-const grepResultBudget = tool.MaxGrepResultBytes - 1024
-
 var errGrepPageFull = errors.New("grep page complete")
-
-type grepPage struct {
-	skip, limit          int
-	entries              []string
-	bytes                int
-	truncated, byteLimit bool
-	err                  error
-}
-
-func (p *grepPage) add(entry string) bool {
-	if p.skip > 0 {
-		p.skip--
-		return true
-	}
-	if len(p.entries) >= p.limit {
-		p.truncated = true
-		return false
-	}
-	if len(entry)+1 > grepResultBudget-p.bytes {
-		p.truncated, p.byteLimit = true, true
-		if len(p.entries) == 0 {
-			p.err = fmt.Errorf("a search result exceeds the output byte limit; use a shorter search path")
-		}
-		return false
-	}
-	p.entries = append(p.entries, entry)
-	p.bytes += len(entry) + 1
-	return true
-}
-
-func grepSaturatingAdd(a, b int) int {
-	if b > math.MaxInt-a {
-		return math.MaxInt
-	}
-	return a + b
-}
 
 func executeGrep(ctx context.Context, root *os.Root, cfg *grepArgs, allowedReadRoots []string) (tool.Result, error) {
 	target, err := resolveSearchTarget(cfg.searchPath, root.Name(), root, allowedReadRoots, "search")
@@ -79,11 +38,9 @@ func executeGrep(ctx context.Context, root *os.Root, cfg *grepArgs, allowedReadR
 		return tool.Text("No matches found"), nil
 	}
 	fsys := guardedSearchFS{target.Root, target.credentials}
-	page := &grepPage{skip: cfg.resultOffset, limit: cfg.effectiveLimit}
+	page := &searchPage{skip: cfg.resultOffset, limit: cfg.effectiveLimit}
 	var files globResults
-	// A page cannot contain more entries than bytes. Keep only enough newest
-	// files for the requested offset, the page, and one extra to detect truncation.
-	retain := grepSaturatingAdd(cfg.resultOffset, min(cfg.effectiveLimit, grepResultBudget)+1)
+	retain := page.retainFiles()
 	totalOccurrences := 0
 	visit := func(path, relative string, d fs.DirEntry) error {
 		if err := ctx.Err(); err != nil {
@@ -104,13 +61,7 @@ func executeGrep(ctx context.Context, root *os.Root, cfg *grepArgs, allowedReadR
 				if err != nil {
 					return err
 				}
-				item := globFile{path: display, modTime: info.ModTime()}
-				if len(files) < retain {
-					heap.Push(&files, item)
-				} else if compareGlobFiles(item, files[0]) < 0 {
-					files[0] = item
-					heap.Fix(&files, 0)
-				}
+				files.keep(globFile{path: display, modTime: info.ModTime()}, retain)
 			}
 		case "count":
 			count, err := countFileMatches(ctx, fsys, path, cfg.re, cfg.multiline)
@@ -151,12 +102,7 @@ func executeGrep(ctx context.Context, root *os.Root, cfg *grepArgs, allowedReadR
 		return tool.Result{}, err
 	}
 	if cfg.outputMode == "files_with_matches" {
-		slices.SortFunc(files, compareGlobFiles)
-		for _, file := range files {
-			if !page.add(file.path) {
-				break
-			}
-		}
+		page.addFiles(files)
 	}
 	if page.err != nil {
 		return tool.Result{}, page.err
@@ -181,7 +127,7 @@ func executeGrep(ctx context.Context, root *os.Root, cfg *grepArgs, allowedReadR
 			notice += "; output byte limit reached"
 		}
 		if page.truncated {
-			notice += fmt.Sprintf("; continue with skip: %d", grepSaturatingAdd(cfg.resultOffset, len(page.entries)))
+			notice += fmt.Sprintf("; continue with skip: %d", searchSaturatingAdd(cfg.resultOffset, len(page.entries)))
 		}
 		output += "\n\n[" + notice + "]"
 	}

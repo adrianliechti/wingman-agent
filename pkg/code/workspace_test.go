@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-git/go-git/v5"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -671,7 +673,6 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 	}
 
 	resources := map[string][]string{
-		"architecture":    {"references/diagrams.md"},
 		"security-review": {"references/triage.md", "references/remediation.md"},
 		"skill-creator":   {"assets/.gitignore", "assets/SKILL.template.md", "references/skill-format.md"},
 	}
@@ -685,7 +686,7 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 			t.Errorf("skill %q has empty content", sk.Name)
 		}
 		switch sk.Name {
-		case "architecture", "code-review", "commit", "debug", "feature-dev", "pull-request", "security-review", "simplify", "test", "threat-model":
+		case "commit", "pull-request", "security-review", "simplify", "threat-model":
 			if !strings.Contains(sk.Content, "$ARGUMENTS") {
 				t.Errorf("argument-taking skill %q does not expose Claude-compatible $ARGUMENTS", sk.Name)
 			}
@@ -705,21 +706,11 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 		}
 	}
 
-	wantNames := []string{
-		"architecture",
-		"code-review",
-		"commit",
-		"debug",
-		"feature-dev",
-		"init",
-		"memory",
-		"pull-request",
-		"security-review",
-		"skill-creator",
-		"simplify",
-		"test",
-		"threat-model",
+	prompt := skill.FormatForPrompt(skills)
+	if strings.Count(prompt, "<skill>") != 1 || !strings.Contains(prompt, "<name>skill-creator</name>") {
+		t.Fatalf("unexpected built-in prompt: %s", prompt)
 	}
+	wantNames := []string{"commit", "init", "pull-request", "security-review", "skill-creator", "simplify", "threat-model"}
 	if len(skills) != len(wantNames) {
 		t.Errorf("loaded %d bundled skills, want %d; got %v", len(skills), len(wantNames), names)
 	}
@@ -739,10 +730,10 @@ func TestLoadBundledSkillsRefreshesMismatchedSystemSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, staleSkill, "stale")
-	if err := os.MkdirAll(filepath.Join(systemRoot, "feature-dev"), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Join(systemRoot, "simplify"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	mustWrite(t, filepath.Join(systemRoot, "feature-dev", "SKILL.md"), "tampered")
+	mustWrite(t, filepath.Join(systemRoot, "simplify", "SKILL.md"), "tampered")
 	mustWrite(t, filepath.Join(systemRoot, bundledSkillsMarkerFile), "old-fingerprint")
 
 	_, gotRoot, err := loadBundledSkills()
@@ -755,11 +746,11 @@ func TestLoadBundledSkillsRefreshesMismatchedSystemSnapshot(t *testing.T) {
 	if _, err := os.Stat(staleSkill); !os.IsNotExist(err) {
 		t.Fatalf("stale system skill survived refresh: %v", err)
 	}
-	data, err := os.ReadFile(filepath.Join(systemRoot, "feature-dev", "SKILL.md"))
+	data, err := os.ReadFile(filepath.Join(systemRoot, "simplify", "SKILL.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) == "tampered" || !strings.Contains(string(data), "name: feature-dev") {
+	if string(data) == "tampered" || !strings.Contains(string(data), "name: simplify") {
 		t.Fatalf("embedded system skill was not restored: %q", data)
 	}
 	marker, err := os.ReadFile(filepath.Join(systemRoot, bundledSkillsMarkerFile))
@@ -822,7 +813,7 @@ func TestInstallBundledSkillsToleratesConcurrentInstallers(t *testing.T) {
 	if !bundledSkillsInstalled(destination, fingerprint) {
 		t.Fatal("system skills snapshot was not installed")
 	}
-	if _, err := os.Stat(filepath.Join(destination, "feature-dev", "SKILL.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(destination, "simplify", "SKILL.md")); err != nil {
 		t.Fatalf("installed snapshot is incomplete: %v", err)
 	}
 	entries, err := os.ReadDir(home)
@@ -843,12 +834,12 @@ func TestSystemSkillsSurviveWorkspaceScratchCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	feature := skill.FindSkill("feature-dev", ws.Skills())
-	if feature == nil {
+	workflow := skill.FindSkill("simplify", ws.Skills())
+	if workflow == nil {
 		ws.Close()
-		t.Fatal("feature-dev system skill was not loaded")
+		t.Fatal("simplify system skill was not loaded")
 	}
-	skillFile := filepath.Join(feature.Location, "SKILL.md")
+	skillFile := filepath.Join(workflow.Location, "SKILL.md")
 	scratch := ws.ScratchPath
 	ws.Close()
 
@@ -1073,5 +1064,21 @@ func TestIsGitRepoDiscoversParent(t *testing.T) {
 	}
 	if !isGitRepo(subdir) {
 		t.Fatal("repository subdirectory was not detected")
+	}
+}
+
+func TestEditDiagnosticsShareOneBudget(t *testing.T) {
+	files := make([]tool.FileChange, 20)
+	for i := range files {
+		files[i].Path = fmt.Sprintf("file-%02d", i)
+	}
+	check := func(change tool.FileChange) string { return change.Path + strings.Repeat("日", 10) }
+	got := collectEditDiagnostics(t.Context(), files, tool.MaxInlineResultBytes, check)
+	if strings.Count(got, "file-") != len(files) || !strings.HasSuffix(got, check(files[19])) {
+		t.Fatalf("missing or unordered diagnostics: %q", got)
+	}
+	got = collectEditDiagnostics(t.Context(), files, 201, check)
+	if len(got) > 201 || !utf8.ValidString(got) || !strings.Contains(got, "omitted") {
+		t.Fatalf("oversized diagnostics: %q", got)
 	}
 }

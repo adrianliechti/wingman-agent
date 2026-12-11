@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -18,8 +17,6 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
-
-const DefaultGlobLimit = 100
 
 // GlobTool searches any path. Read roots confine it to the workspace and those roots.
 func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
@@ -30,13 +27,14 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 		Description: strings.Join([]string{
 			"Find files by name using glob patterns such as `src/**/*.ts`.",
 			"- Basename patterns like `*.go` search recursively. Relative patterns containing `/` are relative to `path`; absolute patterns override `path` and keep their specified depth.",
-			"- Returns up to 100 matching file paths sorted by modification time (newest first), then by path for ties. Narrow the path or pattern when results are truncated.",
+			"- Returns paths sorted by modification time (newest first), then by path for ties. Follow the returned skip value for the next page.",
 			"- Symlinks encountered while matching and version-control directories (`.git`, `.svn`, …) are skipped. An explicitly requested search directory may use an allowed directory link. Dotfiles and gitignored files are included.",
 		}, "\n"),
 
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
+				"skip":    map[string]any{"type": "integer", "minimum": 0, "description": "Number of matches to skip for pagination."},
 				"pattern": map[string]any{"type": "string", "description": "The glob pattern to match files against."},
 				"path":    map[string]any{"type": "string", "description": "Search directory. Defaults to the workspace. Absolute patterns override it. " + readPathScope(allowedReadRoots)},
 			},
@@ -52,6 +50,10 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 
 			if !ok || strings.TrimSpace(pattern) == "" {
 				return tool.Result{}, fmt.Errorf("pattern is required")
+			}
+			skip, _, err := tool.NonNegIntArg(args, "skip")
+			if err != nil {
+				return tool.Result{}, err
 			}
 			searchDir := "."
 
@@ -116,8 +118,9 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 				return tool.Result{}, err
 			}
 			dir.Close()
-			results := make(globResults, 0, DefaultGlobLimit)
-			totalMatches := 0
+			var results globResults
+			page := searchPage{skip: skip, limit: searchResultBudget}
+			retain := page.retainFiles()
 
 			err = doublestar.GlobWalk(fsys, pattern, func(p string, d fs.DirEntry) error {
 				if err := ctx.Err(); err != nil {
@@ -133,14 +136,7 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 				if !info.Mode().IsRegular() {
 					return nil
 				}
-				totalMatches++
-				result := globFile{path: target.ReportPath(path.Join(target.SearchDirFS, p)), modTime: info.ModTime()}
-				if len(results) < DefaultGlobLimit {
-					heap.Push(&results, result)
-				} else if compareGlobFiles(result, results[0]) < 0 {
-					results[0] = result
-					heap.Fix(&results, 0)
-				}
+				results.keep(globFile{path: target.ReportPath(path.Join(target.SearchDirFS, p)), modTime: info.ModTime()}, retain)
 				return nil
 			}, doublestar.WithFilesOnly(), doublestar.WithNoFollow(), doublestar.WithFailOnIOErrors())
 
@@ -151,23 +147,17 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 				return tool.Result{}, err
 			}
 
-			if totalMatches == 0 {
+			page.addFiles(results)
+			if page.err != nil {
+				return tool.Result{}, page.err
+			}
+			if len(page.entries) == 0 {
 				return tool.Text("No files found"), nil
 			}
-
-			slices.SortFunc(results, compareGlobFiles)
-
-			paths := make([]string, len(results))
-			for i, r := range results {
-				paths[i] = r.path
+			output := strings.Join(page.entries, "\n")
+			if page.truncated {
+				output += fmt.Sprintf("\n[Results truncated; continue with skip: %d]", skip+len(page.entries))
 			}
-
-			output := strings.Join(paths, "\n")
-
-			if totalMatches > len(results) {
-				output += "\n(Results are truncated. Consider using a more specific path or pattern.)"
-			}
-
 			return tool.Text(output), nil
 		},
 	}
@@ -215,8 +205,17 @@ func compareGlobFiles(a, b globFile) int {
 	return cmp.Or(b.modTime.Compare(a.modTime), cmp.Compare(a.path, b.path))
 }
 
-// Keep only the best 100 matches, with the worst retained match at the root.
+// The oldest retained match is at the root.
 type globResults []globFile
+
+func (r *globResults) keep(item globFile, retain int) {
+	if len(*r) < retain {
+		heap.Push(r, item)
+	} else if compareGlobFiles(item, (*r)[0]) < 0 {
+		(*r)[0] = item
+		heap.Fix(r, 0)
+	}
+}
 
 func (r globResults) Len() int           { return len(r) }
 func (r globResults) Less(i, j int) bool { return compareGlobFiles(r[i], r[j]) > 0 }

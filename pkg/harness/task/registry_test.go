@@ -150,14 +150,9 @@ func TestTaskPreparationRollsBack(t *testing.T) {
 					t.Fatalf("failed admission leaked: running=%d total=%d", running, total)
 				}
 				if failure != "shutdown" {
-					// A failed attempt must release both its identity and its capacity.
+					// A failed attempt must release its identity.
 					if tk, err := r.AdoptAgent("prepared", "retry", "explore", "done", 0, nil); err != nil || tk == nil {
 						t.Fatalf("retry = %v, %v", tk, err)
-					}
-					for i := 1; i < task.MaxPerSession; i++ {
-						if r.Adopt("next", "explore", "done", 0) == nil {
-							t.Fatalf("failed preparation consumed capacity: admitted only %d tasks", i)
-						}
 					}
 				}
 			})
@@ -165,22 +160,46 @@ func TestTaskPreparationRollsBack(t *testing.T) {
 	}
 }
 
-func TestRunAgentRemainsAvailableAtSessionLimit(t *testing.T) {
+func TestCompletedHistoryDoesNotLimitNewRuns(t *testing.T) {
 	r := task.NewRegistry()
 	defer r.Close()
-	for range task.MaxPerSession {
+	release := make(chan struct{})
+	active, err := r.Launch("active", "explore", func(ctx context.Context, _ *task.Task) (string, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return "finished", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := r.Adopt("old", "explore", "done", 0)
+	for range task.MaxHistory {
 		if r.Adopt("previous", "explore", "done", 0) == nil {
-			t.Fatal("could not fill registry")
+			t.Fatal("history limited a new task")
 		}
 	}
-	tk, out, err := r.RunAgent(t.Context(), "sync", "inspect", "explore", nil, func(_ context.Context, tk *task.Task) (string, error) {
-		if tk != nil {
-			t.Error("over-capacity run was registered")
-		}
-		return "inline result", nil
-	})
-	if tk != nil || err != nil || out != "inline result" {
+	run := func(context.Context, *task.Task) (string, error) { return "report", nil }
+	if r.Get(old.ID) != nil || r.Relaunch(old, run) == nil || r.Get(active.ID) == nil {
+		t.Fatal("history retained expired task or evicted active task")
+	}
+	tk, out, err := r.RunAgent(t.Context(), "sync", "inspect", "explore", nil, run)
+	if tk == nil || err != nil || out != "report" {
 		t.Fatalf("task=%v output=%q error=%v", tk, out, err)
+	}
+	for range task.MaxHistory + 1 {
+		if err := r.Relaunch(tk, run); err != nil {
+			t.Fatal(err)
+		}
+		if ev := waitEvent(t, r); ev.ID != tk.ID {
+			t.Fatalf("unexpected notification: %v", ev)
+		}
+	}
+	close(release)
+	waitEvent(t, r)
+	if running, total := r.Counts(); running != 0 || total != task.MaxHistory || r.Get(active.ID) == nil {
+		t.Fatalf("running=%d total=%d active=%v", running, total, r.Get(active.ID))
 	}
 }
 
@@ -445,7 +464,7 @@ func TestEventDeliveryEvictsOldest(t *testing.T) {
 	r := task.NewRegistry()
 	defer r.Close()
 
-	for i := range task.MaxPerSession + 1 {
+	for i := range task.MaxHistory + 1 {
 		r.Publish(task.Event{ID: string(rune('A' + i%26)), Seq: i})
 	}
 
@@ -459,12 +478,12 @@ func TestEventDeliveryEvictsOldest(t *testing.T) {
 		select {
 		case ev := <-r.Events():
 			drained++
-			if drained == task.MaxPerSession && ev.Seq != task.MaxPerSession {
-				t.Fatalf("last event seq = %d, want %d", ev.Seq, task.MaxPerSession)
+			if drained == task.MaxHistory && ev.Seq != task.MaxHistory {
+				t.Fatalf("last event seq = %d, want %d", ev.Seq, task.MaxHistory)
 			}
 		default:
-			if drained != task.MaxPerSession {
-				t.Fatalf("drained %d events, want %d", drained, task.MaxPerSession)
+			if drained != task.MaxHistory {
+				t.Fatalf("drained %d events, want %d", drained, task.MaxHistory)
 			}
 			return
 		}

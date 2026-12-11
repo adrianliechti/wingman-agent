@@ -15,8 +15,9 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
-func TestProjectInstructionsE2ERefreshAtToolBoundaries(t *testing.T) {
+func TestInstructionsE2ERefreshAtToolBoundaries(t *testing.T) {
 	ws := newOptionsTestWorkspace(t)
+	writeInstructions(t, filepath.Join(ws.RootPath, "pkg", "AGENTS.md"), "PKG_RULE")
 	path := filepath.Join(ws.RootPath, "AGENTS.md")
 	other := filepath.Join(ws.RootPath, "CLAUDE.md")
 	for name, content := range map[string]string{path: "RULE_ALPHA", other: "RULE_BETA", filepath.Join(ws.RootPath, "notes.txt"): "observed"} {
@@ -111,6 +112,9 @@ func TestProjectInstructionsE2ERefreshAtToolBoundaries(t *testing.T) {
 				}
 			}
 		}
+		if strings.Contains(current, "pkg/AGENTS.md") || strings.Contains(current, "PKG_RULE") || strings.Contains(current, "check for applicable instruction files") {
+			t.Errorf("request %d includes subdirectory discovery: %s", i+1, current)
+		}
 		for j, rule := range []string{"RULE_ALPHA", "RULE_BETA", "RULE_GAMMA"} {
 			if strings.Contains(current, rule) != wantRules[i][j] {
 				t.Errorf("request %d wrong %s guidance: %s", i+1, rule, current)
@@ -132,99 +136,6 @@ func TestProjectInstructionsE2ERefreshAtToolBoundaries(t *testing.T) {
 				}
 			}
 		}
-	}
-}
-
-func TestNestedInstructionListHoldsDuringATurnE2E(t *testing.T) {
-	ws := newOptionsTestWorkspace(t)
-	for name, content := range map[string]string{"pkg/AGENTS.md": "PKG_RULE", "notes.txt": "observed"} {
-		writeInstructions(t, filepath.Join(ws.RootPath, filepath.FromSlash(name)), content)
-	}
-	var mu sync.Mutex
-	var inputs [][]json.RawMessage
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Input []json.RawMessage `json:"input"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-			return
-		}
-		mu.Lock()
-		inputs = append(inputs, req.Input)
-		n := len(inputs)
-		mu.Unlock()
-		var output any = map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]any{"type": "output_text", "text": "done"}}}
-		if n == 1 {
-			// The file appears while the turn is working.
-			writeInstructions(t, filepath.Join(ws.RootPath, "web", "AGENTS.md"), "WEB_RULE")
-			output = map[string]any{"type": "function_call", "status": "completed", "call_id": "read-1", "name": "read", "arguments": `{"file_path":"notes.txt"}`}
-		}
-		event, _ := json.Marshal(map[string]any{"type": "response.completed", "response": map[string]any{"output": []any{output}}})
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: %s\n\n", event)
-	}))
-	t.Cleanup(provider.Close)
-	t.Setenv("WINGMAN_URL", provider.URL)
-	cfg, err := DefaultConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.ConfirmUnphased = false
-	a := New(ws, cfg, nil)
-	t.Cleanup(func() { _ = a.Close() })
-	id, err := a.NewSession(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, prompt := range []string{"read the notes", "thanks"} {
-		stream, err := a.Send(t.Context(), id, []harness.Content{{Text: prompt}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, err := range stream {
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(inputs) != 3 {
-		t.Fatalf("requests=%d, want 3", len(inputs))
-	}
-	var contexts [3][]string
-	for i, input := range inputs {
-		for _, raw := range input {
-			var item struct {
-				Content []struct {
-					Text string `json:"text"`
-				} `json:"content"`
-			}
-			_ = json.Unmarshal(raw, &item)
-			for _, content := range item.Content {
-				if strings.HasPrefix(content.Text, "[Session context]") {
-					contexts[i] = append(contexts[i], content.Text)
-				}
-			}
-		}
-		if i > 0 {
-			for j, old := range inputs[i-1] {
-				if j >= len(input) || !bytes.Equal(old, input[j]) {
-					t.Fatalf("request %d rewrote cached input %d", i+1, j)
-				}
-			}
-		}
-	}
-	const first, both = "read the ones that apply before editing in their directories: `pkg/AGENTS.md`. ", "read the ones that apply before editing in their directories: `pkg/AGENTS.md`, `web/AGENTS.md`. "
-	if len(contexts[0]) != 1 || !strings.Contains(contexts[0][0], first) || strings.Contains(contexts[0][0], "PKG_RULE") {
-		t.Fatalf("first request: %q", contexts[0])
-	}
-	if len(contexts[1]) != 1 {
-		t.Fatalf("the list changed while the turn was working: %q", contexts[1][1:])
-	}
-	if len(contexts[2]) != 2 || !strings.Contains(contexts[2][1], both) || strings.Contains(contexts[2][1], "# Environment\n") {
-		t.Fatalf("next turn: %q", contexts[2][1:])
 	}
 }
 

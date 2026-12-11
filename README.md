@@ -203,8 +203,7 @@ In the terminal UI, use `@` to attach files and `Ctrl+P` to find commands.
 See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 [reviewing changes](docs/reviewing-changes.md) for validation and undo.
 
-Bundled skills include `/init` to create project instructions, `/debug` to
-investigate a bug, `/test` to work on tests, and `/code-review` to review changes.
+Use `/init` to create project instructions and `/review` for an isolated, read-only code review.
 
 ## Run a prompt from a script
 
@@ -287,28 +286,26 @@ for command options.
 ## Customize your workflow
 
 - **Project instructions:** add an `AGENTS.md` or `CLAUDE.md` in your project root
-  with build commands, conventions, and other guidance. A file of either name in
-  a subdirectory holds the rules for that directory: the agent is told where
-  these files are and reads the ones that apply before it edits there.
+  with build commands, conventions, and other guidance. Wingman loads both
+  filenames from the Git root through the working directory, with more specific
+  rules taking precedence. Outside Git it checks only the working directory.
+  Put rules for subdirectories in the root file so they apply when you work
+  from the root.
 - **Skills:** put reusable workflows in `.wingman/skills/<name>/SKILL.md`, or in
   `~/.wingman/skills/` to use them across projects. Invoke them with `/<name>`.
-  Without personal Wingman skills, `~/.agents/skills/` or `~/.claude/skills/` is
-  used instead, except the skills the Claude apps sync into
-  `~/.claude/skills/synced/`, which rely on those apps' own tools.
+  Wingman combines personal skills from `~/.wingman/skills/`, `~/.agents/skills/`,
+  and `~/.claude/skills/` in that order. The first matching name wins. Skills
+  synced by Claude apps under `~/.claude/skills/synced/` are excluded.
 - **Plugins:** place a plugin directory in `.wingman/plugins/` or
   `~/.wingman/plugins/` to add its skills, MCP servers, and hooks. A plugin in
   `~/.wingman/plugins/` can also add [language servers](#language-servers).
 - **Custom agents:** add specialist instructions in `.wingman/agents/*.md` or
   `~/.wingman/agents/`.
 
-Built-in skills cover feature development, debugging, testing, simplification,
-code review, architecture, security review, threat modeling, commits, pull
-requests, project instructions, memory, and skill creation.
-`/architecture` handles system design as well as existing-system analysis.
-`/security-review` handles scanning, supplied findings, and remediation when
-requested. These replace `/system-design`, `/vuln-scan`, `/triage`, and `/patch`.
-For example, use `/security-review triage findings.json` to validate a report or
-`/security-review fix the confirmed findings in findings.json` to remediate it.
+Wingman advertises the bundled `/skill-creator` and your project, personal,
+and plugin skills to the model. The other built-ins run only when explicitly
+invoked with `/` or `$`. They are `/init`, `/commit`, `/pull-request`, `/simplify`,
+`/security-review`, and `/threat-model`. Use `/skills` to see the full list.
 
 Connect an MCP server from the command line:
 

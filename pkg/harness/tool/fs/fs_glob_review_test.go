@@ -184,11 +184,13 @@ func TestGlobExcludesMatchedSymlinks(t *testing.T) {
 	}
 }
 
-func TestGlobStableLimitAndUniqueResults(t *testing.T) {
+func TestGlobStablePaginationAndUniqueResults(t *testing.T) {
 	root := globReviewRoot(t)
 	stamp := time.Now().Add(-time.Hour)
-	for i := range DefaultGlobLimit + 10 {
-		name := fmt.Sprintf("f%03d.txt", i)
+	const count = 320
+	nameFor := func(i int) string { return fmt.Sprintf("f%03d-%s.txt", i, strings.Repeat("x", 160)) }
+	for i := range count {
+		name := nameFor(i)
 		if err := root.WriteFile(name, nil, 0644); err != nil {
 			t.Fatal(err)
 		}
@@ -196,20 +198,26 @@ func TestGlobStableLimitAndUniqueResults(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	result, err := GlobTool(root).Execute(t.Context(), map[string]any{"pattern": "{*.txt,**/*.txt}"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(result.Content.Text(), "\n")
-	if len(lines) != DefaultGlobLimit+1 {
-		t.Fatalf("got %d output lines", len(lines))
-	}
-	for i := range DefaultGlobLimit {
-		if want := fmt.Sprintf("f%03d.txt", i); lines[i] != want {
-			t.Fatalf("line %d = %q, want %q", i, lines[i], want)
+	skip := 0
+	for skip < count {
+		result, err := GlobTool(root).Execute(t.Context(), map[string]any{"pattern": "{*.txt,**/*.txt}", "skip": skip})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if !strings.Contains(lines[DefaultGlobLimit], "truncated") {
-		t.Fatal("missing truncation notice")
+		output := result.Content.Text()
+		paths, notice, more := strings.Cut(output, "\n[Results truncated; continue with skip: ")
+		lines := strings.Split(paths, "\n")
+		if len(output) > DefaultMaxBytes || (skip == 0 && (len(lines) <= 100 || !more)) {
+			t.Fatalf("page at %d: %d paths, %d bytes, more=%v", skip, len(lines), len(output), more)
+		}
+		for _, line := range lines {
+			if line != nameFor(skip) {
+				t.Fatalf("unexpected path at %d: %q", skip, line)
+			}
+			skip++
+		}
+		if more != (skip < count) || more && notice != fmt.Sprintf("%d]", skip) {
+			t.Fatalf("bad continuation at %d: %q", skip, notice)
+		}
 	}
 }

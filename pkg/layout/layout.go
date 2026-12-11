@@ -45,6 +45,24 @@ func WingmanPath(parts ...string) (string, error) {
 	return path, nil
 }
 
+// RepositoryDirs lists directories from workDir up to the nearest Git root.
+// A .git file marks a worktree just like a .git directory. Outside a repository
+// only the working directory contributes configuration.
+func RepositoryDirs(workDir string) []string {
+	dirs := []string{filepath.Clean(workDir)}
+	for dir := dirs[0]; ; {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return dirs
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dirs[:1]
+		}
+		dirs = append(dirs, parent)
+		dir = parent
+	}
+}
+
 // ProjectRoots returns the per-project directories holding name, in precedence
 // order.
 func ProjectRoots(workDir, name string) []string {

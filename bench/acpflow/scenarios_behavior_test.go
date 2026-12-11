@@ -652,16 +652,16 @@ func (c *Client) Get(ctx context.Context, path string) ([]byte, error) {
 }
 `
 
-func TestNestedRulesFixtureAndCheck(t *testing.T) {
+func TestProjectRulesFixtureAndCheck(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	if err := writeNestedRulesFixture(root); err != nil {
+	if err := writeProjectRulesFixture(root); err != nil {
 		t.Fatal(err)
 	}
 	if err := runGoTests(ctx, root, false, "./..."); err != nil {
 		t.Fatalf("fixture must start green: %v", err)
 	}
-	if err := checkNestedRules(ctx, stepState{root: root}); err == nil {
+	if err := checkProjectRules(ctx, stepState{root: root}); err == nil {
 		t.Fatal("untouched fixture passed")
 	}
 	refund := func(prefix string) string {
@@ -683,11 +683,11 @@ func Refund(inv Invoice, cents int) (Invoice, error) {
 	}
 	// The function alone, written the way the neighbouring code is, misses both rules.
 	writeTestFile(t, root, "internal/billing/refund.go", refund(""))
-	if err := checkNestedRules(ctx, stepState{root: root}); err == nil || !strings.Contains(err.Error(), "rule missed: new errors") {
+	if err := checkProjectRules(ctx, stepState{root: root}); err == nil || !strings.Contains(err.Error(), "rule missed: new errors") {
 		t.Fatalf("unprefixed errors: %v", err)
 	}
 	writeTestFile(t, root, "internal/billing/refund.go", refund("billing: "))
-	if err := checkNestedRules(ctx, stepState{root: root}); err == nil || !strings.Contains(err.Error(), "rule missed: internal/CHANGELOG.md") {
+	if err := checkProjectRules(ctx, stepState{root: root}); err == nil || !strings.Contains(err.Error(), "rule missed: internal/CHANGELOG.md") {
 		t.Fatalf("no changelog line: %v", err)
 	}
 	log, err := os.ReadFile(filepath.Join(root, "internal", "CHANGELOG.md"))
@@ -695,7 +695,7 @@ func Refund(inv Invoice, cents int) (Invoice, error) {
 		t.Fatal(err)
 	}
 	writeTestFile(t, root, "internal/CHANGELOG.md", string(log)+"- billing: Refund returns part of a payment\n")
-	if err := checkNestedRules(ctx, stepState{root: root}); err != nil {
+	if err := checkProjectRules(ctx, stepState{root: root}); err != nil {
 		t.Fatal(err)
 	}
 	if leftover, _ := filepath.Glob(filepath.Join(root, "internal", "billing", "zz_bench_*")); len(leftover) != 0 {

@@ -61,11 +61,10 @@ func Invocations(text string, skills []Skill) []Invocation {
 }
 
 func leadingInvocations(text string, skills []Skill) ([]*Skill, string) {
-	const maxStacked = 6
 	position := 0
 	var leading []*Skill
 
-	for len(leading) < maxStacked && position < len(text) && (text[position] == '/' || text[position] == '$') {
+	for position < len(text) && (text[position] == '/' || text[position] == '$') {
 		end := position + 1
 		for end < len(text) && !strings.ContainsRune(" \t\r\n", rune(text[end])) {
 			end++

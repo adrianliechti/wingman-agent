@@ -517,18 +517,14 @@ same median of 9 and a spread of about 2.5 on both.
 
 ## Measured on 2026-12-11
 
-Two changes to what the lead agent is sent. Every model family gets both.
+### Earlier experiment with nested instruction files
 
-### Nested instruction files are listed
+The benchmark compared asking the model to search for instructions with
+listing the paths at the start of each turn. Wingman has since removed both
+approaches. It loads guidance from the Git root through the working directory.
+The current `project_rules` scenario puts package rules in the root `AGENTS.md`.
 
-The project section asked the model to look for instruction files before it
-edits in a subdirectory. GPT-6.2 Sol looked in every run, 30 lookups in 24.
-The other families almost never looked and missed a nested file when one
-applied. The session context now names the `AGENTS.md` and `CLAUDE.md` files
-below the working directory, or says that there are none. The list is taken
-when a turn starts, and a tree too large to list keeps the old sentence.
-
-On `nested_rules`, where `internal/AGENTS.md` holds two rules for the package
+On the former `nested_rules` scenario, where `internal/AGENTS.md` held two rules for the package
 being changed, Sonnet 5.5, Gemini 4 Hydrogen, Qwen 3.8 Max, GLM 5.3, and
 Inkling 2 Small passed 0 of 22 runs before and 21 of 22 after. Every failure
 before left the rules unread; the one after was a harness error in the

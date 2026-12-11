@@ -168,7 +168,7 @@ func TestGrepBytePaginationHasNoGaps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(result.Content.Text()) > tool.MaxGrepResultBytes {
+		if len(result.Content.Text()) > tool.MaxInlineResultBytes {
 			t.Fatalf("output exceeds byte budget: %d", len(result.Content.Text()))
 		}
 		count := 0
@@ -343,5 +343,19 @@ func TestGrepCombinesBraceAndCommaGlobs(t *testing.T) {
 	}
 	if strings.Contains(result.Content.Text(), "d.txt") {
 		t.Fatalf("unexpected match: %q", result.Content.Text())
+	}
+}
+
+func TestGrepLongLineIncludesMatch(t *testing.T) {
+	root := grepReviewRoot(t, map[string]string{"file": strings.Repeat("日", 30000) + "needle\nnext"})
+	for _, args := range []map[string]any{
+		{"pattern": "needle"}, {"pattern": "needle", "-C": 1}, {"pattern": "needle\\nnext", "multiline": true},
+	} {
+		args["output_mode"] = "content"
+		result, err := GrepTool(root).Execute(t.Context(), args)
+		got := result.Content.Text()
+		if err != nil || !strings.Contains(got, "needle") || !utf8.ValidString(got) || len(got) > tool.MaxInlineResultBytes {
+			t.Fatalf("long match missing or truncated incorrectly: %v, %d bytes", err, len(got))
+		}
 	}
 }

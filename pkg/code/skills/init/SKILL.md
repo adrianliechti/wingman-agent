@@ -4,7 +4,7 @@ description: Create or refresh AGENTS.md from repository evidence. Use for proje
 ---
 # Initialize Project Guidance
 
-Create or update the requested instruction file, defaulting to the root `AGENTS.md`. Preserve useful guidance and remove stale or duplicated instructions. Inspect existing `AGENTS.md`, `CLAUDE.md`, and scoped instructions before deciding what belongs at the root.
+Create or update the requested instruction file, defaulting to the root `AGENTS.md`. Preserve useful guidance and remove stale or duplicated instructions. Inspect existing root `AGENTS.md` and `CLAUDE.md` files before deciding what to include.
 
 ## Gather evidence
 
@@ -14,7 +14,7 @@ Trace the few architecture or ownership boundaries an agent must understand befo
 
 ## Write the smallest useful guide
 
-Include only information that changes how an agent should work in this repository. Prefer concrete commands and non-obvious constraints over a stack inventory, directory tour, or generic coding advice. Link maintained documentation instead of copying it. Keep package-specific rules in their existing scope; do not create nested instruction files unless needed by the request.
+Include only information that changes how an agent should work in this repository. Prefer concrete commands and non-obvious constraints over a stack inventory, directory tour, or generic coding advice. Link maintained documentation instead of copying it. Group package-specific rules under their paths in the root guide so they apply when Wingman starts at the repository root.
 
 Resolve contradictions against current evidence while preserving the user's stated conventions. Do not turn one session's workaround into a permanent restriction. Omit temporary task state, branch names, speculative rules, empty sections, and instructions already enforced by tooling.
 

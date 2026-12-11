@@ -326,13 +326,8 @@ func discoverPersonal(report bool) ([]Skill, error) {
 	if home, err := os.UserHomeDir(); err == nil {
 		claudeSynced = filepath.Join(home, ".claude", "skills", "synced")
 	}
-	// Personal roots belong to different tools, so the first with skills wins.
-	for _, source := range sources {
-		if skills := discover([]string{source}, "", report, systemRoot, claudeSynced); len(skills) > 0 {
-			return skills, nil
-		}
-	}
-	return nil, nil
+	// Discover in precedence order so only duplicate names are shadowed.
+	return discover(sources, "", report, systemRoot, claudeSynced), nil
 }
 
 func MustDiscoverPersonal() []Skill {
@@ -359,8 +354,11 @@ func SystemSkillsRoot() (string, error) {
 
 func projectDiscoveryRoots(root string) []string {
 	sources := []string{filepath.Join(root, ".wingman", "skills")}
+	dirs := layout.RepositoryDirs(root)
 	for _, configDir := range [...]string{".agents", ".github", ".claude"} {
-		sources = append(sources, skillDirsThroughRepo(root, configDir)...)
+		for _, dir := range dirs {
+			sources = append(sources, filepath.Join(dir, configDir, "skills"))
+		}
 	}
 	return sources
 }
@@ -472,28 +470,6 @@ func loadFile(path string, credentials sandboxpolicy.CredentialGuard) (Skill, er
 	}
 	skill.Location = filepath.Dir(path)
 	return skill, nil
-}
-
-func skillDirsThroughRepo(root, configDir string) []string {
-	boundary := root
-	for current := root; ; current = filepath.Dir(current) {
-		if _, err := os.Stat(filepath.Join(current, ".git")); err == nil {
-			boundary = current
-			break
-		}
-		parent := filepath.Dir(current)
-		if parent == current {
-			break
-		}
-	}
-	var dirs []string
-	for current := root; ; current = filepath.Dir(current) {
-		dirs = append(dirs, filepath.Join(current, configDir, "skills"))
-		if current == boundary {
-			break
-		}
-	}
-	return dirs
 }
 
 func discover(sources []string, relativeTo string, report bool, excludedRoots ...string) []Skill {
@@ -641,88 +617,34 @@ func Merge(bundled, discovered []Skill) []Skill {
 }
 
 func FormatForPrompt(skills []Skill) string {
-	const maxPromptBytes = 8000
-	maxDescription := 0
-	for _, s := range skills {
-		if length := len([]rune(s.Description)); length > maxDescription {
-			maxDescription = length
-		}
-	}
-	if len(skills) == 0 {
-		return ""
-	}
-	active := skills
-
-	if prompt := renderPromptSkills(active, maxDescription); len(prompt) <= maxPromptBytes {
-		return prompt
-	}
-	if structural := renderPromptSkills(active, 0); len(structural) > maxPromptBytes {
-		for len(active) > 0 {
-			active = active[:len(active)-1]
-			structural = renderPromptSkills(active, 0)
-			if len(structural) <= maxPromptBytes {
-				return structural
-			}
-		}
-		return ""
-	}
-
-	low, high := 0, maxDescription
-	for low < high {
-		middle := (low + high + 1) / 2
-		if len(renderPromptSkills(active, middle)) <= maxPromptBytes {
-			low = middle
-		} else {
-			high = middle - 1
-		}
-	}
-	return renderPromptSkills(active, low)
-}
-
-func renderPromptSkills(skills []Skill, descriptionLimit int) string {
-	if len(skills) == 0 {
-		return ""
-	}
 	var sb strings.Builder
-	fmt.Fprint(&sb, "<available_skills>\n")
 	for _, skill := range skills {
-		fmt.Fprint(&sb, formatPromptSkill(skill, truncateDescription(skill.Description, descriptionLimit)))
+		// Bundled workflows are explicit commands. Only the skill creator
+		// teaches a capability specific to Wingman's skill format.
+		if skill.Bundled && skill.Name != "skill-creator" {
+			continue
+		}
+		if sb.Len() == 0 {
+			sb.WriteString("<available_skills>\n")
+		}
+		fmt.Fprint(&sb, "  <skill>\n")
+		fmt.Fprintf(&sb, "    <name>%s</name>\n", promptTextEscaper.Replace(skill.Qualified()))
+		fmt.Fprintf(&sb, "    <description>%s</description>\n", promptTextEscaper.Replace(skill.Description))
+		if skill.Location != "" {
+			fmt.Fprintf(&sb, "    <location>%s/SKILL.md</location>\n", promptTextEscaper.Replace(displayLocation(skill.Location)))
+		}
+		fmt.Fprint(&sb, "  </skill>\n")
 	}
-	fmt.Fprint(&sb, "</available_skills>")
-	return sb.String()
-}
-
-// A shortened description ends at a word boundary so it still reads as prose.
-func truncateDescription(description string, limit int) string {
-	runes := []rune(description)
-	if len(runes) <= limit {
-		return description
-	}
-	if limit <= 0 {
+	if sb.Len() == 0 {
 		return ""
 	}
-	cut := string(runes[:limit])
-	if i := strings.LastIndexAny(cut, " \t\n"); i > 0 {
-		cut = cut[:i]
-	}
-	return strings.TrimRight(cut, " ,;:.-") + "…"
+	sb.WriteString("</available_skills>")
+	return sb.String()
 }
 
 // Element text only needs markup characters escaped; entity-encoding quotes
 // would just cost tokens.
 var promptTextEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
-
-func formatPromptSkill(s Skill, description string) string {
-	var sb strings.Builder
-	fmt.Fprint(&sb, "  <skill>\n")
-	fmt.Fprintf(&sb, "    <name>%s</name>\n", promptTextEscaper.Replace(s.Qualified()))
-	fmt.Fprintf(&sb, "    <description>%s</description>\n", promptTextEscaper.Replace(description))
-	if s.Location != "" {
-		fmt.Fprintf(&sb, "    <location>%s/SKILL.md</location>\n", promptTextEscaper.Replace(displayLocation(s.Location)))
-	}
-	fmt.Fprint(&sb, "  </skill>\n")
-	return sb.String()
-}
 
 func displayLocation(loc string) string {
 	if filepath.IsAbs(loc) {

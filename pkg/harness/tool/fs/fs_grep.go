@@ -20,10 +20,9 @@ import (
 )
 
 const (
-	DefaultGrepLimit     = 250
-	DefaultScanBufSize   = 64 * 1024
-	MaxScanBufSize       = 1024 * 1024
-	MaxLineDisplayLength = 500
+	DefaultGrepLimit   = 250
+	DefaultScanBufSize = 64 * 1024
+	MaxScanBufSize     = 1024 * 1024
 )
 
 type grepArgs struct {
@@ -194,7 +193,7 @@ func GrepTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 			"- Filter files with `glob` (e.g. `*.js`, `*.{ts,tsx}`) or `type` (e.g. `js`, `py`, `rust`). Use `path` to scope to a subtree or single file.",
 			"- Output modes: `files_with_matches` (default) shows paths newest first, `content` shows matching lines and context in path order, `count` shows regex occurrence counts per file in path order.",
 			"- Directory searches include hidden files, respect nested .gitignore rules, and skip symlinks, special files, and version-control directories. An explicit file path bypasses ignore rules.",
-			"- `skip` and `head_limit` paginate output entries (including context lines and separators in content mode). Output is limited to 20 KiB; follow the returned skip value for the next page.",
+			"- `skip` and `head_limit` paginate output entries (including context lines and separators in content mode). Follow the returned skip value for the next page.",
 			"- Line scans support lines up to 1 MiB. Multiline and context searches buffer at most 10 MiB per file. Read failures and scan limits return errors, not complete search results.",
 			"- Multiline matching: by default patterns match within single lines only. For cross-line patterns like `struct \\{[\\s\\S]*?field`, set `multiline=true`.",
 		}, "\n"),

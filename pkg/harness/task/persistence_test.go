@@ -234,6 +234,39 @@ func durableState(text string) harness.State {
 	}}}
 }
 
+func TestFileRegistryRetainsRecentTasksWithoutReusingArchivedJournals(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	r, err := task.NewFileRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	old, err := r.AdoptAgent("sameprefix-old", "old", "explore", "done", 0, func(tk *task.Task) error {
+		return tk.SetDurableAgent("sameprefix-old", durableState("previous"), nil)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range task.MaxHistory {
+		if r.Adopt("next", "explore", "done", 0) == nil {
+			t.Fatal("could not record next task")
+		}
+	}
+	r.Close()
+	restored, err := task.NewFileRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if _, total := restored.Counts(); total != task.MaxHistory || restored.Get(old.ID) != nil {
+		t.Fatalf("restored %d tasks, old task = %v", total, restored.Get(old.ID))
+	}
+	next, err := restored.AdoptAgent("sameprefix-new", "new", "explore", "done", 0, nil)
+	if err != nil || next == nil || next.ID == old.ID {
+		t.Fatalf("new task = %v, error = %v, archived ID = %s", next, err, old.ID)
+	}
+}
+
 func TestFileRegistryRestoresCompletedTaskAndChildLedger(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tasks.json")
 	r, err := task.NewFileRegistry(path)

@@ -206,7 +206,7 @@ func TestSearchRequestAndLimits(t *testing.T) {
 			want := defaultResults
 			if limit != 0 {
 				args["max_results"] = limit
-				want = min(limit, maxResults)
+				want = min(limit, 15)
 			}
 			result, err := Tools(nil)[0].Execute(t.Context(), args)
 			if err != nil || strings.Count(result.Content.Text(), "https://example.com/") != want {

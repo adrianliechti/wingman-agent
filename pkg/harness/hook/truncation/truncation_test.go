@@ -60,14 +60,14 @@ func TestPreviewWithoutPersistenceAndLineBoundaries(t *testing.T) {
 			t.Fatalf("lineCount(%q)=%d, want %d", tc.value, got, tc.lines)
 		}
 	}
-	out, err := New("")(t.Context(), tool.ToolCall{Name: "grep"}, strings.Repeat("x", grepMaxBytes+1))
+	out, err := New("")(t.Context(), tool.ToolCall{Name: "grep"}, strings.Repeat("x", MaxBytes+1))
 	if err != nil || out.UpdatedResult == nil {
 		t.Fatal("missing preview")
 	}
 	if strings.Contains(*out.UpdatedResult, "saved to:") || strings.Contains(*out.UpdatedResult, "Use `read`") {
 		t.Fatal("claimed nonexistent saved output")
 	}
-	if got, _ := New("")(t.Context(), tool.ToolCall{Name: "grep"}, strings.Repeat("x", grepMaxBytes)); got.UpdatedResult != nil {
+	if got, _ := New("")(t.Context(), tool.ToolCall{Name: "grep"}, strings.Repeat("x", MaxBytes)); got.UpdatedResult != nil {
 		t.Fatal("truncated output at the exact budget")
 	}
 }

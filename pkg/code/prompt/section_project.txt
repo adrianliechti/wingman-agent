@@ -1,7 +1,5 @@
-Project instruction files such as `AGENTS.md` and `CLAUDE.md` may appear at any directory level. A file applies to the directory tree rooted where it lives; deeper files override broader ones, and direct system, developer, and user instructions override project files. {{if not .NestedInstructionsKnown}}Before editing files in a deeper or different directory, check for applicable instruction files there.{{else if .NestedInstructions}}These instruction files exist below the working directory; read the ones that apply before editing in their directories: {{range $i, $p := .NestedInstructions}}{{if $i}}, {{end}}`{{$p}}`{{end}}. Before editing files outside the working directory, check for applicable instruction files there.{{else}}No instruction files exist below the working directory, so there are none to look for. Before editing files outside the working directory, check for applicable instruction files there.{{end}}
-{{- if .ProjectInstructions}}
+{{- if .Instructions}}
+The applicable project instructions are loaded below. More specific guidance takes precedence over broader guidance. Direct system, developer, and user instructions take precedence over project guidance.
 
-Instructions already loaded from the working directory and its ancestors, ordered broadest to most specific:
-
-{{.ProjectInstructions}}
+{{.Instructions}}
 {{- end}}

@@ -1,6 +1,7 @@
 package skill_test
 
 import (
+	"encoding/xml"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -326,6 +327,21 @@ func TestFormatForPrompt(t *testing.T) {
 	}
 }
 
+func TestBundledCommandsRemainExplicit(t *testing.T) {
+	skills := []Skill{{Name: "commit", Bundled: true, Content: "commit guidance"}}
+	if got := FormatForPrompt(skills); got != "" {
+		t.Fatalf("explicit command leaked into prompt: %s", got)
+	}
+	if calls := Invocations("/commit message", skills); len(calls) != 1 || calls[0].Args != "message" {
+		t.Fatalf("explicit invocation: %+v", calls)
+	}
+	merged := Merge(skills, []Skill{{Name: "commit", Description: "project override"}, {Name: "test", Plugin: "local"}})
+	got := FormatForPrompt(merged)
+	if !strings.Contains(got, "project override") || !strings.Contains(got, "local:test") {
+		t.Fatalf("missing custom skills: %s", got)
+	}
+}
+
 func TestFormatForPrompt_Empty(t *testing.T) {
 	result := FormatForPrompt(nil)
 	if result != "" {
@@ -333,48 +349,38 @@ func TestFormatForPrompt_Empty(t *testing.T) {
 	}
 }
 
-func TestFormatForPromptEscapesXMLAndStaysWithinBudget(t *testing.T) {
-	skills := []Skill{{
-		Name:        `a&b`,
-		Description: `<unsafe> & "quoted"`,
-		Location:    `.agents/skills/a&b`,
-	}}
-	for i := range 20 {
-		skills = append(skills, Skill{Name: "large-" + strings.Repeat("x", i), Description: strings.Repeat("z", 1024)})
-	}
-	result := FormatForPrompt(skills)
-	if strings.Contains(result, "<unsafe>") || !strings.Contains(result, "a&amp;b") || !strings.Contains(result, "&lt;unsafe&gt;") {
-		t.Fatalf("prompt was not XML escaped: %q", result)
-	}
-	if len(result) > 8000 || !strings.HasSuffix(result, "</available_skills>") {
-		t.Fatalf("prompt length = %d or document is incomplete", len(result))
-	}
-}
-
-func TestFormatForPromptShortensDescriptionsAtWords(t *testing.T) {
+func TestFormatForPromptPreservesLargeCatalog(t *testing.T) {
 	var skills []Skill
-	for i := range 30 {
+	for i := range 100 {
+		name := fmt.Sprintf("skill-%d", i)
 		skills = append(skills, Skill{
-			Name:        fmt.Sprintf("skill-%d", i),
-			Description: strings.Repeat("Review the user's changes carefully. ", 12),
+			Name:        name,
+			Description: strings.Repeat("Review the user's changes & <tests>. ", 20),
+			Location:    ".agents/skills/a&b/" + name,
 		})
 	}
 	result := FormatForPrompt(skills)
-	if len(result) > 8000 || strings.Contains(result, "&#39;") {
-		t.Fatalf("prompt length = %d or escaped apostrophes: %q", len(result), result)
+	if strings.Contains(result, "&#39;") {
+		t.Error("unnecessary apostrophe escaping")
 	}
-	for line := range strings.SplitSeq(result, "\n") {
-		description, ok := strings.CutPrefix(strings.TrimSpace(line), "<description>")
-		if !ok {
-			continue
-		}
-		description = strings.TrimSuffix(description, "</description>")
-		if !strings.HasSuffix(description, "…") || strings.HasSuffix(strings.TrimSuffix(description, "…"), " ") {
-			t.Fatalf("description not shortened at a word boundary: %q", description)
-		}
-		words := strings.Fields(strings.TrimSuffix(description, "…"))
-		if last := strings.TrimRight(words[len(words)-1], "."); !slices.Contains([]string{"Review", "the", "user's", "changes", "carefully"}, last) {
-			t.Fatalf("description ends mid-word: %q", description)
+	var catalog struct {
+		XMLName xml.Name `xml:"available_skills"`
+		Skills  []struct {
+			Name        string `xml:"name"`
+			Description string `xml:"description"`
+			Location    string `xml:"location"`
+		} `xml:"skill"`
+	}
+	if err := xml.Unmarshal([]byte(result), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Skills) != len(skills) {
+		t.Fatalf("got %d skills, want %d", len(catalog.Skills), len(skills))
+	}
+	for i, got := range catalog.Skills {
+		want := skills[i]
+		if got.Name != want.Name || got.Description != want.Description || got.Location != want.Location+"/SKILL.md" {
+			t.Errorf("incomplete or unexpected skill at index %d: %+v", i, got)
 		}
 	}
 }
@@ -490,29 +496,31 @@ func TestDiscoverPersonalSkipsSkillsTheClaudeAppsSync(t *testing.T) {
 	}
 }
 
-func TestDiscoverPersonalStopsAtFirstLocationWithSkills(t *testing.T) {
+func TestDiscoverPersonalMergesRootsInPrecedenceOrder(t *testing.T) {
 	home := testenv.UserHome(t)
-	wingmanHome := testenv.WingmanHome(t)
+	wingman := filepath.Join(testenv.WingmanHome(t), "skills")
+	agents := filepath.Join(home, ".agents", "skills")
+	claude := filepath.Join(home, ".claude", "skills")
 
-	writeSkill(t, filepath.Join(wingmanHome, "skills", ".system", "bundled"), "bundled", "system")
-	writeSkill(t, filepath.Join(home, ".claude", "skills", "release"), "release", "from claude")
+	writeSkill(t, filepath.Join(wingman, "deploy"), "deploy", "from wingman")
+	writeSkill(t, filepath.Join(agents, "deploy"), "deploy", "from agents")
+	writeSkill(t, filepath.Join(agents, "review"), "review", "from agents")
+	writeSkill(t, filepath.Join(claude, "review"), "review", "from claude")
+	writeSkill(t, filepath.Join(claude, "release"), "release", "from claude")
 
-	skills, err := DiscoverPersonal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(skills) != 1 || skills[0].Name != "release" {
-		t.Fatalf("personal skills = %#v, want the .claude fallback", skills)
-	}
-
-	writeSkill(t, filepath.Join(wingmanHome, "skills", "deploy"), "deploy", "from wingman")
-
-	skills, err = DiscoverPersonal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(skills) != 1 || skills[0].Name != "deploy" {
-		t.Fatalf("personal skills = %#v, want only the Wingman skill", skills)
+	for _, discover := range []func() ([]Skill, error){DiscoverPersonal, RediscoverPersonal} {
+		skills, err := discover()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, s := range skills {
+			got = append(got, s.Name+" "+s.Description)
+		}
+		want := []string{"deploy from wingman", "review from agents", "release from claude"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("personal skills = %v, want %v", got, want)
+		}
 	}
 }
 
