@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -12,6 +13,14 @@ export function proxyToServer(target: string) {
 
 export default defineConfig({
 	plugins: [react({ compiler: true }), tailwindcss()],
+	resolve: {
+		alias: {
+			// Monaco 0.58 also ships a vendored DOMPurify that npm overrides can't update.
+			// Keep a separate instance because Monaco clears all hooks after each use.
+			"./dompurify/dompurify.js":
+				fileURLToPath(import.meta.resolve("dompurify")) + "?monaco",
+		},
+	},
 	build: {
 		outDir: "../static",
 		emptyOutDir: true,
