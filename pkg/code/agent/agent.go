@@ -29,7 +29,6 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
-	"github.com/adrianliechti/wingman-agent/pkg/skill"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
 )
 
@@ -593,10 +592,6 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 		return nil, fmt.Errorf("session %s not found; call NewSession first", id)
 	}
 
-	if reviewArgs, extra, isReview := parseReviewSlashInput(input); isReview {
-		return s.runIsolatedReview(ctx, input, reviewArgs, extra)
-	}
-
 	ctx = hook.WithRuntime(code.WithSessionID(ctx, id), s.hookRuntime())
 	return s.harness.Send(ctx, input)
 }
@@ -610,7 +605,11 @@ func (a *Agent) Steer(_ context.Context, id string, input code.TurnInput) error 
 	if s == nil {
 		return fmt.Errorf("session %s not found", id)
 	}
-	if !s.harness.QueueInputWithID(input.Content, input.ID) {
+	content, err := a.attachSkills(input.Content)
+	if err != nil {
+		return err
+	}
+	if !s.harness.QueueInputWithID(content, input.ID) {
 		return code.ErrNoActiveTurn
 	}
 	return nil
@@ -796,6 +795,22 @@ func (s *sessionState) prepareTurn(ctx context.Context, input []harness.Content)
 			}
 			input = append(slices.Clone(input), harness.Content{Text: "Some MCP servers are unavailable: " + err.Error(), Hidden: true})
 		}
+	}
+	return a.attachSkills(input)
+}
+
+// Direct callers and ACP may supply raw text. Other clients bind skills
+// before adding attachments and storing the input in the queue.
+func (a *Agent) attachSkills(input []harness.Content) ([]harness.Content, error) {
+	for i, c := range input {
+		if c.Hidden || c.File != nil || strings.TrimSpace(c.Text) == "" {
+			continue
+		}
+		tail, _, err := a.workspace.ExpandSkills(strings.TrimSpace(c.Text), input[i:])
+		if i == 0 || err != nil {
+			return tail, err
+		}
+		return slices.Concat(input[:i], tail), nil
 	}
 	return input, nil
 }
@@ -1107,7 +1122,7 @@ func (s *sessionState) instructionsData() prompt.SectionData {
 		ShellContext:   shellContext,
 		MemoryDir:      ws.MemoryPath,
 		MemoryContent:  ws.MemoryContent(),
-		Skills:         skill.FormatForPrompt(ws.Skills()),
+		Skills:         ws.SkillsPrompt(),
 		Instructions:   s.instructions(),
 	}
 }

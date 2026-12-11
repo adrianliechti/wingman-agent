@@ -7,6 +7,8 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
+const skillsExpandedKey = "wingman/skillsExpanded"
+
 // ContentToBlocks converts Wingman prompt content to ACP wire blocks.
 func ContentToBlocks(input []harness.Content) []ContentBlock {
 	out := make([]ContentBlock, 0, len(input))
@@ -14,7 +16,11 @@ func ContentToBlocks(input []harness.Content) []ContentBlock {
 		// harness.Content is not a tagged union: text and an attachment may be
 		// carried by the same value. Preserve both when that happens.
 		if c.Text != "" {
-			out = append(out, TextBlock(c.Text))
+			block := TextBlock(c.Text)
+			if c.SkillsExpanded {
+				block.Text.Meta = Meta{skillsExpandedKey: true}
+			}
+			out = append(out, block)
 		}
 		if c.File != nil && c.File.Data != "" {
 			if mime, data, ok := splitDataURL(c.File.Data); ok {
@@ -31,7 +37,8 @@ func ContentFromBlocks(blocks []ContentBlock) []harness.Content {
 	for _, b := range blocks {
 		switch {
 		case b.Text != nil:
-			out = append(out, harness.Content{Text: b.Text.Text})
+			expanded, _ := b.Text.Meta[skillsExpandedKey].(bool)
+			out = append(out, harness.Content{Text: b.Text.Text, SkillsExpanded: expanded})
 		case b.Image != nil:
 			out = append(out, harness.Content{File: &harness.File{
 				Data: fmt.Sprintf("data:%s;base64,%s", b.Image.MimeType, b.Image.Data),

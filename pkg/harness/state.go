@@ -19,12 +19,6 @@ type State struct {
 	ContextRevision uint64         `json:"context_revision,omitempty"`
 }
 
-// RecordUsage credits a host-run child without importing its conversation.
-// The child's provider calls already charge the shared task budget.
-func (a *Agent) RecordUsage(usage Usage) error {
-	return a.recordEvents(RuntimeEvent{Type: EventUsage, Usage: &usage})
-}
-
 // RecordMessage appends a message to the conversation ledger without starting
 // a model turn. If a turn is currently running, the message is queued for the
 // next request boundary instead.

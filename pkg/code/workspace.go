@@ -116,6 +116,7 @@ type Workspace struct {
 	skillsRefresh sync.Mutex
 	baseSkills    []skill.Skill
 	skills        []skill.Skill
+	skillsPrompt  string
 }
 
 func NewWorkspace(workDir string) (*Workspace, error) {
@@ -153,31 +154,39 @@ func NewWorkspace(workDir string) (*Workspace, error) {
 		fmt.Fprintf(os.Stderr, "plugin: %s\n", diagnostic)
 	}
 
-	personal := skill.MustDiscoverPersonal()
-	discovered := skill.MustDiscover(workDir)
-	baseSkills := skill.Merge(bundled, plugin.Skills(plugins))
-	mergedSkills := skill.Merge(skill.Merge(baseSkills, personal), discovered)
-	reportShadowedPluginSkills(mergedSkills)
-
 	mcpManager := loadMCP(workDir, plugins)
 
-	return &Workspace{
+	w := &Workspace{
 		Root:        root,
 		RootPath:    workDir,
 		MemoryPath:  memoryDir,
 		ScratchPath: scratchDir,
 		Plugins:     plugins,
 		MCP:         mcpManager,
-		baseSkills:  baseSkills,
-		skills:      mergedSkills,
-	}, nil
+		baseSkills:  skill.Merge(bundled, plugin.Skills(plugins)),
+	}
+	w.setSkills(skill.MustDiscoverPersonal(), skill.MustDiscover(workDir))
+	reportShadowedPluginSkills(w.skills)
+	return w, nil
+}
+
+// SkillsPrompt returns the model-visible catalog from the latest refresh.
+func (w *Workspace) SkillsPrompt() string {
+	w.skillsMu.RLock()
+	defer w.skillsMu.RUnlock()
+	return w.skillsPrompt
 }
 
 // Skills returns a stable snapshot of the current skill catalog.
 func (w *Workspace) Skills() []skill.Skill {
+	return cloneSkills(w.skillSnapshot())
+}
+
+// Published catalogs are immutable. Only expose copies outside the workspace.
+func (w *Workspace) skillSnapshot() []skill.Skill {
 	w.skillsMu.RLock()
 	defer w.skillsMu.RUnlock()
-	return cloneSkills(w.skills)
+	return w.skills
 }
 
 func cloneSkills(skills []skill.Skill) []skill.Skill {
@@ -205,16 +214,20 @@ func (w *Workspace) RefreshSkills() bool {
 	if err != nil {
 		return false
 	}
-	next := skill.Merge(skill.Merge(w.baseSkills, personal), project)
+	return w.setSkills(personal, project)
+}
 
-	w.skillsMu.Lock()
-	if reflect.DeepEqual(w.skills, next) {
-		w.skillsMu.Unlock()
+// The catalog and its prompt are published together. Readers can continue
+// using the previous immutable slice while a refresh scans the filesystem.
+func (w *Workspace) setSkills(personal, project []skill.Skill) bool {
+	next := skill.Merge(skill.Merge(w.baseSkills, personal), project)
+	if reflect.DeepEqual(w.skillSnapshot(), next) {
 		return false
 	}
-	w.skills = next
+	prompt := skill.FormatForPrompt(next)
+	w.skillsMu.Lock()
+	w.skills, w.skillsPrompt = next, prompt
 	w.skillsMu.Unlock()
-
 	return true
 }
 

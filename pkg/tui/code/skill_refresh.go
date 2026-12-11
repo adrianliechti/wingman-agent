@@ -2,8 +2,8 @@ package code
 
 import "time"
 
-// Input and completion use the last complete catalog. Discovery can scan many
-// directories, so refresh it off the UI loop and apply completion on that loop.
+// Refresh completions off the UI loop while typing. Explicit invocations
+// also check for changes at submission time.
 func (a *App) requestSkillRefresh() {
 	if a.ctx == nil || a.ctx.Err() != nil || time.Since(a.skillRefreshAt) < time.Second || a.skillRefreshPending {
 		return

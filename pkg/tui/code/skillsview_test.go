@@ -13,7 +13,7 @@ import (
 
 func TestSkillLinesGroupBySourceWithOwnSkillsFirst(t *testing.T) {
 	skills := []skill.Skill{
-		{Name: "commit", Description: "Create a\ncommit", Bundled: true},
+		{Name: "skill-creator", Description: "Create a\nskill", Bundled: true},
 		{Name: "check", Description: "Run the release checklist", Plugin: "release-tools"},
 		{Name: "standup", Description: "Summarize \x1b[31myesterday", Location: "/home/me/.wingman/skills/standup"},
 		{Name: "deploy", Description: strings.Repeat("Deploy a preview. ", 8), Location: ".wingman/skills/deploy", ArgumentHint: "[environment]"},
@@ -35,7 +35,7 @@ func TestSkillLinesGroupBySourceWithOwnSkillsFirst(t *testing.T) {
 		"project", "/deploy [environment]", "Deploy a preview.",
 		"personal", "/standup", "Summarize yesterday",
 		"plugin", "/check  release-tools", "/release-tools:deploy  release-tools",
-		"built-in", "/commit", "Create a commit",
+		"built-in", "/skill-creator", "Create a skill",
 	}
 	at := 0
 	for _, want := range order {

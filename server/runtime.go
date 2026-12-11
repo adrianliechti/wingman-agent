@@ -380,7 +380,11 @@ func (c *sessionController) execute(command Command) error {
 				input.Content = []harness.Content{{Text: focus}}
 			}
 		} else {
-			input.Content = b.buildInput(sid, command)
+			content, err := b.buildInput(sid, command)
+			if err != nil {
+				return err
+			}
+			input.Content = content
 		}
 		// A queue recovered after a restart waits for the user; sending continues
 		// it, after the input when that input must start now.

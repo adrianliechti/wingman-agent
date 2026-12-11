@@ -69,7 +69,7 @@ func TestHandlePluginsListsWhatEachPluginBrings(t *testing.T) {
 	for _, skill := range skills {
 		scopes[skill.Name] = skill.Scope
 	}
-	if scopes["release-tools:release-check"] != "plugin" || scopes["commit"] != "builtin" {
+	if scopes["release-tools:release-check"] != "plugin" || scopes["review"] != "builtin" {
 		t.Fatalf("skill scopes = %v", scopes)
 	}
 }

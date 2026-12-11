@@ -191,15 +191,16 @@ func (a *App) agentCommands() []slashCommand {
 }
 
 func (a *App) availableCommands() []slashCommand {
-	groups := [][]slashCommand{a.builtinCommands(), a.skillCommands(), a.agentCommands()}
+	groups := [][]slashCommand{a.builtinCommands(), a.agentCommands(), a.skillCommands()}
 	seen := map[string]bool{}
 	var result []slashCommand
 	for _, group := range groups {
 		for _, command := range group {
-			if seen[command.Name] {
+			key := strings.ToLower(command.Name)
+			if seen[key] {
 				continue
 			}
-			seen[command.Name] = true
+			seen[key] = true
 			result = append(result, command)
 		}
 	}
@@ -357,13 +358,6 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 	}
 
 	workspace := a.agent.Workspace()
-	a.requestSkillRefresh()
-	skills := workspace.Skills()
-
-	if name, ok := skill.ParseSlashCommand(query); ok && skill.FindSkill(name, skills) == nil && !a.hasAgentCommand(name) {
-		a.appendChat(cellNotice(fmt.Sprintf("Unknown command: /%s", name), theme.Default.Yellow, a.width()))
-		return
-	}
 
 	displayText := query
 
@@ -403,13 +397,21 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 		}
 	}
 
-	for _, inv := range skill.Invocations(query, skills) {
-		block, err := inv.Instructions(a.agent.Workspace().RootPath)
-		if err != nil {
-			a.appendChat(cellNotice(fmt.Sprintf("Failed to load skill %q: %v", inv.Skill.Name, err), theme.Default.Red, a.width()))
-			continue
+	if !code.IsAgentCommand(a.agent, a.sessionID, query) {
+		expanded, changed, err := workspace.ExpandSkills(query, input)
+		if changed {
+			a.metadataPending.Store(true)
+			a.refreshMetadata()
 		}
-		input = append(input, harness.Content{Text: block, Hidden: true})
+		if err != nil {
+			a.appendChat(cellNotice(err.Error(), theme.Default.Red, a.width()))
+			return
+		}
+		if name, slash := skill.ParseSlashCommand(query); slash && !workspace.HasSkill(name) {
+			a.appendChat(cellNotice(fmt.Sprintf("Unknown command: /%s", name), theme.Default.Yellow, a.width()))
+			return
+		}
+		input = expanded
 	}
 
 	editing := a.editingQueueID != ""
@@ -425,15 +427,6 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 		}
 		a.saveCurrentDraft()
 	}
-}
-
-func (a *App) hasAgentCommand(name string) bool {
-	for _, command := range a.agentCommands() {
-		if strings.TrimPrefix(command.Name, "/") == name {
-			return true
-		}
-	}
-	return false
 }
 
 func (a *App) runUserShellCommand(raw, command string) {

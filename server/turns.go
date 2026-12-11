@@ -14,14 +14,19 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
-func (s *backendRuntime) buildInput(sessionID string, msg Command) []harness.Content {
+func (s *backendRuntime) buildInput(sessionID string, msg Command) ([]harness.Content, error) {
 	var input []harness.Content
 	if msg.Text != "" {
 		input = append(input, harness.Content{Text: msg.Text})
-		if !s.isPromptCommand(sessionID, msg.Text) {
-			for _, block := range s.Project.skillBlocks(msg.Text) {
-				input = append(input, harness.Content{Text: block, Hidden: true})
+		if !code.IsAgentCommand(s.agent, sessionID, msg.Text) {
+			expanded, changed, err := s.Project.workspace.ExpandSkills(msg.Text, input)
+			if changed {
+				s.Project.workspaceChanged(Frame{Type: EvtSkillsChanged})
 			}
+			if err != nil {
+				return nil, err
+			}
+			input = expanded
 		}
 	}
 	var rootPath string
@@ -40,7 +45,7 @@ func (s *backendRuntime) buildInput(sessionID string, msg Command) []harness.Con
 		}
 		input = append(input, harness.Content{File: &harness.File{Data: img}})
 	}
-	return input
+	return input, nil
 }
 
 func readAttachedWorkspaceImage(path, rootPath string) string {

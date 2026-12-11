@@ -149,16 +149,6 @@ func (a *Agent) Send(ctx context.Context, input []Content) (iter.Seq2[Message, e
 	if len(input) == 0 {
 		return nil, ErrEmptyInput
 	}
-	input = CloneContent(input)
-	return a.RunExclusiveStream(ctx, func(ctx context.Context) (iter.Seq2[Message, error], error) {
-		return a.send(ctx, input)
-	})
-}
-
-// RunExclusiveStream reserves the session for a host-provided stream, including
-// its preparation and finalization. It shares Send's cancellation, task budget,
-// and single-consumer rules. Prepare must not start another parent operation.
-func (a *Agent) RunExclusiveStream(ctx context.Context, prepare func(context.Context) (iter.Seq2[Message, error], error)) (iter.Seq2[Message, error], error) {
 	ctx, endOperation, err := a.beginOperation(ctx)
 	if err != nil {
 		return nil, err
@@ -174,7 +164,7 @@ func (a *Agent) RunExclusiveStream(ctx context.Context, prepare func(context.Con
 			release()
 		}
 	}()
-	stream, err := prepare(ctx)
+	stream, err := a.send(ctx, CloneContent(input))
 	if err != nil {
 		return nil, err
 	}

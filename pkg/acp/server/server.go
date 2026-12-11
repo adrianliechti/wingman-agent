@@ -873,19 +873,20 @@ func (s *Server) pushAvailableCommands(ctx context.Context, sid acp.SessionId, a
 	if s.conn == nil || ag == nil {
 		return
 	}
-	cmds := ag.Commands(string(sid))
-	if len(cmds) == 0 {
+	// ACP exposes skills through its available commands list.
+	skills := ag.Workspace().Skills()
+	if len(skills) == 0 {
 		return
 	}
-	available := make([]acp.AvailableCommand, 0, len(cmds))
-	for _, cmd := range cmds {
+	available := make([]acp.AvailableCommand, 0, len(skills))
+	for _, sk := range skills {
 		ac := acp.AvailableCommand{
-			Name:        strings.TrimPrefix(cmd.Name, "/"),
-			Description: cmd.Description,
+			Name:        sk.Qualified(),
+			Description: sk.Description,
 		}
-		if cmd.InputHint != "" {
+		if hint := sk.InvocationHint(); hint != "" {
 			ac.Input = &acp.AvailableCommandInput{
-				Text: &acp.TextCommandInput{Hint: cmd.InputHint},
+				Text: &acp.TextCommandInput{Hint: hint},
 			}
 		}
 		available = append(available, ac)

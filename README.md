@@ -203,7 +203,7 @@ In the terminal UI, use `@` to attach files and `Ctrl+P` to find commands.
 See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 [reviewing changes](docs/reviewing-changes.md) for validation and undo.
 
-Use `/init` to create project instructions and `/review` for an isolated, read-only code review.
+Use `/init` to create project instructions and `/review` to review changes in the current session.
 
 ## Run a prompt from a script
 
@@ -302,10 +302,19 @@ for command options.
 - **Custom agents:** add specialist instructions in `.wingman/agents/*.md` or
   `~/.wingman/agents/`.
 
-Wingman advertises the bundled `/skill-creator` and your project, personal,
-and plugin skills to the model. The other built-ins run only when explicitly
-invoked with `/` or `$`. They are `/init`, `/commit`, `/pull-request`, `/simplify`,
-`/security-review`, and `/threat-model`. Use `/skills` to see the full list.
+Wingman lists your project, personal, and plugin skills in the model prompt.
+The only built-in listed is `skill-creator`. Ask Wingman to create, improve, or
+install a skill in plain language, or invoke `/skill-creator` or `$skill-creator`.
+For example, `/skill-creator install the skill from ../shared/skills/checklist`
+installs it in this project. Ask for a personal installation to use it across projects.
+The other built-ins, `/init`, `/simplify`, and `/review`, run only when
+invoked with `/` or `$`. Use `/skills` to see the full list.
+
+`/review` covers local changes, a base branch, a commit, or a specific request
+such as `/review create a threat model for the login flow` or
+`/review triage findings.json`. The skill asks the agent to leave code unchanged
+unless you explicitly request fixes. It uses the current session’s tools and
+permissions. For enforced read-only access, switch to plan mode first.
 
 Connect an MCP server from the command line:
 

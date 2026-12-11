@@ -60,6 +60,13 @@ Use the personal workflow.`)
 	}
 	defer ws.Close()
 
+	checkPrompt := func() {
+		t.Helper()
+		if got, want := ws.SkillsPrompt(), skill.FormatForPrompt(ws.Skills()); got != want {
+			t.Fatalf("cached skill prompt = %q, want %q", got, want)
+		}
+	}
+	checkPrompt()
 	initial := skill.FindSkill("speckit-specify", ws.Skills())
 	if initial == nil || initial.Description != "Personal specification workflow" {
 		t.Fatalf("initial skill = %#v", initial)
@@ -79,6 +86,7 @@ Use the project workflow.`)
 	if !ws.RefreshSkills() {
 		t.Fatal("RefreshSkills reported no project addition")
 	}
+	checkPrompt()
 
 	project := skill.FindSkill("speckit-specify", ws.Skills())
 	if project == nil || project.Description != "Project specification workflow" {
@@ -104,6 +112,7 @@ Use the updated project workflow.`)
 	if !ws.RefreshSkills() {
 		t.Fatal("RefreshSkills reported no metadata update")
 	}
+	checkPrompt()
 	if current := skill.FindSkill("speckit-specify", ws.Skills()); current == nil || current.Description != "Updated project specification workflow" {
 		t.Fatalf("updated skill = %#v", current)
 	}
@@ -114,6 +123,7 @@ Use the updated project workflow.`)
 	if !ws.RefreshSkills() {
 		t.Fatal("RefreshSkills reported no project removal")
 	}
+	checkPrompt()
 	restored := skill.FindSkill("speckit-specify", ws.Skills())
 	if restored == nil || restored.Description != "Personal specification workflow" {
 		t.Fatalf("restored skill = %#v", restored)
@@ -149,7 +159,7 @@ Build the plan.`)
 		readers.Go(func() {
 			for range 100 {
 				skills := ws.Skills()
-				_ = skill.FormatForPrompt(skills)
+				_ = ws.SkillsPrompt()
 				_ = skill.FindSkill("speckit-plan", skills)
 			}
 		})
@@ -673,8 +683,8 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 	}
 
 	resources := map[string][]string{
-		"security-review": {"references/triage.md", "references/remediation.md"},
-		"skill-creator":   {"assets/.gitignore", "assets/SKILL.template.md", "references/skill-format.md"},
+		"review":        {"references/security.md", "references/triage.md", "references/remediation.md"},
+		"skill-creator": {"assets/.gitignore", "assets/SKILL.template.md", "references/skill-format.md"},
 	}
 	names := make(map[string]bool, len(skills))
 	for _, sk := range skills {
@@ -686,7 +696,7 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 			t.Errorf("skill %q has empty content", sk.Name)
 		}
 		switch sk.Name {
-		case "commit", "pull-request", "security-review", "simplify", "threat-model":
+		case "review", "simplify":
 			if !strings.Contains(sk.Content, "$ARGUMENTS") {
 				t.Errorf("argument-taking skill %q does not expose Claude-compatible $ARGUMENTS", sk.Name)
 			}
@@ -710,7 +720,7 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 	if strings.Count(prompt, "<skill>") != 1 || !strings.Contains(prompt, "<name>skill-creator</name>") {
 		t.Fatalf("unexpected built-in prompt: %s", prompt)
 	}
-	wantNames := []string{"commit", "init", "pull-request", "security-review", "skill-creator", "simplify", "threat-model"}
+	wantNames := []string{"init", "review", "skill-creator", "simplify"}
 	if len(skills) != len(wantNames) {
 		t.Errorf("loaded %d bundled skills, want %d; got %v", len(skills), len(wantNames), names)
 	}
@@ -719,17 +729,30 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 			t.Errorf("bundled skill %q was not loaded; got %v", name, names)
 		}
 	}
+	for _, command := range []string{"/skill-creator", "$skill-creator"} {
+		calls := skill.Invocations(command+" build a checklist", skills)
+		if len(calls) != 1 || calls[0].Skill.Name != "skill-creator" {
+			t.Fatalf("%s did not resolve to the bundled skill creator", command)
+		}
+		block, err := calls[0].Instructions(t.TempDir())
+		if err != nil || !strings.Contains(block, "assets/SKILL.template.md") || !strings.Contains(block, "build a checklist") {
+			t.Errorf("%s did not attach the template reference and arguments, error = %v", command, err)
+		}
+	}
 }
 
 func TestLoadBundledSkillsRefreshesMismatchedSystemSnapshot(t *testing.T) {
 	testenv.UserHome(t)
 	home := testenv.WingmanHome(t)
 	systemRoot := filepath.Join(home, "skills", ".system")
-	staleSkill := filepath.Join(systemRoot, "removed-skill", "SKILL.md")
-	if err := os.MkdirAll(filepath.Dir(staleSkill), 0755); err != nil {
-		t.Fatal(err)
+	removed := []string{"commit", "pull-request", "threat-model", "security-review"}
+	for _, name := range removed {
+		dir := filepath.Join(systemRoot, name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, filepath.Join(dir, "SKILL.md"), "stale")
 	}
-	mustWrite(t, staleSkill, "stale")
 	if err := os.MkdirAll(filepath.Join(systemRoot, "simplify"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -743,8 +766,10 @@ func TestLoadBundledSkillsRefreshesMismatchedSystemSnapshot(t *testing.T) {
 	if gotRoot != systemRoot {
 		t.Fatalf("system skills root = %q, want %q", gotRoot, systemRoot)
 	}
-	if _, err := os.Stat(staleSkill); !os.IsNotExist(err) {
-		t.Fatalf("stale system skill survived refresh: %v", err)
+	for _, name := range removed {
+		if _, err := os.Stat(filepath.Join(systemRoot, name)); !os.IsNotExist(err) {
+			t.Fatalf("stale system skill %s survived refresh: %v", name, err)
+		}
 	}
 	data, err := os.ReadFile(filepath.Join(systemRoot, "simplify", "SKILL.md"))
 	if err != nil {

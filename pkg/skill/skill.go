@@ -619,8 +619,7 @@ func Merge(bundled, discovered []Skill) []Skill {
 func FormatForPrompt(skills []Skill) string {
 	var sb strings.Builder
 	for _, skill := range skills {
-		// Bundled workflows are explicit commands. Only the skill creator
-		// teaches a capability specific to Wingman's skill format.
+		// Of the bundled skills, only skill-creator supports implicit invocation.
 		if skill.Bundled && skill.Name != "skill-creator" {
 			continue
 		}

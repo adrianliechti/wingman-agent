@@ -45,6 +45,9 @@ type Message struct {
 
 type Content struct {
 	Text string `json:"text,omitempty"`
+	// SkillsExpanded keeps queued prompts and forwarded requests from loading
+	// skills twice. It is local metadata, never part of model input.
+	SkillsExpanded bool `json:"skills_expanded,omitempty"`
 	// TextID is source-local identity used to reconcile streamed and retained
 	// UI content. It is metadata, not a provider payload to replay in requests.
 	TextID string `json:"text_id,omitempty"`

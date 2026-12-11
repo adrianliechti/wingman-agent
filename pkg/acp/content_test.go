@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
@@ -50,5 +51,21 @@ func TestContentFromBlocksKeepsResourceLinks(t *testing.T) {
 	})
 	if len(got) != 1 || got[0].Text != "[Resource: file:///workspace/docs.md]" {
 		t.Fatalf("resource content = %+v", got)
+	}
+}
+
+func TestSkillExpansionSurvivesACPForwarding(t *testing.T) {
+	input := []harness.Content{{Text: "/review", SkillsExpanded: true}, {Text: "instructions", Hidden: true}}
+	wire, err := json.Marshal(ContentToBlocks(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blocks []ContentBlock
+	if err := json.Unmarshal(wire, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	got := ContentFromBlocks(blocks)
+	if len(got) != 2 || !got[0].SkillsExpanded || got[1].SkillsExpanded {
+		t.Fatalf("forwarded skill = %+v", got)
 	}
 }

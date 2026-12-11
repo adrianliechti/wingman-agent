@@ -281,7 +281,7 @@ func TestFindSkill(t *testing.T) {
 func TestMerge(t *testing.T) {
 	bundled := []Skill{
 		{Name: "simplify", Bundled: true, Content: "bundled content"},
-		{Name: "commit", Bundled: true, Content: "bundled commit"},
+		{Name: "init", Bundled: true, Content: "bundled init"},
 	}
 	discovered := []Skill{
 		{Name: "Simplify", Location: ".skills/simplify"},
@@ -294,8 +294,8 @@ func TestMerge(t *testing.T) {
 		t.Fatalf("expected 3 skills, got %d", len(result))
 	}
 
-	if result[0].Name != "commit" || !result[0].Bundled {
-		t.Errorf("expected bundled commit first, got %q bundled=%v", result[0].Name, result[0].Bundled)
+	if result[0].Name != "init" || !result[0].Bundled {
+		t.Errorf("expected bundled init first, got %q bundled=%v", result[0].Name, result[0].Bundled)
 	}
 
 	if result[1].Name != "Simplify" || result[1].Bundled {
@@ -328,14 +328,14 @@ func TestFormatForPrompt(t *testing.T) {
 }
 
 func TestBundledCommandsRemainExplicit(t *testing.T) {
-	skills := []Skill{{Name: "commit", Bundled: true, Content: "commit guidance"}}
+	skills := []Skill{{Name: "simplify", Bundled: true, Content: "simplification guidance"}}
 	if got := FormatForPrompt(skills); got != "" {
 		t.Fatalf("explicit command leaked into prompt: %s", got)
 	}
-	if calls := Invocations("/commit message", skills); len(calls) != 1 || calls[0].Args != "message" {
+	if calls := Invocations("/simplify main.go", skills); len(calls) != 1 || calls[0].Args != "main.go" {
 		t.Fatalf("explicit invocation: %+v", calls)
 	}
-	merged := Merge(skills, []Skill{{Name: "commit", Description: "project override"}, {Name: "test", Plugin: "local"}})
+	merged := Merge(skills, []Skill{{Name: "simplify", Description: "project override"}, {Name: "test", Plugin: "local"}})
 	got := FormatForPrompt(merged)
 	if !strings.Contains(got, "project override") || !strings.Contains(got, "local:test") {
 		t.Fatalf("missing custom skills: %s", got)
@@ -591,8 +591,8 @@ func TestMergeKeepsShadowedPluginSkillQualified(t *testing.T) {
 }
 
 func TestMergeDropsShadowedNonPluginSkill(t *testing.T) {
-	bundled := []Skill{{Name: "commit", Description: "bundled"}}
-	project := []Skill{{Name: "commit", Description: "project"}}
+	bundled := []Skill{{Name: "init", Description: "bundled"}}
+	project := []Skill{{Name: "init", Description: "project"}}
 
 	merged := Merge(bundled, project)
 

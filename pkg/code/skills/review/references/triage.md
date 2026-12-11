@@ -6,7 +6,7 @@ Establish the source repository and revision before comparing locations. Preserv
 
 Group duplicates by shared root cause and remediation. Keep original IDs and affected locations attached to the representative. Similar categories or nearby lines do not by themselves make two findings duplicates.
 
-For each finding, read the relevant code and follow the security-review evidence criteria. Assign an explicit disposition:
+For each finding, read the relevant code and use the evidence criteria in [security.md](security.md). Assign one of the following dispositions.
 
 - **confirmed**: attacker control, reachable path, failed control, and impact are supported.
 - **false_positive**: evidence refutes the claim in the stated environment; explain the decisive protection or mismatch.

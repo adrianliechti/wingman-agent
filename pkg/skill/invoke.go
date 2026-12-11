@@ -16,6 +16,11 @@ type Invocation struct {
 // deliberately excludes dots so a sentence-final "/deploy." still resolves.
 var inlinePattern = regexp.MustCompile(`(^|\s)(?:/|\$)([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*:[A-Za-z0-9][A-Za-z0-9_-]*|[A-Za-z0-9][A-Za-z0-9_-]*)`)
 
+// MayInvoke lets clients skip discovery for prompts without skill mentions.
+func MayInvoke(text string) bool {
+	return strings.ContainsAny(text, "/$") && inlinePattern.MatchString(text)
+}
+
 // ParseSlashCommand returns the name of a leading Wingman slash command.
 func ParseSlashCommand(text string) (string, bool) {
 	if !strings.HasPrefix(text, "/") {

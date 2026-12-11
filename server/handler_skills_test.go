@@ -63,7 +63,7 @@ Specify $ARGUMENTS.
 	}
 }
 
-func TestSkillBlocksRefreshesBeforeDirectInvocation(t *testing.T) {
+func TestBuildInputRefreshesBeforeDirectInvocation(t *testing.T) {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
 
@@ -87,9 +87,9 @@ Plan $ARGUMENTS in small phases.
 		t.Fatal(err)
 	}
 
-	server := &Server{Project: &Project{workspace: workspace}}
-	blocks := server.Project.skillBlocks("$speckit-plan authentication")
-	if len(blocks) != 1 || !strings.Contains(blocks[0], "Plan authentication in small phases.") {
-		t.Fatalf("skill blocks = %#v", blocks)
+	backend := &backendRuntime{Project: &Project{workspace: workspace}}
+	input, err := backend.buildInput("", Command{Text: "$speckit-plan authentication"})
+	if err != nil || len(input) != 2 || !input[1].Hidden || !strings.Contains(input[1].Text, "Plan authentication in small phases.") {
+		t.Fatalf("skill input = %#v, err = %v", input, err)
 	}
 }

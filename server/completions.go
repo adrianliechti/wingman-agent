@@ -7,7 +7,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
-	"github.com/adrianliechti/wingman-agent/pkg/skill"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 )
@@ -32,19 +31,6 @@ func (b *backendRuntime) promptCommands(sessionID string) []SkillEntry {
 		commands = append(commands, SkillEntry{Name: name, Description: command.Description, InputHint: command.InputHint})
 	}
 	return commands
-}
-
-func (b *backendRuntime) isPromptCommand(sessionID, text string) bool {
-	name, ok := skill.ParseSlashCommand(text)
-	if !ok {
-		return false
-	}
-	for _, command := range b.promptCommands(sessionID) {
-		if strings.EqualFold(command.Name, name) {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *Host) completions(raw json.RawMessage) (types.CompletionsResult, error) {

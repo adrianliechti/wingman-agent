@@ -267,7 +267,12 @@ func TestNewSessionIncludesAvailableCommands(t *testing.T) {
 	if err := json.Unmarshal(result["availableCommands"], &commands); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.ContainsFunc(commands, func(command acp.AvailableCommand) bool { return command.Name == "review" }) {
-		t.Fatalf("missing review command in %v", commands)
+	for _, name := range []string{"review", "init", "simplify", "skill-creator"} {
+		if !slices.ContainsFunc(commands, func(command acp.AvailableCommand) bool { return command.Name == name }) {
+			t.Errorf("missing skill %q in ACP commands %v", name, commands)
+		}
+	}
+	if slices.ContainsFunc(commands, func(command acp.AvailableCommand) bool { return command.Name == "security-review" }) {
+		t.Error("removed security-review skill still advertised")
 	}
 }
