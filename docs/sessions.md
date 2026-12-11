@@ -244,6 +244,11 @@ the turn journal stores paths, permissions, size, and a SHA-256 digest. Undo
 checks the destination before restoring the original path. A move or deletion names
 a regular file directly. A file symlink is refused so the target and link both
 survive. An authorized edit can still update a file through an in-root symlink.
+One `edit` call can also remove files and name a command that checks the
+change. The command runs after the edits as a shell command of its own, with
+the same approval, sandbox, and hooks, and the turn review records it as a
+validation command. The edits stay applied when the command fails. Subagents
+keep the plain `edit`.
 
 - Commands can read your files, including credentials such as `~/.ssh` and
   `~/.aws`, and keep authentication environment variables such as GitHub and

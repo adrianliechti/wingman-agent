@@ -14,9 +14,9 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/audio"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/google/uuid"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/realtime"
-	"github.com/openai/openai-go/v3/responses"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/realtime"
+	"github.com/openai/openai-go/v4/responses"
 )
 
 const conversationInstructions = `You are Wingman's voice interface, working with the user's existing coding agent.

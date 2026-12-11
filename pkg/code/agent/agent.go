@@ -798,6 +798,7 @@ func (s *sessionState) prepareTurn(ctx context.Context, input []harness.Content)
 			input = append(slices.Clone(input), harness.Content{Text: "Some MCP servers are unavailable: " + err.Error(), Hidden: true})
 		}
 	}
+	s.scanNestedInstructions(ctx)
 	return input, nil
 }
 
@@ -915,8 +916,15 @@ func (s *sessionState) catalogTools() []tool.Tool {
 // reaches. They replace the agent's tools of the same name.
 func (s *sessionState) sessionTools() []tool.Tool {
 	tools := s.catalogTools()
+	var lent []tool.Tool
 	if host := s.hostTools.Load(); host != nil {
-		lent := (*host)()
+		lent = (*host)()
+	}
+	// The check pairs the agent's own edit and exec; a host's tools take other arguments.
+	if !slices.ContainsFunc(lent, func(t tool.Tool) bool { return t.Name == "edit" || t.Name == "exec" }) {
+		tools = withEditCheck(tools)
+	}
+	if len(lent) > 0 {
 		tools = slices.DeleteFunc(tools, func(own tool.Tool) bool {
 			return slices.ContainsFunc(lent, func(t tool.Tool) bool { return t.Name == own.Name })
 		})
@@ -1001,8 +1009,10 @@ func planModeEffectExecute(t tool.Tool) func(context.Context, map[string]any) (t
 
 func (s *sessionState) instructions() string {
 	option, _ := s.parent.roleModel(s, "")
+	tools := s.harness.AvailableTools()
 	base, data := instructionTemplate(option.ID, prompt.SectionData{
-		ToolNames: promptToolNames(s.harness.AvailableTools()),
+		ToolNames: promptToolNames(tools),
+		EditCheck: editChecks(tools),
 	})
 	return prompt.BuildBaseInstructions(base, data)
 }
@@ -1028,7 +1038,7 @@ func (s *sessionState) contextInstructions() string {
 
 func (s *sessionState) subagentContext(tools []tool.Tool) string {
 	_, data := instructionTemplate("", s.instructionsData())
-	data.ToolNames = promptToolNames(tools)
+	data.ToolNames, data.EditCheck = promptToolNames(tools), editChecks(tools)
 	return prompt.BuildAgentContext(data)
 }
 
@@ -1077,6 +1087,7 @@ func (s *sessionState) instructionsData() prompt.SectionData {
 	if len(s.fileReadRoots) > 0 {
 		readRoots = promptRoots(append([]string{ws.RootPath}, s.fileReadRoots...))
 	}
+	nested := s.nestedInstructions()
 	return prompt.SectionData{
 		ToolNames:           promptToolNames(s.harness.AvailableTools()),
 		PlanMode:            s.currentMode() == modePlan,
@@ -1094,6 +1105,9 @@ func (s *sessionState) instructionsData() prompt.SectionData {
 		MemoryContent:       ws.MemoryContent(),
 		Skills:              skill.FormatForPrompt(ws.Skills()),
 		ProjectInstructions: s.projectInstructions(),
+
+		NestedInstructions:      nested.files,
+		NestedInstructionsKnown: nested.known,
 	}
 }
 

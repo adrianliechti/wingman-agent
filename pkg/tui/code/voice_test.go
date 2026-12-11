@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/adrianliechti/wingman-agent/internal/provider"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/adrianliechti/wingman-agent/pkg/audio"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
@@ -47,7 +47,7 @@ func newVoiceTest(t *testing.T, transcript string) *voiceTest {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := openai.NewClient(option.WithBaseURL(srv.URL+"/v1"), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	client := provider.NewOpenAIClient(srv.URL+"/v1", "test", option.WithMaxRetries(0))
 	agent := &voiceTestAgent{uiTestAgent: newUITestAgent(nil), tr: &audio.Transcriber{Client: client, Model: "gpt-transcribe"}}
 	vt.app = &App{ctx: context.Background(), queue: make(chan func(), 64), agent: agent, editor: NewEditor()}
 	vt.app.voice.clock = func() time.Time { return vt.now }

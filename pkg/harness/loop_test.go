@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
@@ -361,7 +361,7 @@ func TestSteeringBeforeAnyOutputTellsTheModelItWasInterrupted(t *testing.T) {
 				secondReqBody = string(raw)
 				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(phaseTestResponse(false, finalAnswerOutput))), Request: r}, nil
 			})}
-			client := openai.NewClient(option.WithBaseURL("http://agent.test"), option.WithAPIKey("test"), option.WithHTTPClient(httpClient))
+			client := openai.NewClient(option.WithBaseURL("https://agent.test"), option.WithAPIKey("test"), option.WithHTTPClient(httpClient))
 
 			a := &Agent{Config: &Config{client: &client, MaxTurns: 1}}
 			stream, err := a.Send(t.Context(), []Content{{Text: "write a REST handler"}})
@@ -493,7 +493,7 @@ func TestMidTurnSteeringPreemptsActiveStreamBeforeToolDispatch(t *testing.T) {
 		}, nil
 	})}
 	client := openai.NewClient(
-		option.WithBaseURL("http://agent.test"),
+		option.WithBaseURL("https://agent.test"),
 		option.WithAPIKey("test"),
 		option.WithHTTPClient(httpClient),
 	)

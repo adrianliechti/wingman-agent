@@ -1,21 +1,33 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
+	toolfs "github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
 )
 
 const (
 	projectInstructionsMaxBytes  = 25 * 1024
 	projectInstructionsSeparator = "\n\n---\n\n"
+
+	nestedInstructionScanLimit = 50_000
+	nestedInstructionListLimit = 50
 )
+
+var instructionFileNames = []string{"AGENTS.md", "CLAUDE.md"}
+
+// Dependencies bring instruction files of their own, which are not the project's.
+var nestedInstructionSkipDirs = []string{".git", ".hg", ".svn", ".jj", ".sl", ".bzr", "node_modules", "vendor", ".venv"}
 
 type projectInstructionsEntry struct {
 	path, rel string
@@ -35,6 +47,14 @@ type projectInstructionFile struct {
 // guidance or prevent confirmed edits and deletions in other sources.
 type projectInstructionCache struct {
 	files map[string]projectInstructionFile
+	// nested is the list taken when the turn started; nil before the first scan.
+	nested *nestedInstructions
+}
+
+type nestedInstructions struct {
+	files []string
+	// known is false when the tree is too large to scan or holds too many files to list.
+	known bool
 }
 
 // load returns the instructions and the warnings that are new since the last
@@ -51,7 +71,7 @@ func findProjectInstructions(wd string) []projectInstructionsEntry {
 	var groups [][]projectInstructionsEntry
 	for dir := wd; ; {
 		var group []projectInstructionsEntry
-		for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		for _, name := range instructionFileNames {
 			p := filepath.Join(dir, name)
 			info, err := os.Stat(p)
 			if os.IsNotExist(err) {
@@ -203,6 +223,92 @@ func (s *sessionState) projectInstructions() string {
 		s.parent.warn(s.id, warning)
 	}
 	return result
+}
+
+// findNestedInstructions lists the instruction files in directories below dir, leaving out what version control ignores.
+func findNestedInstructions(ctx context.Context, dir string, scanLimit int) nestedInstructions {
+	// Names only, so the tree needs no confinement to its root, which costs three times the walk.
+	fsys := os.DirFS(dir)
+	ignore := toolfs.NewGitignore(ctx, fsys)
+	// A link to a file already loaded or listed, such as CLAUDE.md to AGENTS.md, adds nothing.
+	var seen []fs.FileInfo
+	for _, name := range instructionFileNames {
+		if info, err := fs.Stat(fsys, name); err == nil {
+			seen = append(seen, info)
+		}
+	}
+	var found nestedInstructions
+	visited := 0
+	err := fs.WalkDir(fsys, ".", func(file string, entry fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			if file == "." {
+				return err
+			}
+			return nil
+		}
+		if visited++; visited > scanLimit {
+			return errors.New("too many files")
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			if file == "." {
+				return nil
+			}
+			if slices.Contains(nestedInstructionSkipDirs, name) {
+				return fs.SkipDir
+			}
+			if ignored, _ := ignore.Ignored(file, true); ignored {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !slices.Contains(instructionFileNames, name) || path.Dir(file) == "." {
+			return nil
+		}
+		info, err := fs.Stat(fsys, file)
+		if err != nil || !info.Mode().IsRegular() || slices.ContainsFunc(seen, func(other fs.FileInfo) bool { return os.SameFile(other, info) }) {
+			return nil
+		}
+		seen = append(seen, info)
+		found.files = append(found.files, file)
+		return nil
+	})
+	if err != nil || len(found.files) > nestedInstructionListLimit {
+		return nestedInstructions{}
+	}
+	found.known = true
+	return found
+}
+
+// scanNestedInstructions refreshes the list once per turn, so the session context holds still while the agent works.
+func (s *sessionState) scanNestedInstructions(ctx context.Context) {
+	s.projectInstructionsMu.Lock()
+	previous := s.projectInstructionCache.nested
+	s.projectInstructionsMu.Unlock()
+	// A tree too large to list is not walked again for every turn.
+	if previous != nil && !previous.known {
+		return
+	}
+	found := findNestedInstructions(ctx, s.parent.workspace.RootPath, nestedInstructionScanLimit)
+	if ctx.Err() != nil {
+		return
+	}
+	s.projectInstructionsMu.Lock()
+	s.projectInstructionCache.nested = &found
+	s.projectInstructionsMu.Unlock()
+}
+
+func (s *sessionState) nestedInstructions() nestedInstructions {
+	s.projectInstructionsMu.Lock()
+	defer s.projectInstructionsMu.Unlock()
+	if s.projectInstructionCache.nested == nil {
+		found := findNestedInstructions(context.Background(), s.parent.workspace.RootPath, nestedInstructionScanLimit)
+		s.projectInstructionCache.nested = &found
+	}
+	return *s.projectInstructionCache.nested
 }
 
 // warningUI is implemented by front ends that can show a non-fatal warning in

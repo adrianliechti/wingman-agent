@@ -187,6 +187,8 @@ type SectionData struct {
 	// ToolNames is the exposed catalog after configuration, mode, and role
 	// filtering. Optional tool guidance is omitted when its tools are absent.
 	ToolNames []string
+	// EditCheck says the edit tool on offer removes files and runs a check command itself.
+	EditCheck bool
 	// ModeInstructions follows shared tool guidance so Plan and unattended
 	// restrictions retain precedence over the model's implementation defaults.
 	ModeInstructions    string
@@ -205,6 +207,9 @@ type SectionData struct {
 	MemoryContent       string
 	Skills              string
 	ProjectInstructions string
+	// NestedInstructions lists the instruction files below the working directory. When NestedInstructionsKnown is false the model looks for them itself.
+	NestedInstructions      []string
+	NestedInstructionsKnown bool
 }
 
 func (d SectionData) HasTools(names ...string) bool {

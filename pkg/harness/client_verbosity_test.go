@@ -13,6 +13,7 @@ func TestCompleteSendsModelVerbosity(t *testing.T) {
 		model string
 		want  any
 	}{
+		{model: "~openai/GPT-6.3-ASTRA:latest", want: "low"},
 		{model: "gpt-6.2-sol", want: "low"},
 		{model: "~openai/GPT-6.2-ASTRA:latest", want: "low"},
 		{model: "gpt-6-astra", want: "low"},

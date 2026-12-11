@@ -102,6 +102,21 @@ var Models = []Model{
 	// OpenAI
 
 	{
+		ID:        "gpt-6.3-astra",
+		Namespace: "openai",
+		Name:      "GPT 6.3 Astra",
+		Class:     ClassLarge,
+
+		Output:           128_000,
+		Context:          1_050_000,
+		ContextThreshold: 272_000,
+
+		Effort:    "low",
+		Efforts:   gptReasoningOnlyEfforts,
+		Verbosity: "low",
+	},
+
+	{
 		ID:        "gpt-6.2-astra",
 		Namespace: "openai",
 		Name:      "GPT 6.2 Astra",

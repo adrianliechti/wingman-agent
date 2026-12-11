@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -132,7 +132,7 @@ func TestUtilityBoundsRequestIndependentlyOfMainModel(t *testing.T) {
 }
 
 func helperTestClient(body string, inspect func(*http.Request)) openai.Client {
-	return openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("http://helper.test"), option.WithHTTPClient(&http.Client{
+	return openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://helper.test"), option.WithHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if inspect != nil {
 				inspect(r)
@@ -171,7 +171,7 @@ func TestGenerateUsesStatelessStructuredRequestWithoutPromptCacheKey(t *testing.
 		}, nil
 	})}
 	client := openai.NewClient(
-		option.WithBaseURL("http://generate.test"),
+		option.WithBaseURL("https://generate.test"),
 		option.WithAPIKey("test"),
 		option.WithHTTPClient(httpClient),
 	)

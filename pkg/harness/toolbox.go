@@ -28,8 +28,9 @@ type toolbox struct {
 	hookContext []string
 }
 
-// NestedResultsMetadata lists, on a composite tool's result, the calls it
-// made, so the turn review and undo account for their edits and checks.
+// NestedResultsMetadata lists, on the result of a tool that called others,
+// the calls it made, so the turn review and undo account for their edits and
+// checks.
 const NestedResultsMetadata = "nested_tool_results"
 
 // NestedToolResult is what a turn review reads of a nested call. Arguments

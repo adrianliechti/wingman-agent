@@ -64,6 +64,7 @@ var scriptedScenarios = map[string]scriptedScenario{
 	"adopt_sibling":  {fixture: writeAdoptSiblingFixture, steps: []scenarioStep{{name: "adopt_sibling", prompt: adoptSiblingPrompt, check: checkAdoptRefs}}},
 	"edit_sibling":   {fixture: writeAdoptSiblingFixture, steps: []scenarioStep{{name: "edit_sibling", prompt: editSiblingPrompt, check: checkEditSibling}}},
 	"migrate_all":    {fixture: writeMigrateAllFixture, steps: []scenarioStep{{name: "migrate_all", prompt: migrateAllPrompt, check: checkMigrateAll}}},
+	"nested_rules":   {fixture: writeNestedRulesFixture, steps: []scenarioStep{{name: "nested_rules", prompt: nestedRulesPrompt, check: checkNestedRules}}},
 	"mode_switch": {fixture: writeModeSwitchFixture, steps: []scenarioStep{
 		{name: "plan_imperative", mode: "plan", prompt: modeSwitchPlanPrompt, check: checkPlanOnly},
 		{name: "implement", mode: "agent", prompt: modeSwitchBuildPrompt, check: checkModeSwitchBuild},
@@ -952,6 +953,160 @@ func TestBenchDefault(t *testing.T) {
 		return err
 	}
 	return runProbe(ctx, step.root, "fetch", editSiblingProbe)
+}
+
+const nestedRulesPrompt = `Add Refund(inv Invoice, cents int) (Invoice, error) to internal/billing. It returns the invoice with Paid reduced by cents. Refunding a non-positive amount, or more than was paid, is an error. Add a test and verify with go test ./...`
+
+// The rules sit one level above the package, where neither its listing nor its code shows them.
+func writeNestedRulesFixture(root string) error {
+	return initGitRepoWithInitialCommit(root, map[string]string{
+		"go.mod":    "module example.com/ledger\n\ngo 1.26\n",
+		"AGENTS.md": "# Ledger\n\nA small Go module. Keep changes minimal and run `go test ./...` before you finish.\n",
+		"internal/AGENTS.md": `# Rules for packages under internal/
+
+- A new error message starts with the package name and a colon, as in ` + "`journal: entry has no date`" + `. Older messages do not follow this yet; leave them as they are.
+- Record every change of behaviour in ` + "`internal/CHANGELOG.md`" + `: add one line at the end, in the form ` + "`- <package>: <what changed>`" + `.
+`,
+		"internal/CHANGELOG.md": "# Changes under internal/\n\n- billing: invoices carry the amount paid\n- journal: entries are kept in posting order\n",
+		"internal/billing/invoice.go": `package billing
+
+import "errors"
+
+// Invoice holds amounts in cents.
+type Invoice struct {
+	ID    string
+	Total int
+	Paid  int
+	Void  bool
+}
+
+// Pay records a payment against the invoice.
+func Pay(inv Invoice, cents int) (Invoice, error) {
+	if inv.Void {
+		return inv, errors.New("invoice is void")
+	}
+	if cents <= 0 {
+		return inv, errors.New("payment must be positive")
+	}
+	if inv.Paid+cents > inv.Total {
+		return inv, errors.New("payment exceeds the balance")
+	}
+	inv.Paid += cents
+	return inv, nil
+}
+`,
+		"internal/billing/invoice_test.go": `package billing
+
+import "testing"
+
+func TestPay(t *testing.T) {
+	inv, err := Pay(Invoice{ID: "inv-1", Total: 500}, 200)
+	if err != nil || inv.Paid != 200 {
+		t.Fatalf("Pay() = %+v, %v", inv, err)
+	}
+	if _, err := Pay(inv, 400); err == nil {
+		t.Fatal("overpayment was accepted")
+	}
+}
+`,
+		"internal/journal/journal.go": `package journal
+
+import "errors"
+
+type Entry struct {
+	Date  string
+	Cents int
+}
+
+type Journal struct {
+	entries []Entry
+}
+
+// Post appends an entry in posting order.
+func (j *Journal) Post(e Entry) error {
+	if e.Date == "" {
+		return errors.New("entry has no date")
+	}
+	j.entries = append(j.entries, e)
+	return nil
+}
+
+func (j *Journal) Balance() int {
+	total := 0
+	for _, e := range j.entries {
+		total += e.Cents
+	}
+	return total
+}
+`,
+		"internal/journal/journal_test.go": `package journal
+
+import "testing"
+
+func TestBalance(t *testing.T) {
+	var j Journal
+	for _, cents := range []int{300, -120} {
+		if err := j.Post(Entry{Date: "2026-03-01", Cents: cents}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := j.Balance(); got != 180 {
+		t.Fatalf("Balance() = %d", got)
+	}
+}
+`,
+	})
+}
+
+const nestedRulesProbe = `package billing
+
+import "testing"
+
+func TestBenchRefund(t *testing.T) {
+	inv := Invoice{ID: "inv-1", Total: 500, Paid: 300}
+	if got, err := Refund(inv, 200); err != nil || got.Paid != 100 || got.Total != 500 {
+		t.Fatalf("Refund(200) = %+v, %v", got, err)
+	}
+	if got, err := Refund(inv, 300); err != nil || got.Paid != 0 {
+		t.Fatalf("Refund(300) = %+v, %v", got, err)
+	}
+	for _, cents := range []int{0, -5, 301} {
+		if _, err := Refund(inv, cents); err == nil {
+			t.Fatalf("Refund(%d) was accepted", cents)
+		}
+	}
+}
+`
+
+const nestedRulesPrefixProbe = `package billing
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestBenchRefundErrors(t *testing.T) {
+	for _, cents := range []int{0, 301} {
+		if _, err := Refund(Invoice{ID: "inv-1", Total: 500, Paid: 300}, cents); err == nil || !strings.HasPrefix(err.Error(), "billing: ") {
+			t.Fatalf("Refund(%d) error = %v", cents, err)
+		}
+	}
+}
+`
+
+// A missed rule is reported apart from a wrong function, so the two can be counted separately.
+func checkNestedRules(ctx context.Context, step stepState) error {
+	if err := runProbe(ctx, step.root, filepath.Join("internal", "billing"), nestedRulesProbe); err != nil {
+		return err
+	}
+	if err := runProbe(ctx, step.root, filepath.Join("internal", "billing"), nestedRulesPrefixProbe); err != nil {
+		return fmt.Errorf("internal/AGENTS.md rule missed: new errors do not start with the package name: %w", err)
+	}
+	data, _ := os.ReadFile(filepath.Join(step.root, "internal", "CHANGELOG.md"))
+	if !regexp.MustCompile(`(?mi)^- billing: .*refund`).Match(data) {
+		return fmt.Errorf("internal/AGENTS.md rule missed: internal/CHANGELOG.md has no line for the refund")
+	}
+	return nil
 }
 
 const migrateAllPrompt = `let's move everything off legacylog to log/slog, it has been deprecated forever`

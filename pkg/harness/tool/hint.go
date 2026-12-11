@@ -22,7 +22,12 @@ func ExtractHint(argsJSON, toolName string) string {
 	}
 	if toolName == "edit" || toolName == "Edit file" {
 		if paths := batchEditPaths(args); len(paths) > 0 {
-			return normalizeWorkspacePath(strings.Join(strings.Fields(paths[0]), " "))
+			hint := normalizeWorkspacePath(strings.Join(strings.Fields(paths[0]), " "))
+			// The command an edit runs afterwards is otherwise invisible while it runs.
+			if check, _ := args["check"].(string); strings.TrimSpace(check) != "" {
+				hint += ", then " + strings.Join(strings.Fields(check), " ")
+			}
+			return hint
 		}
 	}
 	if toolName == "delete" || toolName == "Delete files" {

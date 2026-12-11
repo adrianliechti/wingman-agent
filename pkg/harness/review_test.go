@@ -13,8 +13,8 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 )
 
 func TestReviewTranscriptLabelsAuthorsAndCannotBeForged(t *testing.T) {
@@ -127,7 +127,7 @@ const filteredReview = `{"id":"resp","object":"response","status":"incomplete","
 func newReviewTestAgent(t *testing.T, responses ...string) (*Agent, *[]map[string]any) {
 	t.Helper()
 	var bodies []map[string]any
-	client := openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("http://review.test"), option.WithMaxRetries(0), option.WithHTTPClient(&http.Client{
+	client := openai.NewClient(option.WithAPIKey("test"), option.WithBaseURL("https://review.test"), option.WithMaxRetries(0), option.WithHTTPClient(&http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			var body map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {

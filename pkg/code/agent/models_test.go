@@ -30,7 +30,7 @@ func roleModelID(t *testing.T, a *Agent, s *sessionState, role string) string {
 
 func TestModelPickerOrdersByGenerationThenTierAndSelectsMediumDefault(t *testing.T) {
 	want := []string{
-		"openai/gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-luna",
+		"gpt-6.3-astra", "openai/gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-luna",
 		"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
 	}
 	a := upstreamAgent(want...)
@@ -105,6 +105,7 @@ func TestModelSelectionCrossFamilyFallback(t *testing.T) {
 		utility   string
 	}{
 		{[]string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"}, "gpt-5.6-terra", "gpt-5.6-sol", "gpt-5.6-luna"},
+		{[]string{"gpt-6.2-sol", "gpt-6.2-astra", "openai/gpt-6.3-astra", "gpt-6-luna"}, "gpt-6.2-sol", "openai/gpt-6.3-astra", "gpt-6-luna"},
 		{[]string{"gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"}, "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6-luna"},
 		{[]string{"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"}, "gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"},
 		{[]string{"gpt-6-astra", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"}, "gpt-6.1-terra", "gpt-6-astra", "gpt-6-luna"},

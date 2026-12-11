@@ -117,7 +117,15 @@ func BuildTurnReviews(events []RuntimeEvent) []TurnReview {
 // to the position it was started at.
 func (review *TurnReview) addResult(result *ToolResult, position *uint64, executions map[int]uint64) {
 	*position++
-	// A composite tool acts only through the calls it made, listed here.
+	if result.Name == "edit" || result.Name == "delete" {
+		if changes, err := tool.ResultFileChanges(result.Metadata); err != nil {
+			review.Uncertain = true
+		} else if len(changes) > 0 {
+			review.Files = append(review.Files, changes...)
+			review.lastEdit = *position
+		}
+	}
+	// What a tool did through other tools is listed here, after its own changes.
 	if nested, ok := result.Metadata[NestedResultsMetadata]; ok {
 		data, err := json.Marshal(nested)
 		var results []NestedToolResult
@@ -154,14 +162,6 @@ func (review *TurnReview) addResult(result *ToolResult, position *uint64, execut
 			}
 		}
 		return
-	}
-	if result.Name == "edit" || result.Name == "delete" {
-		if changes, err := tool.ResultFileChanges(result.Metadata); err != nil {
-			review.Uncertain = true
-		} else if len(changes) > 0 {
-			review.Files = append(review.Files, changes...)
-			review.lastEdit = *position
-		}
 	}
 	var args map[string]any
 	_ = json.Unmarshal([]byte(result.Args), &args)

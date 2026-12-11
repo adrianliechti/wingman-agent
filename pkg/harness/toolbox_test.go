@@ -133,3 +133,66 @@ func TestNestedHookContextReachesTheModelWithTheCaller(t *testing.T) {
 		t.Fatalf("result = %q", result.Content.Text())
 	}
 }
+
+func TestAToolThatActsItselfCanCallOthers(t *testing.T) {
+	var mu sync.Mutex
+	var hooked []string
+	var verifyToolbox tool.Toolbox = unset{}
+	tools := []tool.Tool{
+		{Name: "change", CallsTools: true, Execute: func(ctx context.Context, args map[string]any) (tool.Result, error) {
+			text := "changed"
+			if verify, _ := args["verify"].(bool); verify {
+				box := tool.ToolboxFromContext(ctx)
+				text += "|" + box.Call(ctx, "verify", nil).Content.Text() + "|" + box.Call(ctx, "change", nil).Content.Text()
+			}
+			return tool.Result{Content: tool.TextContent(text), Metadata: map[string]any{"own": true}}, nil
+		}},
+		{Name: "verify", Execute: func(ctx context.Context, _ map[string]any) (tool.Result, error) {
+			verifyToolbox = tool.ToolboxFromContext(ctx)
+			return tool.Text("verified"), nil
+		}},
+		{Name: "script", Composite: true, Execute: func(ctx context.Context, _ map[string]any) (tool.Result, error) {
+			return tool.Text(tool.ToolboxFromContext(ctx).Call(ctx, "change", map[string]any{"verify": true}).Content.Text()), nil
+		}},
+	}
+	a := &Agent{Config: &Config{Hooks: hook.Hooks{
+		PreToolUse: []hook.PreToolUse{func(_ context.Context, call tool.ToolCall) (hook.PreToolUseOutcome, error) {
+			mu.Lock()
+			hooked = append(hooked, call.ID+":"+call.Name)
+			mu.Unlock()
+			return hook.PreToolUseOutcome{}, nil
+		}},
+		PostToolUse: []hook.PostToolUse{func(_ context.Context, call tool.ToolCall, _ string) (hook.Outcome, error) {
+			if call.Name != "verify" {
+				return hook.Outcome{}, nil
+			}
+			return hook.Outcome{AdditionalContext: []string{"noted " + call.ID}}, nil
+		}},
+	}}}
+	const done = "changed|verified|error: change cannot call itself"
+
+	// Called by the model, its call passes the hooks and is recorded with its own metadata.
+	direct := a.runSingleToolCall(t.Context(), ToolCall{ID: "c1", Name: "change", Args: `{"verify":true}`}, tools)
+	if want := done + "\n\n<hook-context>\nnoted c1.1\n</hook-context>"; direct.IsError || direct.Content.Text() != want {
+		t.Fatalf("direct = %q", direct.Content.Text())
+	}
+	calls, _ := direct.Metadata[NestedResultsMetadata].([]NestedToolResult)
+	if len(calls) != 1 || calls[0].Name != "verify" || direct.Metadata["own"] != true {
+		t.Fatalf("direct metadata = %+v", direct.Metadata)
+	}
+	// One that calls nothing keeps the result it had before it could.
+	if plain := a.runSingleToolCall(t.Context(), ToolCall{ID: "c2", Name: "change", Args: `{}`}, tools); plain.Content.Text() != "changed" || len(plain.Metadata) != 1 {
+		t.Fatalf("without a call = %q %+v", plain.Content.Text(), plain.Metadata)
+	}
+	// Inside a composite tool it still reaches the others, and what it calls cannot.
+	nested := a.runSingleToolCall(t.Context(), ToolCall{ID: "c3", Name: "script", Args: `{}`}, tools)
+	if want := done + "\n\n<hook-context>\nnoted c3.1.1\n</hook-context>"; nested.IsError || nested.Content.Text() != want {
+		t.Fatalf("nested = %q", nested.Content.Text())
+	}
+	if verifyToolbox != nil {
+		t.Fatalf("its call got a toolbox: %v", verifyToolbox)
+	}
+	if got, want := strings.Join(hooked, " "), "c1:change c1.1:verify c2:change c3:script c3.1:change c3.1.1:verify"; got != want {
+		t.Fatalf("hooked = %s", got)
+	}
+}

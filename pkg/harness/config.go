@@ -11,8 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
 
 	"github.com/adrianliechti/wingman-agent/internal/provider"
 	"github.com/adrianliechti/wingman-agent/pkg/audio"
@@ -396,10 +395,7 @@ func effortFromEnv(name string) string {
 
 func createClient() openai.Client {
 	baseURL, token := clientConfig()
-	return openai.NewClient(
-		option.WithBaseURL(baseURL),
-		option.WithAPIKey(token),
-	)
+	return provider.NewOpenAIClient(baseURL, token)
 }
 
 func clientConfig() (baseURL, token string) {

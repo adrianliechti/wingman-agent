@@ -2,8 +2,8 @@ package tool
 
 import "context"
 
-// Toolbox lets a running Composite tool call the agent's other tools. Each
-// call gets the hooks and policy a call from the model gets.
+// Toolbox lets a running Composite or CallsTools tool call the agent's other
+// tools. Each call gets the hooks and policy a call from the model gets.
 type Toolbox interface {
 	// Tools lists the other tools the model can call this turn.
 	Tools() []Tool
@@ -18,7 +18,7 @@ func WithToolbox(ctx context.Context, toolbox Toolbox) context.Context {
 }
 
 // ToolboxFromContext returns nil unless ctx is that of a Composite tool the
-// model called itself.
+// model called itself, or of a CallsTools tool.
 func ToolboxFromContext(ctx context.Context) Toolbox {
 	toolbox, _ := ctx.Value(toolboxKey{}).(Toolbox)
 	return toolbox

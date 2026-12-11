@@ -287,7 +287,9 @@ for command options.
 ## Customize your workflow
 
 - **Project instructions:** add an `AGENTS.md` or `CLAUDE.md` in your project root
-  with build commands, conventions, and other guidance.
+  with build commands, conventions, and other guidance. A file of either name in
+  a subdirectory holds the rules for that directory: the agent is told where
+  these files are and reads the ones that apply before it edits there.
 - **Skills:** put reusable workflows in `.wingman/skills/<name>/SKILL.md`, or in
   `~/.wingman/skills/` to use them across projects. Invoke them with `/<name>`.
   Without personal Wingman skills, `~/.agents/skills/` or `~/.claude/skills/` is

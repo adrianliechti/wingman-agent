@@ -47,6 +47,7 @@ func TestCurrentProviderModels(t *testing.T) {
 		{"claude-fable-5-2", "Claude Fable 5.2", ClassLarge, 1_000_000, 128_000},
 		{"claude-fable-5-1", "Claude Fable 5.1", ClassLarge, 1_000_000, 128_000},
 		{"claude-mythos-5-1", "Claude Mythos 5.1", ClassLarge, 1_000_000, 128_000},
+		{"gpt-6.3-astra", "GPT 6.3 Astra", ClassLarge, 1_050_000, 128_000},
 		{"gpt-6.2-astra", "GPT 6.2 Astra", ClassLarge, 1_050_000, 128_000},
 		{"gpt-6.2-sol", "GPT 6.2 Sol", ClassMedium, 1_050_000, 128_000},
 		{"gpt-6-astra", "GPT 6 Astra", ClassLarge, 1_050_000, 128_000},
@@ -71,6 +72,7 @@ func TestCurrentProviderModels(t *testing.T) {
 
 func TestCurrentProviderModelAvailability(t *testing.T) {
 	available := Available(map[string]bool{
+		"gpt-6.3-astra":      true,
 		"openai/gpt-6.2-sol": true,
 		"claude-sonnet-5-5":  true,
 		"gpt-6.2-astra":      true,
@@ -102,7 +104,7 @@ func TestCurrentProviderModelAvailability(t *testing.T) {
 	}
 
 	want := []string{
-		"gpt-6.2-astra", "openai/gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
+		"gpt-6.3-astra", "gpt-6.2-astra", "openai/gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
 		"gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5-mini",
 		"claude-sonnet-5-5", "glm-5.3", "kimi-k3", "MiniMax-M3", "grok-4.6",
 		"qwen/qwen4-max", "qwen4-35b-a3b", "qwen3.8-max",

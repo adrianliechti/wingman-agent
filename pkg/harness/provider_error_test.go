@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/adrianliechti/wingman-agent/internal/provider"
+	"github.com/openai/openai-go/v4"
 )
 
 // localProvider serves one fixed reply through the same client construction
@@ -20,7 +20,7 @@ func localProvider(t *testing.T, respond http.HandlerFunc) *Config {
 	t.Helper()
 	server := httptest.NewServer(respond)
 	t.Cleanup(server.Close)
-	client := openai.NewClient(option.WithBaseURL(server.URL), option.WithAPIKey("test"))
+	client := provider.NewOpenAIClient(server.URL, "test")
 	return &Config{client: &client}
 }
 

@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 )
 
 const modelDiscoveryTimeout = 10 * time.Second

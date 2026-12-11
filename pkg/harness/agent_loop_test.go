@@ -15,8 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 	"go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
@@ -40,7 +40,7 @@ func streamingTestClient(body func(*http.Request) string) openai.Client {
 	})}
 
 	return openai.NewClient(
-		option.WithBaseURL("http://agent.test"),
+		option.WithBaseURL("https://agent.test"),
 		option.WithAPIKey("test"),
 		option.WithHTTPClient(httpClient),
 	)

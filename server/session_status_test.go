@@ -170,6 +170,9 @@ func TestMarkingASessionNoWindowOpenedLoadsNothing(t *testing.T) {
 	file := saveTestAlias(t, s, alias)
 	client := protocolTestClient(t, endpoint, "tidy")
 	saved := func() sessionAlias {
+		// The flag is listed before it is written; a reader waits as an opening project does.
+		h.projectMu.Lock()
+		defer h.projectMu.Unlock()
 		var stored sessionAlias
 		data, err := os.ReadFile(file)
 		if err != nil || json.Unmarshal(data, &stored) != nil {

@@ -8,10 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-
 	"github.com/adrianliechti/wingman-agent/internal/provider"
+	"github.com/openai/openai-go/v4"
 )
 
 // WINGMAN_URL=http://localhost:4242 WINGMAN_LIVE_TRANSCRIBE_MODELS=gpt-transcribe,voxtral-mini-transcribe-3
@@ -29,7 +27,7 @@ func TestLiveTranscribe(t *testing.T) {
 	}
 
 	baseURL, token := provider.Wingman("", "")
-	client := openai.NewClient(option.WithBaseURL(baseURL+"/v1"), option.WithAPIKey(token))
+	client := provider.NewOpenAIClient(baseURL+"/v1", token)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

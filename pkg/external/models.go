@@ -7,9 +7,6 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/provider"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
-
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
 )
 
 type ModelKind int
@@ -51,10 +48,7 @@ func WithDefaults(options *Options) *Options {
 func AvailableModels(ctx context.Context, options *Options) (map[string]bool, error) {
 	options = WithDefaults(options)
 
-	client := openai.NewClient(
-		option.WithBaseURL(strings.TrimRight(options.WingmanURL, "/")+"/v1"),
-		option.WithAPIKey(options.WingmanToken),
-	)
+	client := provider.NewOpenAIClient(strings.TrimRight(options.WingmanURL, "/")+"/v1", options.WingmanToken)
 
 	ids, err := provider.ModelIDs(ctx, client)
 	if err != nil {

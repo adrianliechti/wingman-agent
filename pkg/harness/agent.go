@@ -1289,8 +1289,9 @@ func (a *Agent) executeSingleToolCall(ctx context.Context, tc ToolCall, tools []
 		return toolExecutionError(ctx, err, timeout, started)
 	}
 
-	// A nested call reports progress under the call that made it, and cannot
-	// nest further. The mark is cleared so an agent started below is not nested.
+	// A nested call reports progress under the call that made it, and a
+	// composite tool cannot nest further. The mark is cleared so an agent
+	// started below is not nested.
 	caller, _ := ctx.Value(nestedCallKey{}).(*toolbox)
 	nested := caller != nil
 	var box *toolbox
@@ -1299,18 +1300,22 @@ func (a *Agent) executeSingleToolCall(ctx context.Context, tc ToolCall, tools []
 		ctx = tool.WithToolbox(ctx, nil)
 	} else {
 		ctx = tool.WithProgressCall(ctx, tc.ID)
-		if t != nil && t.Composite {
-			box = &toolbox{agent: a, parent: tc, tools: tools}
-			ctx = tool.WithToolbox(ctx, box)
-			// Its calls are not in the conversation; this is their record.
-			defer func() {
-				result.Metadata = maps.Clone(result.Metadata)
-				if result.Metadata == nil {
-					result.Metadata = map[string]any{}
-				}
-				result.Metadata[NestedResultsMetadata] = box.nested()
-			}()
-		}
+	}
+	if t != nil && (t.Composite && !nested || t.CallsTools) {
+		box = &toolbox{agent: a, parent: tc, tools: tools}
+		ctx = tool.WithToolbox(ctx, box)
+		// Its calls are not in the conversation; this is their record.
+		defer func() {
+			calls := box.nested()
+			if len(calls) == 0 && !t.Composite {
+				return
+			}
+			result.Metadata = maps.Clone(result.Metadata)
+			if result.Metadata == nil {
+				result.Metadata = map[string]any{}
+			}
+			result.Metadata[NestedResultsMetadata] = calls
+		}()
 	}
 	var usageMu sync.Mutex
 	var usageErr error

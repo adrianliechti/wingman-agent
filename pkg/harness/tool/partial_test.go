@@ -45,3 +45,13 @@ func TestExtractHintPartialArgs(t *testing.T) {
 		t.Fatalf("hint = %q", hint)
 	}
 }
+
+func TestExtractHintNamesTheCheckAnEditRuns(t *testing.T) {
+	const edits = `"edits":[{"file_path":"pkg/a.go","old_string":"a","new_string":"b"}]`
+	if hint := ExtractHint(`{`+edits+`}`, "edit"); hint != "/pkg/a.go" {
+		t.Fatalf("hint = %q", hint)
+	}
+	if hint := ExtractHint(`{"check":"gofmt -l . &&\n go test ./...",`+edits+`}`, "edit"); hint != "/pkg/a.go, then gofmt -l . && go test ./..." {
+		t.Fatalf("hint = %q", hint)
+	}
+}

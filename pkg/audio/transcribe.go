@@ -5,7 +5,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v4"
 )
 
 // Transcriber turns recorded speech into text through an OpenAI-compatible

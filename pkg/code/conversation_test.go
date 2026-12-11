@@ -9,13 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/provider"
 	"github.com/adrianliechti/wingman-agent/pkg/audio"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
-	"github.com/openai/openai-go/v3/realtime"
+	"github.com/openai/openai-go/v4/realtime"
 )
 
 type conversationTest struct {
@@ -82,7 +81,7 @@ func newConversationTest(t *testing.T, beforeConnect ...func(*conversationTest))
 	for _, prepare := range beforeConnect {
 		prepare(x)
 	}
-	model := &audio.Realtime{Client: openai.NewClient(option.WithBaseURL(server.URL+"/v1"), option.WithAPIKey("test")), Model: "gpt-realtime-test"}
+	model := &audio.Realtime{Client: provider.NewOpenAIClient(server.URL+"/v1", "test"), Model: "gpt-realtime-test"}
 	var err error
 	x.voice, err = StartConversation(ctx, model, x.agent, x.turns, "session", func(event ConversationEvent) error {
 		select {

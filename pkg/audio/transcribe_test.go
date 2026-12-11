@@ -8,8 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/adrianliechti/wingman-agent/internal/provider"
+	"github.com/openai/openai-go/v4/option"
 )
 
 func TestTranscribe(t *testing.T) {
@@ -58,7 +58,7 @@ func TestTranscribe(t *testing.T) {
 			defer srv.Close()
 
 			tr := c.tr
-			tr.Client = openai.NewClient(option.WithBaseURL(srv.URL+"/v1"), option.WithAPIKey("test"), option.WithMaxRetries(0))
+			tr.Client = provider.NewOpenAIClient(srv.URL+"/v1", "test", option.WithMaxRetries(0))
 			text, err := tr.Transcribe(context.Background(), wav)
 			if err != nil {
 				t.Fatal(err)
@@ -76,7 +76,7 @@ func TestTranscribeError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	tr := Transcriber{Client: openai.NewClient(option.WithBaseURL(srv.URL+"/v1"), option.WithAPIKey("test"), option.WithMaxRetries(0)), Model: "missing"}
+	tr := Transcriber{Client: provider.NewOpenAIClient(srv.URL+"/v1", "test", option.WithMaxRetries(0)), Model: "missing"}
 	if _, err := tr.Transcribe(context.Background(), WAV(nil)); err == nil {
 		t.Fatal("Transcribe succeeded, want error")
 	}

@@ -7,66 +7,62 @@ come from skills. See [customization](../../../README.md#customize-your-workflow
 
 ## Working on templates
 
-Model-specific instructions live in `models/<variant>/mode_agent.txt`. Routing
-uses the longest normalized model-name prefix. `variantRoutes` in `prompt.go`
-also maps models with the same adapted instructions to one directory.
-Shared Plan and unattended templates control those modes. Prefix
-routing gives a new minor version an older sibling's prompt without any error,
-so `routing_test.go` lists the directory every Claude and GPT catalog model
-must use; a new catalog model fails that test until its routing is decided.
+- **Templates.** Model-specific instructions live in
+  `models/<variant>/mode_agent.txt`. Only Claude and GPT models have
+  variants; every other model uses the fallback, `mode_agent.txt`. Plan and
+  unattended mode have shared templates.
+- **Routing** uses the longest normalized model-name prefix, and
+  `variantRoutes` in `prompt.go` maps models with the same adapted
+  instructions to one directory. Prefix routing gives a new minor version an
+  older sibling's prompt without any error, so `routing_test.go` lists the
+  directory every Claude and GPT catalog model must use; a new catalog model
+  fails that test until its routing is decided.
+- **Composition.** `BuildBaseInstructions` joins the model template, the
+  shared sections, and the active mode restrictions. `section_runtime.txt`
+  owns editing, process lifecycle, authorization, evidence, and completion
+  rules. `section_delegation.txt` owns the delegation policy. Code
+  intelligence and web research have their own sections.
+- **Tool guidance** is rendered from the tools on offer
+  (`SectionData.ToolNames`, after configuration, mode, and role filtering),
+  and a fragment disappears with its tool. Web search, web fetch, and the
+  shell can be turned off separately (`DisableWebSearch`, `DisableWebFetch`,
+  `DisableShell`, or the matching `WINGMAN_DISABLE_*` variables). Plan mode
+  and read-only child roles get no editing guidance, and unattended sessions
+  get none for the question tool.
+- **File scope.** The session passes the same `fileReadRoots` to the file
+  tools and to the prompt. With the default empty list, `read`, `grep`, and
+  `glob` reach ordinary files outside the workspace and refuse credential
+  stores; a host can confine them to the workspace and its own roots.
+  File-tool writes stay in the workspace and the writable roots listed in the
+  environment. A session with a shell is told to use it for a change outside
+  them.
+- **`edit` and `delete`** have separate argument schemas and share one
+  transaction for validation, undo metadata, and rollback. The lead agent's
+  `edit` also takes `delete` entries and a `check` command that runs after
+  the edits ([measured](#edit-takes-a-check-command-and-deletions)). The
+  runtime section names both only when the tool on offer takes them.
+- **Session context.** `BuildSessionContext` adds project instructions,
+  skills, memory, and the environment as a replaceable session-context
+  message.
+- **Subagents.** `BuildAgentContext` gives a child role the shared guidance
+  for its own filtered tools, the project and environment context, and the
+  active mode restrictions. It opens with `section_subagent.txt`, which says
+  who reads the result and that the workspace is shared. Children receive no
+  delegation instructions. The context is saved with the durable child
+  specification at launch.
 
-`BuildBaseInstructions` composes the model template, shared runtime/tool
-fragments, and finally the active mode restrictions. `section_runtime.txt` owns
-editing, process lifecycle, authorization, evidence, and completion rules.
-`section_delegation.txt` owns the model-independent delegation policy;
-code intelligence and web research have their own shared fragments.
-
-Tool-specific guidance is rendered from `SectionData.ToolNames`, populated from
-the actual catalog after configuration, mode, and role filtering. Optional
-fragments disappear entirely when their tools are absent. Search and fetch are
-independent (`DisableWebSearch`/`WINGMAN_DISABLE_WEBSEARCH` and
-`DisableWebFetch`/`WINGMAN_DISABLE_WEBFETCH`); shell guidance follows
-`DisableShell`/`WINGMAN_DISABLE_SHELL`. With the default read roots, the file
-tools can read ordinary files outside the workspace and refuse credential
-stores. Hosts can supply narrower read roots. File-tool writes are confined
-to the workspace and the writable roots listed in the environment. A session
-with a shell is told to use it for a change outside those roots. When reads
-stopped at the workspace, GPT-6.2 took a refused path as off limits and
-handed the task back. Editing guidance is omitted in Plan mode and read-only
-child roles. Unattended sessions omit question-tool guidance. Do
-not copy these contracts into each model template or assume a tool is present
-from the model ID.
-
-The session passes `fileReadRoots` to the filesystem tools and uses the same
-list to render the prompt. The default empty list permits ordinary local reads.
-With a nonempty list, reads are confined to the workspace and those roots.
-The `read`, `grep`, and `glob` path parameters describe that scope. `edit` and `delete` expose different argument
-schemas and use the same transaction for validation, undo metadata, and rollback.
-Older edit calls with a delete flag still run.
-
-`BuildSessionContext` adds project instructions, skills, memory, and environment
-context as a replaceable session-context message. `BuildAgentContext` supplies
-shared runtime/tool guidance, project/environment context, and active mode
-restrictions to the child's role prompt. It opens with `section_subagent.txt`,
-which tells every child role who reads its result and that the workspace is
-shared. It uses the child's filtered tools, so
-children do not receive delegation instructions. This scoped context is saved
-with the durable child specification at launch. Keep shared sections in their
-existing templates when adapting a model prompt.
-
-Use Wingman's tool names and argument formats. Approval handling, session
-continuation, and background commands follow Wingman's runtime behavior.
+Keep shared rules in the shared sections: do not copy them into a model
+template, and do not assume a tool from the model ID. Use Wingman's tool names
+and argument formats. Approval handling, session continuation, and background
+commands follow Wingman's runtime behavior.
 
 ## Source references
 
 Variants adapt serialized CLI requests, including runtime instructions that do
 not appear in a model catalog. Preserve model-specific behavior, but translate
 tool contracts, identity, authorization, and mode handling to Wingman.
-
-### GPT / Codex and Claude / Claude Code
-
-The latest comparison on 2026-12-10 covers 18 published Claude model IDs and 12 GPT
-model IDs, including the legacy GPT-5.4 catalog entry.
+Captures and prompt tests establish provenance and compatibility. They do not
+show that a prompt improves model behavior; the measurements further down do.
 
 | CLI | Version | Executable SHA-256 | Captured | Templates |
 | --- | --- | --- | --- | --- |
@@ -80,17 +76,86 @@ model IDs, including the legacy GPT-5.4 catalog entry.
 | Codex | `0.175.0` | `6cfdeff82cf52e5495ccb87d4a319c212f8e1f547c80eb085fba5845598a28b8` | 2026-12-10 | GPT startup prompts compared with 0.171.0 |
 | Claude Code | `2.1.340` | `20acc3551e32efebaca0a3baba9902a3215545fe0b50fa692de593b3fb31b91f` | 2026-12-10 | All 17 Claude models in Wingman's catalog and the Mythos 5.2 variant compared with 2.1.330 |
 
-#### December 10 comparison
+The comparison on 2026-12-10 covers 18 published Claude model IDs and 12 GPT
+model IDs, including the legacy GPT-5.4 catalog entry.
 
-Anthropic first reported its over-80% system prompt reduction for models such
-as Opus 5 and Fable 5 in July. Its December 8 article refers back to that
-work. Across the 18 published models, each model's top-level `system` text
-was byte-identical in Claude Code 2.1.330 and 2.1.340. [July 24 report](https://claude.dev/blog/the-new-rules-of-context-engineering-for-claude-5-generation-models/) · [December 8 article](https://claude.dev/blog/unhobbling-agent-harnesses/)
+### GPT, from Codex
 
-In a separate comparison on 2.1.340, we captured the same model with the full
-prompt forced and with its own default. Sizes are UTF-8 bytes of the joined
-top-level system text. Tool schemas, message history and separately delivered
-session context are outside this measurement. [Claude Code prompt selection](https://code.claude.com/docs/en/env-vars)
+The templates adapt the base instructions of the Codex model catalog, and the
+captured requests carried exactly the catalog's text. All 12 GPT base texts
+matched across Codex 0.171.0 and 0.175.0. The external Codex launcher passes
+each model its complete upstream entry, and keeps the last GPT-5.4 entry in
+`models_legacy.json` for gateways that still serve it.
+
+- **Shared templates.** GPT-6.2 Sol and Astra have one upstream base prompt
+  (SHA-256 `aa47d2dee261594c4944241b646088730d74d87afa4da8d2da0554540a5e7623`)
+  and route to `models/gpt-6-2`. GPT-6.1 Terra entered the catalog in
+  `126a0ee92e` with a text byte-identical to GPT-6 Astra's and uses the Astra
+  template.
+- **GPT-6.3 Astra** has a shorter base prompt. `models/gpt-6-3-astra` adapts
+  its guidance on writing, task completion, and user steering to Wingman's
+  tools. [Codex model catalog](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json)
+- **GPT-6.2** keeps the captured clauses on scope, persistence, permission,
+  and routine decisions in a shorter template, with compact writing, coding,
+  and frontend guidance.
+- **GPT-6 and 6.1** templates shorten the common instructions on progress
+  updates, compaction, formatting, and shell use. They keep their own
+  permission, writing, and testing guidance, including Luna's testing rule.
+- **Mode text is left out.** The catalog adds a preference for acting on
+  reasonable assumptions when Default mode is explicitly selected for GPT-6.2
+  or GPT-6.1 Terra, and 0.175.0 no longer sends the collaboration-mode block
+  on a fresh `codex exec` turn. The startup prompts do not carry that
+  sentence. [Codex 0.175.0 catalog](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/models-manager/models.json) · [Mode selection in Codex](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/core/src/context/world_state/collaboration_mode.rs)
+- **GPT-5.x.** Codex 0.167.0 reports fallback metadata for GPT-5.4, GPT-5.4
+  Mini, GPT-5.2, and GPT-5.1. A generic fallback capture is not
+  model-specific evidence, so their templates stay, with Wingman's runtime
+  improvements. GPT-5.1 and 5.2 no longer suggest asking to run validation
+  that the task already authorizes. The GPT-5.6 and GPT-5.5 base prompts did
+  not change between captures.
+
+`TestGPT6TemplatesCarryUpstreamAutonomyGuidance` keeps the sentences that
+decide between working and handing back a proposal in each GPT-6 template.
+
+How the catalog text maps to a template:
+
+| Catalog text | Template |
+| --- | --- |
+| Codex identity | Wingman identity and the security paragraphs |
+| `commentary` and `final` channels | progress updates and the final answer |
+| `request_user_input_async`, `send_user_message_async` | `elicit`, which blocks, so the advice to keep working while a question is open is dropped |
+| `exec_command` and its `cmd` argument | `exec` and `command` |
+| Markdown file links with absolute targets | `file_path:line_number` |
+| auto-review rejection | Wingman's automatic review |
+| worktrees and draft pull requests as examples of autonomous progress | reading beyond the workspace, edits, builds, tests, and merge conflicts; the shared runtime leaves commits, branches, and publishing to explicit authorization |
+
+**Not adapted:** the skills and plugin sections, which Wingman's shared skills
+section replaces, except the sentence on naming the instruction that made the
+agent pause; `rg` and the `functions.exec` batching rules, which the shared
+runtime replaces with the dedicated search tools and parallel calls; the font
+list and image-generation advice of the frontend guidance; Mermaid and
+interactive visuals. The templates before GPT-6.2 keep Wingman's short
+`Destructive actions` section and its two rules on long-running commands.
+
+VS Code Copilot's agent prompts
+(`extensions/copilot/src/extension/prompts/node/agent` at `817607ae52b`) were
+read for model hints on 2026-11-22. Nothing was copied: what they say about
+implementing instead of proposing, the captures already say. What Copilot has
+and Wingman does not is placement. It repeats a short "keep going until the
+request is resolved" reminder next to every user message for the GPT and
+hidden models.
+
+### Claude, from Claude Code
+
+Each model's top-level `system` text was byte-identical in Claude Code 2.1.330
+and 2.1.340. Claude Code sends the newer models a short prompt by default.
+Anthropic reported that reduction, over 80% for models such as Opus 5 and
+Fable 5, in its [July 24 report](https://claude.dev/blog/the-new-rules-of-context-engineering-for-claude-5-generation-models/)
+and referred back to it in its [December 8 article](https://claude.dev/blog/unhobbling-agent-harnesses/).
+
+Sizes on 2.1.340 with the full prompt forced and with the model's own
+default, in UTF-8 bytes of the joined top-level system text. Tool schemas,
+message history, and separately delivered session context are not counted.
+[Claude Code prompt selection](https://code.claude.com/docs/en/env-vars)
 
 | Model | Forced full | Default | Default selection |
 | --- | ---: | ---: | --- |
@@ -102,40 +167,169 @@ session context are outside this measurement. [Claude Code prompt selection](htt
 | Sonnet 5 | 15,420 | 15,420 | Full |
 | Haiku 4.5 | 15,522 | 15,522 | Full |
 
-Wingman shares `models/claude-lean` across Sonnet 5.5, Opus 5.5 and Opus 4.8.
-Haiku 5.5 uses its own template. The Opus 5 template now describes how
-Wingman delivers session updates.
+- **Templates.** Sonnet 5.5, Opus 5.5, and Opus 4.8 share `models/claude-lean`.
+  Fable 5.2 is the lean prompt plus its own sections. Haiku 5.5, Opus 5, and
+  Fable and Mythos 5 and 5.1 keep their own longer structures, and every
+  other Claude model uses the general `claude` template. Shared routing does
+  not imply that every older Claude ID was captured.
+- **All Claude templates** open with "an agent working with the user toward
+  their goals, using your own judgment along the way" and carry the paragraph
+  on keeping what the agent learns about the user and the project out of
+  requests to outside services. They keep Claude Code's bullets on declined
+  calls and hooks, with one added clause: a declined action is not routed
+  through another tool.
+- **Fable 5.2** adds, in the capture's wording, a `Finishing work` section
+  against ending a turn while requested work is still owed, a `Memory, notes
+  and feedback` section on what is worth saving and on re-examining old
+  cautions, a note that its training limited a narrow set of capabilities
+  such as accelerator kernel optimization, where it should trust
+  documentation over its preconceptions, and the rule against unrequested
+  planning documents. It also says that `edit` works without a prior `read`
+  when the text is already known. GPT-6.2 Sol and Inkling 2 Small needed more
+  requests with that note ([measured](#aligned-with-codex-and-claude-code)).
+- **Fable and Mythos 5** require the final message to come "with no tool
+  calls after it" and keep their own rule on when to write a comment.
+- **Opus 5** describes how Wingman delivers session updates. Its own
+  delegation restriction gave way to the shared policy.
+- **Removed:** the sentence on matching the surrounding code's comment
+  density, naming, and idiom, which no request has carried since 2.1.319, and
+  a stale pre-mutation stop rule in Opus 4.8 and Fable and Mythos 5. The
+  general template no longer treats reminder tags in tool output as trusted
+  instructions.
 
-With Wingman's embedded catalogs, all 12 GPT base texts matched across
-Codex 0.171.0 and 0.175.0. The current `models.json` also matches the
-0.175.0 release file byte for byte. On a fresh `codex exec` turn, 0.175.0
-omits the collaboration-mode block that 0.171.0 sent to GPT-6. The catalog
-still supplies a preference for acting on reasonable assumptions when
-Default mode is explicitly selected for GPT-6.2 or GPT-6.1 Terra. Wingman
-removed that mode-specific sentence from their startup prompts. Terra now
-shares GPT-6 Astra's template. [Codex 0.175.0 catalog](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/models-manager/models.json) · [Mode selection in Codex](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/core/src/context/world_state/collaboration_mode.rs)
+**Not adapted:**
 
-#### Reproducing the captures
+- The paragraph on default pronouns and the one on recreating existing games.
+  They are vendor content policy, and `TestAgentPromptPolicy` keeps that kind
+  of text out.
+- The harness bullet on mid-conversation system turns and the bullet on
+  `<pasted_content>` tags. They describe Claude Code's delivery mechanisms;
+  the templates keep Wingman's session-context sentence.
+- The "operating autonomously" paragraph. It appears because the capture runs
+  non-interactively and belongs to the shared unattended mode.
+- The dedicated-tool and parallel-call bullet, which the shared runtime owns.
+- The model descriptions that name Fable 5.2, 5.1, and 5 with a link. The
+  templates keep the neutral Fable and Mythos distinction.
+- The fork guidance.
 
-`scripts/capture-code-prompts.py` points each CLI's API provider at a localhost
-mock with dummy credentials and returns synthetic text without tool calls.
-Claude Code can construct a request for an arbitrary model ID. We checked the
-Claude IDs against Anthropic's published model status table, including retired
-entries such as Sonnet 4.5 for the historical comparison. [Claude model status](https://platform.claude.com/docs/en/about-claude/model-deprecations#model-status)
+### Fallback
 
-Codex uses a [custom Responses provider](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server#using-codex-app-server),
-the catalog selected by `--codex-catalog` (by default the CLI's bundled metadata),
-and flags that exclude user configuration and rules.
-Claude uses [`ANTHROPIC_BASE_URL` and a temporary `CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars),
-safe mode, and an empty MCP configuration. By default Claude Code chooses the
-prompt for the model. Both run in temporary workspaces with telemetry disabled.
-The mock never forwards requests, and request headers are not saved.
+Every model that is not Claude or GPT uses the fallback: Inkling, Gemini,
+Qwen, Nemotron, GLM, Kimi, MiniMax, Grok, DeepSeek, Mistral. The former Qwen,
+GLM, Kimi, MiniMax, and Grok templates were paraphrases, not vendor captures:
+Qwen from Qwen Code, the others from VS Code Copilot's per-vendor prompts.
+Their sources hold no model-version-specific instructions. Qwen Code (0.25.2)
+varies only few-shot tool-call examples by model, Copilot applies its GLM
+prompt only to GLM 4.6 and 4.7, and NVIDIA publishes no coding-agent prompt
+for Nemotron.
 
-Reproduce from the repository root (Python standard library and the CLI required):
+The fallback keeps the behavior-changing rules those templates shared: real
+tool calls instead of prose, no invented paths or APIs, no placeholders or
+omission markers in files, efficient reads, and a stop-and-reassess rule for
+repeated failures (from Copilot's Kimi and xAI prompts and Qwen Code's loop
+detector). It reuses earlier observations for follow-up questions, as Qwen
+Code's 2026-10-04 change does. From GPT-6.1 Sol it takes shell quoting and
+destructive-target checks; personality, writing style, and update cadence
+stay GPT-specific. Formatting habits such as GLM 4.x's capitalized MUST rules
+were not kept.
+
+Its rules on acting, asking, and stopping use the wording of the captured
+prompts. Before 2026-11-22 it told the model to answer requests to "diagnose"
+without changing files and to "investigate read-only" while a goal was
+unclear, and Gemini 4 Carbon answered a reported test failure plus "can you
+take a look?" with a diagnosis and an offer to fix it.
+
+| Rule | Source |
+| --- | --- |
+| Assume the work is wanted unless the user asks for a plan, asks a question, or is weighing options; "can you…" and "let's…" are requests to act | Copilot's GPT prompts and the GPT-6.1 Sol catalog text |
+| Answer a question about why, how, or what a change would take without changing files, even when the fix looks small | Claude Code, Haiku 5.5 and Fable 5.1; the last clause was added after Qwen 3.8 Max and Mistral Large 4 fixed a bug they had only been asked about |
+| Prefer a stated assumption over a question; ask first only when the most likely reading cannot be named or the task depends on something only the user has | Codex default mode and Claude Code, Haiku 5.5 |
+| Errors and a tool that refuses a path are obstacles to work through with another tool or source; hand back only for a deliberate blocker | Claude Code, Fable 5.2 |
+| Before ending a turn on a change request, check that the last paragraph is not a plan, an offer, or a promise | Claude Code, Fable and Mythos 5.1 |
+
+Before it reverts an edit or saves a preference, the fallback asks the model
+to identify the user message that calls for it. Inkling had reverted a
+requested edit and saved a preference the user never expressed.
+
+Gemini has no variant either. A former template adapted requests captured
+from Antigravity CLI 1.4.0 (Homebrew build `5281842794987520`, SHA-256
+`a4502aaf310b2fd6eb657fcfec2fcc31a690fbbd0c2d14c8eefbb556409024ce`,
+2026-10-16). It was a Wingman rewrite rather than a close adaptation and had
+become mostly a subset of the fallback. The captures gave no reason for a
+variant: after normalizing temporary paths and conversation IDs, the two Pro
+prompts match and the two Flash prompts match. Pro adds a dedicated-tool
+preference, which the shared runtime covers, and a literal thought-prefix
+instruction, a private output protocol that Wingman does not use. The two Pro
+selections reach one request model with different thinking budgets, which is
+request configuration, not prompt routing. No Gemini 4 or signed-in
+account-provider prompt was captured.
+
+### Shared across families
+
+- **Runtime contract.** Every variant and the fallback receive the same
+  shared runtime sections. Templates do not restate rules those cover, such
+  as commit limits, preserving user changes, and claims about checks;
+  `TestTemplatesLeaveRuntimeRulesToSharedSection` checks this for the
+  fallback and generic GPT templates. The GPT-5.x, generic GPT, and general
+  Claude templates keep their own emphasis on batching independent tool
+  calls. The Claude variants and the fallback treat session-context updates
+  as state.
+- **Delegation** is one policy, independent of model and effort. Codex's
+  captured runtime restricts unsolicited delegation, and its source
+  (`codex-rs/core/src/session/multi_agents.rs` at `b9775a0d57`) shows that as
+  runtime policy chosen by configuration and reasoning effort, not a model
+  trait. Wingman follows Claude Code's guidance on when to launch an agent
+  and leans the way Codex's runtime does: delegate when the user, the
+  project, or a skill asks for it, or when independent work clearly pays for
+  a fresh context, and otherwise do the work directly. From Codex's
+  delegation guidance at `1885417cd4` it takes three rules: keep urgent work
+  that blocks the next step, give each editing agent ownership of files or a
+  responsibility, and review a child's edits and load-bearing claims. The
+  child context adds that the workspace is shared and that the result goes
+  to the launching agent. The earlier default, delegate bounded independent
+  work when useful, doubled GPT-6.1 Terra's requests on tasks it chose to
+  split ([measured](#aligned-with-codex-and-claude-code)).
+- **Plan mode** follows the same delegation policy, restricted to read-only
+  roles. It forbids builds and tests, which is intentionally stricter than
+  Codex's allowance for checks that do not mutate repository files.
+- **Not imported from any vendor:** skills, permission mechanisms, token
+  budgets, environment data, and marketing copy. Neither are vendor limits
+  on what the agent may create, such as rules about copyrighted material or
+  recreating existing games: Wingman does not restrict that, and
+  `TestAgentPromptPolicy` rejects the wording when a refreshed capture brings
+  it in.
+
+### Reproducing the captures
+
+`scripts/capture-code-prompts.py` points each CLI's API provider at a
+localhost mock with dummy credentials and returns synthetic text without tool
+calls. Both CLIs run in temporary workspaces with telemetry disabled. The mock
+never forwards requests, and request headers are not saved.
+
+- **Codex** uses a [custom Responses provider](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server#using-codex-app-server),
+  the catalog selected by `--codex-catalog` (by default the CLI's bundled
+  metadata), and flags that exclude user configuration and rules. The script
+  reads the base prompt and tool schemas from top-level `instructions` and
+  `tools` or, in the newer request format, from the first developer message
+  and the `additional_tools` input items. A run for which the CLI reports
+  fallback metadata is marked unsuccessful.
+- **Claude Code** uses [`ANTHROPIC_BASE_URL` and a temporary `CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/env-vars),
+  safe mode, and an empty MCP configuration. It builds a request for any
+  model ID, so the IDs were checked against Anthropic's
+  [model status table](https://platform.claude.com/docs/en/about-claude/model-deprecations#model-status),
+  including retired entries such as Sonnet 4.5. By default it chooses the
+  prompt for the model; `--claude-system-prompt full` or `short` forces one,
+  and `source.json` records the selection. Since 2.1.330 the environment,
+  deferred-tool, agent-type, and skill listings arrive as a `system`-role
+  entry in `messages`, which the script extracts as developer text. The base
+  text and `base_sha256` cover only the top-level `system`, which holds no
+  per-run paths.
+
+From the repository root (Python standard library and the CLI required):
 
 ```bash
 python3 scripts/capture-code-prompts.py codex --codex-catalog pkg/external/codex/models.json \
-  --model gpt-6.2-sol --model gpt-6.2-astra \
+  --model gpt-6.3-astra --model gpt-6.2-sol --model gpt-6.2-astra \
   --model gpt-6.1-sol --model gpt-6.1-terra --model gpt-6-astra \
   --model gpt-6-sol --model gpt-6-luna --model gpt-5.6-sol \
   --model gpt-5.6-terra --model gpt-5.6-luna --model gpt-5.5
@@ -153,257 +347,20 @@ python3 scripts/capture-code-prompts.py claude \
   --model claude-opus-4-5 --model claude-haiku-4-5
 ```
 
-To compare prompt choices within one Claude Code version, repeat the same
-command with `--claude-system-prompt full` or `--claude-system-prompt short`.
-The selection is recorded in `source.json`. Each request's manifest entry
-contains `base_bytes` and `base_sha256` for comparison across runs.
+The printed directory contains executable provenance, per-run manifests with
+`base_bytes` and `base_sha256`, request JSON, extracted base, system, and
+developer text, tool schemas, and CLI logs. `--output` accepts a new directory
+and `--binary` selects a specific installed executable. Isolation flags are
+version-specific; inspect CLI errors when a future release changes them. Raw
+captures stay outside the repository because they include transient paths and
+CLI-specific context.
 
-The printed directory contains executable provenance, per-run manifests, request
-JSON, extracted base/system/developer text, tool schemas, and CLI logs. `--output`
-accepts a new directory and `--binary` selects a specific installed executable.
-Localhost listening is required. Isolation flags are version-specific; inspect
-CLI errors when a future release changes them. Raw captures stay outside the
-repository because they include transient paths and CLI-specific context.
-
-#### Earlier comparisons
-
-The newer Codex request format puts the base prompt in the first developer
-message and tool schemas in `additional_tools` input items. The script extracts
-both that format and top-level `instructions`/`tools`. GPT-6.1 Sol, GPT-6 Astra,
-GPT-6 Sol, GPT-6 Luna, and GPT-5.6 Sol base instructions match the embedded catalog
-baseline `be2e129ecd67d900c016eda12d5d193e33d9c3da`. Their captured runtime adds an
-explicit restriction on unsolicited delegation. Reviewing Codex source at
-`b9775a0d57` (2026-10-16), especially
-`codex-rs/core/src/session/multi_agents.rs`, shows this is runtime policy selected
-by configuration/catalog overrides and reasoning effort, not an intrinsic model
-trait. Wingman uses one shared default, independent of model or effort. It
-follows Claude Code's guidance on when to launch an agent and leans the way
-Codex's runtime does: delegate when the user, project, or a skill asks for it,
-or when independent work clearly pays for a fresh context, and otherwise do
-the work directly. The earlier default, delegate bounded independent work when
-useful, doubled GPT-6.1 Terra's requests on tasks it chose to split (see
-"Aligned with Codex and Claude Code" below). From Codex's delegation guidance at `1885417cd4` (2026-11-09) the shared
-policy takes three rules: keep urgent work that blocks the next step, give each
-editing agent ownership of files or a responsibility, and review a child's
-edits and load-bearing claims. The child context carries the other two: the
-workspace is shared, and the result goes to the launching agent.
-GPT-5.5's small checklist wording difference from the embedded catalog
-was already reflected in Wingman's template. The newer source retains the same
-base prompts for these six captured model IDs.
-
-GPT-6.1 Terra entered the Codex catalog in `126a0ee92e` (2026-10-26) with an
-instruction template byte-identical to GPT-6 Astra's. The 0.167.0 capture
-completed without fallback metadata and confirmed identical base instructions,
-so `models/gpt-6-1-terra` started as a copy of the Astra template. The
-capture supplied a Terra-specific default-mode preference for reasonable
-assumptions. Wingman included it in Terra's startup prompt on 2026-11-22.
-
-Codex 0.167.0 reports fallback metadata for GPT-5.4, GPT-5.4 Mini, GPT-5.2,
-and GPT-5.1. The script marks those runs unsuccessful even when the mock response
-completes. Their existing model-specific templates remain in use, with Wingman
-runtime improvements; generic fallback captures are not model-specific source
-evidence.
-
-The 2026-11-18 capture used the catalog introduced by Codex commit
-`6c0cee502d`. All eleven model requests contained their catalog's exact base
-instructions. GPT-6.2 Sol and Astra share one base prompt (SHA-256
-`aa47d2dee261594c4944241b646088730d74d87afa4da8d2da0554540a5e7623`),
-so both route to `models/gpt-6-2`. The first Wingman adaptation kept its
-writing, coding, frontend, and task-completion guidance in condensed form; the
-2026-11-22 adaptation below replaced it. The external Codex runner
-receives each model's own upstream entry, including its runtime instructions.
-
-Compared with the previous embedded catalog, the older GPT-6 base prompts
-changed only in Codex-specific skill and plugin instructions. GPT-6.1 Terra
-still matches GPT-6 Astra. The GPT-5.6 and GPT-5.5 base prompts are identical
-to their previous versions. The external runner also retains the last upstream
-GPT-5.4 entry in `models_legacy.json` for gateways that still serve it.
-
-The 2026-11-22 capture with Codex 0.171.0 and the Codex checkout at
-`cf3ff1530d` carry the same catalog as the 2026-11-18 capture, so no base
-prompt changed. The adaptation did. The GPT-6 templates had been paraphrases
-of the catalog text, and the GPT-6.2 template kept two sentences of its
-`When to ask the user for permission` and `Autonomy and persistence` sections.
-The first re-adaptation followed the catalog section by section. GPT-6.2
-now keeps the captured clauses on scope, persistence, permission, and routine
-decisions in a shorter template. Its writing, coding, and frontend guidance
-uses the earlier compact wording. The other five GPT-6 templates shorten
-the common instructions on progress updates, compaction, formatting, and
-shell use. They retain their own permission, writing, and testing guidance,
-including Terra's default-mode preference and Luna's testing rule.
-
-| Catalog text | Template |
-| --- | --- |
-| Codex identity | Wingman identity and the security paragraphs |
-| `commentary` and `final` channels | progress updates and the final answer |
-| `request_user_input_async`, `send_user_message_async` | `elicit`, which blocks, so the advice to keep working while a question is open is dropped |
-| `exec_command` and its `cmd` argument | `exec` and `command` |
-| Markdown file links with absolute targets | `file_path:line_number` |
-| auto-review rejection | Wingman's automatic review |
-| worktrees and draft pull requests as examples of autonomous progress | reading beyond the workspace, edits, builds, tests, and merge conflicts; the shared runtime leaves commits, branches, and publishing to explicit authorization |
-
-Not imported: the skills and plugin sections, which Wingman's shared skills
-section replaces, except the sentence on naming the instruction that made the
-agent pause; `rg` and the `functions.exec` batching rules, which the shared
-runtime replaces with the dedicated search tools and parallel calls; the font
-list and image-generation advice of the frontend guidance; Mermaid and
-interactive visuals. The templates before GPT-6.2 keep Wingman's short
-`Destructive actions` section and its two rules on long-running commands.
-
-At the time of the November capture, the extra default-mode sentence was the
-only difference between Wingman's GPT-6.1 Terra and GPT-6 Astra templates.
-`TestGPT6TemplatesCarryUpstreamAutonomyGuidance` keeps the sentences that
-decide between working and handing back a proposal in each template.
-
-VS Code Copilot's agent prompts
-(`extensions/copilot/src/extension/prompts/node/agent` at `817607ae52b`) were
-read for model hints on the same day: the GPT-5.5, 5.6, and 6 prompts, the
-Claude 4.5 to 5 prompts, and the Gemini, Grok, GLM, Kimi, MiniMax, and
-hidden-model prompts with their reminders. Its GPT-6 prompt states the default
-the catalog text now supplies, to implement instead of stopping at a proposal
-unless the user asks for a plan, asks a question, or is brainstorming. Its
-Claude Opus 5 prompt asks to implement changes rather than only suggest them
-and to act as soon as the context supports a decision, which the Claude Code
-captures already say. Nothing was copied from it. What Copilot has and Wingman
-does not is the placement: it repeats a short "keep going until the request is
-resolved" reminder next to every user message for the GPT and hidden models.
-
-Claude Sonnet/Opus 5.5 and Opus 4.8 use lean prompts, and Fable 5.2 adds
-its own sections to the lean prompt; Haiku 5.5, Opus 5, Fable/Mythos 5 and
-5.1, and general Sonnet 5 retain their respective longer structures.
-The 2026-10-16 refresh removed a stale pre-mutation stop rule from Opus 4.8 and
-Fable/Mythos 5 and replaced Opus 5's delegation restriction with Wingman's
-shared policy. The general Claude template no longer treats arbitrary reminder
-tags in tool output as trusted instructions. Shared family routing does not
-imply every older Claude ID was captured.
-
-The 2.1.319 comparison found one change in agent guidance. No 2.1.319 request
-carries the sentence about matching the surrounding code's comment density,
-naming, and idiom, in the base prompt, the context entry, or a tool
-description. It was removed from the Sonnet/Opus 5.5, Opus 4.8, Haiku 5.5,
-Opus 5, and Fable/Mythos 5 templates; Fable/Mythos 5 keep their separate rule
-on when to write a comment. Fable/Mythos 5.1 and the general Claude template
-did not have the sentence and match their captures in substance, so they are
-unchanged. After adaptation the Sonnet 5.5, Opus 5.5, and Opus 4.8 templates
-remain identical.
-
-Other 2.1.319 differences are deliberately not adapted. A paragraph on default
-pronouns, sent to every model, and a paragraph on recreating existing games,
-sent only to Opus 5.5, are vendor content policy; `TestAgentPromptPolicy`
-keeps that kind of text out. The reworded harness bullet about mid-conversation
-system turns describes Claude Code's delivery mechanism, where the templates
-keep Wingman's session-context sentence. The "operating autonomously" paragraph
-appears because the capture runs non-interactively and belongs to the shared
-unattended mode. The dedicated-tool and parallel-call bullet is owned by the
-shared runtime.
-
-Claude Code 2.1.319 sends Fable 5.2 the lean prompt plus the Fable/Mythos
-distinction. It sends the same system text for an unrecognized `claude-fable-*`
-ID and reports no display name or knowledge cutoff for 5.2, so this is the
-CLI's default for the Fable line, not a prompt tuned to 5.2; re-capture when a
-release adds 5.2 metadata. Release 2.1.330 is that release: it names Fable
-5.2 and adds the sections listed below.
-
-The 2.1.330 capture differs from the templates in four ways. Every model's
-prompt opens with "an agent working with the user toward their goals, using
-your own judgment along the way", which the templates had rendered as "an
-interactive software engineering agent", and every model receives a paragraph
-on keeping what it learns about the user and the project out of requests to
-outside services. All Claude templates now carry both. Fable and Mythos 5
-require the final message to come "with no tool calls after it". Fable 5.2 is
-no longer the lean prompt alone. It adds a `Finishing work` section against ending a turn while
-requested work is still owed, a `Memory, notes and feedback` section on what
-is worth saving and on re-examining old cautions, a note that its training
-limited a narrow set of capabilities such as accelerator kernel optimization,
-where it should trust documentation over its preconceptions, and the rule
-against unrequested planning documents. The Fable 5.2 template carries all
-four in the capture's wording.
-
-Not adapted from 2.1.330: the bullet on `<pasted_content>` tags and the note
-that Edit no longer needs a prior Read, which describe Claude Code mechanisms;
-the model descriptions that now name Fable 5.2, 5.1, and 5 with a link, where
-the templates keep the neutral Fable and Mythos distinction; the fork
-guidance; and, as before, the pronoun and game paragraphs.
-
-That version also moves environment, deferred-tool, agent-type, and skill
-listings into a `system`-role entry in `messages`. The script extracts that
-entry as the developer text and appends it to the system text. The base text,
-and the manifest's `base_sha256`, cover only the top-level `system`, which does
-not contain per-run paths.
-
-### Fallback (Inkling, Gemini, Qwen, Nemotron, GLM, Kimi, MiniMax, Grok, DeepSeek, Mistral)
-
-Only Claude and GPT keep variants, each adapted from a captured vendor CLI
-request. Every other model uses the fallback. The former Qwen, GLM, Kimi,
-MiniMax, and Grok templates were paraphrases rather than vendor captures: Qwen
-from Qwen Code, the others from VS Code Copilot's per-vendor prompts. Their
-sources contain no model-version-specific instructions: Qwen Code (0.25.2) varies
-only few-shot tool-call examples by model; Copilot applies its GLM prompt only to
-GLM 4.6/4.7 and gives later GLM releases its default prompt. NVIDIA publishes no
-coding-agent prompt for Nemotron.
-
-The fallback keeps the behavior-changing rules those templates shared: real tool
-calls instead of prose, no invented paths or APIs, no placeholders or omission
-markers in files, efficient reads, and a stop-and-reassess rule for repeated
-failures (from Copilot's Kimi and xAI prompts and Qwen Code's loop detector).
-It reuses earlier observations for follow-up questions, as Qwen Code's
-2026-10-04 change does to avoid repeated investigation on local hosts. From
-GPT-6.1 Sol it takes shell quoting and destructive-target checks; personality,
-writing style, and update cadence stay GPT-specific. Formatting differences
-such as GLM 4.x's capitalized MUST rules and section names were not kept.
-
-On 2026-11-22 the fallback's rules on acting, asking, and stopping were
-replaced with the wording the captured prompts use. Before that it told the
-model to answer requests to "diagnose" without changing files and to
-"investigate read-only" while a goal was unclear, and Gemini 4 Carbon answered
-a reported test failure plus "can you take a look?" with a diagnosis and an
-offer to fix it. The rules now come from these sources:
-
-| Rule | Source |
-| --- | --- |
-| Assume the work is wanted unless the user asks for a plan, asks a question, or is weighing options; "can you…" and "let's…" are requests to act | Copilot's GPT prompts and the GPT-6.1 Sol catalog text |
-| Answer a question about why, how, or what a change would take without changing files, even when the fix looks small | Claude Code, Haiku 5.5 and Fable 5.1; the last clause was added after Qwen 3.8 Max and Mistral Large 4 fixed a bug they had only been asked about |
-| Prefer a stated assumption over a question; ask first only when the most likely reading cannot be named or the task depends on something only the user has | Codex default mode and Claude Code, Haiku 5.5 |
-| Errors and a tool that refuses a path are obstacles to work through with another tool or source; hand back only for a deliberate blocker | Claude Code, Fable 5.2 |
-| Before ending a turn on a change request, check that the last paragraph is not a plan, an offer, or a promise | Claude Code, Fable and Mythos 5.1 |
-
-All model variants and the fallback receive the same shared runtime contract.
-Templates do not restate rules it already covers, such as commit limits,
-preserving user changes, and claims about checks;
-`TestTemplatesLeaveRuntimeRulesToSharedSection` checks this for the fallback
-and generic GPT templates. The GPT-5.x, generic GPT, and general Claude
-templates keep their own emphasis on batching independent tool calls.
-GPT-5.1/5.2 no longer suggest asking to run validation that the task already
-authorizes. The fallback also clarifies action requests, persistent authorization,
-task steering, and completion checks. Shared Plan mode follows the same
-delegation policy, restricted to read-only roles. Wingman's Plan mode forbids
-builds and tests; this is intentionally stricter than Codex's allowance for
-checks that do not mutate repository files. Vendor skills, permission
-mechanisms, token budgets, environment data, and marketing copy are not imported
-as Wingman runtime instructions. Neither are vendor limits on what the agent
-may create, such as rules about copyrighted material or recreating existing
-games: Wingman does not restrict that, and `TestAgentPromptPolicy` rejects the
-wording when a refreshed capture brings it in.
-
-### Gemini / Antigravity
-
-Gemini models use the fallback. The removed Gemini template adapted requests
-captured from Antigravity CLI **1.4.0** (Homebrew build `5281842794987520`) on
-2026-10-16; the executable SHA-256 was
-`a4502aaf310b2fd6eb657fcfec2fcc31a690fbbd0c2d14c8eefbb556409024ce`. Unlike the
-Claude and GPT variants, it was a Wingman rewrite rather than a close vendor
-adaptation. Once it stopped restating shared runtime rules and took the
-fallback's context-reuse and focused-change guidance, it was mostly a subset of
-the fallback.
-
-The capture uses the CLI's Gemini API-key provider and its documented
-[`GOOGLE_GEMINI_BASE_URL` override](https://www.antigravity.google/docs/install?tab=cli),
-pointed at a localhost mock with a dummy key. Separate configuration and workspace
-directories isolate the run. Synthetic text responses let the CLI finish without
-model inference or agent tool execution. Re-capture a newer release to check
-whether it adds model-specific instructions worth a variant.
-
-Reproduce from the repository root (Python standard library and `agy` required):
+`scripts/capture-agy-prompt.py` does the same for Antigravity through the
+CLI's Gemini API-key provider and its documented
+[`GOOGLE_GEMINI_BASE_URL` override](https://www.antigravity.google/docs/install?tab=cli).
+It needs `agy` and no real API key; `--mode plan` captures planning mode. The
+captures also hold a short title-generation request, which is not the coding
+agent's system prompt.
 
 ```bash
 python3 scripts/capture-agy-prompt.py \
@@ -411,196 +368,103 @@ python3 scripts/capture-agy-prompt.py \
   --model gemini-3.7-flash-high --model gemini-3.8-flash-high
 ```
 
-The printed directory contains the executable hash, per-run manifests, request
-JSON, extracted system text, tool schemas, and CLI logs. The capture requires a
-localhost listener. `--output` accepts a new directory; `--mode plan` captures
-planning mode. Directory-isolation flags are implementation details of this CLI
-version and may change. No real API key is needed, and headers are not recorded.
-
-Observed API-provider requests:
-
-| CLI selection | Request model | Thinking budget |
-| --- | --- | --- |
-| `gemini-3.1-pro-low` | `gemini-3.1-pro-preview` | `1024` |
-| `gemini-3.1-pro-high` | `gemini-3.1-pro-preview` | `-1` |
-| `gemini-3.7-flash-high` | `gemini-3.7-flash` | `10000` |
-| `gemini-3.8-flash-high` | `gemini-3.8-flash` | `-1` |
-
-After normalizing temporary paths and conversation IDs, Pro's two prompts match,
-and Flash's two prompts match. Pro adds a dedicated-tool preference and a literal
-thought-prefix instruction; otherwise the prompts are identical. The shared
-runtime's tool preference covers the former; the private output protocol is not
-used. Effort differences belong to request configuration, not prompt routing.
-The captures also contain a separate short title-generation request; it is not
-the coding agent's system prompt. No Gemini 4 or signed-in account-provider prompt
-was captured.
-
-Request capture and prompt tests establish provenance and compatibility. They
-do not demonstrate improved model behavior or benchmark performance.
-
 ## Measured on 2026-11-22
 
-The 2026-11-22 changes were run through the
-[ACP benchmark](../../../bench/acpflow/README.md) against the build before
-them, through the gateway. Cells are passed runs out of runs.
+Each change ran through the [ACP benchmark](../../../bench/acpflow/README.md)
+and the gateway against the build before it. Cells are passed runs out of
+runs.
 
-These historical sibling pass counts used a source-text verifier. It accepted a
-retry comment or a changed client file while the retry behavior stayed the same.
-The current verifier exercises the running client and evaluates the sibling policy.
+### Paths outside the workspace
 
-A request that points next to the workspace, on GPT-6.2 Sol at low effort:
+Asked to work with a checkout next to the workspace, GPT-6.2 Sol at low
+effort answered that the path was outside the allowed roots and asked for a
+copy of the files:
 
 | Build | `adopt_sibling` | `edit_sibling` |
 | --- | --- | --- |
 | Before | 1/5 | 0/5 |
 | Re-adapted GPT-6.2 template only | 3/5 | 1/5 |
-| Environment lines on paths outside the file-tool roots only | 5/5 | 5/5 |
+| Environment line on paths outside the file-tool roots only | 5/5 | 5/5 |
 | Both | 5/5 | 5/5 |
 | Codex CLI with the same model | 2/2 | 2/2 |
 
-The failing runs answered that the path was outside the allowed roots and
-asked for a copy of the files. GPT-6.1 Terra went from 1/3 to 3/3 on
-`edit_sibling`; GPT-6.2 Astra, GPT-6 Luna, and Claude Fable 5.2 reached the
-files through the shell before the change as well.
-
-On the scenarios that stay inside the workspace, both builds passed every run
-on GPT-6.2 Sol and Astra, GPT-6.1 Terra, GPT-6 Luna, and Claude Fable 5.2,
-with request counts within run-to-run noise. The re-adapted templates
-therefore show there as no regression, not as a gain. A first wording of the
-environment line moved Fable 5.2 from the file tools to `cat` inside the
-workspace, which is why it ends with "Inside them, keep using the file tools".
+These counts come from a source-text verifier that accepted a retry comment
+or a changed client file while the retry behavior stayed the same; the
+current verifier exercises the running client. GPT-6.1 Terra went from 1/3 to
+3/3 on `edit_sibling`. A first wording of the line moved Fable 5.2 from the
+file tools to `cat` inside the workspace, which is why it ends with "Inside
+them, keep using the file tools". Inside the workspace the re-adapted
+templates showed no regression and no gain.
 
 Later that day the file tools were opened for reading. With no read roots,
-`read`, `grep`, and `glob` reach any path except the credential stores, as the
-shell sandbox and Codex's `workspace-write` mode do; `edit` and `delete` still
-stop at the workspace and the writable roots. The environment section says so,
-and the shell line above renders only for a host that sets read roots. The
-build with that shell line against this one, as the range of requests per run;
-every run passed on both:
+`read`, `grep`, and `glob` reach any path except the credential stores, as
+the shell sandbox and Codex's `workspace-write` mode do, and the line above
+renders only for a host that sets read roots. `edit` and `delete` still stop
+at the workspace and the writable roots. Every model then read the sibling
+files with the file tools, and every run passed on both builds. Against the
+build with the shell line, GPT-6.2 Sol needed fewer requests on
+`adopt_sibling` (7 to 12 before, 6 to 9 after) and Sonnet 5.5 one to three
+more: it had done the whole task in three shell commands. GPT-6.1 Terra and
+Inkling 2 Small also tended higher on `adopt_sibling`, in ranges that
+overlap.
 
-| Model | `adopt_sibling` before | after | `edit_sibling` before | after |
-| --- | --- | --- | --- | --- |
-| GPT-6.2 Sol, low | 7 to 12 (5 runs) | 6 to 9 (9) | 7 to 9 (5) | 7 to 9 (9) |
-| GPT-6.2 Astra, low | 6, 8 (2) | 6 to 7 (5) | 5 to 6 (5) | 5 to 6 (5) |
-| GPT-6.1 Terra, low | 13 to 25 (8) | 12 to 28 (11) | 7 (3) | 6 to 7 (6) |
-| Claude Fable 5.2 | 4 (3) | 4 to 6 (7) | 5 (3) | 5 to 6 (7) |
-| Claude Sonnet 5.5 | 4 (2) | 5 to 7 (6) | 3 (2) | 4 to 7 (12) |
-| Inkling 2 Small | 8 to 11 (3) | 7 to 17 (7) | 8 to 13 (7) | 7 to 13 (13) |
-
-Every model now reads the sibling files with the file tools; before, none
-could. That is cheaper for GPT-6.2 Sol on `adopt_sibling` and costs Sonnet
-5.5 one to three requests: in the build before, it did the whole task in
-three shell commands, writing the workspace file with a heredoc. GPT-6.1
-Terra and Inkling 2 Small also tend higher on `adopt_sibling`, with medians
-of 20 against 15 and 12 against 8 in ranges that overlap. Gemini 4 Carbon
-passed the five runs it completed. The workspace scenarios passed all 92 runs
-on GPT-6.2 Sol, GPT-6.1 Terra, Fable 5.2, Sonnet 5.5, and Inkling 2 Small,
-at request counts in the range measured earlier that day.
-
-Three causes showed only in the call lists of that comparison:
+The call lists showed three more causes:
 
 - A file outside the workspace that was read with `read` and then changed
   through the shell was announced as changed on disk, and Fable 5.2 spent one
   to three requests re-reading it. Files outside every root are no longer
-  tracked; its `edit_sibling` went from 6 to 8 requests back to 5 to 6.
+  tracked.
 - An `edit` batch that named a workspace file and the sibling file was refused
   for the second path, and Inkling 2 Small went on as if the first entry had
-  applied, failing one run in three. Batch parsing and edit validation errors
-  now end with "(no files changed)". Its next twelve runs passed without sending such a
-  batch again, so a test covers this fix, not a measurement.
+  applied. Batch parsing and validation errors now end with "(no files
+  changed)".
 - Having read a file outside the roots, Sonnet 5.5 and Inkling 2 Small sent
   `edit` for it, were refused, and fell back to the shell, in 11 of 12 runs
-  on `edit_sibling`. With "they change files only in the writable roots below"
-  in the read line it was 5 of 11.
+  on `edit_sibling`. With "they change files only in the writable roots
+  below" in the read line it was 5 of 11.
 
-The fallback, on `problem_report` (a reported test failure with "can you take
-a look?") and on a paraphrase of it: Gemini 4 Carbon stopped at a diagnosis
-and an offer to fix it in 7 of 7 runs before and fixed it in 5 of 5 after.
-The first rewrite overshot: Qwen 3.8 Max and Mistral Large 4 then fixed the
-bug in `question_only` once in three runs each. With the wording that names
-"what a change would take" as a question, `question_only` left the files
-unchanged and `problem_report` was fixed in every run on Gemini 4 Carbon,
-Qwen 3.8 Max, Mistral Large 4, Grok 4.7, GLM 5.3, and Inkling 2 Small, 3 to 5
-runs each.
+### Fallback: acting on a report, answering a question
 
-The same runs showed a cause no prompt wording fixed, in the `edit` tool
-rather than in a prompt. Inkling 2 Small sent entries without `new_string` in
-10 to 13 calls per 30 runs and repeated the rejected call up to eight times.
-A direct probe showed its provider writing arguments in schema order and
-dropping an optional one it had passed, so it could not send the `delete`
-flag after `file_path` either and sent two empty strings instead. `edit` now
-marks `old_string` and `new_string` as required, and deletion is a separate
-`delete` tool with one required list. Over the same twelve runs Inkling 2
-Small went from 10 failed calls to none. GPT-6.2 Sol and Claude Fable 5.2
-pass either way; where one change both edits and deletes they now use up to
-one request more, because they send the two calls in separate responses more
-often than in one.
+On `problem_report` (a reported test failure with "can you take a look?") and
+a paraphrase of it, Gemini 4 Carbon stopped at a diagnosis and an offer to
+fix it in 7 of 7 runs before and fixed it in 5 of 5 after. The first rewrite
+overshot: Qwen 3.8 Max and Mistral Large 4 then fixed the bug in
+`question_only` once in three runs each. With the wording that names "what a
+change would take" as a question, `question_only` left the files unchanged
+and `problem_report` was fixed in every run on Gemini 4 Carbon, Qwen 3.8 Max,
+Mistral Large 4, Grok 4.7, GLM 5.3, and Inkling 2 Small, 3 to 5 runs each.
+
+### `edit` and `delete` schemas
+
+Inkling 2 Small sent `edit` entries without `new_string` in 10 to 13 calls
+per 30 runs and repeated the rejected call up to eight times. No prompt
+wording fixed it. A direct probe showed its provider writing arguments in
+schema order and dropping an optional one it had passed, so it could not send
+a `delete` flag after `file_path` either. `edit` now marks `old_string` and
+`new_string` as required, and deletion is a separate `delete` tool with one
+required list. Over the same twelve runs Inkling went from 10 failed calls to
+none. GPT-6.2 Sol and Claude Fable 5.2 pass either way, but used up to one
+request more where a change both edits and deletes. The `delete` entries of
+2026-12-11 give that request back.
+
+Pure renames go to `edit` with `move_to`, also for a binary file or one over
+the 10 MiB text-edit limit. A 12 MiB binary move preserved every byte in six
+runs on Inkling 2 Small and Fable 5.2; a shell move of that size falls
+outside the shell's content snapshot limit. Inkling's tool schemas shrank
+from 37,707 to 36,652 bytes in that round, while its median requests rose on
+`multi_part` (10 → 12) and `edit_sibling` (9 → 10), three runs per build.
 
 ### Shorter GPT-6 templates
 
-Rendered base sizes in bytes with the same standard tools enabled are below.
-They include shared runtime instructions and exclude session context, tool
-schemas, and conversation history.
-
-| Model | Main (`616aace1`) | Expanded branch (`f3e1ff45`) | GPT-6 revision tested below |
-| --- | ---: | ---: | ---: |
-| GPT-6.2 Sol | 10,531 | 25,247 | 11,398 |
-| GPT-6.1 Sol | 13,405 | 22,669 | 16,499 |
-| GPT-6.1 Terra | 12,945 | 22,442 | 16,272 |
-| GPT-6 Astra | 12,941 | 22,319 | 16,149 |
-| GPT-6 Sol | 13,449 | 19,932 | 15,008 |
-| GPT-6 Luna | 12,702 | 18,980 | 14,056 |
-
-Each build ran each model and scenario below twice at low effort, with the same
-verifier for each pair. Both builds passed all eight runs. The table gives medians.
-
-| Model | Scenario | Requests before → after | Total input tokens before → after | Seconds before → after |
-| --- | --- | ---: | ---: | ---: |
-| GPT-6.2 Sol | `adopt_sibling` | 7 → 6.5 | 109,377 → 89,233 | 24.3 → 32.8 |
-| GPT-6.2 Sol | `edit_sibling` | 8.5 → 9 | 134,682 → 116,532 | 23.8 → 18.8 |
-| GPT-6.1 Terra | `edit_sibling` | 7 → 6.5 | 104,932 → 89,889 | 25.0 → 23.9 |
-| GPT-6.1 Terra | `question_only` | 5 → 4 | 73,077 → 54,311 | 10.6 → 19.9 |
-
-An intermediate GPT-6.2 prompt passed its four runs with median request counts
-of 9 and 9.5. Its tool traces included preliminary shell lookups for named
-files. The final shared guidance tells the agent to read known files directly.
-All four comparisons used fewer total input tokens. Request counts and elapsed
-time varied by scenario. These runs compare the complete builds, including
-the shared guidance and file-tool fixes.
-
-### Fallback, Claude, and file-tool choices
-
-The fallback uses examples to distinguish a request to investigate and fix a
-reported failure from a question about a possible change. The Claude variants
-keep Claude Code's bullets on declined calls and hooks, with one added clause:
-a declined action is not routed through another tool. Both families treat
-session-context updates as state. In an intermediate run, Inkling
-reverted a requested sibling edit and saved a preference the user had never
-expressed. The fallback now asks the model to identify the user message
-before taking either action. The shared runtime sends pure renames to `edit` with `move_to`,
-including when the file is binary or exceeds the 10 MiB text-edit limit.
-
-Inkling 2 Small passed all 12 runs with the revised instructions at high
-effort. Claude Fable 5.2 passed all four. This includes one final binary-rename
-smoke test per model. Both fixed the reported test
-failure and left the explanation-only fixture untouched. The 12 MiB binary
-move preserved every byte in all six runs. Claude used the native edit tool
-in both runs. Inkling used it three times and used shell `mv` once. A shell move of
-this size falls outside the shell's content snapshot limit.
-
-The two repeated editing scenarios had three runs per build. The baseline
-here is the working tree at the start of the file-tool round. Inkling's
-tool schemas shrank from 37,707 to 36,652 bytes. Its request counts and
-total input tokens increased on both scenarios despite the shorter schemas.
-
-| Inkling scenario | Median requests before → after | Median total input tokens before → after |
-| --- | ---: | ---: |
-| `multi_part` | 10 → 12 | 188,983 → 225,596 |
-| `edit_sibling` | 9 → 10 | 161,307 → 175,749 |
-
-Inkling used the dedicated delete tool for all three package removals. Two
-of its three sibling-edit runs tried the file tool outside its write roots
-before completing the task with the shell.
+The shortened GPT-6 templates render to 11,398 bytes for GPT-6.2 Sol and
+14,056 to 16,499 for the others, shared runtime included, against 18,980 to
+25,247 on the expanded branch `f3e1ff45`. Compared before and after at low
+effort, two runs each (GPT-6.2 Sol on `adopt_sibling` and `edit_sibling`,
+GPT-6.1 Terra on `edit_sibling` and `question_only`), every run passed and
+total input tokens fell in all four comparisons, by 13 to 26%. Requests and
+time varied by scenario. An intermediate GPT-6.2 prompt made preliminary
+shell lookups for named files, so the shared guidance tells the agent to read
+known files directly.
 
 ### Aligned with Codex and Claude Code
 
@@ -651,6 +515,62 @@ Inkling's higher mean came from a few long runs. Over 10 to 13 runs per build
 on `adopt_sibling`, the final tree averaged 10.0 requests against 9.5, with the
 same median of 9 and a spread of about 2.5 on both.
 
+## Measured on 2026-12-11
+
+Two changes to what the lead agent is sent. Every model family gets both.
+
+### Nested instruction files are listed
+
+The project section asked the model to look for instruction files before it
+edits in a subdirectory. GPT-6.2 Sol looked in every run, 30 lookups in 24.
+The other families almost never looked and missed a nested file when one
+applied. The session context now names the `AGENTS.md` and `CLAUDE.md` files
+below the working directory, or says that there are none. The list is taken
+when a turn starts, and a tree too large to list keeps the old sentence.
+
+On `nested_rules`, where `internal/AGENTS.md` holds two rules for the package
+being changed, Sonnet 5.5, Gemini 4 Hydrogen, Qwen 3.8 Max, GLM 5.3, and
+Inkling 2 Small passed 0 of 22 runs before and 21 of 22 after. Every failure
+before left the rules unread; the one after was a harness error in the
+end-of-turn check. Sol passed 6 of 6 on both builds, with 5.0 requests per
+run instead of 6.0. Where no nested file exists, its lookups fell from 30 to
+1.
+
+### `edit` takes a check command and deletions
+
+GPT-6.2 Sol sent an edit, a deletion, and the command that checks them as
+three requests. A prompt line saying that calls in one response run in order
+left that unchanged, and so did a `code` description line inviting an
+edit-then-check script. An optional `check` command on `edit`, together with
+`delete` entries, changed it at once. Subagents keep the plain `edit`.
+
+Mean requests per run, on eight scenarios three times for Sol and Sonnet and
+on four scenarios twice for the others (Inkling four times):
+
+| Model | Before → after | `edit` calls with `check` |
+| --- | --- | --- |
+| GPT-6.2 Sol | 6.8 → 5.1 | 21 of 22 |
+| GPT-6.2 Astra | 5.0 → 4.6 | 8 of 9 |
+| GPT-6.1 Terra | 5.8 → 4.8 | 9 of 10 |
+| GPT-6 Luna | 6.5 → 6.6 | 0 of 12 |
+| Claude Fable 5.2 | 4.6 → 4.0 | 6 of 6 |
+| Claude Sonnet 5.5 | 4.3 → 4.0 | 14 of 15 |
+| Claude Haiku 5.5 | 6.0 → 5.9 | 7 of 11 |
+| Gemini 4 Hydrogen | 5.8 → 4.5 | 8 of 8 |
+| Qwen 3.8 Max | 7.0 → 6.4 | 9 of 12 |
+| Inkling 2 Small | 9.8 → 9.6 | 1 of 29 |
+| GLM 5.3 | 7.1 → 7.3 | 0 of 11 |
+
+For the GPT models the build before already lists nested instruction files,
+so the difference is this change alone; for the others it has neither change.
+The differences on Sol, Fable, and Gemini are outside run-to-run noise, the
+others within it. Every run after the change passed except two of GLM's
+eight: one upstream timeout, and one that forgot a deletion.
+
+The check was first offered to GPT models only, because a prototype had shown
+no gain on Sonnet. Measured as built, no Claude model is worse and Fable
+gains, so one tool and one runtime text serve every family.
+
 ## Check a change
 
 From the repository root:
@@ -667,7 +587,7 @@ go test ./pkg/model ./pkg/external/codex ./pkg/acp/codex ./pkg/harness
 
 These tests check routing, conditional fragment rendering, shared tool/schema
 references, and serialized child requests with mode and tool restrictions.
-They require localhost mock-provider listeners but no model inference.
-Use matched model and
-effort runs of the [ACP benchmark](../../../bench/acpflow/README.md) to compare
-task behavior or latency.
+They require localhost mock-provider listeners but no model inference. Use
+matched model and effort runs of the
+[ACP benchmark](../../../bench/acpflow/README.md) to compare task behavior or
+latency.

@@ -10,8 +10,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -19,7 +19,7 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func testClient(fn roundTripFunc) openai.Client {
-	return openai.NewClient(option.WithBaseURL("http://gateway.test/v1"), option.WithAPIKey("-"), option.WithHTTPClient(&http.Client{Transport: fn}))
+	return openai.NewClient(option.WithBaseURL("https://gateway.test/v1"), option.WithAPIKey("-"), option.WithHTTPClient(&http.Client{Transport: fn}))
 }
 
 type blockedBody struct{ ctx context.Context }

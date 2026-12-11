@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -236,5 +237,73 @@ func TestProjectInstructionWarningsReachTheUserOncePerSession(t *testing.T) {
 	output, _ := io.ReadAll(reader)
 	if !strings.HasPrefix(string(output), "warning: Loaded only ") || strings.Count(string(output), "\n") != 1 {
 		t.Fatalf("stderr = %q", output)
+	}
+}
+
+func TestFindNestedInstructionsListsProjectFilesOnly(t *testing.T) {
+	root := t.TempDir()
+	for _, file := range []string{
+		"AGENTS.md", // loaded in full with the working directory
+		"pkg/api/AGENTS.md",
+		"pkg/api/CLAUDE.md",
+		".github/AGENTS.md",
+		"web/AGENTS.md",
+		"docs/AGENTS.md/note.txt", // a directory with the name
+		"node_modules/dep/AGENTS.md",
+		"vendor/dep/CLAUDE.md",
+		".git/AGENTS.md",
+		".venv/lib/AGENTS.md",
+		"bench/.cache/pkg/AGENTS.md",
+		"build/out/AGENTS.md",
+	} {
+		writeInstructions(t, filepath.Join(root, filepath.FromSlash(file)), "rule for "+file)
+	}
+	writeInstructions(t, filepath.Join(root, ".gitignore"), ".cache/\n")
+	writeInstructions(t, filepath.Join(root, "build", ".gitignore"), "out/\n")
+	want := []string{".github/AGENTS.md", "pkg/api/AGENTS.md", "pkg/api/CLAUDE.md", "web/AGENTS.md"}
+	if found := findNestedInstructions(t.Context(), root, nestedInstructionScanLimit); !found.known || !slices.Equal(found.files, want) {
+		t.Fatalf("found %+v, want %v", found, want)
+	}
+
+	// Links to a file already loaded or listed add nothing, and a linked directory is not entered.
+	for link, target := range map[string]string{
+		"CLAUDE.md":      "AGENTS.md",
+		"web/CLAUDE.md":  "AGENTS.md",
+		"docs/CLAUDE.md": "../AGENTS.md",
+		"mirror":         "pkg",
+	} {
+		if err := os.Symlink(filepath.FromSlash(target), filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	if found := findNestedInstructions(t.Context(), root, nestedInstructionScanLimit); !found.known || !slices.Equal(found.files, want) {
+		t.Fatalf("with links found %+v, want %v", found, want)
+	}
+}
+
+func TestFindNestedInstructionsGivesUpOnLargeTrees(t *testing.T) {
+	root := t.TempDir()
+	for i := range nestedInstructionListLimit {
+		writeInstructions(t, filepath.Join(root, fmt.Sprintf("pkg%03d", i), "AGENTS.md"), "rule")
+	}
+	// Each package is two entries, and the root is one more.
+	entries := 2*nestedInstructionListLimit + 1
+	if found := findNestedInstructions(t.Context(), root, entries); !found.known || len(found.files) != nestedInstructionListLimit {
+		t.Fatalf("at both limits: known=%t files=%d", found.known, len(found.files))
+	}
+	if found := findNestedInstructions(t.Context(), root, entries-1); found.known || found.files != nil {
+		t.Fatalf("past the scan limit: %+v", found)
+	}
+	writeInstructions(t, filepath.Join(root, "extra", "AGENTS.md"), "rule")
+	if found := findNestedInstructions(t.Context(), root, nestedInstructionScanLimit); found.known || found.files != nil {
+		t.Fatalf("past the list limit: %+v", found)
+	}
+	if found := findNestedInstructions(t.Context(), filepath.Join(root, "missing"), nestedInstructionScanLimit); found.known || found.files != nil {
+		t.Fatalf("missing root: %+v", found)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if found := findNestedInstructions(ctx, root, nestedInstructionScanLimit); found.known || found.files != nil {
+		t.Fatalf("cancelled scan: %+v", found)
 	}
 }

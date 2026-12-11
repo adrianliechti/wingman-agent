@@ -333,6 +333,7 @@ func TestBuildInstructionsRendersModelTemplate(t *testing.T) {
 		"claude-fable-5",
 		"claude-mythos-5-1",
 		"claude-mythos-5",
+		"gpt-6.3-astra",
 		"gpt-6.2-astra",
 		"gpt-6.2-sol",
 		"gpt-6-astra",
@@ -470,6 +471,44 @@ func TestBuildInstructionsAlwaysExplainsProjectInstructionScope(t *testing.T) {
 				t.Fatal("model prompt duplicates the shared project-file policy")
 			}
 		})
+	}
+}
+
+func TestProjectSectionNamesNestedInstructionFiles(t *testing.T) {
+	section := func(data SectionData) string {
+		for _, section := range BuildSessionContextSections(data) {
+			if section.Title == "Project Guidelines" {
+				return section.Content
+			}
+		}
+		t.Fatal("no project section")
+		return ""
+	}
+	const (
+		look    = "Before editing files in a deeper or different directory, check for applicable instruction files there."
+		outside = "Before editing files outside the working directory, check for applicable instruction files there."
+	)
+	// Without a complete list the model has to look for itself.
+	for _, data := range []SectionData{{}, {NestedInstructions: []string{"pkg/AGENTS.md"}}} {
+		if got := section(data); !strings.HasSuffix(got, look) || strings.Contains(got, "pkg/AGENTS.md") {
+			t.Fatalf("unknown tree: %q", got)
+		}
+	}
+	none := section(SectionData{NestedInstructionsKnown: true})
+	if !strings.HasSuffix(none, "No instruction files exist below the working directory, so there are none to look for. "+outside) || strings.Contains(none, look) {
+		t.Fatalf("no nested files: %q", none)
+	}
+	listed := section(SectionData{NestedInstructionsKnown: true, NestedInstructions: []string{"pkg/api/AGENTS.md", "web/CLAUDE.md"}, ProjectInstructions: "From AGENTS.md:\n\nroot rule"})
+	for _, want := range []string{
+		"read the ones that apply before editing in their directories: `pkg/api/AGENTS.md`, `web/CLAUDE.md`. " + outside + "\n\nInstructions already loaded",
+		"root rule",
+	} {
+		if !strings.Contains(listed, want) {
+			t.Fatalf("listed files: missing %q in %q", want, listed)
+		}
+	}
+	if strings.Contains(listed, look) || strings.Contains(listed, "none to look for") {
+		t.Fatalf("listed files: %q", listed)
 	}
 }
 

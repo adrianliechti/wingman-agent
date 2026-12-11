@@ -40,6 +40,10 @@ type Tool struct {
 	// restrictions apply to the calls it makes, not to the tool itself.
 	Composite bool
 
+	// CallsTools gives the Toolbox to a tool that also acts on its own, so
+	// mode restrictions apply to it as to any other tool.
+	CallsTools bool
+
 	// Interactive marks a tool whose call is answered by a person or a
 	// connected client watching the conversation. A Toolbox does not offer
 	// it: they never see a nested call.

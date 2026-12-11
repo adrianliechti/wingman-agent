@@ -10,13 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/provider"
 	"github.com/adrianliechti/wingman-agent/pkg/audio"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
-	"github.com/openai/openai-go/v3"
-	"github.com/openai/openai-go/v3/option"
 )
 
 type conversationUITestAgent struct {
@@ -70,7 +69,7 @@ func TestConversationTerminalCleanup(t *testing.T) {
 				}
 			}))
 			defer gateway.Close()
-			agent := &conversationUITestAgent{uiTestAgent: newUITestAgent(nil), model: &audio.Realtime{Client: openai.NewClient(option.WithBaseURL(gateway.URL+"/v1"), option.WithAPIKey("test")), Model: "gpt-realtime-test"}}
+			agent := &conversationUITestAgent{uiTestAgent: newUITestAgent(nil), model: &audio.Realtime{Client: provider.NewOpenAIClient(gateway.URL+"/v1", "test"), Model: "gpt-realtime-test"}}
 			app := &App{ctx: ctx, agent: agent, editor: NewEditor(), queue: make(chan func(), 64), sessionID: "old"}
 			app.turns = code.NewTurnManager(ctx, agent, nil)
 			defer app.turns.Close()
