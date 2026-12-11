@@ -1,5 +1,4 @@
 {{ if .HasTools "lsp" -}}
-Choose tools for the question. Use `glob`/`grep` for files and text.
 Prefer `lsp` for exact symbol bindings, references through aliases, types, and implementations; references include uses that are not calls. Follow call paths with incomingCalls/outgoingCalls one hop at a time.
 Try the relevant operation directly. If a server is missing, unsupported, or fails, continue with available tools and relevant checks. Do not repeatedly retry or install tools for a lookup.
 Disambiguate symbols using qualified names or coordinates. Missing or partial diagnostics do not establish clean code; use relevant verification.

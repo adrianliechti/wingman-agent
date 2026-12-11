@@ -511,54 +511,37 @@ func (s *execSession) exitNotice() string {
 
 func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, opts *Options) []tool.Tool {
 	commandLines := []string{
-		fmt.Sprintf("Run a command in the host shell. Waits up to `wait` seconds (default %d) for it to finish; if still running, the command keeps running in the background and a session_id is returned.", defaultExecWait),
-		"- Use directly for both short commands and long-running or interactive work such as dev servers, watch tasks, log tails, REPLs, and prompting CLIs.",
-		fmt.Sprintf("- Commands that finish within the wait return their exit status inline. A command that prints output and then stays quiet for %.0fs is handed back as a running session; silence does not establish readiness or success.", execIdleGrace.Seconds()),
-		"- Set `timeout` for anything that could hang (network calls, flaky suites, unfamiliar binaries) — the process is killed at that deadline. Omit it for servers and watch tasks you intend to keep running.",
-		"- Set `tty` for programs that need a terminal (REPLs, prompts, programs that buffer output when piped). Unix only — ignored on Windows. Written input is echoed back in the output.",
-		"- Starts in the workspace directory (override with `workdir`). Shell state does not carry over between calls. stdout and stderr are merged. Output between reads is buffered (oldest dropped past 1MB); poll with `exec_session` to collect it.",
-		"- Not for file content work: use `read`/`edit`/`grep`/`glob` instead of cat, head, tail, sed, awk, echo-redirects, or find.",
-		"- The process keeps running when the wait elapses or a waiting call is cancelled. Kill sessions you no longer need via `exec_session`.",
+		"Run shell code in a fresh shell. Prefer file tools for file content. Merged stdout/stderr retains the latest 1 MiB between reads.",
+		fmt.Sprintf("A session_id means still running after wait or %.0fs of silence following output. Silence does not prove readiness. Cancelling the wait leaves it running. Use exec_session to collect status or stop it.", execIdleGrace.Seconds()),
 	}
-
 	if runtime.GOOS != "windows" {
-		commandLines = append(commandLines, "- Background processes a command starts with `&` are stopped when it exits; run long-lived work as its own exec call instead.")
+		commandLines = append(commandLines, "Run servers as separate calls. Children started with & are stopped on shell exit.")
 	}
 	if manager.onExit != nil {
-		commandLines = append(commandLines,
-			"- When a backgrounded command exits on its own, its remaining output arrives automatically as a background notification — keep working instead of polling `exec_session` just to watch for the exit.",
-			"- Completed sessions are retained temporarily for a final `exec_session` read, including after notifications. Collect a background validation command's exit status this way before reporting it as checked.",
-		)
+		commandLines = append(commandLines, "Background exits notify you automatically. Collect validation status promptly with exec_session before the completed session expires.")
 	}
-
 	commandLines = append(commandLines, safetyGuardLine(elicit))
 	properties := map[string]any{
-		"command":     map[string]any{"type": "string", "description": "Shell source to execute. Environment variables expand according to the host shell's syntax."},
-		"validation":  map[string]any{"type": "boolean", "description": "Set true for a test, build, lint or other check of the changes. The review records its actual exit status; use false for ordinary commands."},
-		"description": map[string]any{"type": "string", "description": "Short label (e.g. \"Start dev server\")."},
-		"workdir":     map[string]any{"type": "string", "description": "Existing directory, absolute or relative to the workspace; defaults to the workspace root. Environment variables are not expanded. Within the sandbox, use a configured or requested writable root or its subdirectory."},
-		"tty":         map[string]any{"type": "boolean", "description": "Run in a pseudo-terminal (Unix only)."},
+		"command":     map[string]any{"type": "string", "description": "Shell source. Expand variables here only."},
+		"validation":  map[string]any{"type": "boolean", "description": "Set true for tests, builds, lint and other checks to record exit status."},
+		"description": map[string]any{"type": "string", "description": "Short UI label."},
+		"workdir":     map[string]any{"type": "string", "description": "Existing literal directory, absolute or workspace-relative. Defaults to workspace. In a sandbox stay within granted writable roots."},
+		"tty":         map[string]any{"type": "boolean", "description": "Unix pseudo-terminal for interactive programs. Echoes input."},
 		"wait":        map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to wait before backgrounding (default %d, capped at %d; 0 backgrounds immediately).", defaultExecWait, maxExecWait)},
-		"timeout":     map[string]any{"type": "integer", "minimum": 0, "maximum": maxExecTimeout, "description": "Seconds after which the command is killed. Omit or set 0 to let it run until it exits or the agent session closes."},
+		"timeout":     map[string]any{"type": "integer", "minimum": 0, "maximum": maxExecTimeout, "description": "Kill after this many seconds. Set for possible hangs. Omit or use 0 for servers."},
 	}
 	if workspaceSandboxEnabled(opts) {
 		commandLines = append(commandLines, sandboxGuideLine(opts))
-		properties["sandbox_permissions"] = map[string]any{"type": "string", "enum": []string{"use_default", "require_permissions", "require_escalated"}, "description": "Omit or use use_default for configured access. require_permissions needs justification plus network=true and/or nonempty writable_roots; retains the sandbox. require_escalated needs justification and no network/writable_roots; removes the local sandbox. Both requests follow the current approval policy and apply only to this execution."}
-		properties["network"] = map[string]any{"type": "boolean", "description": "Set true with sandbox_permissions=require_permissions to request IP network access for this command. Omit otherwise. Does not provide credentials."}
-		properties["writable_roots"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "With require_permissions: existing directories to make writable for this command, absolute or relative to the workspace. No environment-variable or ~ expansion. Choose narrow directories; filesystem roots, home, shared host temp and protected configuration cannot be granted. Does not expand file-tool access."}
-		properties["justification"] = map[string]any{"type": "string", "description": "Required nonempty explanation for require_permissions or require_escalated: state the operation, the access it needs and why configured access is insufficient."}
+		properties["sandbox_permissions"] = map[string]any{"type": "string", "enum": []string{"use_default", "require_permissions", "require_escalated"}, "description": "Default to configured access. For this command only, require_permissions keeps the sandbox and needs network=true or writable_roots or both. Only if those cannot suffice, require_escalated removes the sandbox and forbids both fields. Both requests require justification."}
+		properties["network"] = map[string]any{"type": "boolean", "description": "IP access only, excludes credentials."}
+		properties["writable_roots"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Narrow existing directories, absolute or workspace-relative. No ~ or variables. Excludes filesystem roots, home, shared temp and protected config. Shell only."}
+		properties["justification"] = map[string]any{"type": "string", "description": "Explain the operation, required access and why existing access falls short."}
 	}
 	commandDescription := strings.Join(commandLines, "\n")
 
 	sessionDescription := strings.Join([]string{
-		"Interact with a session started by `exec`: poll new output (no input), write to its stdin (`input`), close stdin (`eof`), or terminate it (`kill`).",
-		"- Waits up to `wait` seconds for output (or exit) before returning.",
-		"- `input` supports C-style escapes (\\n Enter, \\e Esc, \\t, \\uHHHH; \\\\ for a literal backslash); anything else is sent verbatim with nothing appended. Include \\n to submit a line to an interactive program, else it is typed but not entered (e.g. save in vi with \"\\e:w file\\n\"). Destructive or privilege-escalating input follows the same approval policy as shell commands.",
-		"- \\u0003 (Ctrl-C) interrupts the process: on tty sessions via the terminal, otherwise via SIGINT to the process group (Unix only).",
-		"- On tty sessions, `eof` sends Ctrl-D instead of closing stdin.",
-		"- Cancelling a blocked stdin write requests termination and closes stdin, because some input may already have been delivered. Poll cancellation alone leaves the command running.",
-		"- The harness checks each input submission; approvals are not reused across changing interactive process state. Do not use stdin to bypass an execution denial or expand the running command's sandbox permissions.",
-		"- Sessions end when the process exits, is killed, or the agent session closes.",
+		"Poll an exec session for new output and exit status, or control it. Poll cancellation leaves it running. Cancelling a blocked write closes stdin and requests termination.",
+		"Each input requires its own approval check. Never bypass a denial or expand permissions via stdin.",
 	}, "\n")
 
 	return []tool.Tool{
@@ -589,8 +572,8 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 
 				"properties": map[string]any{
 					"session_id": map[string]any{"type": "integer", "minimum": 1, "description": "Session id returned by exec."},
-					"input":      map[string]any{"type": "string", "description": "Text to write to the process stdin."},
-					"eof":        map[string]any{"type": "boolean", "description": "Close stdin after writing input."},
+					"input":      map[string]any{"type": "string", "description": "Stdin with C escapes. Append \\n for Enter. Use \\\\ for a literal backslash, \\e for Esc, \\u0003 for interrupt (tty or Unix SIGINT)."},
+					"eof":        map[string]any{"type": "boolean", "description": "Close stdin after input (Ctrl-D on tty)."},
 					"kill":       map[string]any{"type": "boolean", "description": "Terminate the process."},
 					"wait":       map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to wait for output before returning (default %d, capped at %d; 0 returns immediately).", defaultSessionWait, maxExecWait)},
 				},

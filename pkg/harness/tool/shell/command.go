@@ -21,9 +21,9 @@ var errForceStop = errors.New("command force-stopped")
 
 func safetyGuardLine(elicit *tool.Elicitation) string {
 	if elicit == nil || (elicit.Confirm == nil && elicit.Review == nil) {
-		return "- No approver is available. Commands classified as risky and requests to expand permissions will be rejected; use commands within the configured access that do not require approval."
+		return "- No approver. Risky commands and permission requests will be rejected."
 	}
-	return "- The harness applies the current mode's approval policy to risky commands and permission requests on each execution. Submit execution permission requests through this tool's parameters. Do not bypass an approval denial by changing tools, command spelling or execution mode."
+	return "- Approval policy applies per command. Request permissions through exec. Never bypass denial by changing tools, syntax or execution mode."
 }
 
 func sandboxGuideLine(opts *Options) string {
@@ -36,12 +36,12 @@ func sandboxGuideLine(opts *Options) string {
 	case runtime.GOOS == "linux":
 		network = "IP network access is blocked by default; each command has a private loopback, so start a server and its client in the same command"
 	}
-	temp := "do not assume /tmp is writable"
+	temp := "Do not assume /tmp is writable"
 	switch {
 	case opts != nil && opts.SharedTemp && runtime.GOOS != "windows":
 		temp = "/tmp and the user's temporary directory are writable too"
 	case runtime.GOOS == "darwin":
-		temp += `; mktemp ignores TMPDIR on macOS unless given a template such as "$TMPDIR/x.XXXXXX"`
+		temp += `. Use mktemp "$TMPDIR/x.XXXXXX" on macOS`
 	}
 	protection := "Read-only in project roots: " + protectedPathsText() + ". Private temp permits configuration fixtures."
 	if runtime.GOOS == "darwin" {
@@ -53,17 +53,12 @@ func sandboxGuideLine(opts *Options) string {
 	if opts == nil || !opts.ReadCredentials {
 		credentials = " Commands cannot read the credential stores " + hiddenCredentialsText() + "."
 	}
-	cacheExample := `npm ci --cache "$TMPDIR/npm-cache"`
-	if runtime.GOOS == "windows" {
-		cacheExample = `npm ci --cache "$env:TEMP\npm-cache"`
-	}
 	return strings.Join([]string{
-		"- Commands run in an OS sandbox. Use the Shell writable roots in Environment context to choose output paths and workdir." + credentials + " " + protection,
-		"- Use private TMPDIR/TEMP/TMP for temporary files; " + temp + ". Expand environment variables inside command using the host shell's syntax. In workdir and writable_roots, supply literal paths, not environment-variable references.",
-		"- Preserve inherited tool/cache configuration; many tools still read a cache they cannot write. Go commands already run with GODEBUG=goindex=0, so they read the host build cache without writing it; a `writing stat cache` warning is harmless. Only if a command still fails writing a disposable cache, redirect that cache to private temp for the command, e.g. " + cacheExample + "; likewise PIP_CACHE_DIR, UV_CACHE_DIR or GOCACHE/GOTMPDIR. Do not reset HOME, GOPATH, GOMODCACHE, CARGO_HOME or XDG_CACHE_HOME to repair one cache error.",
-		"- " + network + ". Use default permissions when configured access suffices. For required network access or writes outside listed roots, request require_permissions with the needed network/writable_roots and justification. Grants retain the sandbox and apply to the launched command, not later exec calls.",
-		"- Request require_escalated only when the required operation cannot run with scoped grants. It removes the local sandbox for the launched command; supply justification and omit network/writable_roots.",
-		"- Run commands that need host credentials, such as git push, with default permissions. When a command that finishes within the wait fails with a likely sandbox denial, the harness requests approval and re-runs the whole command, inside the sandbox with network access when only the network was missing and otherwise outside it; the result says so. Keep such commands out of long or non-repeatable command chains. Validation runs are not re-run.",
+		"- OS sandbox." + credentials + " " + protection,
+		"- Prefer private TMPDIR/TEMP/TMP. " + temp + ".",
+		"- Keep inherited caches and HOME. Go's writing stat cache warning is harmless. On cache write failure redirect only that disposable cache to private temp for this command.",
+		"- " + network + ". For host credentials (e.g. git push) use default permissions.",
+		"- On a likely sandbox denial within wait, the harness may seek approval and retry the entire command with network access or outside the sandbox. Isolate non-repeatable steps. Validation commands never auto-retry.",
 	}, "\n")
 }
 

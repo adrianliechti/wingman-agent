@@ -20,14 +20,7 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 		return nil
 	}
 
-	description := strings.Join([]string{
-		"Ask the user one or more questions and wait for their answers. Blocks until they reply.",
-		"- Use only when blocked on a decision that is genuinely the user's — product intent, ambiguous requirements, a preference the workspace cannot answer. If being wrong is cheap to correct, assume and proceed instead.",
-		"- 1-4 questions per call, usually with 2-4 mutually exclusive `options` with one-line tradeoff descriptions. Put a recommended option first, labeled \"(Recommended)\". When asking several questions, give each a short `header` chip (max ~12 chars) so answers stay attributable; omit `header` for a single question.",
-		"- The UI always adds a free-text \"Other\" reply — never add such an option; options are shortcuts, not constraints. Omit `options` entirely for open-ended questions.",
-		"- `multi_select` allows several picks (the answer becomes a list); `preview` (single-select only) shows code/mockups in clients that support previews.",
-		"- Not for tool-execution confirmations (handled by the harness).",
-	}, "\n")
+	description := "Ask the user and wait only for a decision you cannot resolve. For cheap, reversible choices, proceed. The harness handles execution approvals."
 
 	return []tool.Tool{{
 		Name:        "elicit",
@@ -40,32 +33,31 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 
 			"properties": map[string]any{
 				"questions": map[string]any{
-					"type":        "array",
-					"minItems":    1,
-					"maxItems":    maxQuestions,
-					"description": "The questions to ask the user (1-4).",
+					"type":     "array",
+					"minItems": 1,
+					"maxItems": maxQuestions,
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"question": map[string]any{"type": "string", "description": "The full question text."},
-							"header":   map[string]any{"type": "string", "description": "Chip label, e.g. \"Auth method\"; used to attribute answers when asking several questions. Omit for a single question."},
+							"question": map[string]any{"type": "string", "description": "Full question."},
+							"header":   map[string]any{"type": "string", "description": "Short label for multiple questions only."},
 							"options": map[string]any{
 								"type":        "array",
 								"minItems":    minOptions,
 								"maxItems":    maxOptions,
-								"description": "The choices (2-4). Omit for a free-form question.",
+								"description": "Omit for free text. Label the first choice (Recommended). Never add Other, the UI supplies it.",
 								"items": map[string]any{
 									"type": "object",
 									"properties": map[string]any{
 										"label":       map[string]any{"type": "string", "description": "Concise display text (1-5 words); returned verbatim when chosen."},
 										"description": map[string]any{"type": "string", "description": "What choosing this means; its tradeoff."},
-										"preview":     map[string]any{"type": "string", "description": "Optional code/mockup shown while focused."},
+										"preview":     map[string]any{"type": "string", "description": "Code or mockup for single-select questions only."},
 									},
 									"required":             []string{"label", "description"},
 									"additionalProperties": false,
 								},
 							},
-							"multi_select": map[string]any{"type": "boolean", "description": "Allow selecting multiple options.", "default": false},
+							"multi_select": map[string]any{"type": "boolean", "description": "Return multiple choices as a list.", "default": false},
 						},
 						"required":             []string{"question"},
 						"additionalProperties": false,

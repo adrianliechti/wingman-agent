@@ -15,7 +15,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 	return []tool.Tool{
 		{
 			Name:        "agent_output",
-			Description: "Check this session's tracked agents, background and synchronous. Without `id`, lists them all with their status. With `id`, returns that agent's status and, once finished, its result. Background results also arrive automatically as task notifications; synchronous results return inline. Large results may be truncated by the shared output limit. Never poll in a loop to wait; continue independent work while background agents run.",
+			Description: "List tracked agents or get one status and its result (possibly truncated). Background completions notify you automatically. Avoid polling.",
 			Effect:      tool.StaticEffect(tool.EffectReadOnly),
 			Hidden:      true,
 
@@ -61,7 +61,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 		},
 		{
 			Name:        "agent_send",
-			Description: "Send a follow-up task to a finished, tracked agent, including one that failed or was stopped. It resumes in the background with its retained context and the reply arrives as a task notification. Running agents cannot receive messages through this tool. Use this when the question builds on an agent's prior work. Verification of its findings needs a fresh agent without the finder's context.",
+			Description: "Resume a finished, failed or stopped agent in the background with its context. A running agent cannot receive messages. Verify independently with a fresh agent.",
 			Effect:      tool.StaticEffect(tool.EffectMutates),
 
 			Parameters: map[string]any{
@@ -102,7 +102,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 		},
 		{
 			Name:        "agent_stop",
-			Description: "Request cancellation of a running tracked agent. It remains running until cancellation settles; partial output is retained as incomplete and completed edits are not undone. Background runs deliver a stopped-task notification; synchronous runs return to their caller.",
+			Description: "Request cancellation. Status stays running until stopped. Partial output is incomplete and edits persist.",
 			Effect:      tool.StaticEffect(tool.EffectMutates),
 
 			Parameters: map[string]any{
@@ -133,7 +133,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 		},
 		{
 			Name:        "agent_wait",
-			Description: "Block until one (`mode: \"any\"`) or all (`mode: \"all\"`, default) of the specified background agent ids finish, or until `timeout_seconds` elapses. Returns each agent's status and completed result inline without polling loops. A result returned here is final and is not delivered again as a task notification; agents still running when the call returns notify you later as usual.",
+			Description: "Wait for background agents. Returns statuses and completed results. Results delivered here suppress duplicate notifications. Pending agents notify you later.",
 			Effect:      tool.StaticEffect(tool.EffectReadOnly),
 			Timeout:     -1,
 

@@ -19,7 +19,7 @@ import (
 func TestWithEditCheckExtendsOnlyItsOwnCopy(t *testing.T) {
 	applied := 0
 	plain := []tool.Tool{
-		{Name: "edit", Description: "Edit files. Use the delete tool to remove files.", Parameters: map[string]any{
+		{Name: "edit", Description: "Edit files.", Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{"edits": map[string]any{"type": "array", "items": map[string]any{
 				"type": "object", "properties": map[string]any{"file_path": map[string]any{"type": "string"}},
@@ -46,8 +46,8 @@ func TestWithEditCheckExtendsOnlyItsOwnCopy(t *testing.T) {
 	if original, _ := json.Marshal(plain[0].Parameters); strings.Contains(string(original), "check") || strings.Contains(string(original), "delete") {
 		t.Fatalf("the shared schema changed: %s", original)
 	}
-	if want := "Edit files. Remove a file in the same call with `delete`.\nPass `check` to run the formatter and the tests in this call instead of a separate `exec` call."; checked[0].Description != want {
-		t.Fatalf("description = %q", checked[0].Description)
+	if checked[0].Description != plain[0].Description {
+		t.Fatal("edit capability details belong in the schema and runtime guidance")
 	}
 	// Without exec there is nothing to run a check with.
 	if alone := withEditCheck(plain[:1]); editChecks(alone) {

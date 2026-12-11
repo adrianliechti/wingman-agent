@@ -432,66 +432,50 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 	}
 
 	lines := []string{
-		"Launch a subagent for a bounded task. It runs in a separate context with a filtered toolset, does not see your conversation unless `fork_context: true` is set, and returns one final report to you, not the user. Only the report enters your context.",
-		"",
-		"Agent types:",
+		"Delegate a bounded task in a separate context. Only the final report returns to you. Choose the narrowest role. Give independent verifiers the claim alone.",
 	}
 	lines = append(lines, blurbs...)
-	lines = append(lines,
-		"",
-		"Write a self-contained prompt: goal, relevant paths or symbols, allowed edit scope, and the expected report shape. Pick the narrowest fitting type. Do not delegate a single known lookup or the synthesis of results you already hold. Give a verifier only the claim to check, not the reasoning behind it.",
-		"",
-		"The agent inherits your model and effort by default. Use `model: default` to explicitly inherit, including when a custom agent specifies another model. Override `model` or `effort` only when a different tier clearly fits: `utility` for mechanical sweeps, `complex` for demanding review or architecture work. These choices do not change Agent/Plan mode.",
-	)
-
 	if tasks != nil {
-		lines = append(lines,
-			"",
-			"`background: true` returns a task id immediately and delivers the result later as a task notification. Use `agent_wait` to block on one (`mode: \"any\"`) or all (`mode: \"all\"`) background agents when your next step depends on their results. Never assume a running agent's result or start work that overlaps its scope. Give background editing agents a file scope disjoint from yours, and tell them to leave changes outside their scope alone.",
-			"Tracked runs carry a task id: `agent_output` checks status, `agent_wait` waits for completion, `agent_stop` requests cancellation, and `agent_send` continues a finished agent with its context intact. The most recent 50 completed agents remain available for follow-up.",
-		)
+		lines = append(lines, "Tracked runs return a task id. The latest 50 finished agents support follow-up.")
 	}
 
-	description := strings.Join(lines, "\n")
-
 	properties := map[string]any{
-		"description": map[string]any{"type": "string", "description": "Short 3-5 word label for the UI (for example, `Audit auth middleware`)."},
-		"prompt":      map[string]any{"type": "string", "description": "Self-contained task briefing. Include goal, relevant paths/symbols, allowed edit scope, what is out of scope, and the expected report shape."},
+		"description": map[string]any{"type": "string", "description": "Short UI label."},
+		"prompt":      map[string]any{"type": "string", "description": "Self-contained goal, relevant paths or symbols, allowed edits, exclusions and expected report."},
 		"agent_type": map[string]any{
-			"type":        "string",
-			"description": "Agent type to use. Must be one of the available agent types.",
-			"enum":        names,
+			"type": "string",
+			"enum": names,
 		},
 		"schema": map[string]any{
 			"type":        "object",
-			"description": "Optional JSON Schema for the agent's final report. The agent must call report with matching JSON; a missing report is a failure. The result contains the validated JSON followed by run statistics and, for tracked synchronous runs, a task id.",
+			"description": "JSON Schema for a required report tool call. Missing or invalid reports fail.",
 		},
 		"model": map[string]any{
 			"type":        "string",
-			"description": "Model choice for the new agent: `default` inherits the parent's selected model, `utility` selects the configured utility model or an available small model, and `complex` selects the configured complex model or an available large model. Omit to inherit unless the custom agent definition specifies a model. `plan` is a compatibility alias for `complex`.",
+			"description": "Omit to inherit unless the custom role sets a model. Use default to force inheritance, utility for mechanical work or complex for difficult tasks. The plan alias selects complex without changing mode.",
 			"enum":        []string{"default", "utility", "complex", "plan"},
 		},
 		"effort": map[string]any{
 			"type":        "string",
-			"description": "Optional reasoning-effort override for this agent, clamped to what the chosen model supports. Omit to inherit.",
+			"description": "Inherits by default. Overrides are clamped to model support.",
 			"enum":        []string{"none", "low", "medium", "high", "xhigh", "max"},
 		},
 		"fork_context": map[string]any{
 			"type":        "boolean",
-			"description": "When true, seed the subagent with a read-only copy of the parent's completed conversation history so it has full prior context without re-reading everything.",
+			"description": "Copy completed conversation history into the agent (default false).",
 		},
 	}
 
 	if tasks != nil {
 		properties["background"] = map[string]any{
 			"type":        "boolean",
-			"description": "Run in the background and return immediately with a task id; the result arrives later as a task notification. For editing types, only with a file scope disjoint from your own work.",
+			"description": "Return a task id immediately. Completion notifies you. Assign disjoint files to background editors.",
 		}
 	}
 
 	agentTools := []tool.Tool{{
 		Name:        "agent",
-		Description: description,
+		Description: strings.Join(lines, "\n"),
 		Effect:      effectClassifier(types),
 		// No wall-clock deadline: runTurn aborts a child that goes quiet for
 		// agentIdleTimeout and keeps its partial output and follow-up id.

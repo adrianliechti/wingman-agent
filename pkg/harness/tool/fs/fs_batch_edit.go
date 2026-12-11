@@ -20,29 +20,23 @@ import (
 // multi-file transaction boundary as a proprietary patch dialect.
 func batchEditTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
 	return tool.Tool{
-		Name:   "edit",
-		Effect: tool.StaticEffect(tool.EffectMutates),
-		Description: strings.Join([]string{
-			"Create or edit UTF-8 text up to 10 MiB per file. A pure move accepts a regular file of any size, including binary files. Put every independent replacement, creation, and move you know about into one `edits` array. Entries for the same file run in order.",
-			"Read existing text before replacing it. Copy text without line numbers. Use a unique old_string or set replace_all. Matching tolerates minor whitespace and typography differences.",
-			"To create a file or fill an empty file, use an empty old_string. To rename, pass move_to and two empty strings. The tool checks both paths, creates destination parents, and refuses occupied destinations and file symlinks. Use the delete tool to remove files.",
-			"Validation finishes before any file changes. Commit failures attempt rollback and report restoration errors. A successful result lists the changes; use it without re-reading the files.",
-		}, "\n"),
+		Name:        "edit",
+		Effect:      tool.StaticEffect(tool.EffectMutates),
+		Description: "Batch changes in order. Read before replacing UTF-8 text (10 MiB/file). Copy exact text without line numbers. Matching tolerates minor whitespace and typography differences. Pure moves accept binary files of any size. Creates parent directories and rejects file symlinks. Validates before writing and attempts rollback on failure.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"edits": map[string]any{
-					"type":        "array",
-					"minItems":    1,
-					"description": "Ordered changes to apply together.",
+					"type":     "array",
+					"minItems": 1,
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
 							"file_path":   map[string]any{"type": "string", "description": writePathScope},
-							"old_string":  map[string]any{"type": "string", "description": "Text to match. Use an empty string for creation or a pure move."},
-							"new_string":  map[string]any{"type": "string", "description": "Replacement text or new file contents. Use an empty string for a pure move."},
-							"replace_all": map[string]any{"type": "boolean", "description": "Replace every occurrence instead of requiring a unique match.", "default": false},
-							"move_to":     map[string]any{"type": "string", "description": "Destination for a move. It must be vacant at this point in the batch."},
+							"old_string":  map[string]any{"type": "string", "description": "Unique match, empty for creation or pure move."},
+							"new_string":  map[string]any{"type": "string", "description": "Replacement or new content, empty for pure move."},
+							"replace_all": map[string]any{"type": "boolean", "description": "Replace all matches.", "default": false},
+							"move_to":     map[string]any{"type": "string", "description": "Vacant destination at this step."},
 						},
 						// Some providers write arguments in schema order and drop an optional one they have passed; required ones survive.
 						"required":             []string{"file_path", "old_string", "new_string"},

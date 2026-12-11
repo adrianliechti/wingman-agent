@@ -27,21 +27,14 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 		Name:   "read",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
 
-		Description: strings.Join([]string{
-			fmt.Sprintf("Reads a file from the local filesystem. Text results use cat -n format with 1-based line numbers. Text output is capped at %d KiB, with a trailing notice telling you which offset to continue from.", DefaultMaxBytes/1024),
-			fmt.Sprintf("- PNG, JPEG, GIF, and WebP images are attached so you can see them (screenshots, mockups, diagrams, etc.). Sources up to %dMB and 64 megapixels are supported; large images are resized to fit attachment limits. Resized GIFs show the first frame; animated WebP must already fit attachment limits. offset and limit apply only to text, not images.", tool.MaxImageSourceBytes/(1024*1024)),
-			"- PDF, RTF, supported Word, Excel, and PowerPoint documents (including macro-enabled files, templates, and slide shows), EML, and Outlook MSG files are converted to Markdown. `offset` and `limit` select lines from that Markdown just like any text file.",
-			"- Use `offset` and `limit` for long files or known ranges. `offset` is a 1-based start line, not a result skip count.",
-			"- Reads files only, not directories. Use `glob` to list files in a directory.",
-			"- Other binary files are rejected. SVG and HTML files are treated as text.",
-		}, "\n"),
+		Description: fmt.Sprintf("Read a file as numbered text (including HTML/SVG). At %d KiB continue from the returned offset. PDF, RTF, Office, EML and MSG convert to Markdown. PNG, JPEG, GIF and WebP attach as images up to %d MB and 64 MP. Resizing keeps only the first GIF frame. Animated WebP must fit. Other binaries rejected.", DefaultMaxBytes/1024, tool.MaxImageSourceBytes/(1024*1024)),
 
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"file_path": map[string]any{"type": "string", "description": "File path, relative to the workspace or absolute. " + readPathScope(allowedReadRoots)},
-				"offset":    map[string]any{"type": "integer", "minimum": 1, "description": "1-based line number to start reading from, including for converted documents. Only provide for large files or known ranges. Defaults to 1."},
-				"limit":     map[string]any{"type": "integer", "minimum": 1, "description": "Positive number of lines to read, including from converted documents. Only provide for large files or known ranges."},
+				"offset":    map[string]any{"type": "integer", "minimum": 1, "description": "First text or Markdown line (1-based)."},
+				"limit":     map[string]any{"type": "integer", "minimum": 1, "description": "Number of text or Markdown lines."},
 			},
 			"required":             []string{"file_path"},
 			"additionalProperties": false,

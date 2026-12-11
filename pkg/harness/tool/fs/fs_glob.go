@@ -24,19 +24,14 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 		Name:   "glob",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
 
-		Description: strings.Join([]string{
-			"Find files by name using glob patterns such as `src/**/*.ts`.",
-			"- Basename patterns like `*.go` search recursively. Relative patterns containing `/` are relative to `path`; absolute patterns override `path` and keep their specified depth.",
-			"- Returns paths sorted by modification time (newest first), then by path for ties. Follow the returned skip value for the next page.",
-			"- Symlinks encountered while matching and version-control directories (`.git`, `.svn`, …) are skipped. An explicitly requested search directory may use an allowed directory link. Dotfiles and gitignored files are included.",
-		}, "\n"),
+		Description: "Find files newest first, including dotfiles and ignored files. Skip VCS directories and symlinks during traversal. Basenames like *.go recurse. Patterns with / are relative to path. Absolute patterns override path and preserve depth.",
 
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"skip":    map[string]any{"type": "integer", "minimum": 0, "description": "Number of matches to skip for pagination."},
-				"pattern": map[string]any{"type": "string", "description": "The glob pattern to match files against."},
-				"path":    map[string]any{"type": "string", "description": "Search directory. Defaults to the workspace. Absolute patterns override it. " + readPathScope(allowedReadRoots)},
+				"skip":    map[string]any{"type": "integer", "minimum": 0, "description": "Use returned skip for the next page."},
+				"pattern": map[string]any{"type": "string", "description": "Glob such as src/**/*.ts."},
+				"path":    map[string]any{"type": "string", "description": "Search directory (default workspace). " + readPathScope(allowedReadRoots)},
 			},
 			"required":             []string{"pattern"},
 			"additionalProperties": false,

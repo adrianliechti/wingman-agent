@@ -28,11 +28,9 @@ func withEditCheck(tools []tool.Tool) []tool.Tool {
 	items["properties"] = itemProps
 	edits["items"] = items
 	props["edits"] = edits
-	props["check"] = map[string]any{"type": "string", "description": "Shell command that checks the result, such as the formatter followed by the tests. It runs once after every edit has applied, and its output and exit status come back with the edit result. Omit it while more edits are still to come."}
+	props["check"] = map[string]any{"type": "string", "description": "Shell command that checks the result after all edits (e.g. format then test). Failure leaves edits applied. Omit until ready."}
 	params["properties"] = props
 	edit.Parameters = params
-	edit.Description = strings.Replace(edit.Description, "Use the delete tool to remove files.", "Remove a file in the same call with `delete`.", 1) +
-		"\nPass `check` to run the formatter and the tests in this call instead of a separate `exec` call."
 
 	edit.CallsTools = true
 	edit.Execute = func(ctx context.Context, args map[string]any) (tool.Result, error) {

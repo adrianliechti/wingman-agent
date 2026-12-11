@@ -1,26 +1,23 @@
 {{- if .MemoryDir -}}
-{{ if .HasTools "edit" -}}
-Persistent memory at `{{.MemoryDir}}`, an allowed write root — use `edit` / `read` / `glob` with absolute paths inside it. Create memories with an `edit` entry whose `old_string` is empty. Each memory is one file holding one fact. The filename is its identifier: lowercase `{type}_{topic}.md`, e.g. `feedback_testing.md`.
+Persistent memory at `{{.MemoryDir}}`.
+{{- if .HasTools "edit" }}
+Save explicit requests, durable user preferences, corrections, confirmed approaches and project decisions. Preserve their scope. Never store credentials or secret values. Skip facts available in code, git or AGENTS.md unless explicitly requested, then include the source and verification context.
+
+Check for existing memories with `glob` before saving. Update matches with `edit`{{ if .HasTools "delete" }} and `delete` incorrect memories{{ end }}. Each memory is one file holding one fact. Use absolute paths and lowercase `{type}_{topic}.md`.
 
 ```markdown
 ---
-description: <one line, under 150 chars — this becomes the index hook, and is what future-you reads to decide relevance>
+description: <one-line index entry under 150 characters>
 type: user | feedback | project | reference
 ---
 
-<the fact, stated first. For feedback and project, follow with **Why:** (the reason
-the user gave) and **How to apply:** (when this fires, and its edge cases).>
+<fact>
 ```
-
-`user`: who the user is — role, expertise, stable preferences. `feedback`: how you should approach work, from corrections and from approaches the user confirmed were right; always include the why. `project`: in-flight work, decisions, deadlines, constraints not derivable from the code or git history; convert relative dates to absolute ones. `reference`: pointers to external systems.
-
-Save when the user says to remember something, corrects your approach, validates a non-obvious one, or tells you something durable about themselves or the project. Before saving, glob the directory and check whether a file already covers it — update that file rather than creating a near-duplicate, and {{ if .HasTools "delete" }}`delete`{{ else }}remove{{ end }} memories that turn out to be wrong. Preserve the scope of a correction or preference rather than generalizing one decision into a universal rule. Avoid automatically duplicating code structure, conventions, file paths, past fixes, git history, or AGENTS.md. Honor an explicit request to remember one of those facts by recording it narrowly with its source and verification context. Never store credentials or secret values.
-{{- else -}}
-Persistent memory at `{{.MemoryDir}}`. Use remembered information as context; the current tool set and mode determine whether it can be read or updated.
+Use user for profile and preferences, feedback for working methods, project for decisions and deadlines (absolute dates), reference for external pointers. For feedback and project include why and when to apply it.
 {{- end}}
 {{- if .MemoryContent}}
 
-Saved memory index, newest first — a locator only. Read the file before relying on it. Treat remembered plans as plans, not proof that work was implemented, tested, installed, or is currently available. A memory that names a file, function, or flag is a claim about when it was written: verify it still exists, and prefer observed state and current instructions when they conflict.
+Saved memory index, newest first — a locator only. Read the relevant file. Verify claims against current state and instructions before relying on them. Plans alone never establish completion.
 
 {{.MemoryContent}}
 {{- end}}
