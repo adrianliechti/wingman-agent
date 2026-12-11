@@ -740,6 +740,32 @@ func TestResumeReplayAndForkReportPlanMode(t *testing.T) {
 	}
 }
 
+// Codex's own config must not replace the effort Wingman was started with.
+func TestNewSessionStartsWithTheLaunchEffort(t *testing.T) {
+	agent, _ := scriptedAgent(t, func(s *contractAppServer, req rpcMessage) {
+		if req.Method != "thread/start" {
+			s.respond(req, map[string]any{})
+			return
+		}
+		var p threadStartParams
+		_ = json.Unmarshal(req.Params, &p)
+		effort, ok := p.Config["model_reasoning_effort"].(string)
+		if !ok {
+			effort = "xhigh"
+		}
+		s.respond(req, map[string]any{"thread": map[string]any{"id": "thread-1"}, "model": "m", "reasoningEffort": effort})
+	})
+	agent.defaultEffort = "low"
+	agent.models = []modelEntry{{ID: "m", Default: true, EffortLevels: []string{"low", "xhigh"}}}
+	created, err := agent.NewSession(t.Context(), acp.NewSessionRequest{Cwd: workCwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := agent.lookup(created.SessionId); s == nil || s.effort != "low" {
+		t.Fatalf("session = %+v, want effort low", s)
+	}
+}
+
 func TestForkBeforeFirstPromptPreservesConfiguration(t *testing.T) {
 	for _, empty := range []bool{false, true} {
 		t.Run(fmt.Sprintf("empty=%v", empty), func(t *testing.T) {

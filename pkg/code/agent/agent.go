@@ -825,7 +825,7 @@ func (s *sessionState) close() error {
 // reported to the model as hidden context at the next model boundary. Idle
 // periods are swept lazily by the UserPromptSubmit hook instead.
 func (s *sessionState) watchFileChanges(ctx context.Context) {
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(fileChangeInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -841,7 +841,7 @@ func (s *sessionState) watchFileChanges(ctx context.Context) {
 				continue
 			}
 			notice := formatFileChangeNotice(paths)
-			if !s.harness.QueueInput([]harness.Content{{Text: notice, Hidden: true}}) {
+			if !s.harness.QueueContext(notice) {
 				s.stashFileChanges(paths)
 			}
 		}
@@ -880,6 +880,8 @@ func (s *sessionState) takeHookContext() []string {
 }
 
 const fileChangeNoticeMax = 20
+
+var fileChangeInterval = 2 * time.Second
 
 func (s *sessionState) takeFileChanges() []string {
 	s.changedMu.Lock()

@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/truncation"
@@ -42,7 +41,7 @@ func (s *sessionState) configureHooks() {
 		if runtime.AgentID != "" {
 			return
 		}
-		if !s.harness.QueueInput([]harness.Content{{Text: strings.Join(parts, "\n\n"), Hidden: true}}) {
+		if !s.harness.QueueContext(strings.Join(parts, "\n\n")) {
 			s.stashHookContext(parts)
 		}
 	})

@@ -56,8 +56,8 @@ len(bugs)
 - The script is checked against the tool signatures before it runs. A call
   that does not fit, an unknown name or a tool call that is never awaited
   rejects it: nothing has run, and the error shows the signatures of the tools
-  it called. A dict built in a variable can be passed where a tool expects an
-  object; the tool checks its contents.
+  it called. A dict or a list of dicts built in a variable can be passed where
+  a tool expects an object or a list of objects; the tool checks its contents.
 - A script that raises shows the signatures of the tools it called and what
   the check found on the failing lines.
 

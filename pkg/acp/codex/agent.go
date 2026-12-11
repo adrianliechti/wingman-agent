@@ -216,6 +216,9 @@ func (a *Agent) NewSession(ctx context.Context, params acp.NewSessionRequest) (a
 	if a.defaultModel != "" && a.defaultModel != "default" {
 		startParams.Model = a.defaultModel
 	}
+	if a.defaultEffort != "" && a.defaultEffort != "default" {
+		startParams.Config["model_reasoning_effort"] = a.defaultEffort
+	}
 
 	mcpVersion := a.codex.currentMCPStartupVersion()
 	resp, err := a.codex.threadStart(ctx, startParams)

@@ -248,6 +248,45 @@ func TestDictVariablesReachTypedDictParameters(t *testing.T) {
 	}
 }
 
+func TestDictListsReachTypedDictListParameters(t *testing.T) {
+	item := map[string]any{"type": "object", "properties": map[string]any{"file_path": str, "old_string": str, "new_string": str, "replace_all": map[string]any{"type": "boolean"}}, "required": []any{"file_path", "old_string", "new_string"}}
+	calls := 0
+	box := &fakeToolbox{tools: []tool.Tool{
+		textTool("edit", tool.EffectMutates, map[string]any{"edits": map[string]any{"type": "array", "items": item}}, func(_ context.Context, args map[string]any) (string, error) {
+			calls += len(args["edits"].([]any))
+			return "ok", nil
+		}),
+		textTool("tidy", tool.EffectMutates, map[string]any{"edits?": map[string]any{"type": "array", "items": item}}, func(context.Context, map[string]any) (string, error) {
+			return "ok", nil
+		}),
+	}}
+	accepted := []string{
+		"es = []\nfor p in ['a', 'b']:\n    es.append(dict(file_path=p, old_string='x', new_string='y'))\nprint(await edit(edits=es))",
+		"es = [{'file_path': p, 'old_string': 'x', 'new_string': 'y'} for p in ['a', 'b']]\nprint(await edit(edits=es))",
+		"print(await edit(edits=[dict(file_path=p, old_string='x', new_string='y') for p in ['a', 'b']]))",
+		"es = [dict(file_path='a', old_string='x', new_string='y')]\nprint(await edit(edits=es + [dict(file_path='b', old_string='', new_string='', replace_all=True)]))",
+		"print(await edit(edits=[{'file_path': 'a', 'old_string': 'x', 'new_string': 'y'}, {'file_path': 'b', 'old_string': 'x', 'new_string': 'y'}]))",
+		"es = [dict(file_path='a', old_string='x', new_string='y')]\nprint(await tidy(edits=es))",
+	}
+	for _, code := range accepted {
+		if result := runCode(t, box, code); result.IsError || result.Content.Text() != "ok" {
+			t.Errorf("%q: result = %q", code, result.Content.Text())
+		}
+	}
+	if calls != 10 {
+		t.Errorf("edits = %d, want 10", calls)
+	}
+	for _, code := range []string{
+		"print(await edit(edits=[{'file_pth': 'a', 'old_string': 'x', 'new_string': 'y'}]))",
+		"print(await edit(edits='a'))",
+		"e = {'file_path': 'a', 'old_string': 'x', 'new_string': 'y'}\nprint(await edit(edits=e))",
+	} {
+		if result := runCode(t, box, code); !strings.HasPrefix(result.Content.Text(), "The script did not run") {
+			t.Errorf("%q: result = %q", code, result.Content.Text())
+		}
+	}
+}
+
 func TestComposedSchemasKeepTheirConstraints(t *testing.T) {
 	contact := map[string]any{
 		"type":       "object",

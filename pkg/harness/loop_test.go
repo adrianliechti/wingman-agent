@@ -526,3 +526,78 @@ func TestMidTurnSteeringPreemptsActiveStreamBeforeToolDispatch(t *testing.T) {
 		t.Fatalf("second request missing steered user input: %s", secondReqBody)
 	}
 }
+
+// A file-change notice asks for nothing; a task notification asks for a reply.
+func TestQueuedContextDoesNotReopenAFinishedTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		queued   string
+		queue    func(*Agent, string) bool
+		requests int
+	}{
+		{"context", "files changed", func(a *Agent, text string) bool { return a.QueueContext(text) }, 1},
+		{"hidden input", "task finished", func(a *Agent, text string) bool { return a.QueueInput([]Content{{Text: text, Hidden: true}}) }, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			var a *Agent
+			client := streamingTestClient(func(r *http.Request) string {
+				requests++
+				if requests == 1 && !tc.queue(a, tc.queued) {
+					t.Error("queue rejected an active run")
+				}
+				return phaseTestResponse(false, finalAnswerOutput)
+			})
+			a = &Agent{Config: &Config{client: &client}}
+			if err := runLoopTurn(t.Context(), a, "work"); err != nil {
+				t.Fatal(err)
+			}
+			if requests != tc.requests {
+				t.Fatalf("requests = %d, want %d", requests, tc.requests)
+			}
+			if err := runLoopTurn(t.Context(), a, "next"); err != nil {
+				t.Fatal(err)
+			}
+			var order []string
+			for _, m := range a.MessagesSnapshot() {
+				if m.Role == RoleUser {
+					order = append(order, contentText(m.Content))
+				}
+			}
+			if want := []string{"work", tc.queued, "next"}; !slices.Equal(order, want) {
+				t.Fatalf("user messages = %v, want %v", order, want)
+			}
+		})
+	}
+}
+
+func TestQueuedContextGoesWithTheNextRequest(t *testing.T) {
+	requests := 0
+	var a *Agent
+	client := streamingTestClient(func(r *http.Request) string {
+		requests++
+		req := readLoopRequest(t, r)
+		if requests == 1 {
+			return phaseTestResponse(false, loopCall("first", "probe", `{}`))
+		}
+		want := []string{"user:work", "call:first", "result:first", "user:files changed"}
+		if got := loopInputOrder(req.Input); !slices.Equal(got, want) {
+			t.Errorf("continuation input = %v, want %v", got, want)
+		}
+		return phaseTestResponse(false, finalAnswerOutput)
+	})
+	a = &Agent{Config: &Config{client: &client, Tools: func() []tool.Tool {
+		return []tool.Tool{{Name: "probe", Execute: func(context.Context, map[string]any) (tool.Result, error) {
+			if !a.QueueContext("files changed") {
+				t.Error("context rejected during a tool call")
+			}
+			return tool.Text("ran"), nil
+		}}}
+	}}}
+	if err := runLoopTurn(t.Context(), a, "work"); err != nil {
+		t.Fatal(err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2", requests)
+	}
+}

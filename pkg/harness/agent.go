@@ -64,18 +64,19 @@ type Agent struct {
 	runtimeIndex    runtimeEventIndex
 	runtimeIndexSet bool
 
-	queueMu       sync.Mutex
-	running       bool
-	finishing     bool
-	closed        bool
-	cancel        context.CancelCauseFunc
-	operationDone chan struct{}
-	turnID        string
-	turnTools     []tool.Tool
-	toolsPinned   bool
-	pendingInput  []Message
-	steerNotify   chan struct{}
-	started       bool // Only accessed by the operation owner.
+	queueMu        sync.Mutex
+	running        bool
+	finishing      bool
+	closed         bool
+	cancel         context.CancelCauseFunc
+	operationDone  chan struct{}
+	turnID         string
+	turnTools      []tool.Tool
+	toolsPinned    bool
+	pendingInput   []Message
+	pendingContext []Message
+	steerNotify    chan struct{}
+	started        bool // Only accessed by the operation owner.
 
 	backgroundCtx    context.Context
 	cancelBackground context.CancelFunc
@@ -122,6 +123,17 @@ func (a *Agent) QueueInputWithID(input []Content, id string) bool {
 		default:
 		}
 	}
+	return true
+}
+
+// QueueContext adds hidden context that asks for no reply: it goes with the run's next request, or is recorded when the run ends first.
+func (a *Agent) QueueContext(text string) bool {
+	a.queueMu.Lock()
+	defer a.queueMu.Unlock()
+	if !a.running || a.finishing || a.closed {
+		return false
+	}
+	a.pendingContext = append(a.pendingContext, userMessage([]Content{{Text: text, Hidden: true}}))
 	return true
 }
 
@@ -783,8 +795,8 @@ func (a *Agent) completeRun(ctx, inferenceCtx context.Context, turnID string, re
 func (a *Agent) finishTurn(ctx context.Context, turnID string, status RuntimeStatus, outcomeErr error, before Usage) error {
 	a.queueMu.Lock()
 	a.finishing = true
-	queuedMessages := a.pendingInput
-	a.pendingInput = nil
+	queuedMessages := append(a.pendingContext, a.pendingInput...)
+	a.pendingContext, a.pendingInput = nil, nil
 	a.queueMu.Unlock()
 
 	appendErr := a.appendInputs(ctx, nil, queuedMessages...)

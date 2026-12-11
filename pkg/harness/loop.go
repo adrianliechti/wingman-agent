@@ -105,8 +105,8 @@ func (a *Agent) registerSteerNotify() (<-chan struct{}, func()) {
 func (a *Agent) takePendingInput() []Message {
 	a.queueMu.Lock()
 	defer a.queueMu.Unlock()
-	queued := a.pendingInput
-	a.pendingInput = nil
+	queued := append(a.pendingContext, a.pendingInput...)
+	a.pendingContext, a.pendingInput = nil, nil
 	return queued
 }
 

@@ -358,17 +358,21 @@ var blockingRules = []string{
 }
 
 var (
-	dictArgument   = regexp.MustCompile("^[^:]+:(\\d+):(\\d+): .*\\[invalid-argument-type\\].* Expected `([^`]+)`, found `dict\\[")
-	typedDictClass = regexp.MustCompile(`class (\w+)\(TypedDict\)`)
-	keywordPrefix  = regexp.MustCompile(`^\w+\s*=\s*`)
+	dictArgument     = regexp.MustCompile("^[^:]+:(\\d+):(\\d+): .*\\[invalid-argument-type\\].* Expected `([^`]+)`, found `dict\\[")
+	dictListArgument = regexp.MustCompile("^[^:]+:(\\d+):(\\d+): .*\\[invalid-argument-type\\].* Expected `list\\[([^`\\]]+)\\](?: \\| None)?`, found `list\\[(?:\\w+ \\| )*dict\\[")
+	typedDictClass   = regexp.MustCompile(`class (\w+)\(TypedDict\)`)
+	keywordPrefix    = regexp.MustCompile(`^\w+\s*=\s*`)
 )
 
-// withoutDictVariables lets a dict passed by name reach a TypedDict parameter: the checker types it dict[str, ...], which never fits.
+// withoutDictVariables lets a dict or a list of dicts passed by name reach a TypedDict parameter: the checker types it dict[str, ...], which never fits.
 func withoutDictVariables(diagnostics, code string, typedDicts map[string]bool) string {
 	source := strings.Split(code, "\n")
 	var kept []string
 	for _, line := range strings.Split(diagnostics, "\n") {
 		match := dictArgument.FindStringSubmatch(line)
+		if match == nil {
+			match = dictListArgument.FindStringSubmatch(line)
+		}
 		if match == nil || !expectsTypedDict(match[3], typedDicts) {
 			kept = append(kept, line)
 			continue
@@ -380,11 +384,20 @@ func withoutDictVariables(diagnostics, code string, typedDicts map[string]bool) 
 			continue
 		}
 		text := []rune(source[row-1])
-		if column < 1 || column > len(text) || strings.HasPrefix(keywordPrefix.ReplaceAllString(string(text[column-1:]), ""), "{") {
+		if column < 1 || column > len(text) || literalDicts(keywordPrefix.ReplaceAllString(string(text[column-1:]), "")) {
 			kept = append(kept, line)
 		}
 	}
 	return strings.Join(kept, "\n")
+}
+
+// literalDicts reports whether an argument is written as a dict literal or a list of them, which the checker types exactly.
+func literalDicts(argument string) bool {
+	rest, isList := strings.CutPrefix(argument, "[")
+	if isList {
+		argument = strings.TrimSpace(rest)
+	}
+	return strings.HasPrefix(argument, "{")
 }
 
 // typedDicts names the TypedDicts in the signatures of the tools a script calls.
