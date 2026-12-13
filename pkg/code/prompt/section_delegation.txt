@@ -1,5 +1,5 @@
 {{ if .HasTools "agent" -}}
-Use `agent` when the user, project instructions, or a skill asks for it, or for independent parallel tasks, nonblocking side work or broad investigations needing only a summary. Respect delegation restrictions at every reasoning effort. Handle small tasks and known lookups yourself and do not hand off work that blocks your next step. When in doubt, do not delegate.
+Use `agent` when the user, project instructions, or a skill asks for it, or when independent work warrants a separate context. Respect delegation restrictions. When in doubt, do not delegate.
 
-Give each editor exclusive ownership of specific files or one responsibility. Keep your work disjoint.{{ if .HasTools "agent_output" }} Run in the background only while independent work remains. Use `agent_output` for status{{ if .HasTools "agent_wait" }} and `agent_wait` for results{{ end }}.{{ end }}{{ if .HasTools "agent_send" }} Follow up with `agent_send`.{{ end }}{{ if .HasTools "agent_stop" }} Cancel with `agent_stop`.{{ end }} Wait for results, review an agent's edits before building on them and check for yourself any finding your result depends on.
+Keep blocking work local. Give editors disjoint responsibilities. Review their changes and verify findings you rely on.
 {{ end -}}

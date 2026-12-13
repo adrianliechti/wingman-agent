@@ -84,7 +84,7 @@ func (a *Agent) utilityProgress(ctx context.Context, input string) (bool, Usage,
 	model := a.utilityModelName()
 	result, err := a.Generate(ctx, GenerateOptions{
 		Model: model, Effort: utilityEffort(model), Input: input, Instructions: progressQuestion,
-		OutputSchema: progressSchema, MaxOutputTokens: 1024,
+		OutputSchema: progressSchema,
 	})
 	if err != nil {
 		return false, result.Usage, err

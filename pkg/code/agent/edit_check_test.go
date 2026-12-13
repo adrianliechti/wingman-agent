@@ -167,7 +167,8 @@ func editCheckCall(check string) map[string]any {
 	}}
 }
 
-const editCheckGuidance = "in `check` so the change and its check take one call"
+const editCheckGuidance = "`delete` entries and a `check` command"
+const separateDeleteGuidance = "Use `delete` for removals."
 
 func TestEditCheckRunsInTheSameCallE2E(t *testing.T) {
 	a, id, requests := editCheckSession(t, nil, editCheckReads, editCheckCall("echo checked-ok"))
@@ -176,7 +177,7 @@ func TestEditCheckRunsInTheSameCallE2E(t *testing.T) {
 	if len(sent) != 3 {
 		t.Fatalf("requests=%d, want 3", len(sent))
 	}
-	if !strings.Contains(sent[0].Instructions, editCheckGuidance) || strings.Contains(sent[0].Instructions, "Remove files with `delete`, naming each one.") {
+	if !strings.Contains(sent[0].Instructions, editCheckGuidance) || strings.Contains(sent[0].Instructions, separateDeleteGuidance) {
 		t.Fatal("the instructions do not describe the check")
 	}
 	if !strings.Contains(string(sent[0].Tools), `"check":{"description":"Shell command that checks the result`) {
@@ -285,12 +286,12 @@ func TestEditCheckIsTheLeadAgentsOnlyE2E(t *testing.T) {
 	if !strings.Contains(string(sent[0].Tools), `"check":{"description":"Shell command that checks the result`) || !strings.Contains(sent[0].Instructions, editCheckGuidance) {
 		t.Fatal("the lead agent's edit takes no check, or its prompt does not say so")
 	}
-	if strings.Contains(sent[0].Instructions, "Remove files with `delete`, naming each one.") {
+	if strings.Contains(sent[0].Instructions, separateDeleteGuidance) {
 		t.Fatal("the lead agent is told to delete in a separate call")
 	}
 	// A subagent keeps the plain edit.
 	s := a.session(id)
-	if context := s.subagentContext(s.subagentFilterTools(s.catalogTools())); strings.Contains(context, editCheckGuidance) || !strings.Contains(context, "Remove files with `delete`, naming each one.") {
+	if context := s.subagentContext(s.subagentFilterTools(s.catalogTools())); strings.Contains(context, editCheckGuidance) || !strings.Contains(context, separateDeleteGuidance) {
 		t.Fatal("the subagent context describes a check its edit does not take")
 	}
 }

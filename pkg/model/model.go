@@ -96,6 +96,9 @@ var nemotronThinkingEfforts = []string{"none", "high"}
 var gemini4Efforts = []string{"low", "medium", "high"}
 var gemini4NeonHydrogenEfforts = []string{"low", "medium", "high", "xhigh"}
 
+// The gateway rejects none; medium and xhigh measured like low and high.
+var glmEfforts = []string{"low", "high", "max"}
+
 // Models is the picker order. Each provider lists the newest numbered
 // generation first, then large, medium, and small models within each generation.
 var Models = []Model{
@@ -738,6 +741,8 @@ var Models = []Model{
 
 		Output:  131072,
 		Context: 1000000,
+
+		Efforts: glmEfforts,
 	},
 	{
 		ID:        "glm-5.3-flash",
@@ -747,6 +752,8 @@ var Models = []Model{
 
 		Output:  131072,
 		Context: 1000000,
+
+		Efforts: glmEfforts,
 	},
 
 	{
@@ -757,6 +764,8 @@ var Models = []Model{
 
 		Output:  131072,
 		Context: 1000000,
+
+		Efforts: glmEfforts,
 	},
 
 	// DeepSeek

@@ -181,7 +181,9 @@ func TestSessionReadRootsMatchToolsAndPrompt(t *testing.T) {
 }
 
 func TestSharedPromptReferencesRegisteredToolSchemas(t *testing.T) {
-	a := New(newOptionsTestWorkspace(t), Config{Options: optionsFromEnvironment()}, nil)
+	ws := newOptionsTestWorkspace(t)
+	ws.WarmUp()
+	a := New(ws, Config{Options: optionsFromEnvironment()}, nil)
 	t.Cleanup(func() { _ = a.Close() })
 	id, err := a.NewSession(t.Context())
 	if err != nil {
@@ -223,17 +225,10 @@ func TestSharedPromptReferencesRegisteredToolSchemas(t *testing.T) {
 			t.Errorf("%s still advertises retired tool %q", candidate.Name, stale)
 		}
 	}
-	// Inspect actual shared prose against the registered schemas, including
-	// nested edit and question parameters. Code-intelligence operation names
-	// have a separate contract and are not tool names or parameter keys.
-	instructions := prompt.BuildBaseInstructions("", prompt.SectionData{ToolNames: promptToolNames(s.harness.AvailableTools())})
-	var checked strings.Builder
-	for section := range strings.SplitSeq(instructions, "\n\n# ") {
-		if !strings.HasPrefix(section, "Code intelligence\n") {
-			checked.WriteString(section)
-		}
-	}
-	for _, match := range regexp.MustCompile("`([a-z_]+)`").FindAllStringSubmatch(checked.String(), -1) {
+	// Check the same conditional guidance the lead agent receives.
+	tools := s.harness.AvailableTools()
+	instructions := prompt.BuildBaseInstructions("", prompt.SectionData{ToolNames: promptToolNames(tools), EditCheck: editChecks(tools)})
+	for _, match := range regexp.MustCompile("`([a-z_]+)`").FindAllStringSubmatch(instructions, -1) {
 		if !identifiers[match[1]] {
 			t.Errorf("shared prompt references unregistered tool or parameter %q", match[1])
 		}
@@ -285,10 +280,13 @@ func TestPromptGuidanceFollowsConfiguredTools(t *testing.T) {
 				} else if got != baseline {
 					t.Error("unattended toggle invalidated base instructions cache prefix")
 				}
+				if strings.Contains(got, "rg pattern .") == tc.options.DisableShell {
+					t.Error("shell search guidance does not match shell availability")
+				}
 				for name, want := range map[string]bool{
 					"exec": !tc.options.DisableShell, "exec_session": !tc.options.DisableShell,
 					"search_web": !tc.options.DisableWebSearch, "fetch": !tc.options.DisableWebFetch,
-					"elicit": true, "agent": true,
+					"edit": true, "agent": true,
 				} {
 					if strings.Contains(got, "`"+name+"`") != want {
 						t.Errorf("prompt guidance for %s does not match configuration (unattended=%v)", name, unattended)

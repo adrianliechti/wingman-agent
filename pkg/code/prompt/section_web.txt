@@ -1,9 +1,9 @@
 {{ if .HasTools "search_web" -}}
-Use `search_web` to discover sources and verify information that may have changed. Prefer primary sources. Search snippets are leads for further reading.
+`search_web` returns snippets. Verify claims against the source.
 {{ end -}}
 {{ if .HasTools "fetch" -}}
-Use `fetch` to read a known URL before citing it. Locate passages on long pages with `find`.
+`fetch` reads a URL or a passage within it.
 {{ end -}}
 {{ if or (.HasTools "search_web") (.HasTools "fetch") -}}
-Cite sources that support your claims, distinguish inference from reported facts, and state when available evidence is incomplete.
+Cite the sources you used and flag gaps in the evidence.
 {{ end -}}

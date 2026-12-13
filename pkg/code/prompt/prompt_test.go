@@ -349,6 +349,8 @@ func TestBuildInstructionsRendersModelTemplate(t *testing.T) {
 		"gpt-5.1-codex",
 		"gemini-3.6-flash",
 		"gemini-4-argon",
+		"inkling-2-mini",
+		"inkling-2-small",
 		"glm-5.3",
 		"kimi-k3",
 		"minimax-m3",
@@ -362,45 +364,34 @@ func TestBuildInstructionsRendersModelTemplate(t *testing.T) {
 				t.Fatalf("model.Find(%q) failed", id)
 			}
 
-			variant := VariantFor(id)
-			for _, mode := range []struct {
-				name   string
-				source string
-			}{
-				{name: "agent", source: variant.Agent},
-				{name: "plan", source: variant.Plan},
-			} {
-				t.Run(mode.name, func(t *testing.T) {
-					got := BuildInstructions(mode.source, SectionData{Model: selected})
-					if !strings.Contains(got, selected.Name) || !strings.Contains(got, id) {
-						t.Fatalf("rendered instructions missing model metadata: %q", got[:min(len(got), 300)])
-					}
-					if strings.Contains(got, "{{ .Model") {
-						t.Fatal("rendered instructions still contain model template expressions")
-					}
-				})
+			checkModelIdentity(t, selected)
+		})
+	}
+}
+
+func checkModelIdentity(t *testing.T, selected model.Model) {
+	t.Helper()
+	variant := VariantFor(selected.ID)
+	for mode, extra := range map[string]string{
+		"agent":           "",
+		"plan":            variant.Plan,
+		"unattended":      variant.Unattended,
+		"unattended plan": variant.Plan + "\n\n" + variant.Unattended,
+	} {
+		t.Run(mode, func(t *testing.T) {
+			got := BuildInstructions(variant.Agent, SectionData{Model: selected, ModeInstructions: extra})
+			if !strings.Contains(got, selected.Name) || strings.Count(got, selected.ID) != 1 {
+				t.Fatalf("expected a single model identity: %q", got[:min(len(got), 300)])
+			}
+			if strings.Contains(got, "{{ .Model") {
+				t.Fatal("rendered instructions still contain model template expressions")
 			}
 		})
 	}
 }
 
 func TestFallbackModesRenderModelTemplate(t *testing.T) {
-	selected := model.Model{ID: "future-code-model", Name: "Future Code Model"}
-
-	for mode, source := range map[string]string{
-		"agent": VariantFor(selected.ID).Agent,
-		"plan":  VariantFor(selected.ID).Plan,
-	} {
-		t.Run(mode, func(t *testing.T) {
-			got := BuildInstructions(source, SectionData{Model: selected})
-			if !strings.Contains(got, selected.Name) || !strings.Contains(got, selected.ID) {
-				t.Fatalf("rendered fallback instructions missing model metadata: %q", got[:min(len(got), 300)])
-			}
-			if strings.Contains(got, "{{ .Model") {
-				t.Fatal("rendered fallback instructions still contain model template expressions")
-			}
-		})
-	}
+	checkModelIdentity(t, model.Model{ID: "future-code-model", Name: "Future Code Model"})
 
 	withoutModel := BuildInstructions(VariantFor("").Agent, SectionData{})
 	if strings.Contains(withoutModel, "You are powered by") {
@@ -607,7 +598,6 @@ func TestFallbackAgentContract(t *testing.T) {
 		"do not commit, create branches, publish, or deploy unless authorized",
 		"claim checks passed without observing their completion",
 		"avoid asking again about settled choices",
-		"available tool descriptions define supported names, parameters, and capabilities",
 		"run the narrowest relevant validation",
 		"authorization persists",
 		"`edits` array",
@@ -651,6 +641,11 @@ func TestFallbackPlanContract(t *testing.T) {
 
 	for _, want := range []string{
 		"planning mode is read-only",
+		"treat requests to make changes as requests for a plan",
+		"use only read-only tools and operations",
+		"until the harness switches modes",
+		"edit files, change dependencies, run builds, tests, formatters, generators or mutating commands",
+		"write to external systems",
 		"do not implement",
 		"recommend one approach",
 		"decision-complete implementation plan",
@@ -736,7 +731,7 @@ func TestSubagentContextExplainsRoleAndSharedWorkspace(t *testing.T) {
 	working := BuildAgentContext(SectionData{ToolNames: allPromptTools()})
 	reading := BuildAgentContext(SectionData{ToolNames: []string{"read", "glob", "grep"}})
 	for name, got := range map[string]string{"working": working, "reading": reading} {
-		if !strings.HasPrefix(got, "# Working as a subagent\n") || !strings.Contains(got, "returned to the agent that launched you, not shown to the user") {
+		if !strings.HasPrefix(got, "# Working as a subagent\n") || !strings.Contains(got, "the agent that launched you") || !strings.Contains(got, "only your final report") {
 			t.Errorf("%s child context does not open by saying who reads its result", name)
 		}
 	}
@@ -757,10 +752,9 @@ func TestDelegationPolicyCoversBlockingWorkOwnershipAndReview(t *testing.T) {
 	for _, want := range []string{
 		"Use `agent` when the user, project instructions, or a skill asks for it",
 		"When in doubt, do not delegate.",
-		"do not hand off work that blocks your next step",
-		"ownership of specific files or one responsibility",
-		"review an agent's edits before building on them",
-		"check for yourself any finding your result depends on",
+		"Keep blocking work local",
+		"Give editors disjoint responsibilities",
+		"Review their changes and verify findings you rely on",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("delegation policy missing %q", want)

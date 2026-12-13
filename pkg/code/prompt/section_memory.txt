@@ -1,9 +1,9 @@
 {{- if .MemoryDir -}}
 Persistent memory at `{{.MemoryDir}}`.
 {{- if .HasTools "edit" }}
-Save explicit requests, durable user preferences, corrections, confirmed approaches and project decisions. Preserve their scope. Never store credentials or secret values. Skip facts available in code, git or AGENTS.md unless explicitly requested, then include the source and verification context.
+Save explicit requests, durable preferences, corrections and confirmed decisions with their scope. Never store secrets or credentials. Skip facts in code, Git or AGENTS.md unless requested.
 
-Check for existing memories with `glob` before saving. Update matches with `edit`{{ if .HasTools "delete" }} and `delete` incorrect memories{{ end }}. Each memory is one file holding one fact. Use absolute paths and lowercase `{type}_{topic}.md`.
+Each memory is one file holding one fact. Update matches in place. Use absolute paths and lowercase `{type}_{topic}.md`.
 
 ```markdown
 ---
@@ -11,13 +11,12 @@ description: <one-line index entry under 150 characters>
 type: user | feedback | project | reference
 ---
 
-<fact>
+<fact, when it applies and why>
 ```
-Use user for profile and preferences, feedback for working methods, project for decisions and deadlines (absolute dates), reference for external pointers. For feedback and project include why and when to apply it.
 {{- end}}
 {{- if .MemoryContent}}
 
-Saved memory index, newest first — a locator only. Read the relevant file. Verify claims against current state and instructions before relying on them. Plans alone never establish completion.
+Saved memory index, newest first — a locator only. Read relevant files and verify against current evidence. Plans alone never establish completion.
 
 {{.MemoryContent}}
 {{- end}}

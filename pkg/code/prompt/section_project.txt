@@ -1,5 +1,5 @@
 {{- if .Instructions}}
-The applicable project instructions are loaded below. More specific guidance takes precedence over broader guidance. Direct system, developer, and user instructions take precedence over project guidance.
+More specific project guidance takes precedence. System, developer and user instructions override project guidance.
 
 {{.Instructions}}
 {{- end}}

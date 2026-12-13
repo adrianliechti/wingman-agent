@@ -17,18 +17,16 @@ come from skills. See [customization](../../../README.md#customize-your-workflow
   older sibling's prompt without any error, so `routing_test.go` lists the
   directory every Claude and GPT catalog model must use; a new catalog model
   fails that test until its routing is decided.
-- **Composition.** `BuildBaseInstructions` joins the model template, the
-  shared sections, and the active mode restrictions. `section_runtime.txt`
-  owns editing, process lifecycle, authorization, evidence, and completion
-  rules. `section_delegation.txt` owns the delegation policy. Code
-  intelligence and web research have their own sections.
-- **Tool guidance** is rendered from the tools on offer
-  (`SectionData.ToolNames`, after configuration, mode, and role filtering),
-  and a fragment disappears with its tool. Web search, web fetch, and the
-  shell can be turned off separately (`DisableWebSearch`, `DisableWebFetch`,
-  `DisableShell`, or the matching `WINGMAN_DISABLE_*` variables). Plan mode
-  and read-only child roles get no editing guidance, and unattended sessions
-  get none for the question tool.
+- **Composition.** The lead agent uses `BuildBaseInstructions` for the
+  model template and shared sections. `section_runtime.txt` covers workspace
+  preservation, authorization, evidence, file tools and shell behavior.
+  Delegation, code intelligence and web research have their own sections.
+- **Tool guidance** follows the configured tools in `SectionData.ToolNames`.
+  Web search, web fetch, and the shell can be turned off separately using
+  `DisableWebSearch`, `DisableWebFetch`, `DisableShell`, or the matching
+  `WINGMAN_DISABLE_*` variables. The lead
+  agent keeps its base instructions and tool schemas stable across mode
+  switches. The harness enforces the active restrictions at execution time.
 - **File scope.** The session passes the same `fileReadRoots` to the file
   tools and to the prompt. With the default empty list, `read`, `grep`, and
   `glob` reach ordinary files outside the workspace and refuse credential
@@ -41,9 +39,9 @@ come from skills. See [customization](../../../README.md#customize-your-workflow
   `edit` also takes `delete` entries and a `check` command that runs after
   the edits ([measured](#edit-takes-a-check-command-and-deletions)). The
   runtime section names both only when the tool on offer takes them.
-- **Session context.** `BuildSessionContext` adds project instructions,
-  skills, memory, and the environment as a replaceable session-context
-  message.
+- **Session context.** `BuildSessionContextSections` supplies project
+  instructions, skills, memory, the environment and any Plan or unattended
+  restrictions. The harness can update individual sections during a session.
 - **Subagents.** `BuildAgentContext` gives a child role the shared guidance
   for its own filtered tools, the project and environment context, and the
   active mode restrictions. It opens with `section_subagent.txt`, which says
@@ -128,12 +126,11 @@ How the catalog text maps to a template:
 | auto-review rejection | Wingman's automatic review |
 | worktrees and draft pull requests as examples of autonomous progress | reading beyond the workspace, edits, builds, tests, and merge conflicts; the shared runtime leaves commits, branches, and publishing to explicit authorization |
 
-**Not adapted:** the skills and plugin sections, which Wingman's shared skills
-section replaces, except the sentence on naming the instruction that made the
-agent pause; `rg` and the `functions.exec` batching rules, which the shared
-runtime replaces with the dedicated search tools and parallel calls; the font
-list and image-generation advice of the frontend guidance; Mermaid and
-interactive visuals. The templates before GPT-6.2 keep Wingman's short
+Wingman's shared sections cover skills, search and shell usage. The GPT
+templates keep the sentence on naming the instruction that made the agent
+pause. They omit the Codex plugin and `functions.exec` batching rules, font
+list, image-generation advice, Mermaid and interactive visuals.
+The templates before GPT-6.2 keep Wingman's short
 `Destructive actions` section and its two rules on long-running commands.
 
 VS Code Copilot's agent prompts
@@ -207,7 +204,8 @@ message history, and separately delivered session context are not counted.
   the templates keep Wingman's session-context sentence.
 - The "operating autonomously" paragraph. It appears because the capture runs
   non-interactively and belongs to the shared unattended mode.
-- The dedicated-tool and parallel-call bullet, which the shared runtime owns.
+- The dedicated-tool and parallel-call bullet. The shared runtime names the
+  file tools and explains how to combine edits and checks.
 - The model descriptions that name Fable 5.2, 5.1, and 5 with a link. The
   templates keep the neutral Fable and Mythos distinction.
 - The fork guidance.
@@ -566,6 +564,48 @@ eight: one upstream timeout, and one that forgot a deletion.
 The check was first offered to GPT models only, because a prototype had shown
 no gain on Sonnet. Measured as built, no Claude model is worse and Fable
 gains, so one tool and one runtime text serve every family.
+
+## Measured on 2026-12-13
+
+### Shorter shared instructions
+
+With all 18 tools, the shared runtime sections went from 570 words to 274.
+Plan mode went from 537 to 158 and unattended mode from 76 to 37. The model
+templates, fallback, tool schemas and execution guards stayed the same.
+
+The [ACP benchmark](../../../bench/acpflow/README.md) compared `f6a2de7d`
+with the shorter instructions at low effort. Each row sums the first run of
+`question_only`, `problem_report`, `project_rules`, `multi_part`, `mode_switch`
+and `unattended`. Only `mode_switch` uses the Plan template, so only that
+scenario was rerun after the final Plan revision. Input includes cached
+tokens. First requests measure the initial context, while total input also
+depends on the number of calls and their results.
+
+| Model | Passed | Requests | First request input | Total input |
+| --- | --- | --- | --- | --- |
+| Inkling 2 Mini | 5/6 → 6/6 | 47 → 40 | 71,560 → 67,811 | 633,064 → 499,300 |
+| Inkling 2 Small | 6/6 → 6/6 | 46 → 37 | 71,558 → 67,815 | 611,489 → 458,539 |
+| GPT-6.3 Astra | 6/6 → 6/6 | 26 → 25 | 42,436 → 39,001 | 207,620 → 180,669 |
+
+An earlier version with 245 shared words took Astra 32 requests. Three shell
+searches ran `rg` without a path and waited on the open stdin pipe. The final
+version names the file tools, shows a search with a path and suggests
+combining changes and checks. Astra then combined the edit and check on all
+five tasks that needed changes.
+
+On `mode_switch`, Mini passed two of three runs with the original prompt.
+Once it stayed in Plan mode after the switch to Agent. With a 130-word Plan
+prompt, Mini passed all three runs but tried to write files in Plan mode in
+two. The harness blocked both attempts. The final version explicitly treats
+change requests as requests for a plan and limits tools to read-only
+operations. Mini passed three of three with no blocked calls.
+
+Small used 13, 6 and 6 requests on `project_rules` before and 5, 14 and 7
+after. All six runs passed. Including the two extra runs per build brings
+Small to 58 requests on each build and Mini to 67 → 63 with its extra
+`mode_switch` runs. Small also had one shell search blocked in Plan mode on
+each build. The initial context shrank consistently. The sample is too
+small to predict savings over a full task.
 
 ## Check a change
 

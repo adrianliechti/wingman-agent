@@ -1,9 +1,7 @@
 {{- if .Skills}}
-Follow attached `<skill-instructions>` for this request only. They can include skills outside `<available_skills>`.
+Attached `<skill-instructions>` apply only to this request. Use a listed skill when named or when the request clearly matches its description. Unless attached, read the skill's `<location>` completely. If unavailable, explain and use the best fallback.
 
-Use a listed skill when the user names it or the request clearly matches its description. Unless already attached, read the skill's `<location>` completely before acting. Choose the fewest skills needed and briefly say why. If a named skill is unavailable, say so and continue with the best fallback.
-
-Resolve resources relative to the skill directory. Load only what you need, reuse templates, and inspect scripts before running them under normal shell policy. Pass `~/` paths unchanged to `read`.
+Resolve resources relative to the skill directory. Inspect scripts before running them under normal shell policy. Pass `~/` paths unchanged to `read`.
 
 {{.Skills}}
 {{- end}}
