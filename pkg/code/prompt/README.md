@@ -74,16 +74,16 @@ show that a prompt improves model behavior; the measurements further down do.
 | Codex | `0.175.0` | `6cfdeff82cf52e5495ccb87d4a319c212f8e1f547c80eb085fba5845598a28b8` | 2026-12-10 | GPT startup prompts compared with 0.171.0 |
 | Claude Code | `2.1.340` | `20acc3551e32efebaca0a3baba9902a3215545fe0b50fa692de593b3fb31b91f` | 2026-12-10 | All 17 Claude models in Wingman's catalog and the Mythos 5.2 variant compared with 2.1.330 |
 
-The comparison on 2026-12-10 covers 18 published Claude model IDs and 12 GPT
-model IDs, including the legacy GPT-5.4 catalog entry.
+The comparison on 2026-12-10 covered 18 published Claude model IDs and 12 GPT
+model IDs. On 2026-12-13 the catalog was cut to the GPT models in Codex's live
+model list and to Claude 5.5 and Fable 5.2.
 
 ### GPT, from Codex
 
 The templates adapt the base instructions of the Codex model catalog, and the
 captured requests carried exactly the catalog's text. All 12 GPT base texts
 matched across Codex 0.171.0 and 0.175.0. The external Codex launcher passes
-each model its complete upstream entry, and keeps the last GPT-5.4 entry in
-`models_legacy.json` for gateways that still serve it.
+each model its complete upstream entry.
 
 - **Shared templates.** GPT-6.2 Sol and Astra have one upstream base prompt
   (SHA-256 `aa47d2dee261594c4944241b646088730d74d87afa4da8d2da0554540a5e7623`)
@@ -104,12 +104,9 @@ each model its complete upstream entry, and keeps the last GPT-5.4 entry in
   or GPT-6.1 Terra, and 0.175.0 no longer sends the collaboration-mode block
   on a fresh `codex exec` turn. The startup prompts do not carry that
   sentence. [Codex 0.175.0 catalog](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/models-manager/models.json) · [Mode selection in Codex](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/core/src/context/world_state/collaboration_mode.rs)
-- **GPT-5.x.** Codex 0.167.0 reports fallback metadata for GPT-5.4, GPT-5.4
-  Mini, GPT-5.2, and GPT-5.1. A generic fallback capture is not
-  model-specific evidence, so their templates stay, with Wingman's runtime
-  improvements. GPT-5.1 and 5.2 no longer suggest asking to run validation
-  that the task already authorizes. The GPT-5.6 and GPT-5.5 base prompts did
-  not change between captures.
+- **GPT-5.6** Sol, Terra, and Luna use the general `models/gpt` template. The
+  GPT-5.5, 5.4, 5.2, and 5.1 templates were removed with their catalog
+  entries on 2026-12-13.
 
 `TestGPT6TemplatesCarryUpstreamAutonomyGuidance` keeps the sentences that
 decide between working and handing back a proposal in each GPT-6 template.
@@ -156,19 +153,16 @@ message history, and separately delivered session context are not counted.
 
 | Model | Forced full | Default | Default selection |
 | --- | ---: | ---: | --- |
-| Opus 5 | 18,752 | 8,201 | Short |
-| Fable 5 | 18,314 | 9,115 | Short |
 | Opus 5.5 | 15,576 | 5,025 | Short |
 | Fable 5.2 | 20,102 | 9,551 | Short, with finishing and memory guidance |
 | Haiku 5.5 | 18,152 | 7,601 | Short, with guidance on finishing work and asking questions |
-| Sonnet 5 | 15,420 | 15,420 | Full |
-| Haiku 4.5 | 15,522 | 15,522 | Full |
 
-- **Templates.** Sonnet 5.5, Opus 5.5, and Opus 4.8 share `models/claude-lean`.
-  Fable 5.2 is the lean prompt plus its own sections. Haiku 5.5, Opus 5, and
-  Fable and Mythos 5 and 5.1 keep their own longer structures, and every
-  other Claude model uses the general `claude` template. Shared routing does
-  not imply that every older Claude ID was captured.
+- **Templates.** Sonnet 5.5 and Opus 5.5 share `models/claude-lean`. Fable
+  5.2 is the lean prompt plus its own sections, and Mythos 5.2 has its own
+  variant. Haiku 5.5 keeps its own longer structure, and every other Claude
+  model uses the general `claude` template. The templates for Opus 5, Opus
+  4.8, and Fable and Mythos 5 and 5.1 were removed with their catalog entries
+  on 2026-12-13.
 - **All Claude templates** open with "an agent working with the user toward
   their goals, using your own judgment along the way" and carry the paragraph
   on keeping what the agent learns about the user and the project out of
@@ -184,13 +178,8 @@ message history, and separately delivered session context are not counted.
   planning documents. It also says that `edit` works without a prior `read`
   when the text is already known. GPT-6.2 Sol and Inkling 2 Small needed more
   requests with that note ([measured](#aligned-with-codex-and-claude-code)).
-- **Fable and Mythos 5** require the final message to come "with no tool
-  calls after it" and keep their own rule on when to write a comment.
-- **Opus 5** describes how Wingman delivers session updates. Its own
-  delegation restriction gave way to the shared policy.
 - **Removed:** the sentence on matching the surrounding code's comment
-  density, naming, and idiom, which no request has carried since 2.1.319, and
-  a stale pre-mutation stop rule in Opus 4.8 and Fable and Mythos 5. The
+  density, naming, and idiom, which no request has carried since 2.1.319. The
   general template no longer treats reminder tags in tool output as trusted
   instructions.
 
@@ -213,7 +202,7 @@ message history, and separately delivered session context are not counted.
 ### Fallback
 
 Every model that is not Claude or GPT uses the fallback: Inkling, Gemini,
-Qwen, Nemotron, GLM, Kimi, MiniMax, Grok, DeepSeek, Mistral. The former Qwen,
+Qwen, Nemotron, GLM, Kimi, Grok, DeepSeek, Mistral. The former Qwen,
 GLM, Kimi, MiniMax, and Grok templates were paraphrases, not vendor captures:
 Qwen from Qwen Code, the others from VS Code Copilot's per-vendor prompts.
 Their sources hold no model-version-specific instructions. Qwen Code (0.25.2)
@@ -330,19 +319,11 @@ python3 scripts/capture-code-prompts.py codex --codex-catalog pkg/external/codex
   --model gpt-6.3-astra --model gpt-6.2-sol --model gpt-6.2-astra \
   --model gpt-6.1-sol --model gpt-6.1-terra --model gpt-6-astra \
   --model gpt-6-sol --model gpt-6-luna --model gpt-5.6-sol \
-  --model gpt-5.6-terra --model gpt-5.6-luna --model gpt-5.5
-
-python3 scripts/capture-code-prompts.py codex --codex-catalog pkg/external/codex/models_legacy.json \
-  --model gpt-5.4
+  --model gpt-5.6-terra --model gpt-5.6-luna
 
 python3 scripts/capture-code-prompts.py claude \
-  --model claude-sonnet-5-5 --model claude-haiku-5-5 \
-  --model claude-opus-5-5 --model claude-opus-5 --model claude-opus-4-8 \
-  --model claude-fable-5-2 --model claude-fable-5-1 --model claude-fable-5 \
-  --model claude-mythos-5-2 --model claude-mythos-5-1 --model claude-mythos-5 \
-  --model claude-sonnet-5 --model claude-opus-4-7 --model claude-sonnet-4-6 \
-  --model claude-opus-4-6 --model claude-sonnet-4-5 \
-  --model claude-opus-4-5 --model claude-haiku-4-5
+  --model claude-sonnet-5-5 --model claude-haiku-5-5 --model claude-opus-5-5 \
+  --model claude-fable-5-2 --model claude-mythos-5-2
 ```
 
 The printed directory contains executable provenance, per-run manifests with
@@ -362,8 +343,7 @@ agent's system prompt.
 
 ```bash
 python3 scripts/capture-agy-prompt.py \
-  --model gemini-3.1-pro-low --model gemini-3.1-pro-high \
-  --model gemini-3.7-flash-high --model gemini-3.8-flash-high
+  --model gemini-4-carbon --model gemini-4-neon --model gemini-4-hydrogen
 ```
 
 ## Measured on 2026-11-22

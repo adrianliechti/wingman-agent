@@ -45,17 +45,17 @@ func TestModelPickerOrdersByGenerationThenTierAndSelectsMediumDefault(t *testing
 }
 
 func TestModelSelectionByRole(t *testing.T) {
-	a := upstreamAgent("claude-sonnet-5", "claude-opus-4-8", "claude-haiku-4-5", "claude-fable-5")
+	a := upstreamAgent("claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2")
 	s := &sessionState{}
 	for _, mode := range []sessionMode{modeAgent, modePlan} {
 		s.setMode(mode)
 		for _, role := range []string{"", "default", "main"} {
-			if got := roleModelID(t, a, s, role); got != "claude-sonnet-5" {
+			if got := roleModelID(t, a, s, role); got != "claude-sonnet-5-5" {
 				t.Fatalf("%s/%s model = %q", mode, role, got)
 			}
 		}
 		for role, want := range map[string]string{
-			"complex": "claude-fable-5", "plan": "claude-fable-5", "utility": "claude-haiku-4-5",
+			"complex": "claude-opus-5-5", "plan": "claude-opus-5-5", "utility": "claude-haiku-5-5",
 		} {
 			if got := roleModelID(t, a, s, role); got != want {
 				t.Fatalf("%s/%s model = %q, want %q", mode, role, got, want)
@@ -64,15 +64,8 @@ func TestModelSelectionByRole(t *testing.T) {
 	}
 }
 
-func TestUtilityPrefersHaiku55(t *testing.T) {
-	a := upstreamAgent("claude-sonnet-5-5", "claude-haiku-4-5", "anthropic/claude-haiku-5-5")
-	if got := roleModelID(t, a, nil, "utility"); got != "anthropic/claude-haiku-5-5" {
-		t.Fatalf("utility model = %q, want anthropic/claude-haiku-5-5", got)
-	}
-}
-
 func TestExplicitSelectionDrivesDelegationFamily(t *testing.T) {
-	a := upstreamAgent("claude-sonnet-5", "claude-opus-4-8", "claude-haiku-4-5", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna")
+	a := upstreamAgent("claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna")
 	a.modelID = "gpt-6-sol"
 	s := &sessionState{}
 	s.setMode(modePlan)
@@ -83,16 +76,16 @@ func TestExplicitSelectionDrivesDelegationFamily(t *testing.T) {
 			t.Fatalf("%s model = %q, want %q", role, got, want)
 		}
 	}
-	s.modelID = "claude-fable-5"
-	a.upstreamModels["claude-fable-5"] = true
-	if got := roleModelID(t, a, s, "complex"); got != "claude-fable-5" {
+	s.modelID = "claude-fable-5-2"
+	a.upstreamModels["claude-fable-5-2"] = true
+	if got := roleModelID(t, a, s, "complex"); got != "claude-fable-5-2" {
 		t.Fatalf("complex replaced selected large model: %q", got)
 	}
 }
 
 func TestModelSelectionCrossFamilyFallback(t *testing.T) {
 	// Claude family with no small model: utility falls back to another family.
-	a := upstreamAgent("claude-sonnet-5", "gpt-5.6-luna")
+	a := upstreamAgent("claude-sonnet-5-5", "gpt-5.6-luna")
 	if got := roleModelID(t, a, nil, "utility"); got != "gpt-5.6-luna" {
 		t.Fatalf("utility model = %q, want gpt-5.6-luna", got)
 	}
@@ -155,11 +148,11 @@ func TestRoleModelPreservesUtilityDiscoveryAndAvailabilityRules(t *testing.T) {
 }
 
 func TestModelSelectionAcrossProviderPrefixes(t *testing.T) {
-	a := upstreamAgent("gpt-6-astra", "google/gemini-3.7-flash", "gemini-3.1-pro")
-	if got := roleModelID(t, a, nil, "main"); got != "google/gemini-3.7-flash" {
+	a := upstreamAgent("gpt-6-astra", "google/gemini-4-neon", "gemini-4-carbon")
+	if got := roleModelID(t, a, nil, "main"); got != "google/gemini-4-neon" {
 		t.Fatalf("main model = %q", got)
 	}
-	if got := roleModelID(t, a, nil, "complex"); got != "gemini-3.1-pro" {
+	if got := roleModelID(t, a, nil, "complex"); got != "gemini-4-carbon" {
 		t.Fatalf("complex model = %q, want the selected model's family", got)
 	}
 }
@@ -171,11 +164,9 @@ func TestModelSelectionPreservesConfiguredAliases(t *testing.T) {
 		want       string
 	}{
 		{"gpt-5.6", []string{"openai/gpt-5.6-sol"}, "openai/gpt-5.6-sol"},
-		{"MAI-Cyber-Flash", []string{"MAI-Cyber-Flash", "MAI-Cyber-2-Flash"}, "MAI-Cyber-Flash"},
 		{"GPT-6-SOL", []string{"openai/gpt-6-sol"}, "openai/gpt-6-sol"},
 		{"gpt-6-sol", []string{"gpt-6-sol", "openai/gpt-6-sol"}, "gpt-6-sol"},
 		{"qwen4-35b-a3b", []string{"qwen4-35b"}, "qwen4-35b"},
-		{"wingman-cyber", []string{"wingman", "wingman/Wingman-Cyber", "wingman-mini"}, "wingman/Wingman-Cyber"},
 		{"custom-deployment", []string{"custom-deployment"}, "custom-deployment"},
 	} {
 		t.Run(tc.configured, func(t *testing.T) {
@@ -202,13 +193,13 @@ func TestSessionAutoEffortOverridesGlobalSetting(t *testing.T) {
 			s := &sessionState{}
 			a.sessions["one"] = s
 			a.sessions["two"] = &sessionState{}
-			wantEffort := "low"
+			wantEffort := "medium"
 			var err error
 			if action == "auto" {
 				err = a.SetEffort(context.Background(), "one", "auto")
 			} else {
 				err = a.SetModel(context.Background(), "one", "gpt-6-sol")
-				wantEffort = ""
+				wantEffort = "medium"
 			}
 			if err != nil {
 				t.Fatal(err)
@@ -258,8 +249,8 @@ func TestReasoningOnlyGPTEffortDefaultsAndClampsOverrides(t *testing.T) {
 			a := upstreamAgent(id)
 			s := &sessionState{}
 
-			if got := a.effortFor(s); got != "low" {
-				t.Fatalf("default effort = %q, want low", got)
+			if m, _ := model.Find(id); a.effortFor(s) != m.Effort {
+				t.Fatalf("default effort = %q, want catalog default %q", a.effortFor(s), m.Effort)
 			}
 
 			a.effort = "none"
@@ -336,9 +327,8 @@ func TestGemini4CarbonModelSelectionAndEfforts(t *testing.T) {
 			if effort, values := a.Effort(""); effort != "auto" || !slices.Equal(values, want) {
 				t.Fatalf("effort selector = %q/%v, want auto/%v", effort, values, want)
 			}
-			// Unset effort sends no thinking level, leaving the API default.
-			if got := a.effortFor(nil); got != "" {
-				t.Fatalf("default effort = %q, want none sent", got)
+			if got := a.effortFor(nil); got != "medium" {
+				t.Fatalf("default effort = %q, want medium as in Antigravity", got)
 			}
 			for _, effort := range []string{"none", "xhigh", "max"} {
 				if err := a.SetEffort(t.Context(), "", effort); err == nil {
@@ -374,9 +364,8 @@ func TestGemini4NeonHydrogenModelSelectionAndEfforts(t *testing.T) {
 			if effort, values := a.Effort(""); effort != "auto" || !slices.Equal(values, want) {
 				t.Fatalf("effort selector = %q/%v, want auto/%v", effort, values, want)
 			}
-			// Unset effort sends no thinking level, leaving the API default.
-			if got := a.effortFor(nil); got != "" {
-				t.Fatalf("default effort = %q, want none sent", got)
+			if got := a.effortFor(nil); got != "medium" {
+				t.Fatalf("default effort = %q, want medium as in Antigravity", got)
 			}
 			for _, effort := range []string{"none", "max"} {
 				if err := a.SetEffort(t.Context(), "", effort); err == nil {
@@ -396,17 +385,17 @@ func TestGemini4NeonHydrogenModelSelectionAndEfforts(t *testing.T) {
 }
 
 func TestGemini4CarbonIsPreferredComplexModel(t *testing.T) {
-	a := upstreamAgent("gemini-3.8-flash", "gemini-4-argon", "google/gemini-4-carbon", "google/gemini-4-hydrogen")
+	a := upstreamAgent("google/gemini-4-carbon", "google/gemini-4-hydrogen")
 	if got := roleModelID(t, a, nil, "main"); got != "google/gemini-4-hydrogen" {
 		t.Fatalf("main model = %q", got)
 	}
 	if got := roleModelID(t, a, nil, "complex"); got != "google/gemini-4-carbon" {
-		t.Fatalf("complex model = %q, want Carbon ahead of Argon", got)
+		t.Fatalf("complex model = %q, want Carbon", got)
 	}
 }
 
 func TestGemini4NeonIsPreferredMainModel(t *testing.T) {
-	a := upstreamAgent("gemini-3.8-flash", "google/gemini-4-carbon", "google/gemini-4-hydrogen", "gemini-4-neon")
+	a := upstreamAgent("google/gemini-4-carbon", "google/gemini-4-hydrogen", "gemini-4-neon")
 	if got := roleModelID(t, a, nil, "main"); got != "gemini-4-neon" {
 		t.Fatalf("main model = %q, want Neon ahead of Hydrogen", got)
 	}
@@ -465,7 +454,7 @@ func TestQwen38EffortDefaultsAndClampsOverrides(t *testing.T) {
 }
 
 func TestModelAndEffortSelectionSurviveModeSwitches(t *testing.T) {
-	a := upstreamAgent("claude-sonnet-5", "claude-opus-4-8", "claude-fable-5")
+	a := upstreamAgent("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2")
 	s := &sessionState{}
 	a.sessions["sid"] = s
 	ctx := context.Background()
@@ -473,7 +462,7 @@ func TestModelAndEffortSelectionSurviveModeSwitches(t *testing.T) {
 		if err := a.SetMode(ctx, "sid", mode); err != nil {
 			t.Fatal(err)
 		}
-		if err := a.SetModel(ctx, "sid", "claude-fable-5"); err != nil {
+		if err := a.SetModel(ctx, "sid", "claude-fable-5-2"); err != nil {
 			t.Fatal(err)
 		}
 		if err := a.SetEffort(ctx, "sid", "max"); err != nil {
@@ -483,7 +472,7 @@ func TestModelAndEffortSelectionSurviveModeSwitches(t *testing.T) {
 			if err := a.SetMode(ctx, "sid", next); err != nil {
 				t.Fatal(err)
 			}
-			if _, got := a.Models("sid"); got != "claude-fable-5" {
+			if _, got := a.Models("sid"); got != "claude-fable-5-2" {
 				t.Fatalf("model after %s -> %s = %q", mode, next, got)
 			}
 			if got, _ := a.Effort("sid"); got != "max" || a.effortFor(s) != "max" {
@@ -494,8 +483,8 @@ func TestModelAndEffortSelectionSurviveModeSwitches(t *testing.T) {
 }
 
 func TestSetModelResetsEffort(t *testing.T) {
-	a := upstreamAgent("claude-sonnet-5", "gpt-5.6-terra", "claude-opus-4-8")
-	a.modelID = "claude-sonnet-5"
+	a := upstreamAgent("claude-sonnet-5-5", "gpt-5.6-terra", "claude-opus-5-5")
+	a.modelID = "claude-sonnet-5-5"
 	s := &sessionState{}
 	a.sessions["sid"] = s
 	ctx := context.Background()
@@ -519,14 +508,14 @@ func TestSetModelResetsEffort(t *testing.T) {
 	if err := a.SetEffort(ctx, "sid", "low"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SetModel(ctx, "sid", "claude-opus-4-8"); err != nil {
+	if err := a.SetModel(ctx, "sid", "claude-opus-5-5"); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := a.Effort("sid"); got != "auto" {
 		t.Fatalf("plan effort after switch = %q, want auto", got)
 	}
-	if got := a.effortFor(s); got != "" {
-		t.Fatalf("auto effort = %q, want provider default", got)
+	if got := a.effortFor(s); got != "medium" {
+		t.Fatalf("auto effort = %q, want the model default medium", got)
 	}
 }
 
@@ -603,19 +592,15 @@ func TestModelOptionsAdvertiseSupportedEfforts(t *testing.T) {
 
 func TestModelClass(t *testing.T) {
 	tests := map[string]model.Class{
-		"gpt-6-astra":       model.ClassLarge,
-		"claude-opus-5-5":   model.ClassLarge,
-		"claude-opus-5":     model.ClassLarge,
-		"claude-opus-4-8":   model.ClassLarge,
-		"gpt-5.6-sol":       model.ClassLarge,
-		"claude-fable-5":    model.ClassLarge,
-		"claude-sonnet-5-5": model.ClassMedium,
-		"claude-sonnet-5":   model.ClassMedium,
-		"gpt-5.6-terra":     model.ClassMedium,
-		"gpt-5.3-codex":     model.ClassMedium,
-		"claude-haiku-4-5":  model.ClassSmall,
-		"gpt-5.6-luna":      model.ClassSmall,
-		"deepseek-v4-flash": model.ClassSmall,
+		"gpt-6-astra":         model.ClassLarge,
+		"claude-opus-5-5":     model.ClassLarge,
+		"gpt-5.6-sol":         model.ClassLarge,
+		"claude-fable-5-2":    model.ClassLarge,
+		"claude-sonnet-5-5":   model.ClassMedium,
+		"gpt-5.6-terra":       model.ClassMedium,
+		"claude-haiku-5-5":    model.ClassSmall,
+		"gpt-5.6-luna":        model.ClassSmall,
+		"deepseek-v4.1-flash": model.ClassSmall,
 	}
 	for id, want := range tests {
 		if got := model.ClassOf(id); got != want {
@@ -623,20 +608,20 @@ func TestModelClass(t *testing.T) {
 		}
 	}
 
-	if model.Family("claude-sonnet-5") != "claude" || model.Family("gpt-5.6-sol") != "gpt" {
+	if model.Family("claude-sonnet-5-5") != "claude" || model.Family("gpt-5.6-sol") != "gpt" {
 		t.Fatal("ModelFamilyOf broken")
 	}
 }
 
 func TestExplicitDelegationModelsDoNotChangeSessionSelection(t *testing.T) {
-	a := upstreamAgent("claude-sonnet-5", "claude-opus-4-8", "claude-haiku-4-5", "claude-fable-5")
-	a.complexModel = "claude-fable-5"
-	a.utilityModel = "claude-sonnet-5"
-	s := &sessionState{modelID: "claude-opus-4-8"}
+	a := upstreamAgent("claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2")
+	a.complexModel = "claude-fable-5-2"
+	a.utilityModel = "claude-sonnet-5-5"
+	s := &sessionState{modelID: "claude-opus-5-5"}
 	for _, mode := range []sessionMode{modeAgent, modePlan} {
 		s.setMode(mode)
 		for role, want := range map[string]string{
-			"default": "claude-opus-4-8", "complex": "claude-fable-5", "plan": "claude-fable-5", "utility": "claude-sonnet-5",
+			"default": "claude-opus-5-5", "complex": "claude-fable-5-2", "plan": "claude-fable-5-2", "utility": "claude-sonnet-5-5",
 		} {
 			if got := roleModelID(t, a, s, role); got != want {
 				t.Fatalf("%s/%s model = %q, want %q", mode, role, got, want)
@@ -646,7 +631,7 @@ func TestExplicitDelegationModelsDoNotChangeSessionSelection(t *testing.T) {
 }
 
 func TestUnavailableDelegationTierKeepsSelectedModel(t *testing.T) {
-	a := upstreamAgent("claude-sonnet-5", "gpt-6-sol")
+	a := upstreamAgent("claude-sonnet-5-5", "gpt-6-sol")
 	a.modelID = "gpt-6-sol"
 	for _, role := range []string{"complex", "utility"} {
 		if got := roleModelID(t, a, nil, role); got != "gpt-6-sol" {
@@ -660,22 +645,22 @@ func TestUnavailableDelegationTierKeepsSelectedModel(t *testing.T) {
 }
 
 func TestWebSessionSettingsDoNotChangeOtherSessionsOrDefaults(t *testing.T) {
-	a := upstreamAgent("gpt-5.4", "gpt-5.5")
+	a := upstreamAgent("gpt-6-sol", "gpt-6-luna")
 	a.cfg.IsolateSessions = true
-	a.modelID = "gpt-5.4"
+	a.modelID = "gpt-6-sol"
 	a.sessions["one"] = &sessionState{}
 	a.sessions["two"] = &sessionState{}
-	if err := a.SetModel(context.Background(), "one", "gpt-5.5"); err != nil {
+	if err := a.SetModel(context.Background(), "one", "gpt-6-luna"); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.SetEffort(context.Background(), "one", "high"); err != nil {
 		t.Fatal(err)
 	}
-	if _, got := a.Models("one"); got != "gpt-5.5" {
+	if _, got := a.Models("one"); got != "gpt-6-luna" {
 		t.Fatalf("first model: %s", got)
 	}
 	for _, sid := range []string{"two", ""} {
-		if _, got := a.Models(sid); got != "gpt-5.4" {
+		if _, got := a.Models(sid); got != "gpt-6-sol" {
 			t.Fatalf("%q model changed: %s", sid, got)
 		}
 		if got, _ := a.Effort(sid); got == "high" {

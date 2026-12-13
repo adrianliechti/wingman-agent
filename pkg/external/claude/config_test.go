@@ -39,27 +39,19 @@ func TestConfigPrefersLatestAvailableModels(t *testing.T) {
 			want: ClaudeConfig{FableModel: "claude-fable-5-2", DefaultModel: "claude-fable-5-2"},
 		},
 		{
-			name: "older backend fallback",
-			ids:  []string{"claude-haiku-4-5", "claude-sonnet-5", "claude-opus-5", "claude-fable-5"},
-			want: ClaudeConfig{
-				HaikuModel: "claude-haiku-4-5", SonnetModel: "claude-sonnet-5",
-				OpusModel: "claude-opus-5", FableModel: "claude-fable-5",
-			},
-		},
-		{
 			name: "no fable or haiku",
-			ids:  []string{"claude-sonnet-4-6"},
-			want: ClaudeConfig{SonnetModel: "claude-sonnet-4-6"},
+			ids:  []string{"claude-sonnet-5-5"},
+			want: ClaudeConfig{SonnetModel: "claude-sonnet-5-5"},
 		},
 		{
 			name: "opus only",
-			ids:  []string{"claude-opus-4-6"},
-			want: ClaudeConfig{OpusModel: "claude-opus-4-6", DefaultModel: "claude-opus-4-6"},
+			ids:  []string{"claude-opus-5-5"},
+			want: ClaudeConfig{OpusModel: "claude-opus-5-5", DefaultModel: "claude-opus-5-5"},
 		},
 		{
 			name: "haiku only",
-			ids:  []string{"claude-haiku-4-5"},
-			want: ClaudeConfig{HaikuModel: "claude-haiku-4-5", DefaultModel: "claude-haiku-4-5"},
+			ids:  []string{"claude-haiku-5-5"},
+			want: ClaudeConfig{HaikuModel: "claude-haiku-5-5", DefaultModel: "claude-haiku-5-5"},
 		},
 		{
 			name: "haiku versions only",
@@ -210,8 +202,8 @@ func TestConfigPreservesProviderIDs(t *testing.T) {
 		fmt.Fprint(w, `{"object":"list","data":[
 			{"id":"anthropic/CLAUDE-SONNET-5-5","object":"model"},
 			{"id":"anthropic/claude-opus-5-5","object":"model"},
-			{"id":"claude-haiku-4-5:latest","object":"model"},
-			{"id":"~anthropic/claude-fable-5-1","object":"model"},
+			{"id":"claude-haiku-5-5:latest","object":"model"},
+			{"id":"~anthropic/claude-fable-5-2","object":"model"},
 			{"id":"gpt-6-astra","object":"model"}
 		]}`)
 	}))
@@ -220,7 +212,7 @@ func TestConfigPreservesProviderIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.SonnetModel != "anthropic/CLAUDE-SONNET-5-5" || cfg.OpusModel != "anthropic/claude-opus-5-5" || cfg.HaikuModel != "claude-haiku-4-5:latest" || cfg.FableModel != "~anthropic/claude-fable-5-1" {
+	if cfg.SonnetModel != "anthropic/CLAUDE-SONNET-5-5" || cfg.OpusModel != "anthropic/claude-opus-5-5" || cfg.HaikuModel != "claude-haiku-5-5:latest" || cfg.FableModel != "~anthropic/claude-fable-5-2" {
 		t.Fatalf("config did not preserve provider IDs: %+v", cfg)
 	}
 }

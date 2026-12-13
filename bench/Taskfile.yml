@@ -3,8 +3,8 @@ version: "3"
 vars:
   DATASET: '{{default "terminal-bench/terminal-bench@4.0.0" .DATASET}}'
   ENVIRONMENT: '{{default "modal" .ENVIRONMENT}}'
-  MODEL: '{{default "openai/gpt-5.4" .MODEL}}'
-  WINGMAN_MODEL: '{{default "gpt-5.4" .WINGMAN_MODEL}}'
+  MODEL: '{{default "openai/gpt-6.2-sol" .MODEL}}'
+  WINGMAN_MODEL: '{{default "gpt-6.2-sol" .WINGMAN_MODEL}}'
   CONCURRENCY: '{{default "1" .CONCURRENCY}}'
   AGENT_TIMEOUT_MULTIPLIER: '{{default "1" .AGENT_TIMEOUT_MULTIPLIER}}'
   INCLUDE: '{{default "" .INCLUDE}}'

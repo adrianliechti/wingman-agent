@@ -40,7 +40,7 @@ task -t bench/Taskfile.yml quick
 Override the model for your provider:
 
 ```bash
-task -t bench/Taskfile.yml quick MODEL=openai/gpt-5.4 WINGMAN_MODEL=gpt-5.4
+task -t bench/Taskfile.yml quick MODEL=openai/gpt-6.2-sol WINGMAN_MODEL=gpt-6.2-sol
 ```
 
 Run the full Terminal-Bench 4 dataset on Modal with four concurrent trials

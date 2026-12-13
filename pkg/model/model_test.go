@@ -15,29 +15,24 @@ func TestCurrentProviderModels(t *testing.T) {
 		context int
 		output  int
 	}{
-		{"wingman", "Wingman", ClassMedium, 400_000, 128_000},
-		{"wingman-mini", "Wingman Mini", ClassSmall, 400_000, 128_000},
-		{"wingman-cyber", "Wingman Cyber", ClassMedium, 400_000, 128_000},
 		{"thinkingmachines/Inkling-2-Small", "Inkling 2 Small", ClassSmall, 1_048_576, 131_072},
 		{"thinkingmachines/Inkling-2-Mini", "Inkling 2 Mini", ClassSmall, 1_048_576, 131_072},
-		{"microsoft/MAI-Cyber-2-Flash", "MAI Cyber 2 Flash", ClassMedium, 1_000_000, 64_000},
-		{"MAI-Cyber-1.1-Flash", "MAI Cyber 1.1 Flash", ClassMedium, 256_000, 64_000},
-		{"MAI-Cyber-1-Flash", "MAI Cyber 1 Flash", ClassMedium, 256_000, 64_000},
+		{"kimi-k3.1-pro", "Kimi K3.1 Pro", ClassLarge, 1_048_576, 131_072},
+		{"moonshotai/kimi-k3.1-pro", "Kimi K3.1 Pro", ClassLarge, 1_048_576, 131_072},
 		{"kimi-k3", "Kimi K3", ClassLarge, 1_048_576, 131_072},
+		{"glm-5.4", "GLM 5.4", ClassMedium, 1_000_000, 131_072},
+		{"z-ai/glm-5.4", "GLM 5.4", ClassMedium, 1_000_000, 131_072},
 		{"glm-5.3", "GLM 5.3", ClassMedium, 1_000_000, 131_072},
-		{"gemini-3.7-flash", "Gemini 3.7 Flash", ClassMedium, 1_114_112, 65_536},
-		{"gemini-4-argon", "Gemini 4 Argon", ClassLarge, 1_048_576, 65_536},
 		{"gemini-4-carbon", "Gemini 4 Carbon", ClassLarge, 1_048_576, 65_536},
 		{"gemini-4-neon", "Gemini 4 Neon", ClassMedium, 1_048_576, 65_536},
 		{"gemini-4-hydrogen", "Gemini 4 Hydrogen", ClassMedium, 1_048_576, 65_536},
-		{"minimax-m3", "MiniMax M3", ClassLarge, 1_000_000, 128_000},
-		{"MiniMax-M3", "MiniMax M3", ClassLarge, 1_000_000, 128_000},
 		{"grok-4.6", "Grok 4.6", ClassLarge, 500_000, 500_000},
 		{"grok-4.7", "Grok 4.7", ClassLarge, 500_000, 500_000},
-		{"gemini-3.8-flash", "Gemini 3.8 Flash", ClassMedium, 1_114_112, 65_536},
 		{"glm-5.3-flash", "GLM 5.3 Flash", ClassSmall, 1_000_000, 131_072},
 		{"deepseek-v4.1-flash", "DeepSeek V4.1 Flash", ClassSmall, 1_000_000, 384_000},
 		{"mistral-large-4", "Mistral Large 4", ClassLarge, 1_048_576, 262_144},
+		{"mistral-small-4", "Mistral Small 4", ClassSmall, 256_000, 256_000},
+		{"mistralai/mistral-small-2603", "Mistral Small 4", ClassSmall, 256_000, 256_000},
 		{"qwen/qwen4-max", "Qwen 4 Max", ClassLarge, 1_000_000, 131_072},
 		{"Qwen/Qwen4-35B-A3B", "Qwen4 35B", ClassSmall, 1_000_000, 131_072},
 		{"qwen3.8-flash", "Qwen 3.8 Flash", ClassSmall, 1_000_000, 131_072},
@@ -45,8 +40,6 @@ func TestCurrentProviderModels(t *testing.T) {
 		{"claude-haiku-5-5", "Claude Haiku 5.5", ClassSmall, 1_000_000, 128_000},
 		{"claude-opus-5-5", "Claude Opus 5.5", ClassLarge, 1_000_000, 128_000},
 		{"claude-fable-5-2", "Claude Fable 5.2", ClassLarge, 1_000_000, 128_000},
-		{"claude-fable-5-1", "Claude Fable 5.1", ClassLarge, 1_000_000, 128_000},
-		{"claude-mythos-5-1", "Claude Mythos 5.1", ClassLarge, 1_000_000, 128_000},
 		{"gpt-6.3-astra", "GPT 6.3 Astra", ClassLarge, 1_050_000, 128_000},
 		{"gpt-6.2-astra", "GPT 6.2 Astra", ClassLarge, 1_050_000, 128_000},
 		{"gpt-6.2-sol", "GPT 6.2 Sol", ClassMedium, 1_050_000, 128_000},
@@ -85,17 +78,12 @@ func TestCurrentProviderModelAvailability(t *testing.T) {
 		"gpt-5.4-nano":       true,
 		"kimi-k3":            true,
 		"glm-5.3":            true,
-		"MiniMax-M3":         true,
 		"grok-4.6":           true,
 		"qwen/qwen4-max":     true,
 		"qwen4-35b-a3b":      true,
 		"qwen3.8-max":        true,
 		"inkling-2-mini":     true,
 		"inkling-2-small":    true,
-
-		"MAI-Cyber-2-Flash":   true,
-		"MAI-Cyber-1.1-Flash": true,
-		"MAI-Cyber-1-Flash":   true,
 	})
 
 	ids := make([]string, 0, len(available))
@@ -105,55 +93,12 @@ func TestCurrentProviderModelAvailability(t *testing.T) {
 
 	want := []string{
 		"gpt-6.3-astra", "gpt-6.2-astra", "openai/gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
-		"gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5-mini",
-		"claude-sonnet-5-5", "glm-5.3", "kimi-k3", "MiniMax-M3", "grok-4.6",
+		"gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
+		"claude-sonnet-5-5", "glm-5.3", "kimi-k3", "grok-4.6",
 		"qwen/qwen4-max", "qwen4-35b-a3b", "qwen3.8-max",
 		"inkling-2-small", "inkling-2-mini",
-		"MAI-Cyber-2-Flash", "MAI-Cyber-1.1-Flash", "MAI-Cyber-1-Flash",
 	}
 	if !slices.Equal(ids, want) {
-		t.Fatalf("Available() ids = %v, want %v", ids, want)
-	}
-}
-
-func TestWingmanDeployments(t *testing.T) {
-	const cyber = "~wingman/WINGMAN-CYBER:latest"
-	available := Available(map[string]bool{
-		"wingman":              true,
-		"wingman-cyber":        true,
-		cyber:                  true,
-		"wingman-mini":         true,
-		"wingman-experimental": true,
-		"openai/wingman-cyber": true,
-		"gpt-6.2-sol":          true,
-	})
-	var ids []string
-	for _, m := range available {
-		ids = append(ids, m.ID)
-		if m.Namespace == "wingman" && (m.ContextTokens() != 400_000 || m.OutputTokens() != 128_000 || m.InputTokens() != 272_000) {
-			t.Errorf("unexpected limits for %q: %+v", m.ID, m)
-		}
-	}
-	if want := []string{"gpt-6.2-sol", "wingman", cyber, "wingman-mini"}; !slices.Equal(ids, want) {
-		t.Fatalf("Available() IDs = %v, want %v", ids, want)
-	}
-	if got := CanonicalID(cyber); got != "wingman-cyber" {
-		t.Errorf("CanonicalID(%q) = %q, want wingman-cyber", cyber, got)
-	}
-}
-
-func TestClaude51ModelAvailability(t *testing.T) {
-	available := Available(map[string]bool{
-		"claude-fable-5-1":  true,
-		"claude-mythos-5-1": true,
-	})
-
-	ids := make([]string, 0, len(available))
-	for _, m := range available {
-		ids = append(ids, m.ID)
-	}
-
-	if want := []string{"claude-fable-5-1", "claude-mythos-5-1"}; !slices.Equal(ids, want) {
 		t.Fatalf("Available() ids = %v, want %v", ids, want)
 	}
 }
@@ -168,7 +113,7 @@ func TestFable52ModelAvailability(t *testing.T) {
 	for _, m := range available {
 		ids = append(ids, m.ID)
 	}
-	want := []string{"~anthropic/CLAUDE-FABLE-5-2:latest", "claude-fable-5-1", "claude-fable-5"}
+	want := []string{"~anthropic/CLAUDE-FABLE-5-2:latest"}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("Available() ids = %v, want %v", ids, want)
 	}
@@ -176,7 +121,7 @@ func TestFable52ModelAvailability(t *testing.T) {
 
 func TestAlwaysThinkingClaudeEfforts(t *testing.T) {
 	want := []string{"low", "medium", "high", "xhigh", "max"}
-	for _, id := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5", "claude-mythos-5-1"} {
+	for _, id := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"} {
 		t.Run(id, func(t *testing.T) {
 			got, ok := Find(id)
 			if !ok {
@@ -206,7 +151,7 @@ func TestGPT6Verbosity(t *testing.T) {
 // Gemini 4 models share one window between input, thinking, and output, and
 // offer three thinking levels.
 func TestGemini4LimitsAndEfforts(t *testing.T) {
-	for _, id := range []string{"gemini-4-carbon", "gemini-4-argon", "~google/GEMINI-4-CARBON:latest"} {
+	for _, id := range []string{"gemini-4-carbon", "~google/GEMINI-4-CARBON:latest"} {
 		t.Run(id, func(t *testing.T) {
 			got, ok := Find(id)
 			if !ok {
@@ -238,7 +183,6 @@ func TestGemini4NeonHydrogenSharedWindow(t *testing.T) {
 // Carbon is the stronger reasoning model, so it is the preferred Gemini 4 pick.
 func TestGemini4ModelAvailability(t *testing.T) {
 	available := Available(map[string]bool{
-		"gemini-4-argon":           true,
 		"google/gemini-4-hydrogen": true,
 		"gemini-4-neon":            true,
 		"google/gemini-4-carbon":   true,
@@ -248,7 +192,7 @@ func TestGemini4ModelAvailability(t *testing.T) {
 	for _, m := range available {
 		ids = append(ids, m.ID)
 	}
-	want := []string{"google/gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "google/gemini-4-hydrogen", "gemini-3.8-flash"}
+	want := []string{"google/gemini-4-carbon", "gemini-4-neon", "google/gemini-4-hydrogen"}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("Available() ids = %v, want %v", ids, want)
 	}
@@ -261,17 +205,11 @@ func TestNemotronModels(t *testing.T) {
 		class   Class
 		efforts []string
 	}{
-		{"nemotron-3-ultra:cloud", "Nemotron 3 Ultra", ClassLarge, []string{"none", "medium", "high"}},
-		{"nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra", ClassLarge, []string{"none", "medium", "high"}},
 		{"nvidia/nemotron-3.5-super-vl", "Nemotron 3.5 Super", ClassMedium, []string{"none", "medium", "high"}},
 		{"nemotron-3.5-super:120b-a12b-q4_K_M", "Nemotron 3.5 Super", ClassMedium, []string{"none", "medium", "high"}},
 		{"nemotron-3.5-bolt:74b-a9b-iq2", "Nemotron 3.5 Bolt", ClassMedium, []string{"none", "medium", "high"}},
 		{"nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB", "Nemotron 3.5 Bolt", ClassMedium, []string{"none", "medium", "high"}},
 		{"nvidia/nemotron-3.5-lightning:free", "Nemotron 3.5 Lightning", ClassSmall, []string{"none", "high"}},
-		{"nvidia/nemotron-3-super-120b-a12b", "Nemotron 3 Super", ClassMedium, []string{"none", "low", "high"}},
-		{"nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8", "Nemotron 3 Super", ClassMedium, []string{"none", "low", "high"}},
-		{"nemotron-3-nano:4b", "Nemotron 3 Nano", ClassSmall, []string{"none", "high"}},
-		{"nvidia/nemotron-3-nano-30b-a3b", "Nemotron 3 Nano", ClassSmall, []string{"none", "high"}},
 	}
 
 	for _, tc := range cases {
@@ -289,8 +227,8 @@ func TestNemotronModels(t *testing.T) {
 		})
 	}
 
-	if got, ok := Find("qwen/nemotron-3-super"); ok {
-		t.Fatalf("Find(qwen/nemotron-3-super) = %+v; want no cross-provider match", got)
+	if got, ok := Find("qwen/nemotron-3.5-super"); ok {
+		t.Fatalf("Find(qwen/nemotron-3.5-super) = %+v; want no cross-provider match", got)
 	}
 }
 
@@ -306,20 +244,6 @@ func TestQwen38Efforts(t *testing.T) {
 				t.Fatalf("Find(%q).Efforts = %v, want %v", id, got.Efforts, want)
 			}
 		})
-	}
-}
-
-func TestDeepSeekFlash0731IsPreferred(t *testing.T) {
-	available := Available(map[string]bool{
-		"deepseek/deepseek-v4-flash":      true,
-		"deepseek/deepseek-v4-flash-0731": true,
-	})
-
-	if len(available) != 2 {
-		t.Fatalf("Available() = %+v, want both DeepSeek Flash models", available)
-	}
-	if available[0].ID != "deepseek/deepseek-v4-flash-0731" || available[1].ID != "deepseek/deepseek-v4-flash" {
-		t.Fatalf("Available() ids = [%q, %q], want 0731 before normal Flash", available[0].ID, available[1].ID)
 	}
 }
 
@@ -342,7 +266,6 @@ func TestOllamaModelMapping(t *testing.T) {
 		{"qwen/qwen3.8-flash", "Qwen 3.8 Flash", 1_000_000},
 		{"deepseek/deepseek-flash", "DeepSeek V4.1 Flash", 1_000_000},
 		{"deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash", 1_000_000},
-		{"deepseek/deepseek-v4-pro-0813", "DeepSeek V4 Pro", 1_000_000},
 		{"openai/gpt-5.6-sol", "GPT 5.6 Sol", 1_050_000},
 		{"openai/gpt-6-astra", "GPT 6 Astra", 1_050_000},
 		{"GPT-5.6-SOL:27B-MLX", "GPT 5.6 Sol", 1_050_000},
@@ -378,8 +301,6 @@ func TestCanonicalID(t *testing.T) {
 		"qwen/qwen4-35b":                     "qwen4-35b-a3b",
 		"qwen/qwen3.8-27b:Q4_K_M":            "qwen3.8",
 		"anthropic/claude-sonnet-5-5:latest": "claude-sonnet-5-5",
-		"MiniMax-M3":                         "minimax-m3",
-		"MAI-Cyber-Flash":                    "MAI-Cyber-Flash",
 		"anthropic/gpt-6-astra":              "anthropic/gpt-6-astra",
 		"unknown/deployment:tag":             "unknown/deployment:tag",
 		"gpt-5.6-sol-preview":                "gpt-5.6-sol-preview",
@@ -402,26 +323,19 @@ func TestProviderPrefixedModelMapping(t *testing.T) {
 	}
 
 	cases := map[string]string{
-		"anthropic/claude-sonnet-5":   "Claude Sonnet 5",
 		"anthropic/claude-sonnet-5-5": "Claude Sonnet 5.5",
 		"anthropic/claude-haiku-5-5":  "Claude Haiku 5.5",
 		"anthropic/claude-opus-5-5":   "Claude Opus 5.5",
-		"anthropic/claude-fable-5-1":  "Claude Fable 5.1",
-		"anthropic/claude-mythos-5-1": "Claude Mythos 5.1",
 		"openai/gpt-5.6-sol":          "GPT 5.6 Sol",
 		"openai/gpt-6-astra":          "GPT 6 Astra",
 		"openai/gpt-6.1-sol":          "GPT 6.1 Sol",
 		"openai/gpt-6.1-terra":        "GPT 6.1 Terra",
 		"openai/gpt-6-sol":            "GPT 6 Sol",
 		"openai/gpt-6-luna":           "GPT 6 Luna",
-		"google/gemini-3.1-pro":       "Gemini 3.1 Pro",
 		"google/gemini-4-carbon":      "Gemini 4 Carbon",
 		"google/gemini-4-neon":        "Gemini 4 Neon",
 		"z-ai/glm-5.3":                "GLM 5.3",
-		"deepseek/deepseek-v4-pro":    "DeepSeek V4 Pro",
-		"mistralai/mistral-medium":    "Mistral Medium 3.5",
 		"moonshotai/kimi-k3":          "Kimi K3",
-		"minimax/minimax-m3":          "MiniMax M3",
 		"x-ai/grok-4.6":               "Grok 4.6",
 		"qwen/qwen3.8-27b":            "Qwen 3.8",
 	}
@@ -433,7 +347,7 @@ func TestProviderPrefixedModelMapping(t *testing.T) {
 		}
 	}
 
-	for _, id := range []string{"anthropic/gpt-5.6-sol", "openai/claude-sonnet-5", "unknown/qwen3.8-27b"} {
+	for _, id := range []string{"anthropic/gpt-5.6-sol", "openai/claude-sonnet-5-5", "unknown/qwen3.8-27b"} {
 		if got, ok := Find(id); ok {
 			t.Errorf("Find(%q) = %+v; want no cross-provider match", id, got)
 		}
@@ -448,7 +362,6 @@ func TestCurrentProviderModelClassification(t *testing.T) {
 	}{
 		{"kimi-k3", "kimi", ClassLarge},
 		{"glm-5.3", "glm", ClassMedium},
-		{"MiniMax-M3", "minimax", ClassLarge},
 		{"grok-4.6", "grok", ClassLarge},
 		{"gpt-6-astra", "gpt", ClassLarge},
 		{"gpt-6-sol", "gpt", ClassMedium},
@@ -457,7 +370,6 @@ func TestCurrentProviderModelClassification(t *testing.T) {
 		{"claude-sonnet-5-5", "claude", ClassMedium},
 		{"anthropic/claude-sonnet-5-5", "claude", ClassMedium},
 		{"~openai/GPT-6-ASTRA:latest", "gpt", ClassLarge},
-		{"google/gemini-3.7-flash", "gemini", ClassMedium},
 		{"google/gemini-4-carbon", "gemini", ClassLarge},
 		{"google/gemini-4-neon", "gemini", ClassMedium},
 		{"qwen/qwen3.8-27b:latest", "qwen3", ClassMedium},
@@ -475,6 +387,54 @@ func TestCurrentProviderModelClassification(t *testing.T) {
 
 func TestRemovedModelsAreNotInCatalog(t *testing.T) {
 	for _, id := range []string{
+		"gemini-4-argon",
+		"glm-5.2",
+		"deepseek-v4-pro",
+		"deepseek-v4-flash-0731",
+		"deepseek-v4-flash",
+		"mistral-medium",
+		"mistral-small",
+		"minimax-m3",
+		"nemotron-3-ultra",
+		"nemotron-3-super",
+		"nemotron-3-nano",
+		"wingman",
+		"wingman-cyber",
+		"wingman-mini",
+		"gpt-5.5",
+		"gpt-5.4",
+		"gpt-5.4-mini",
+		"gpt-5.3-codex",
+		"gpt-5.3-codex-spark",
+		"gpt-5.2-codex",
+		"gpt-5.2",
+		"gpt-5.1-codex-max",
+		"gpt-5.1-codex",
+		"gpt-5.1",
+		"gpt-5.1-codex-mini",
+		"gpt-5-codex",
+		"gpt-5",
+		"gpt-5-mini",
+		"gemini-3.8-flash",
+		"gemini-3.7-flash",
+		"gemini-3.6-flash",
+		"gemini-3.5-flash",
+		"gemini-3.5-flash-lite",
+		"gemini-3.1-pro",
+		"gemini-3.1-flash-lite",
+		"claude-fable-5-1",
+		"claude-mythos-5-1",
+		"claude-opus-5",
+		"claude-fable-5",
+		"claude-mythos-5",
+		"claude-sonnet-5",
+		"claude-opus-4-8",
+		"claude-opus-4-7",
+		"claude-opus-4-6",
+		"claude-sonnet-4-6",
+		"claude-opus-4-5",
+		"claude-sonnet-4-5",
+		"claude-haiku-4-5",
 		"claude-haiku-4-6",
 		"gpt-5.4-nano",
 		"glm-5",
@@ -508,5 +468,37 @@ func TestKimiK3HasNoCustomEffortProtocol(t *testing.T) {
 	}
 	if m.Effort != "" || len(m.Efforts) != 0 {
 		t.Fatalf("Kimi K3 effort configuration = %q/%v, want none", m.Effort, m.Efforts)
+	}
+}
+
+// With no effort selected: Codex 0.177.4 with its live model list of 2026-12-13, Claude Code 2.1.346 and Antigravity 1.5.30.
+func TestDefaultEffortFollowsVendorAgent(t *testing.T) {
+	for id, want := range map[string]string{
+		"gpt-6.3-astra": "medium", "gpt-6.2-astra": "low", "gpt-6.2-sol": "low", "gpt-6.1-sol": "low",
+		"gpt-6.1-terra": "low", "gpt-6-astra": "medium", "gpt-5.6-sol": "low",
+		"gpt-6-sol": "medium", "gpt-6-luna": "medium", "gpt-5.6-terra": "medium", "gpt-5.6-luna": "medium",
+
+		"claude-opus-5-5": "medium", "claude-sonnet-5-5": "medium", "claude-haiku-5-5": "medium", "claude-fable-5-2": "medium",
+
+		"gemini-4-carbon": "medium", "gemini-4-neon": "medium", "gemini-4-hydrogen": "medium",
+
+		"glm-5.4": "", "kimi-k3.1-pro": "", "deepseek-v4.1-flash": "",
+	} {
+		m, ok := Find(id)
+		if !ok {
+			t.Errorf("%s missing from catalog", id)
+			continue
+		}
+		if m.Effort != want {
+			t.Errorf("%s default effort = %q, want %q", id, m.Effort, want)
+		}
+	}
+}
+
+func TestDefaultEffortIsSupported(t *testing.T) {
+	for _, m := range Models {
+		if m.Effort != "" && len(m.Efforts) > 0 && !slices.Contains(m.Efforts, m.Effort) {
+			t.Errorf("%s default effort %q is not in %v", m.ID, m.Effort, m.Efforts)
+		}
 	}
 }

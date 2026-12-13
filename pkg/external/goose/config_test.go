@@ -15,7 +15,7 @@ func TestNewConfigSelectsModelsFromOneDiscovery(t *testing.T) {
 		contextLimit             int
 	}{
 		{"small only", `[{"id":"inkling-2-mini"},{"id":"thinkingmachines/Inkling-2-Small"}]`, small, small, 1_048_576},
-		{"mixed", `[{"id":"gpt-5-mini"},{"id":"google/gemini-4-neon"}]`, "google/gemini-4-neon", "gpt-5-mini", 200_000},
+		{"mixed", `[{"id":"gpt-6-luna"},{"id":"google/gemini-4-neon"}]`, "google/gemini-4-neon", "gpt-6-luna", 200_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("WINGMAN_CONTEXT_WINDOW_MODE", "")

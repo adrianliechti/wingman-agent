@@ -68,7 +68,7 @@ func TestProviderFilters(t *testing.T) {
 	}{
 		{"anthropic/claude-sonnet-5-5", IsAnthropic, true},
 		{"~openai/GPT-6-ASTRA:latest", IsOpenAI, true},
-		{"google/gemini-3.7-flash", IsGoogle, true},
+		{"google/gemini-4-neon", IsGoogle, true},
 		{"gpt-6-experimental", IsOpenAI, true},
 		{"gptish-6", IsOpenAI, false},
 		{"anthropic/gpt-6-astra", IsOpenAI, false},

@@ -67,36 +67,23 @@ func TestContextWindowFor(t *testing.T) {
 	}{
 		{"claude-sonnet-5-5", 1_000_000},
 		{"claude-haiku-5-5", 1_000_000},
-		{"claude-sonnet-5", 1_000_000},
 		{"claude-opus-5-5", 1_000_000},
-		{"claude-opus-4-8", 1_000_000},
-		{"claude-fable-5-1", 1_000_000},
 		{"claude-fable-5-2", 1_000_000},
-		{"claude-fable-5", 1_000_000},
-		{"claude-haiku-4-5", 200_000},
 		{"gpt-5.6-sol", 272_000},
 		{"gpt-5.6-terra", 272_000},
-		{"gpt-5.5", 272_000},
-		{"gpt-5.4", 272_000},
-		{"gpt-5.4-mini", 400_000},
 		{"gpt-5.4-nano", DefaultContextWindow},
-		{"gpt-5.3-codex", 400_000},
-		{"gpt-5.3-codex-spark", 128_000},
-		{"gpt-5.2-codex", 400_000},
 		{"gpt-4.1-mini", DefaultContextWindow},
 		{"gemini-2.5-pro", DefaultContextWindow},
 		{"gemini-4-carbon", 200_000},
 		{"gemini-4-neon", 200_000},
 		{"glm-5.3", 1_000_000},
-		{"glm-5.2", 1_000_000},
 		{"kimi-k3", 1_048_576},
-		{"minimax-m3", 512_000},
 		{"grok-4.6", 200_000},
-		{"deepseek-v4-pro", 1_000_000},
-		{"mistral-medium-latest", 262_144},
+		{"deepseek-v4.1-flash", 1_000_000},
+		{"mistral-small-2603", 256_000},
 		{"qwen3.8:27b-mlx", 262_144},
 		{"qwen3.7-plus", 1_000_000},
-		{"GPT-5.5", 272_000},
+		{"GPT-5.6-SOL", 272_000},
 		{"some-unknown-model", DefaultContextWindow},
 		{"", DefaultContextWindow},
 	}
@@ -108,7 +95,7 @@ func TestContextWindowFor(t *testing.T) {
 	}
 
 	t.Setenv("WINGMAN_CONTEXT_WINDOW_MODE", "full")
-	for modelID, want := range map[string]int{"gpt-5.6-sol": 1_050_000, "minimax-m3": 1_000_000, "grok-4.6": 500_000} {
+	for modelID, want := range map[string]int{"gpt-5.6-sol": 1_050_000, "grok-4.6": 500_000} {
 		if got := ContextWindowFor(modelID); got != want {
 			t.Errorf("ContextWindowFor(%q) with full context mode = %d, want %d", modelID, got, want)
 		}

@@ -19,12 +19,6 @@ import (
 //go:embed models.json
 var embeddedModelCatalog []byte
 
-// Retain the last upstream entries for supported models removed from Codex's
-// current catalog. Refreshing models.json must still allow these deployments.
-//
-//go:embed models_legacy.json
-var legacyModelCatalog []byte
-
 type modelCatalog struct {
 	Models []map[string]any `json:"models"`
 }
@@ -61,19 +55,17 @@ func PrepareModelCatalog(cfg *CodexConfig) (cleanup func(), err error) {
 // Launches share the immutable upstream templates. Each runtime catalog
 // applies its overrides to a separate copy of the selected entries.
 var modelTemplates = sync.OnceValues(func() (map[string]map[string]any, error) {
-	templates := make(map[string]map[string]any)
-	for _, data := range [][]byte{legacyModelCatalog, embeddedModelCatalog} {
-		var catalog modelCatalog
-		if err := json.Unmarshal(data, &catalog); err != nil {
-			return nil, fmt.Errorf("parse embedded Codex model catalog: %w", err)
+	var catalog modelCatalog
+	if err := json.Unmarshal(embeddedModelCatalog, &catalog); err != nil {
+		return nil, fmt.Errorf("parse embedded Codex model catalog: %w", err)
+	}
+	templates := make(map[string]map[string]any, len(catalog.Models))
+	for _, entry := range catalog.Models {
+		slug, ok := entry["slug"].(string)
+		if !ok || slug == "" {
+			return nil, fmt.Errorf("embedded Codex model is missing a slug")
 		}
-		for _, entry := range catalog.Models {
-			slug, ok := entry["slug"].(string)
-			if !ok || slug == "" {
-				return nil, fmt.Errorf("embedded Codex model is missing a slug")
-			}
-			templates[slug] = entry
-		}
+		templates[slug] = entry
 	}
 	return templates, nil
 })

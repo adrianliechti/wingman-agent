@@ -78,7 +78,7 @@ func TestLoadSessionRestoresSelectedModelAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := reopened.SetModel(t.Context(), startup, "claude-fable-5"); err != nil {
+	if err := reopened.SetModel(t.Context(), startup, "claude-fable-5-2"); err != nil {
 		t.Fatal(err)
 	}
 	if err := reopened.LoadSession(t.Context(), id); err != nil {

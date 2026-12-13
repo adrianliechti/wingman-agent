@@ -217,7 +217,7 @@ func TestPlanAndUnattendedAreIndependent(t *testing.T) {
 }
 
 func TestPlanPreservesModelInstructions(t *testing.T) {
-	for _, id := range []string{"gpt-6-sol", "gpt-5.4", "claude-sonnet-5-5", "claude-opus-5", "gemini-3.7-flash", "gemini-4-argon", "unknown-model"} {
+	for _, id := range []string{"gpt-6-sol", "gpt-6.2-sol", "claude-sonnet-5-5", "claude-fable-5-2", "gemini-4-neon", "gemini-4-carbon", "unknown-model"} {
 		source, data := instructionTemplate(id, prompt.SectionData{})
 		base := prompt.BuildBaseInstructions(source, data)
 		source, data = instructionTemplate(id, prompt.SectionData{PlanMode: true})

@@ -37,7 +37,7 @@ func TestAgentSendsSupportedOutputTokenBudget(t *testing.T) {
 		{model: "gpt-6.1-terra", want: 64_000},
 		{model: "openai/gpt-6.1-terra", budget: 256_000, want: 128_000},
 		{model: "qwen3.8:27b-mlx", want: 64_000},
-		{model: "gpt-5.3-codex-spark", budget: 128_000, want: 32_000},
+		{model: "budget-48k", budget: 128_000, want: 48_000},
 		{model: "budget-64k", want: 64_000},
 		{model: "budget-below-64k", want: 63_999},
 		{model: "budget-48k", want: 48_000},

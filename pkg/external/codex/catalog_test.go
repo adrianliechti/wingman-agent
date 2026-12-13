@@ -19,7 +19,6 @@ func TestBuildModelCatalogFiltersModelsAndResolvesAliases(t *testing.T) {
 		"gpt-6-sol",
 		"gpt-6-luna",
 		"gpt-5.6-terra",
-		"gpt-5.4",
 		"gpt-5.3-codex",
 		"gpt-5.3-codex",
 		"gpt-unknown",
@@ -67,7 +66,7 @@ func TestBuildModelCatalogFiltersModelsAndResolvesAliases(t *testing.T) {
 		}
 	}
 
-	if want := []string{"gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.4", "gpt-5.6"}; !slices.Equal(gotIDs, want) {
+	if want := []string{"gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.6"}; !slices.Equal(gotIDs, want) {
 		t.Fatalf("model ids = %q, want %q", gotIDs, want)
 	}
 
@@ -87,7 +86,7 @@ func TestBuildModelCatalogFiltersModelsAndResolvesAliases(t *testing.T) {
 		}
 	}
 
-	alias := catalog.Models[6]
+	alias := catalog.Models[5]
 	if alias.DisplayName != "GPT 5.6 Sol" || alias.ContextWindow != 272_000 {
 		t.Errorf("alias metadata = name %q, context %d", alias.DisplayName, alias.ContextWindow)
 	}
@@ -158,7 +157,7 @@ func BenchmarkBuildModelCatalog(b *testing.B) {
 }
 
 func TestPrepareModelCatalogCleansUp(t *testing.T) {
-	cfg := &CodexConfig{Models: []string{"gpt-5.4"}}
+	cfg := &CodexConfig{Models: []string{"gpt-6.2-sol"}}
 	cleanup, err := PrepareModelCatalog(cfg)
 	if err != nil {
 		t.Fatal(err)

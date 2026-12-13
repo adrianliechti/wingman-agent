@@ -40,7 +40,6 @@ var variants = loadVariants()
 // A dedicated directory takes precedence if a later capture diverges.
 var variantRoutes = func() map[string]string {
 	routes := map[string]string{
-		"claude-opus-4-8":   "claude-lean",
 		"claude-opus-5-5":   "claude-lean",
 		"claude-sonnet-5-5": "claude-lean",
 		"gpt-6-1-terra":     "gpt-6-astra",

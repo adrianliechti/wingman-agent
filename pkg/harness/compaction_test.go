@@ -16,6 +16,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/model"
 )
 
 func TestSendCompactionHookLifecycle(t *testing.T) {
@@ -185,24 +186,27 @@ func TestShouldCompactProactivelyScalesReserveOnLargeWindows(t *testing.T) {
 
 	// 1M window: a fixed 32k reserve would defer compaction to 968k (~97%);
 	// the 10% floor triggers at 900k instead.
-	if a.compactionOvershoot("claude-opus-4-8", 899_000) > 0 {
+	if a.compactionOvershoot("claude-opus-5-5", 899_000) > 0 {
 		t.Error("should not compact below the 10% headroom on a 1M window")
 	}
-	if a.compactionOvershoot("claude-opus-4-8", 901_000) <= 0 {
+	if a.compactionOvershoot("claude-opus-5-5", 901_000) <= 0 {
 		t.Error("should compact within 10% of a 1M window")
 	}
 
 	// 200k window: the 64k generation allowance exceeds the 32k baseline
 	// and 10% margin, so compaction must leave room for the full response.
-	if a.compactionOvershoot("claude-opus-4-5", 136_000) > 0 {
+	if a.compactionOvershoot("gemini-4-carbon", 136_000) > 0 {
 		t.Error("should not compact while the full output allowance still fits")
 	}
-	if a.compactionOvershoot("claude-opus-4-5", 136_001) <= 0 {
+	if a.compactionOvershoot("gemini-4-carbon", 136_001) <= 0 {
 		t.Error("should compact when the full output allowance no longer fits")
 	}
 
 	// A model limited to 32k output needs only the existing 32k baseline.
-	if a.compactionOvershoot("gpt-5.3-codex-spark", 96_000) > 0 || a.compactionOvershoot("gpt-5.3-codex-spark", 96_001) <= 0 {
+	original := model.Models
+	t.Cleanup(func() { model.Models = original })
+	model.Models = append(slices.Clone(original), model.Model{ID: "window-128k", Output: 32_000, Context: 128_000})
+	if a.compactionOvershoot("window-128k", 96_000) > 0 || a.compactionOvershoot("window-128k", 96_001) <= 0 {
 		t.Error("should reserve 32k for a 128k model with a 32k output allowance")
 	}
 }
@@ -212,10 +216,10 @@ func TestShouldCompactProactivelyHonorsExplicitReserve(t *testing.T) {
 
 	// With an explicit 10k reserve the threshold is 990k, not the 900k the
 	// window fraction would impose — 905k must not trigger compaction.
-	if a.compactionOvershoot("claude-opus-4-8", 905_000) > 0 {
+	if a.compactionOvershoot("claude-opus-5-5", 905_000) > 0 {
 		t.Error("explicit reserve must be honored, not inflated by the window fraction")
 	}
-	if a.compactionOvershoot("claude-opus-4-8", 995_000) <= 0 {
+	if a.compactionOvershoot("claude-opus-5-5", 995_000) <= 0 {
 		t.Error("explicit reserve still triggers once its threshold is crossed")
 	}
 }
@@ -238,10 +242,10 @@ func TestShouldCompactProactivelyUsesOutputTokenBudgetOverride(t *testing.T) {
 }
 
 func TestShouldCompactProactivelyDisabled(t *testing.T) {
-	if (&Agent{Config: &Config{ContextWindow: -1}}).compactionOvershoot("claude-opus-4-8", 999_999_999) > 0 {
+	if (&Agent{Config: &Config{ContextWindow: -1}}).compactionOvershoot("claude-opus-5-5", 999_999_999) > 0 {
 		t.Error("a negative context window disables proactive compaction")
 	}
-	if (&Agent{Config: &Config{}}).compactionOvershoot("claude-opus-4-8", 0) > 0 {
+	if (&Agent{Config: &Config{}}).compactionOvershoot("claude-opus-5-5", 0) > 0 {
 		t.Error("zero measured tokens must not trigger compaction")
 	}
 }

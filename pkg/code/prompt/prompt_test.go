@@ -24,9 +24,9 @@ func TestVariantFor(t *testing.T) {
 		}
 	}
 	for _, id := range []string{
-		"nemotron-3.5-bolt", "nvidia/nemotron-3-ultra-550b-a55b", "deepseek-v4-pro", "mistral-large-4",
-		"qwen3.8-max", "qwen/qwen3.8-27b", "glm-5.3", "kimi-k3", "MiniMax-M3", "grok-4.6",
-		"gemini-4-carbon", "google/gemini-4-carbon", "gemini-4-argon", "gemini-4-neon", "google/gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.1-pro",
+		"nemotron-3.5-bolt", "nvidia/nemotron-3.5-super", "deepseek-v4.1-flash", "mistral-large-4", "mistral-small-4",
+		"qwen3.8-max", "qwen/qwen3.8-27b", "glm-5.3", "kimi-k3", "grok-4.6",
+		"gemini-4-carbon", "google/gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen",
 	} {
 		if v := VariantFor(id); v != def {
 			t.Errorf("VariantFor(%s) = distinct variant, want default", id)
@@ -34,8 +34,8 @@ func TestVariantFor(t *testing.T) {
 	}
 
 	for _, id := range []string{
-		"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.2", "gpt-5.1", "gpt-4o",
-		"claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-sonnet-4-6", "claude-opus-4-6", "claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5", "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-1", "claude-mythos-5",
+		"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-4o",
+		"claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-5-2",
 	} {
 		v := VariantFor(id)
 
@@ -48,8 +48,8 @@ func TestVariantFor(t *testing.T) {
 		}
 	}
 
-	if VariantFor("gpt-5.6-sol").Agent != VariantFor("gpt-5.3-codex").Agent {
-		t.Error("gpt-5.6 and GPT-5.3 models should share the default GPT prompt")
+	if VariantFor("gpt-5.6-sol").Agent != VariantFor("gpt").Agent {
+		t.Error("GPT-5.6 models should use the default GPT prompt")
 	}
 	for _, id := range []string{"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna"} {
 		variant := VariantFor(id)
@@ -86,19 +86,7 @@ func TestVariantFor(t *testing.T) {
 			t.Errorf("%s should share the GPT-5.6 prompt", id)
 		}
 	}
-
-	if VariantFor("gpt-5.1").Agent == VariantFor("gpt-5.6-sol").Agent {
-		t.Error("GPT-5.1 should keep its model-specific prompt")
-	}
-
-	if VariantFor("gpt-5.1-codex-max").Agent != VariantFor("gpt-5.1").Agent {
-		t.Error("GPT-5.1 variants should share the GPT-5.1 prompt")
-	}
-
-	if VariantFor("claude-haiku-4-5") != VariantFor("claude") {
-		t.Error("Haiku 4.5 should use the full Claude prompt")
-	}
-	for _, id := range []string{"claude-opus-4-8", "~anthropic/CLAUDE-OPUS-4.8:latest", "claude-opus-5-5"} {
+	for _, id := range []string{"claude-opus-5-5", "~anthropic/CLAUDE-OPUS-5.5:latest"} {
 		if VariantFor(id) != VariantFor("claude-sonnet-5-5") {
 			t.Errorf("%s should use the lean Claude prompt", id)
 		}
@@ -116,7 +104,7 @@ func TestVariantFor(t *testing.T) {
 		t.Error("Haiku 5.5 prompt should not match a partial model name")
 	}
 	sonnet55 := VariantFor("claude-sonnet-5-5")
-	if sonnet55.Agent == VariantFor("claude-sonnet-5").Agent {
+	if sonnet55.Agent == VariantFor("claude").Agent {
 		t.Error("Claude Sonnet 5.5 should keep its model-specific prompt")
 	}
 	for _, id := range []string{
@@ -133,73 +121,33 @@ func TestVariantFor(t *testing.T) {
 		t.Error("Claude Sonnet 5.5 prompt should not match a partial model name")
 	}
 
-	if VariantFor("claude-opus-5").Agent == VariantFor("claude-sonnet-5").Agent {
-		t.Error("Claude Opus 5 should keep its model-specific prompt")
-	}
-	if VariantFor("claude-opus-5-5").Agent == VariantFor("claude-opus-5").Agent {
-		t.Error("Claude Opus 5.5 should keep its model-specific prompt")
-	}
-	if VariantFor("claude-opus-4-8").Agent == VariantFor("claude-opus-4-7").Agent {
-		t.Error("Claude Opus 4.8 should keep its model-specific prompt")
-	}
-	if VariantFor("claude-opus-4-7").Agent != VariantFor("claude-sonnet-5").Agent {
-		t.Error("Claude Opus 4.7 and Sonnet 5 should share the adapted general Claude prompt")
-	}
-	if VariantFor("claude-fable-5-1").Agent == VariantFor("claude-fable-5").Agent {
-		t.Error("Claude Fable 5.1 should keep its distinct captured prompt")
-	}
-	if VariantFor("claude-mythos-5-1").Agent == VariantFor("claude-mythos-5").Agent {
-		t.Error("Claude Mythos 5.1 should keep its distinct captured prompt")
-	}
-	for _, family := range []string{"claude-fable", "claude-mythos"} {
-		id := family + "-5-1"
-		variant := VariantFor(id)
-		for _, alias := range []string{family + "-5.1", "anthropic/" + id, id + "-20260901", id + ":latest"} {
-			if VariantFor(alias) != variant {
-				t.Errorf("VariantFor(%s) should resolve to %s", alias, id)
-			}
-		}
-		if VariantFor(id+"ish") != VariantFor(family+"-5") {
-			t.Errorf("VariantFor(%sish) should not match the 5.1 variant", id)
-		}
-	}
-
-	if VariantFor("claude-fable-5-1").Agent == VariantFor("claude-mythos-5-1").Agent {
-		t.Error("Claude Fable and Mythos should keep their distinct captured prompts")
-	}
-
 	fable52 := VariantFor("claude-fable-5-2")
 	if own, ok := variants["claude-fable-5-2"]; !ok || fable52 != own {
 		t.Error("Claude Fable 5.2 should resolve to its own prompt directory")
 	}
-	for _, previous := range []string{"claude-fable-5", "claude-fable-5-1"} {
-		if fable52.Agent == VariantFor(previous).Agent {
-			t.Errorf("Claude Fable 5.2 should keep its distinct captured prompt from %s", previous)
-		}
+	if fable52.Agent == VariantFor("claude").Agent {
+		t.Error("Claude Fable 5.2 should keep its distinct captured prompt")
+	}
+	mythos52 := VariantFor("claude-mythos-5-2")
+	if own, ok := variants["claude-mythos-5-2"]; !ok || mythos52 != own || mythos52.Agent == fable52.Agent {
+		t.Error("Claude Mythos 5.2 should resolve to its own prompt directory")
 	}
 	for _, id := range []string{"CLAUDE-FABLE-5-2", "claude-fable-5.2", "anthropic/claude-fable-5-2", "~anthropic/CLAUDE-FABLE-5-2:latest", "claude-fable-5-2-20261101"} {
 		if VariantFor(id) != fable52 {
 			t.Errorf("VariantFor(%s) should resolve to Claude Fable 5.2", id)
 		}
 	}
-	if VariantFor("claude-fable-5-2ish") != VariantFor("claude-fable-5") {
+	if VariantFor("claude-fable-5-2ish") != VariantFor("claude") {
 		t.Error("Claude Fable 5.2 prompt should not match a partial model name")
 	}
 
-	if VariantFor("gpt-5.5").Agent == VariantFor("gpt-5.6-sol").Agent {
-		t.Error("GPT-5.5 should keep its model-specific prompt")
-	}
-
-	if VariantFor("gpt-5.4-mini").Agent == VariantFor("gpt-5.4").Agent {
-		t.Error("GPT-5.4 Mini should keep its model-specific prompt")
-	}
 	if upper := VariantFor("GPT-5.6-Sol"); upper != VariantFor("gpt-5.6-sol") {
 		t.Error("VariantFor is not case-insensitive")
 	}
 }
 
 func TestTaggedModelVariants(t *testing.T) {
-	for _, id := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.4-mini"} {
+	for _, id := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-6.2-sol"} {
 		t.Run(id, func(t *testing.T) {
 			if got := VariantFor(id + ":latest"); got != VariantFor(id) {
 				t.Fatalf("tagged %s lost its model-specific instructions", id)
@@ -246,43 +194,11 @@ func TestClaudePromptFamilies(t *testing.T) {
 		}
 	}
 
-	for _, id := range []string{"claude-fable-5-1", "claude-mythos-5-1"} {
-		variant := VariantFor(id)
-		for _, want := range []string{"# Delivering work", "# Writing for the user"} {
-			if !strings.Contains(variant.Agent, want) {
-				t.Errorf("%s prompt missing captured section %q", id, want)
-			}
-		}
-		if strings.Contains(variant.Agent, "The user is not watching in real time") {
-			t.Errorf("%s base prompt must leave unattended policy to the shared mode", id)
-		}
-	}
-
-	opus5 := VariantFor("claude-opus-5").Agent
-	for _, want := range []string{
-		"# Delivering work",
-		"# Corrections",
-	} {
-		if !strings.Contains(opus5, want) {
-			t.Errorf("Opus 5 prompt missing captured guidance %q", want)
-		}
-	}
-
 	opus55 := VariantFor("claude-opus-5-5").Agent
 	for _, unwanted := range []string{"# Communicating with the user", "# Delivering work", "# Corrections"} {
 		if strings.Contains(opus55, unwanted) {
 			t.Errorf("Opus 5.5 prompt contains guidance absent from its lean captured prompt %q", unwanted)
 		}
-	}
-
-	opus48 := VariantFor("claude-opus-4-8").Agent
-	for _, unwanted := range []string{"# Communicating with the user", "# Delivering work", "# Corrections"} {
-		if strings.Contains(opus48, unwanted) {
-			t.Errorf("Opus 4.8 prompt contains guidance absent from its lean captured prompt %q", unwanted)
-		}
-	}
-	if strings.Contains(opus48, "If what you find contradicts how it was described") {
-		t.Error("Opus 4.8 prompt contains a state check absent from the current capture")
 	}
 
 	fable52 := VariantFor("claude-fable-5-2").Agent
@@ -302,14 +218,14 @@ func TestClaudePromptFamilies(t *testing.T) {
 		}
 	}
 
-	general := VariantFor("claude-sonnet-5").Agent
+	general := VariantFor("claude").Agent
 	for _, want := range []string{"# Doing tasks", "# Executing actions with care", "# Text output"} {
 		if !strings.Contains(general, want) {
 			t.Errorf("general Claude prompt missing captured guidance %q", want)
 		}
 	}
 
-	for _, id := range []string{"claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-fable-5-2", "claude-fable-5-1", "claude-mythos-5-1"} {
+	for _, id := range []string{"claude", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-5-2"} {
 		agent := VariantFor(id).Agent
 		for _, vendorOnly := range []string{"# Environment", "<total_tokens>", "gitStatus:", "TaskCreate", "https://github.com/anthropics/claude-code"} {
 			if strings.Contains(agent, vendorOnly) {
@@ -321,18 +237,10 @@ func TestClaudePromptFamilies(t *testing.T) {
 
 func TestBuildInstructionsRendersModelTemplate(t *testing.T) {
 	for _, id := range []string{
-		"claude-haiku-4-5",
 		"claude-haiku-5-5",
 		"claude-sonnet-5-5",
-		"claude-sonnet-5",
 		"claude-opus-5-5",
-		"claude-opus-5",
-		"claude-opus-4-8",
 		"claude-fable-5-2",
-		"claude-fable-5-1",
-		"claude-fable-5",
-		"claude-mythos-5-1",
-		"claude-mythos-5",
 		"gpt-6.3-astra",
 		"gpt-6.2-astra",
 		"gpt-6.2-sol",
@@ -342,18 +250,12 @@ func TestBuildInstructionsRendersModelTemplate(t *testing.T) {
 		"gpt-6-sol",
 		"gpt-6-luna",
 		"gpt-5.6-sol",
-		"gpt-5.5",
-		"gpt-5.4",
-		"gpt-5.4-mini",
-		"gpt-5.2",
-		"gpt-5.1-codex",
-		"gemini-3.6-flash",
-		"gemini-4-argon",
+		"gemini-4-carbon",
+		"gemini-4-neon",
 		"inkling-2-mini",
 		"inkling-2-small",
 		"glm-5.3",
 		"kimi-k3",
-		"minimax-m3",
 		"grok-4.6",
 		"qwen3.8",
 		"qwen3.8-max",
@@ -469,15 +371,9 @@ func TestAgentPromptPolicy(t *testing.T) {
 		"claude-haiku-5-5",
 		"some-unknown-model",
 		"claude-sonnet-5-5",
-		"claude-sonnet-5",
 		"claude-opus-5-5",
-		"claude-opus-5",
-		"claude-opus-4-8",
 		"claude-fable-5-2",
-		"claude-fable-5-1",
-		"claude-fable-5",
-		"claude-mythos-5-1",
-		"claude-mythos-5",
+		"claude-mythos-5-2",
 		"gpt-6.2-astra",
 		"gpt-6.2-sol",
 		"gpt-6-astra",
@@ -486,16 +382,9 @@ func TestAgentPromptPolicy(t *testing.T) {
 		"gpt-6-sol",
 		"gpt-6-luna",
 		"gpt-5.6-sol",
-		"gpt-5.5",
-		"gpt-5.4",
-		"gpt-5.4-mini",
-		"gpt-5.2",
-		"gpt-5.1-codex",
-		"gemini-3.6-flash",
-		"gemini-4-argon",
+		"gemini-4-carbon",
 		"glm-5.3",
 		"kimi-k3",
-		"minimax-m3",
 		"grok-4.6",
 		"qwen3.8",
 	} {
@@ -524,13 +413,9 @@ func TestAgentPromptsExcludeRemovedTools(t *testing.T) {
 		"claude-haiku-5-5",
 		"some-unknown-model",
 		"claude-sonnet-5-5",
-		"claude-sonnet-5",
 		"claude-opus-5-5",
-		"claude-opus-5",
-		"claude-opus-4-8",
 		"claude-fable-5-2",
-		"claude-fable-5-1",
-		"claude-mythos-5-1",
+		"claude-mythos-5-2",
 		"gpt-6.2-astra",
 		"gpt-6.2-sol",
 		"gpt-6-astra",
@@ -539,16 +424,9 @@ func TestAgentPromptsExcludeRemovedTools(t *testing.T) {
 		"gpt-6-sol",
 		"gpt-6-luna",
 		"gpt-5.6-sol",
-		"gpt-5.5",
-		"gpt-5.4",
-		"gpt-5.4-mini",
-		"gpt-5.2",
-		"gpt-5.1-codex",
-		"gemini-3.6-flash",
-		"gemini-4-argon",
+		"gemini-4-carbon",
 		"glm-5.3",
 		"kimi-k3",
-		"minimax-m3",
 		"grok-4.6",
 		"qwen3.8",
 	} {
@@ -558,26 +436,6 @@ func TestAgentPromptsExcludeRemovedTools(t *testing.T) {
 				if strings.Contains(agent, removed) {
 					t.Errorf("agent prompt references removed tool %q", removed)
 				}
-			}
-		})
-	}
-}
-
-func TestReferenceSpecificCopyrightHeaderGuidance(t *testing.T) {
-	const guidance = "never add copyright or license headers unless specifically requested"
-
-	for _, id := range []string{"gpt-5.1-codex", "gpt-5.2"} {
-		t.Run(id+"/present", func(t *testing.T) {
-			if agent := strings.ToLower(VariantFor(id).Agent); !strings.Contains(agent, guidance) {
-				t.Errorf("agent prompt missing reference guidance %q", guidance)
-			}
-		})
-	}
-
-	for _, id := range []string{"gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini"} {
-		t.Run(id+"/absent", func(t *testing.T) {
-			if agent := strings.ToLower(VariantFor(id).Agent); strings.Contains(agent, guidance) {
-				t.Errorf("agent prompt contains guidance absent from its reference: %q", guidance)
 			}
 		})
 	}
@@ -670,7 +528,7 @@ func TestFallbackPlanContract(t *testing.T) {
 }
 
 func TestNewModelPromptsExcludeVendorHarnessInstructions(t *testing.T) {
-	for _, id := range []string{"gemini-3.6-flash", "gemini-4-argon", "some-unknown-model"} {
+	for _, id := range []string{"gemini-4-carbon", "gemini-4-neon", "some-unknown-model"} {
 		t.Run(id, func(t *testing.T) {
 			agent := strings.ToLower(VariantFor(id).Agent)
 			for _, unwanted := range []string{"github copilot", "microsoft content policies", "vs code editor", "/mnt/agents", "tool_search_tool"} {
@@ -850,7 +708,7 @@ func TestClaudeTemplatesCarryCurrentCapture(t *testing.T) {
 			t.Errorf("Fable 5.2 prompt missing captured guidance %q", want)
 		}
 	}
-	for _, id := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-4-8", "claude-haiku-5-5"} {
+	for _, id := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"} {
 		if strings.Contains(VariantFor(id).Agent, "# Finishing work") {
 			t.Errorf("%s prompt contains a section Claude Code sends only to Fable 5.2", id)
 		}
