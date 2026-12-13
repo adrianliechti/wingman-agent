@@ -6,10 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/external"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/model"
 )
 
 const providerName = "wingman"
@@ -117,21 +119,41 @@ func BuildArgs(cfg *PiConfig) []string {
 }
 
 func WriteModels(dir string, cfg *PiConfig) error {
-	type model struct {
-		ID string `json:"id"`
+	// Omitted fields fall back to pi's defaults of a 128K window and 16K output.
+	type piModel struct {
+		ID               string             `json:"id"`
+		Name             string             `json:"name,omitempty"`
+		Reasoning        bool               `json:"reasoning,omitempty"`
+		ThinkingLevelMap map[string]*string `json:"thinkingLevelMap,omitempty"`
+		Input            []string           `json:"input,omitempty"`
+		ContextWindow    int                `json:"contextWindow,omitempty"`
+		MaxTokens        int                `json:"maxTokens,omitempty"`
 	}
 
 	type provider struct {
-		BaseURL string  `json:"baseUrl"`
-		API     string  `json:"api"`
-		APIKey  string  `json:"apiKey"`
-		Models  []model `json:"models"`
+		BaseURL string    `json:"baseUrl"`
+		API     string    `json:"api"`
+		APIKey  string    `json:"apiKey"`
+		Models  []piModel `json:"models"`
 	}
 
-	models := make([]model, 0, len(cfg.Models))
+	models := make([]piModel, 0, len(cfg.Models))
 
 	for _, id := range cfg.Models {
-		models = append(models, model{ID: id})
+		entry := piModel{ID: id}
+		if m, ok := model.Find(id); ok {
+			entry.Name = m.Name
+			entry.ContextWindow = m.ContextTokens()
+			entry.MaxTokens = m.OutputTokens()
+			if len(m.Efforts) > 0 {
+				entry.Reasoning = true
+				entry.ThinkingLevelMap = thinkingLevelMap(m.Efforts)
+			}
+			if external.IsAnthropic(id) || external.IsOpenAI(id) || external.IsGoogle(id) {
+				entry.Input = []string{"text", "image"}
+			}
+		}
+		models = append(models, entry)
 	}
 
 	doc := map[string]any{
@@ -152,4 +174,21 @@ func WriteModels(dir string, cfg *PiConfig) error {
 	}
 
 	return os.WriteFile(filepath.Join(dir, "models.json"), data, 0600)
+}
+
+// thinkingLevelMap offers pi's levels the model supports; null hides the rest.
+func thinkingLevelMap(efforts []string) map[string]*string {
+	levels := make(map[string]*string)
+	for _, level := range []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"} {
+		effort := level
+		if level == "off" {
+			effort = "none"
+		}
+		if slices.Contains(efforts, effort) {
+			levels[level] = &effort
+		} else {
+			levels[level] = nil
+		}
+	}
+	return levels
 }

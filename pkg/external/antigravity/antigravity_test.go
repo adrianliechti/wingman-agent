@@ -24,15 +24,15 @@ func TestConfigDirUsesWingmanHome(t *testing.T) {
 }
 
 func TestBuildArgsSelectsDefaultModel(t *testing.T) {
-	cfg := &AntigravityConfig{Model: "gemini-3.8-flash"}
+	cfg := &AntigravityConfig{Model: "gemini-4-neon"}
 
 	for _, tc := range []struct {
 		args []string
 		want []string
 	}{
-		{nil, []string{"--gemini_dir", "/d", "--app_data_dir", "antigravity-cli", "--model", "gemini-3.8-flash"}},
-		{[]string{"-p", "hi"}, []string{"--gemini_dir", "/d", "--app_data_dir", "antigravity-cli", "--model", "gemini-3.8-flash", "-p", "hi"}},
-		{[]string{"--model=claude-sonnet-5-5"}, []string{"--gemini_dir", "/d", "--app_data_dir", "antigravity-cli", "--model=claude-sonnet-5-5"}},
+		{nil, []string{"--gemini_dir", "/d", "--app_data_dir", "antigravity-cli", "--model", "gemini-4-neon"}},
+		{[]string{"-p", "hi"}, []string{"--gemini_dir", "/d", "--app_data_dir", "antigravity-cli", "--model", "gemini-4-neon", "-p", "hi"}},
+		{[]string{"--model=gemini-4-carbon"}, []string{"--gemini_dir", "/d", "--app_data_dir", "antigravity-cli", "--model=gemini-4-carbon"}},
 		{[]string{"mcp", "list"}, []string{"--gemini_dir", "/d", "--app_data_dir", "antigravity-cli", "mcp", "list"}},
 	} {
 		if got := BuildArgs("/d", cfg, tc.args); !slices.Equal(got, tc.want) {
@@ -41,19 +41,31 @@ func TestBuildArgsSelectsDefaultModel(t *testing.T) {
 	}
 }
 
-func TestBuildEnvReplacesInheritedCredentials(t *testing.T) {
-	cfg := &AntigravityConfig{BaseURL: "http://gateway", AuthToken: "token"}
-	env := BuildEnv([]string{"GEMINI_API_KEY=user", "AGY_ADC_AUTH=true", "PATH=/bin"}, cfg)
+func TestBuildEnvUsesGatewayMode(t *testing.T) {
+	cfg := &AntigravityConfig{BaseURL: "http://gateway", AuthToken: "token", Models: []model.Model{{ID: "gemini-4-neon"}}}
+	env := BuildEnv([]string{"GEMINI_API_KEY=user", "GOOGLE_GEMINI_BASE_URL=http://other", "AGY_ADC_AUTH=true", "PATH=/bin"}, cfg)
 
-	for _, want := range []string{"PATH=/bin", "GEMINI_API_KEY=token", "GOOGLE_GEMINI_BASE_URL=http://gateway", "AGY_CLI_DISABLE_AUTO_UPDATE=1"} {
+	for _, want := range []string{"PATH=/bin", "AGY_LLM_GATEWAY_URL=http://gateway", "AGY_LLM_GATEWAY_API_KEY=token", "AGY_LLM_GATEWAY_MODELS=gemini-4-neon", "AGY_CLI_DISABLE_AUTO_UPDATE=1"} {
 		if !slices.Contains(env, want) {
 			t.Errorf("BuildEnv() = %q, missing %q", env, want)
 		}
 	}
-	for _, unwanted := range []string{"GEMINI_API_KEY=user", "AGY_ADC_AUTH=true"} {
+	for _, unwanted := range []string{"GEMINI_API_KEY=user", "GOOGLE_GEMINI_BASE_URL=http://other", "AGY_ADC_AUTH=true"} {
 		if slices.Contains(env, unwanted) {
 			t.Errorf("BuildEnv() = %q, kept %q", env, unwanted)
 		}
+	}
+}
+
+func TestGatewayModelsListsEveryLevelDefaultFirst(t *testing.T) {
+	models := []model.Model{
+		{ID: "gemini-4-neon", Effort: "medium", Efforts: []string{"low", "medium", "high"}},
+		{ID: "gemini-4-carbon", Efforts: []string{"none", "low"}},
+		{ID: "gemini-4-plain"},
+	}
+	want := "gemini-4-neon-medium,gemini-4-neon-low,gemini-4-neon-high,gemini-4-carbon-low,gemini-4-plain"
+	if got := gatewayModels(models); got != want {
+		t.Fatalf("gatewayModels() = %q, want %q", got, want)
 	}
 }
 
@@ -63,12 +75,11 @@ func TestWriteSettingsKeepsAntigravityState(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"trustedWorkspaces":["/src"],"modelProvider":"other","customModelsConfig":{"customModels":{"stale":{}}}}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"trustedWorkspaces":["/src"],"modelProvider":"gemini","customModelsConfig":{"customModels":{"stale":{}}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	cfg := &AntigravityConfig{Models: []model.Model{{ID: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5", Context: 1000000}}}
-	if err := WriteSettings(dir, cfg); err != nil {
+	if err := WriteSettings(dir); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,52 +87,20 @@ func TestWriteSettingsKeepsAntigravityState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got struct {
-		TrustedWorkspaces  []string `json:"trustedWorkspaces"`
-		ModelProvider      string   `json:"modelProvider"`
-		EnableTelemetry    *bool    `json:"enableTelemetry"`
-		CustomModelsConfig struct {
-			CustomModels map[string]struct {
-				ModelID       string         `json:"modelId"`
-				ModelName     string         `json:"modelName"`
-				APIProvider   string         `json:"apiProvider"`
-				ModelFeatures map[string]any `json:"modelFeatures"`
-			} `json:"customModels"`
-		} `json:"customModelsConfig"`
-	}
+	var got map[string]any
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
 
-	if !slices.Equal(got.TrustedWorkspaces, []string{"/src"}) {
-		t.Errorf("trustedWorkspaces = %q, want it kept", got.TrustedWorkspaces)
+	if !slices.Equal(got["trustedWorkspaces"].([]any), []any{"/src"}) {
+		t.Errorf("trustedWorkspaces = %v, want it kept", got["trustedWorkspaces"])
 	}
-	if got.ModelProvider != "gemini" || got.EnableTelemetry == nil || *got.EnableTelemetry {
-		t.Errorf("modelProvider = %q, enableTelemetry = %v", got.ModelProvider, got.EnableTelemetry)
+	if got["enableTelemetry"] != false {
+		t.Errorf("enableTelemetry = %v, want false", got["enableTelemetry"])
 	}
-	models := got.CustomModelsConfig.CustomModels
-	if _, ok := models["stale"]; ok || len(models) != 1 {
-		t.Fatalf("customModels = %v, want only the gateway model", models)
-	}
-	m := models["claude-sonnet-5-5"]
-	if m.ModelID != "claude-sonnet-5-5" || m.ModelName != "gemini-api://claude-sonnet-5-5" || m.APIProvider != "API_PROVIDER_GOOGLE_GEMINI" {
-		t.Errorf("customModels[claude-sonnet-5-5] = %+v", m)
-	}
-	if m.ModelFeatures["supportsImages"] != true {
-		t.Errorf("modelFeatures = %v, want images for Claude", m.ModelFeatures)
-	}
-}
-
-func TestDefaultModelPrefersGemini(t *testing.T) {
-	models := []model.Model{
-		{ID: "claude-sonnet-5-5"},
-		{ID: "gemini-3.8-flash-lite", Class: model.ClassSmall},
-		{ID: "gemini-3.8-flash"},
-	}
-	if got := defaultModel(models); got != "gemini-3.8-flash" {
-		t.Fatalf("defaultModel() = %q, want gemini-3.8-flash", got)
-	}
-	if got := defaultModel(models[:1]); got != "claude-sonnet-5-5" {
-		t.Fatalf("defaultModel() = %q, want claude-sonnet-5-5", got)
+	for _, key := range []string{"modelProvider", "customModelsConfig"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("settings kept %s, which would override the gateway", key)
+		}
 	}
 }

@@ -107,7 +107,7 @@ Usage:
   wingman server [flags]        Run the web UI server
   wingman host [flags]          Run an agent host that opens any project (AHP)
   wingman relay [flags]         Run a relay for remote web access
-  wingman acp [target] [flags]  Run as an ACP stdio server (wingman | claude | codex | pi)
+  wingman acp [target] [flags]  Run as an ACP stdio server (wingman | antigravity | claude | codex | pi)
   wingman run <target> [args]   Run an external agent through wingman
   wingman mcp <command>         Manage MCP servers (list, get, add, remove, login, logout)
   wingman extract <path>        Extract text from a document (PDF, DOCX, XLSX, PPTX, ...)

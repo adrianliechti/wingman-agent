@@ -2,6 +2,7 @@ package antigravity
 
 import (
 	"context"
+	"errors"
 
 	"github.com/adrianliechti/wingman-agent/pkg/external"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
@@ -26,38 +27,24 @@ func NewConfig(ctx context.Context, options *Options) (*AntigravityConfig, error
 		return nil, err
 	}
 
-	models := external.LauncherModels(available)
+	// Antigravity's prompts are written for Gemini.
+	var models []model.Model
+
+	for _, m := range external.LauncherModels(available) {
+		if external.IsGoogle(m.ID) {
+			models = append(models, m)
+		}
+	}
+
+	if len(models) == 0 {
+		return nil, errors.New("the gateway offers no Gemini model for Antigravity")
+	}
 
 	return &AntigravityConfig{
 		BaseURL:   options.WingmanURL,
 		AuthToken: options.WingmanToken,
 
-		Model:  defaultModel(models),
+		Model:  models[0].ID,
 		Models: models,
 	}, nil
-}
-
-// Antigravity's prompts are written for Gemini, so a Gemini model is preferred.
-func defaultModel(models []model.Model) string {
-	var fallback string
-
-	for _, m := range models {
-		if m.Class == model.ClassSmall {
-			continue
-		}
-
-		if external.IsGoogle(m.ID) {
-			return m.ID
-		}
-
-		if fallback == "" {
-			fallback = m.ID
-		}
-	}
-
-	if fallback == "" && len(models) > 0 {
-		return models[0].ID
-	}
-
-	return fallback
 }

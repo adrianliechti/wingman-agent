@@ -8,10 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/external"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/model"
 )
 
 const appDataDir = "antigravity-cli"
@@ -20,8 +22,8 @@ func BinPath() string {
 	return external.LookupPath("antigravity", "agy")
 }
 
-// ConfigDir returns a wingman-owned replacement for ~/.gemini. Gateway settings
-// would otherwise switch the user's own Antigravity login to API-key mode.
+// ConfigDir returns a wingman-owned replacement for ~/.gemini, so the gateway
+// keeps out of the user's own Antigravity login and settings.
 func ConfigDir() (string, error) {
 	dir, err := layout.WingmanPath("antigravity")
 	if err != nil {
@@ -36,8 +38,7 @@ func ConfigDir() (string, error) {
 func BuildArgs(dir string, cfg *AntigravityConfig, args []string) []string {
 	out := []string{"--gemini_dir", dir, "--app_data_dir", appDataDir}
 
-	// Subcommands are positional. The settings file cannot select a custom model:
-	// Antigravity 1.4 ignores IDs there and fails on labels.
+	// Subcommands are positional.
 	if cfg.Model != "" && !hasModelFlag(args) && (len(args) == 0 || strings.HasPrefix(args[0], "-")) {
 		out = append(out, "--model", cfg.Model)
 	}
@@ -55,20 +56,48 @@ func hasModelFlag(args []string) bool {
 	return false
 }
 
+// Gateway mode, unlike a Gemini base URL, lists only these models, also over ACP,
+// and sends side requests to them instead of a fixed Flash-Lite model.
 func BuildEnv(parent []string, cfg *AntigravityConfig) []string {
 	vars := map[string]string{
-		"GOOGLE_GEMINI_BASE_URL": cfg.BaseURL,
-		"GEMINI_API_KEY":         cfg.AuthToken,
+		"AGY_LLM_GATEWAY_URL":     cfg.BaseURL,
+		"AGY_LLM_GATEWAY_API_KEY": cfg.AuthToken,
+		"AGY_LLM_GATEWAY_MODELS":  gatewayModels(cfg.Models),
 
 		"AGY_CLI_DISABLE_AUTO_UPDATE": "1",
 	}
 
-	return external.MergeEnv(parent, vars, "AGY_ADC_AUTH")
+	return external.MergeEnv(parent, vars, "AGY_ADC_AUTH", "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL", "AGY_LLM_GATEWAY_HEADERS", "AGY_LLM_GATEWAY_EXTRA_MODELS")
 }
 
-// WriteSettings sets the gateway keys and keeps state Antigravity stores itself,
+// Antigravity strips the level suffix, and a bare ID picks its first, default entry.
+func gatewayModels(models []model.Model) string {
+	var ids []string
+
+	for _, m := range models {
+		efforts := slices.DeleteFunc(slices.Clone(m.Efforts), func(e string) bool {
+			return e == m.Effort || !slices.Contains([]string{"low", "medium", "high", "xhigh", "max"}, e)
+		})
+
+		if slices.Contains(m.Efforts, m.Effort) {
+			efforts = append([]string{m.Effort}, efforts...)
+		}
+
+		if len(efforts) == 0 {
+			ids = append(ids, m.ID)
+		}
+
+		for _, e := range efforts {
+			ids = append(ids, m.ID+"-"+e)
+		}
+	}
+
+	return strings.Join(ids, ",")
+}
+
+// WriteSettings turns off telemetry and keeps state Antigravity stores itself,
 // such as trusted workspaces and the theme.
-func WriteSettings(dir string, cfg *AntigravityConfig) error {
+func WriteSettings(dir string) error {
 	path := filepath.Join(dir, appDataDir, "settings.json")
 
 	settings := map[string]any{}
@@ -81,26 +110,11 @@ func WriteSettings(dir string, cfg *AntigravityConfig) error {
 		return err
 	}
 
-	models := make(map[string]any, len(cfg.Models))
+	// Earlier versions pointed Antigravity at the gateway with these.
+	delete(settings, "modelProvider")
+	delete(settings, "customModelsConfig")
 
-	for _, m := range cfg.Models {
-		models[m.ID] = map[string]any{
-			"modelId":     m.ID,
-			"modelName":   "gemini-api://" + m.ID,
-			"label":       m.Name,
-			"apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
-			"maxTokens":   m.ContextTokens(),
-
-			"modelFeatures": map[string]any{
-				"supportsToolCalls": true,
-				"supportsImages":    external.IsAnthropic(m.ID) || external.IsOpenAI(m.ID) || external.IsGoogle(m.ID),
-			},
-		}
-	}
-
-	settings["modelProvider"] = "gemini"
 	settings["enableTelemetry"] = false
-	settings["customModelsConfig"] = map[string]any{"customModels": models}
 
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
@@ -145,7 +159,7 @@ func Run(ctx context.Context, args []string, options *Options) error {
 		return err
 	}
 
-	if err := WriteSettings(dir, cfg); err != nil {
+	if err := WriteSettings(dir); err != nil {
 		return err
 	}
 

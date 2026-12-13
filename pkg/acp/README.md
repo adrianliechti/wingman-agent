@@ -20,6 +20,7 @@ from the environment inherited by the client.
 Wingman can also bridge installed agents to ACP:
 
 ```bash
+wingman acp antigravity
 wingman acp claude
 wingman acp codex
 wingman acp pi
@@ -33,6 +34,7 @@ a Wingman gateway instead:
 wingman acp codex --backend wingman
 wingman acp claude --backend wingman
 wingman acp pi --backend wingman
+wingman acp antigravity --backend wingman
 ```
 
 The gateway defaults to `http://localhost:4242`. Set `WINGMAN_URL` and, if needed,
@@ -42,6 +44,11 @@ Claude and Codex also accept `--model ID` and `--effort LEVEL`. Run
 `wingman acp --help` for supported options. See the [Claude](claude/README.md)
 and [Codex](codex/README.md) guides for agent-specific behavior.
 
+Antigravity runs as `agy acp`, which serves ACP v1, and Wingman translates it to
+v2. Gateway launches offer the gateway's Gemini models with a separate thinking
+level and use Wingman's Antigravity directory. Native launches keep your
+Antigravity login and settings.
+
 Pi launches set `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, and `PI_TELEMETRY=0`
 for both backends. These suppress startup update/package/catalog requests and
 install telemetry while allowing normal model requests. Native launches keep
@@ -50,7 +57,7 @@ directory.
 
 ## Compatibility and troubleshooting
 
-All four commands speak ACP v2 over stdio. Send `initialize` with
+All five commands speak ACP v2 over stdio. Send `initialize` with
 `protocolVersion: 2` and an `info` object containing the client's name and
 version. A higher offer selects v2. A v1 offer receives error `-32022` with
 `supported: [2]`.
@@ -81,7 +88,8 @@ v2. Custom ACP agents can be registered in `agents.json`.
 
 In the December 10, 2026 compatibility check, the upstream Codex and Claude
 adapters both selected v2. The standalone Pi adapter at v0.0.36 selected v1.
-Use `wingman acp pi` for Pi over v2. [Codex adapter](https://github.com/agentclientprotocol/codex-acp/tree/c3d7d7c40eeae74d94f41688c415f2ac1cd3818c),
+Use `wingman acp pi` for Pi over v2. Antigravity CLI 1.5.30 serves only v1;
+use `wingman acp antigravity` for it. [Codex adapter](https://github.com/agentclientprotocol/codex-acp/tree/c3d7d7c40eeae74d94f41688c415f2ac1cd3818c),
 [Claude adapter](https://github.com/agentclientprotocol/claude-agent-acp/tree/ab30ab98227ef607afdbd74f6269addeb534bf21),
 [Pi adapter](https://github.com/svkozak/pi-acp/tree/v0.0.36).
 

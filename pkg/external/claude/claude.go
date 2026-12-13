@@ -92,6 +92,7 @@ func privacyVars() map[string]string {
 		"OTEL_LOGS_EXPORTER":                  "none",
 		"OTEL_TRACES_EXPORTER":                "none",
 		"OTEL_LOG_USER_PROMPTS":               "0",
+		"OTEL_LOG_SYSTEM_PROMPTS":             "0",
 		"OTEL_LOG_ASSISTANT_RESPONSES":        "0",
 		"OTEL_LOG_TOOL_CONTENT":               "0",
 		"OTEL_LOG_TOOL_DETAILS":               "0",

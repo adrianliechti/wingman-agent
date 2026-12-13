@@ -7,10 +7,12 @@ import (
 	"os"
 	"strings"
 
+	"github.com/adrianliechti/wingman-agent/pkg/acp/antigravity"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/codex"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/pi"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/server"
+	antigravitycli "github.com/adrianliechti/wingman-agent/pkg/external/antigravity"
 	claudecli "github.com/adrianliechti/wingman-agent/pkg/external/claude"
 	codexcli "github.com/adrianliechti/wingman-agent/pkg/external/codex"
 	picli "github.com/adrianliechti/wingman-agent/pkg/external/pi"
@@ -37,9 +39,10 @@ func parseACPBackend(value string) (acpBackend, error) {
 func printACPHelp() {
 	fmt.Fprint(os.Stdout, `Usage:
   wingman acp [wingman] [--listen ADDRESS]
-  wingman acp claude [--backend native|wingman] [--model ID] [--effort LEVEL]
-  wingman acp codex  [--backend native|wingman] [--model ID] [--effort LEVEL]
-  wingman acp pi     [--backend native|wingman]
+  wingman acp antigravity [--backend native|wingman]
+  wingman acp claude      [--backend native|wingman] [--model ID] [--effort LEVEL]
+  wingman acp codex       [--backend native|wingman] [--model ID] [--effort LEVEL]
+  wingman acp pi          [--backend native|wingman]
 
 The native backend reuses the agent's existing configuration and login.
 The wingman backend routes model traffic through WINGMAN_URL (default: http://localhost:4242).
@@ -77,6 +80,8 @@ func runACP(ctx context.Context, args []string) {
 		if err != nil {
 			fatal(err)
 		}
+	case "antigravity":
+		runACPAntigravity(ctx, args)
 	case "claude":
 		runACPClaude(ctx, args)
 	case "codex":
@@ -84,7 +89,49 @@ func runACP(ctx context.Context, args []string) {
 	case "pi":
 		runACPPi(ctx, args)
 	default:
-		fatal(fmt.Errorf("unknown ACP target %q (choose wingman, claude, codex, or pi)", target))
+		fatal(fmt.Errorf("unknown ACP target %q (choose wingman, antigravity, claude, codex, or pi)", target))
+	}
+}
+
+func runACPAntigravity(ctx context.Context, args []string) {
+	backendName := string(acpBackendNative)
+	debug := false
+
+	fs := newFlags("wingman acp antigravity")
+	fs.String(&backendName, "--backend NAME", "model backend (native|wingman)")
+	fs.Bool(&debug, "--debug", "log JSON-RPC traffic to stderr")
+
+	if err := fs.Parse(args); err != nil {
+		fatal(err)
+	}
+
+	backend, err := parseACPBackend(backendName)
+	if err != nil {
+		fatal(err)
+	}
+
+	opts := antigravity.Options{
+		Path: antigravitycli.BinPath(),
+		Env:  os.Environ(),
+	}
+	if backend == acpBackendWingman {
+		cfg, err := antigravitycli.NewConfig(ctx, nil)
+		if err != nil {
+			fatal(err)
+		}
+		dir, err := antigravitycli.ConfigDir()
+		if err != nil {
+			fatal(err)
+		}
+		if err := antigravitycli.WriteSettings(dir); err != nil {
+			fatal(err)
+		}
+		opts.Env = antigravitycli.BuildEnv(os.Environ(), cfg)
+		opts.Args = antigravitycli.BuildArgs(dir, cfg, []string{"acp"})
+	}
+
+	if err := antigravity.Run(ctx, opts, os.Stdin, os.Stdout, acpLogger(debug)); err != nil {
+		fatal(err)
 	}
 }
 
