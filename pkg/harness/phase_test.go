@@ -279,6 +279,27 @@ func TestSendStopsAtFinalAnswerOrUnphasedMessage(t *testing.T) {
 	}
 }
 
+func TestSendKeepsFinalAnswerBeforeTrailingWhitespace(t *testing.T) {
+	const blank = `{"type":"message","id":"msg_blank","role":"assistant","status":"completed","content":[{"type":"output_text","text":" \n"}]}`
+	requests := 0
+	client := streamingTestClient(func(*http.Request) string {
+		requests++
+		return phaseTestResponse(false, finalAnswerOutput, blank)
+	})
+	a := &Agent{Config: &Config{
+		client: &client, ConfirmUnphased: true, Tools: confirmationTestTools,
+		Hooks: hook.Hooks{Stop: []hook.Stop{func(_ context.Context, answer string, _ bool) (hook.Outcome, error) {
+			if answer != "Checked and fixed." {
+				t.Errorf("Stop received %q", answer)
+			}
+			return hook.Outcome{}, nil
+		}}},
+	}}
+	if err := runLoopTurn(t.Context(), a, "Check it."); err != nil || requests != 1 {
+		t.Fatalf("requests=%d error=%v", requests, err)
+	}
+}
+
 func TestSendCommentaryPreservesIncompleteHandling(t *testing.T) {
 	for _, tc := range []struct {
 		reason       string

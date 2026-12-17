@@ -571,6 +571,23 @@ func TestQueuedContextDoesNotReopenAFinishedTurn(t *testing.T) {
 	}
 }
 
+func TestQueuedContextDoesNotResetContinuationLimit(t *testing.T) {
+	requests := 0
+	a := &Agent{}
+	client := streamingTestClient(func(*http.Request) string {
+		requests++
+		if !a.QueueContext("files changed") {
+			t.Fatal("context rejected during a request")
+		}
+		return phaseTestResponse(false, commentaryOutput)
+	})
+	a.Config = &Config{client: &client, MaxTurns: 6}
+	err := runLoopTurn(t.Context(), a, "work")
+	if !errors.Is(err, errMissingFinalAnswer) || requests != maxAutomaticContinuations+1 {
+		t.Fatalf("requests=%d error=%v", requests, err)
+	}
+}
+
 func TestQueuedContextGoesWithTheNextRequest(t *testing.T) {
 	requests := 0
 	var a *Agent

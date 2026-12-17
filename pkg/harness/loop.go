@@ -102,12 +102,14 @@ func (a *Agent) registerSteerNotify() (<-chan struct{}, func()) {
 	}
 }
 
-func (a *Agent) takePendingInput() []Message {
+// Context rides along with a request without renewing its recovery budget.
+func (a *Agent) takePendingInput() (messages []Message, needsReply bool) {
 	a.queueMu.Lock()
 	defer a.queueMu.Unlock()
-	queued := append(a.pendingContext, a.pendingInput...)
+	messages = append(a.pendingContext, a.pendingInput...)
+	needsReply = len(a.pendingInput) > 0
 	a.pendingContext, a.pendingInput = nil, nil
-	return queued
+	return messages, needsReply
 }
 
 func (a *Agent) completeWithRetry(ctx context.Context, turnID string, req *request, completion *completionState, yield func(Message, error) bool) (resp *response, err error) {

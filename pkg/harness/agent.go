@@ -341,8 +341,8 @@ func (a *Agent) send(ctx context.Context, input []Content) (iter.Seq2[Message, e
 			// Give the original prompt its own first request. Later requests
 			// consume steering, including input received during Stop hooks.
 			if !firstRequest {
-				pending := a.takePendingInput()
-				if len(pending) > 0 {
+				pending, needsReply := a.takePendingInput()
+				if needsReply {
 					completion = completionState{}
 				}
 				if err := a.appendInputs(ctx, nil, pending...); err != nil {
@@ -513,27 +513,14 @@ func contentText(input []Content) string {
 }
 
 func lastAssistantText(messages []Message) string {
-	return lastAssistantTextItem(messages).text
-}
-
-type assistantText struct {
-	text  string
-	phase MessagePhase
-}
-
-func lastAssistantTextItem(messages []Message) assistantText {
 	for _, message := range slices.Backward(messages) {
 		if message.Role == RoleAssistant {
-			if text := contentText(message.Content); text != "" {
-				return assistantText{text: text, phase: message.Phase}
+			if text := contentText(message.Content); strings.TrimSpace(text) != "" {
+				return text
 			}
 		}
 	}
-	return assistantText{}
-}
-
-func (item assistantText) isProgress() bool {
-	return item.phase == PhaseCommentary || item.phase == PhasePartialAnswer
+	return ""
 }
 
 func hiddenContextMessage(text string) Message {

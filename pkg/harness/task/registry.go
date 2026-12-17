@@ -793,6 +793,9 @@ func (r *Registry) execute(ctx context.Context, cancel context.CancelFunc, t *Ta
 
 	r.trimHistory()
 	persistErr := r.persistCompletion()
+	// A waiter can see the finished result on timeout before stateCh closes.
+	// Hold the registry lock until endWait can also see the held notification.
+	r.mu.Lock()
 	t.mu.Lock()
 	if persistErr != nil && r.ctx.Err() == nil {
 		t.result = fmt.Sprintf("error: could not save background task completion: %v\nExecution status: %s. The output below remains available in this session but may be lost after restart. Do not rerun the task solely because saving failed.\n\n%s", persistErr, t.status, t.result)
@@ -814,7 +817,6 @@ func (r *Registry) execute(ctx context.Context, cancel context.CancelFunc, t *Ta
 	}
 	t.mu.Unlock()
 
-	r.mu.Lock()
 	r.running--
 	held := notify && r.waiting[t] > 0
 	if held {

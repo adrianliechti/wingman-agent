@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -31,6 +32,30 @@ func (s *completionState) afterToolWork() {
 	s.cutoff = false
 }
 
+// Providers can split a result and its suggested next steps across messages.
+// Judge the unphased reply together, keeping any explicit final boundary.
+func (resp *response) completionReply() (string, MessagePhase) {
+	var parts []string
+	for _, m := range slices.Backward(resp.messages) {
+		if m.Role != RoleAssistant || m.Hidden {
+			continue
+		}
+		text := contentText(m.Content)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		if m.Phase != "" {
+			if len(parts) == 0 || m.Phase == PhaseFinalAnswer {
+				return text, m.Phase
+			}
+			break
+		}
+		parts = append(parts, text)
+	}
+	slices.Reverse(parts)
+	return strings.Join(parts, "\n\n"), ""
+}
+
 func (s *completionState) advance(ctx context.Context, a *Agent, req *request, resp *response, hasWork bool) (bool, *Message, error) {
 	if hasWork {
 		s.afterToolWork()
@@ -46,7 +71,6 @@ func (s *completionState) advance(ctx context.Context, a *Agent, req *request, r
 	}
 	recovering := s.cutoff || s.attempts > 0
 	s.cutoff = false
-	last := lastAssistantTextItem(resp.messages)
 	switch {
 	case resp.stopReason == "refusal" || resp.refused:
 		return false, nil, nil
@@ -55,14 +79,17 @@ func (s *completionState) advance(ctx context.Context, a *Agent, req *request, r
 	case resp.endTurn != nil:
 		s.attempts = 0
 		return !*resp.endTurn, nil, nil
-	case last.isProgress():
+	}
+	reply, phase := resp.completionReply()
+	switch {
+	case phase == PhaseCommentary || phase == PhasePartialAnswer:
 		return s.retry(errMissingFinalAnswer, continuationReminder)
-	case a.ConfirmUnphased && len(req.tools) > 0 && last.phase == "":
-		if strings.TrimSpace(last.text) != "" {
+	case a.ConfirmUnphased && len(req.tools) > 0 && phase == "":
+		if reply != "" {
 			if a.hasPendingSteering() {
 				return true, nil, nil
 			}
-			progress, err := a.checkProgress(ctx, req.messages, last.text)
+			progress, err := a.checkProgress(ctx, reply)
 			if err != nil || !progress {
 				return false, nil, err
 			}
@@ -73,7 +100,7 @@ func (s *completionState) advance(ctx context.Context, a *Agent, req *request, r
 		}
 		s.unphasedRetries++
 		return s.retry(ErrMissingFinish, continuationReminder)
-	case recovering && strings.TrimSpace(last.text) == "":
+	case recovering && reply == "":
 		return s.retry(errMissingFinalAnswer, continuationReminder)
 	}
 	return false, nil, nil
