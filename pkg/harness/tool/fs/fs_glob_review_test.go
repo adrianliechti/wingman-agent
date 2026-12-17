@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -205,6 +206,10 @@ func TestGlobStablePaginationAndUniqueResults(t *testing.T) {
 			t.Fatal(err)
 		}
 		output := result.Content.Text()
+		recursive, err := GlobTool(root).Execute(t.Context(), map[string]any{"pattern": "*.txt", "skip": skip})
+		if err != nil || recursive.Content.Text() != output {
+			t.Fatalf("recursive basename page differs from brace expansion at skip %d: %v", skip, err)
+		}
 		paths, notice, more := strings.Cut(output, "\n[Results truncated; continue with skip: ")
 		lines := strings.Split(paths, "\n")
 		if len(output) > DefaultMaxBytes || (skip == 0 && (len(lines) <= 100 || !more)) {
@@ -218,6 +223,53 @@ func TestGlobStablePaginationAndUniqueResults(t *testing.T) {
 		}
 		if more != (skip < count) || more && notice != fmt.Sprintf("%d]", skip) {
 			t.Fatalf("bad continuation at %d: %q", skip, notice)
+		}
+	}
+}
+
+func TestGlobSkipsReplacedDirectory(t *testing.T) {
+	root := globReviewRoot(t, "a.txt", "sub/original.txt", ".git/private.txt")
+	f := globSearchFS{guardedSearchFS: guardedSearchFS{root: root}, ctx: t.Context()}
+	var visited []string
+	err := f.walk("**/*.txt", func(p string, _ fs.DirEntry) error {
+		visited = append(visited, p)
+		if p == "a.txt" {
+			// The root has been listed, but the walk has yet to enter sub.
+			if err := root.Rename("sub", "old"); err != nil {
+				return err
+			}
+			return root.Rename(".git", "sub")
+		}
+		return nil
+	})
+	if err != nil || len(visited) != 1 || visited[0] != "a.txt" {
+		t.Fatalf("visited %v, err = %v", visited, err)
+	}
+}
+
+func BenchmarkGlobRecursiveBasename(b *testing.B) {
+	root, err := os.OpenRoot(b.TempDir())
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer root.Close()
+	for i := range 16 {
+		dir := fmt.Sprintf("branch%d", i)
+		for range 8 {
+			dir = filepath.Join(dir, "nested")
+			if err := root.MkdirAll(dir, 0o755); err != nil {
+				b.Fatal(err)
+			}
+			if err := root.WriteFile(filepath.Join(dir, "file.go"), nil, 0o644); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}
+	glob := GlobTool(root)
+	args := map[string]any{"pattern": "*.go"}
+	for b.Loop() {
+		if _, err := glob.Execute(b.Context(), args); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

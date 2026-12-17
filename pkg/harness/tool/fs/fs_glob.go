@@ -117,7 +117,7 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 			page := searchPage{skip: skip, limit: searchResultBudget}
 			retain := page.retainFiles()
 
-			err = doublestar.GlobWalk(fsys, pattern, func(p string, d fs.DirEntry) error {
+			err = fsys.walk(pattern, func(p string, d fs.DirEntry) error {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
@@ -133,7 +133,7 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 				}
 				results.keep(globFile{path: target.ReportPath(path.Join(target.SearchDirFS, p)), modTime: info.ModTime()}, retain)
 				return nil
-			}, doublestar.WithFilesOnly(), doublestar.WithNoFollow(), doublestar.WithFailOnIOErrors())
+			})
 
 			if err != nil {
 				return tool.Result{}, fmt.Errorf("failed to search directory: %w", err)
@@ -273,6 +273,10 @@ func (f globSearchFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	if _, err := f.Stat(name); err != nil {
 		return nil, err
 	}
+	return f.readDir(name, name)
+}
+
+func (f globSearchFS) readDir(name, relative string) ([]fs.DirEntry, error) {
 	entries, err := fs.ReadDir(f.guardedSearchFS, name)
 	if err != nil {
 		return nil, err
@@ -285,12 +289,67 @@ func (f globSearchFS) ReadDir(name string) ([]fs.DirEntry, error) {
 		if e.Type()&fs.ModeSymlink != 0 || (e.IsDir() && vcsDirs[e.Name()]) {
 			continue
 		}
-		if f.hidden != nil && f.hidden(name, e.Name(), e.Info) {
+		if f.hidden != nil && f.hidden(relative, e.Name(), e.Info) {
 			continue
 		}
 		filtered = append(filtered, e)
 	}
 	return filtered, nil
+}
+
+func (f globSearchFS) walk(pattern string, visit doublestar.GlobWalkFunc) error {
+	// For **/name, GlobWalk lists each directory once to match names and
+	// again to find subdirectories. Do both in one pass. Leave path and
+	// brace expansion to GlobWalk, including its literal prefix checks.
+	if base, ok := strings.CutPrefix(pattern, "**/"); ok && base != "" && !strings.ContainsAny(base, "/{") {
+		return f.walkBasenames(".", base, visit)
+	}
+	return doublestar.GlobWalk(f, pattern, visit, doublestar.WithFilesOnly(), doublestar.WithNoFollow(), doublestar.WithFailOnIOErrors())
+}
+
+func (f globSearchFS) walkBasenames(dir, pattern string, visit doublestar.GlobWalkFunc) error {
+	entries, err := f.readDir(".", dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := f.ctx.Err(); err != nil {
+			return err
+		}
+		if e.IsDir() {
+			if err := f.walkChild(dir, e, pattern, visit); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		} else if doublestar.MatchUnvalidated(pattern, e.Name()) {
+			if err := visit(path.Join(dir, e.Name()), e); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// Pin each child relative to its parent so deeper searches don't reopen
+// every ancestor. Skip a directory replaced between listing and opening.
+func (f globSearchFS) walkChild(dir string, e fs.DirEntry, pattern string, visit doublestar.GlobWalkFunc) error {
+	listed, err := e.Info()
+	if err != nil {
+		return err
+	}
+	child, err := f.root.OpenRoot(e.Name())
+	if err != nil {
+		return err
+	}
+	defer child.Close()
+	opened, err := child.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(listed, opened) {
+		return nil
+	}
+	f.root = child
+	return f.walkBasenames(path.Join(dir, e.Name()), pattern, visit)
 }
 
 func normalizeGlobPattern(pattern string) string {
