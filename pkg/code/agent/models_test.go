@@ -164,6 +164,8 @@ func TestModelSelectionPreservesConfiguredAliases(t *testing.T) {
 		want       string
 	}{
 		{"gpt-5.6", []string{"openai/gpt-5.6-sol"}, "openai/gpt-5.6-sol"},
+		{"gpt-6.3-astra", []string{"openai/gpt-6.3-astra", "openai/gpt-6.3-astra:batch"}, "openai/gpt-6.3-astra"},
+		{"z-ai/glm-5.3:free", []string{"z-ai/glm-5.3", "z-ai/glm-5.3:free"}, "z-ai/glm-5.3:free"},
 		{"GPT-6-SOL", []string{"openai/gpt-6-sol"}, "openai/gpt-6-sol"},
 		{"gpt-6-sol", []string{"gpt-6-sol", "openai/gpt-6-sol"}, "gpt-6-sol"},
 		{"qwen4-35b-a3b", []string{"qwen4-35b"}, "qwen4-35b"},
@@ -244,7 +246,7 @@ func TestEffortDefaultsFollowModelAcrossModes(t *testing.T) {
 }
 
 func TestReasoningOnlyGPTEffortDefaultsAndClampsOverrides(t *testing.T) {
-	for _, id := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "~openai/GPT-6.2-SOL:latest", "gpt-6-astra", "gpt-6.1-sol", "~openai/GPT-6.1-SOL:latest"} {
+	for _, id := range []string{"gpt-6.3-astra", "openai/gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "~openai/GPT-6.2-SOL:latest", "gpt-6-astra", "gpt-6.1-sol", "~openai/GPT-6.1-SOL:latest"} {
 		t.Run(id, func(t *testing.T) {
 			a := upstreamAgent(id)
 			s := &sessionState{}

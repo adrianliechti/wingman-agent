@@ -6,7 +6,7 @@ require (
 	github.com/adrianliechti/go-extract v0.0.0-20261029154039-97b29af3f71f
 	github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393
 	github.com/adrianliechti/go-shell v0.1.12
-	github.com/adrianliechti/scout v0.0.0-20261219111831-2b8f7d2fe4de
+	github.com/adrianliechti/scout v0.0.0-20261219115155-739d893e0654
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/coder/websocket v1.8.16

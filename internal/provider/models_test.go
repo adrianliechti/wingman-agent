@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -26,6 +27,24 @@ type blockedBody struct{ ctx context.Context }
 
 func (b blockedBody) Read([]byte) (int, error) { <-b.ctx.Done(); return 0, b.ctx.Err() }
 func (b blockedBody) Close() error             { return nil }
+
+func TestModelDiscoverySkipsOpenRouterBatchEndpoints(t *testing.T) {
+	client := testClient(func(r *http.Request) (*http.Response, error) {
+		body := `{"data":[
+			{"id":"openai/gpt-6.3-astra:batch","endpoints":["/api/v1/batches"]},
+			{"id":"openai/gpt-6.3-astra","endpoints":["/api/v1/responses"]},
+			{"id":"google/gemini-helium:batch"},
+			{"id":"z-ai/glm-5.3:free"},
+			{"id":"qwen3.8:27b-mlx"}
+		]}`
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	ids, err := ModelIDs(t.Context(), client)
+	want := []string{"openai/gpt-6.3-astra", "z-ai/glm-5.3:free", "qwen3.8:27b-mlx"}
+	if err != nil || !slices.Equal(ids, want) {
+		t.Fatalf("ModelIDs() = %v, %v, want %v", ids, err, want)
+	}
+}
 
 func TestModelDiscoveryDeadline(t *testing.T) {
 	for _, tc := range []struct {

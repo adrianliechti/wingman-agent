@@ -25,7 +25,7 @@ func TestVariantFor(t *testing.T) {
 	}
 	for _, id := range []string{
 		"nemotron-3.5-bolt", "nvidia/nemotron-3.5-super", "deepseek-v4.1-flash", "mistral-large-4", "mistral-small-4",
-		"qwen3.8-max", "qwen/qwen3.8-27b", "glm-5.3", "kimi-k3", "grok-4.6",
+		"qwen4-max", "qwen/qwen3.8-27b", "glm-5.3", "kimi-k3", "grok-4.6",
 		"gemini-4-carbon", "google/gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen",
 	} {
 		if v := VariantFor(id); v != def {
@@ -258,7 +258,7 @@ func TestBuildInstructionsRendersModelTemplate(t *testing.T) {
 		"kimi-k3",
 		"grok-4.6",
 		"qwen3.8",
-		"qwen3.8-max",
+		"qwen4-max",
 	} {
 		t.Run(id, func(t *testing.T) {
 			selected, ok := model.Find(id)

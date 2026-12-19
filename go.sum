@@ -21,8 +21,8 @@ github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393 h1:4ysV+vhX
 github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393/go.mod h1:PYWwD8FhhWYnxb6GgqcC/Gn75MD7U590kysL8TICTpE=
 github.com/adrianliechti/go-shell v0.1.12 h1:KZxGgv/n9ohB+g5gQDnvolp3WjdEsZ/gckYO0pmRlrM=
 github.com/adrianliechti/go-shell v0.1.12/go.mod h1:WwNDLx2RxEuyTc8kb90wyytIG21QfTL4yjnLyAtU9uo=
-github.com/adrianliechti/scout v0.0.0-20261219111831-2b8f7d2fe4de h1:FQsm0HG6gvfhtfsmngAkm5w2lRjV1QW0a+D4N4VTVac=
-github.com/adrianliechti/scout v0.0.0-20261219111831-2b8f7d2fe4de/go.mod h1:vxGBtpk+wGPHKNRrMwpLLPHClj+r3SOktPXeizTjgB4=
+github.com/adrianliechti/scout v0.0.0-20261219115155-739d893e0654 h1:1D4tU4MofuNn+/8shHnlIFdcdP4z3n8Q4qsOZA2Bu3I=
+github.com/adrianliechti/scout v0.0.0-20261219115155-739d893e0654/go.mod h1:aBjDSOF9N5mJA/gD5mQZWjoNUyvv5R1mdfV75l+bqRo=
 github.com/alecthomas/assert/v2 v2.11.0 h1:2Q9r3ki8+JYXvGsDyBXwH3LcJ+WK5D0gc5E8vS6K3D0=
 github.com/alecthomas/assert/v2 v2.11.0/go.mod h1:Bze95FyfUr7x34QZrjL+XP+0qgp/zg8yS+TtBj1WA3k=
 github.com/alecthomas/chroma/v2 v2.27.0 h1:FodwmyOBgJULFYmDqibcp9pvfDLWdtPRh9v/r5BXYZs=

@@ -82,7 +82,7 @@ func TestContextWindowFor(t *testing.T) {
 		{"deepseek-v4.1-flash", 1_000_000},
 		{"mistral-small-2603", 256_000},
 		{"qwen3.8:27b-mlx", 262_144},
-		{"qwen3.7-plus", 1_000_000},
+		{"qwen4-max", 1_000_000},
 		{"GPT-5.6-SOL", 272_000},
 		{"some-unknown-model", DefaultContextWindow},
 		{"", DefaultContextWindow},

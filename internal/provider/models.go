@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/openai/openai-go/v4"
@@ -18,7 +19,12 @@ func ModelIDs(ctx context.Context, client openai.Client) ([]string, error) {
 	iter := client.Models.ListAutoPaging(ctx)
 	var ids []string
 	for iter.Next() {
-		ids = append(ids, iter.Current().ID)
+		id := iter.Current().ID
+		// OpenRouter lists batch-only endpoints alongside interactive models.
+		if strings.Contains(id, "/") && strings.HasSuffix(id, ":batch") {
+			continue
+		}
+		ids = append(ids, id)
 	}
 	if err := iter.Err(); err != nil {
 		return nil, err

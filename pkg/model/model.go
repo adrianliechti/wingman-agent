@@ -247,6 +247,7 @@ var Models = []Model{
 
 	{
 		ID:        "claude-opus-5-5",
+		Aliases:   []string{"claude-opus-5.5"},
 		Namespace: "anthropic",
 		Name:      "Claude Opus 5.5",
 		Class:     ClassLarge,
@@ -260,6 +261,7 @@ var Models = []Model{
 	},
 	{
 		ID:        "claude-sonnet-5-5",
+		Aliases:   []string{"claude-sonnet-5.5"},
 		Namespace: "anthropic",
 		Name:      "Claude Sonnet 5.5",
 		Class:     ClassMedium,
@@ -273,6 +275,7 @@ var Models = []Model{
 	},
 	{
 		ID:        "claude-haiku-5-5",
+		Aliases:   []string{"claude-haiku-5.5"},
 		Namespace: "anthropic",
 		Name:      "Claude Haiku 5.5",
 		Class:     ClassSmall,
@@ -287,6 +290,7 @@ var Models = []Model{
 
 	{
 		ID:        "claude-fable-5-2",
+		Aliases:   []string{"claude-fable-5.2"},
 		Namespace: "anthropic",
 		Name:      "Claude Fable 5.2",
 		Class:     ClassLarge,
@@ -323,6 +327,20 @@ var Models = []Model{
 		// Input, thinking, and output share one window.
 		Context:          1048576,
 		Output:           65536,
+		ContextThreshold: 200_000,
+
+		Effort:  "medium",
+		Efforts: []string{"low", "medium", "high", "xhigh"},
+	},
+	{
+		ID:        "gemini-helium",
+		Aliases:   []string{"gemini-helium-latest"},
+		Namespace: "google",
+		Name:      "Gemini Helium",
+		Class:     ClassMedium,
+
+		Context:          1_048_576,
+		Output:           65_536,
 		ContextThreshold: 200_000,
 
 		Effort:  "medium",
@@ -384,7 +402,7 @@ var Models = []Model{
 
 	{
 		ID:        "deepseek-v4.1-flash",
-		Aliases:   []string{"deepseek-flash", "deepseek-v4.1-flash-1017"},
+		Aliases:   []string{"deepseek-flash", "deepseek-flash-latest", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1214"},
 		Namespace: "deepseek",
 		Name:      "DeepSeek V4.1 Flash",
 		Class:     ClassSmall,
@@ -392,10 +410,33 @@ var Models = []Model{
 		Output:  384000,
 		Context: 1000000,
 
-		Efforts: []string{"none", "high"},
+		Efforts: []string{"none", "low", "high", "max"},
 	},
 
 	// Mistral
+
+	{
+		ID:        "mistral-5-flash",
+		Namespace: "mistralai",
+		Name:      "Mistral 5 Flash",
+		Class:     ClassMedium,
+
+		Output:  262_144,
+		Context: 1_048_576,
+
+		Efforts: []string{"low", "high", "max"},
+	},
+	{
+		ID:        "mistral-5-nano",
+		Namespace: "mistralai",
+		Name:      "Mistral 5 Nano",
+		Class:     ClassSmall,
+
+		Output:  262_144,
+		Context: 1_048_576,
+
+		Efforts: []string{"low", "high", "max"},
+	},
 
 	{
 		ID:        "mistral-large-4",
@@ -497,16 +538,7 @@ var Models = []Model{
 
 		Efforts: []string{"none", "low", "high", "xhigh"},
 	},
-	{
-		ID:        "qwen3.8-max",
-		Aliases:   []string{"qwen3.8-2.4t-a95b", "qwen3.8-max-0902"},
-		Namespace: "qwen",
-		Name:      "Qwen 3.8 Max",
-		Class:     ClassLarge,
 
-		Output:  131072,
-		Context: 1000000,
-	},
 	{
 		ID:        "qwen3.8",
 		Aliases:   []string{"qwen3.8-27b"},
@@ -518,46 +550,6 @@ var Models = []Model{
 		Context: 262144,
 
 		Efforts: []string{"none", "low", "medium", "xhigh"},
-	},
-	{
-		ID:        "qwen3.8-flash",
-		Namespace: "qwen",
-		Name:      "Qwen 3.8 Flash",
-		Class:     ClassSmall,
-
-		Output:  131072,
-		Context: 1000000,
-	},
-
-	{
-		ID:        "qwen3.7-max",
-		Namespace: "qwen",
-		Name:      "Qwen 3.7 Max",
-		Class:     ClassLarge,
-
-		Output:  65536,
-		Context: 1000000,
-	},
-	{
-		ID:        "qwen3.7-plus",
-		Aliases:   []string{"qwen3.7"},
-		Namespace: "qwen",
-		Name:      "Qwen 3.7 Plus",
-		Class:     ClassMedium,
-
-		Output:  65536,
-		Context: 1000000,
-	},
-
-	{
-		ID:        "qwen3.5-plus",
-		Aliases:   []string{"qwen3.5"},
-		Namespace: "qwen",
-		Name:      "Qwen 3.5",
-		Class:     ClassMedium,
-
-		Output:  65536,
-		Context: 1000000,
 	},
 
 	// NVIDIA
@@ -634,17 +626,12 @@ func Available(available map[string]bool) []Model {
 		return slices.Clone(Models)
 	}
 
-	ids := make([]string, 0, len(available))
-	for id, enabled := range available {
-		if enabled {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-
 	resolved := make(map[int]string)
-	for _, id := range ids {
-		if index := find(id); index >= 0 {
+	for id, enabled := range available {
+		if !enabled {
+			continue
+		}
+		if index := find(id); index >= 0 && preferDeployment(id, resolved[index]) {
 			resolved[index] = id
 		}
 	}
@@ -658,6 +645,21 @@ func Available(available map[string]bool) []Model {
 	}
 
 	return out
+}
+
+// Prefer concrete model IDs to tagged variants and rolling OpenRouter aliases.
+// Keep the existing lexical tie-break for deployments such as dated snapshots.
+func preferDeployment(id, current string) bool {
+	if current == "" {
+		return true
+	}
+	if tagged := strings.Contains(id, ":"); tagged != strings.Contains(current, ":") {
+		return !tagged
+	}
+	if rolling := strings.HasPrefix(id, "~"); rolling != strings.HasPrefix(current, "~") {
+		return !rolling
+	}
+	return id > current
 }
 
 func Find(id string) (Model, bool) {

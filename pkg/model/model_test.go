@@ -25,17 +25,20 @@ func TestCurrentProviderModels(t *testing.T) {
 		{"glm-5.3", "GLM 5.3", ClassMedium, 1_000_000, 131_072},
 		{"gemini-4-carbon", "Gemini 4 Carbon", ClassLarge, 1_048_576, 65_536},
 		{"gemini-4-neon", "Gemini 4 Neon", ClassMedium, 1_048_576, 65_536},
+		{"google/gemini-helium", "Gemini Helium", ClassMedium, 1_048_576, 65_536},
 		{"gemini-4-hydrogen", "Gemini 4 Hydrogen", ClassMedium, 1_048_576, 65_536},
 		{"grok-4.6", "Grok 4.6", ClassLarge, 500_000, 500_000},
 		{"grok-4.7", "Grok 4.7", ClassLarge, 500_000, 500_000},
 		{"glm-5.3-flash", "GLM 5.3 Flash", ClassSmall, 1_000_000, 131_072},
 		{"deepseek-v4.1-flash", "DeepSeek V4.1 Flash", ClassSmall, 1_000_000, 384_000},
+		{"mistralai/mistral-5-flash", "Mistral 5 Flash", ClassMedium, 1_048_576, 262_144},
+		{"mistralai/mistral-5-nano", "Mistral 5 Nano", ClassSmall, 1_048_576, 262_144},
 		{"mistral-large-4", "Mistral Large 4", ClassLarge, 1_048_576, 262_144},
 		{"mistral-small-4", "Mistral Small 4", ClassSmall, 256_000, 256_000},
 		{"mistralai/mistral-small-2603", "Mistral Small 4", ClassSmall, 256_000, 256_000},
 		{"qwen/qwen4-max", "Qwen 4 Max", ClassLarge, 1_000_000, 131_072},
 		{"Qwen/Qwen4-35B-A3B", "Qwen4 35B", ClassSmall, 1_000_000, 131_072},
-		{"qwen3.8-flash", "Qwen 3.8 Flash", ClassSmall, 1_000_000, 131_072},
+		{"qwen/qwen3.8-27b", "Qwen 3.8", ClassMedium, 262_144, 65_536},
 		{"claude-sonnet-5-5", "Claude Sonnet 5.5", ClassMedium, 1_000_000, 128_000},
 		{"claude-haiku-5-5", "Claude Haiku 5.5", ClassSmall, 1_000_000, 128_000},
 		{"claude-opus-5-5", "Claude Opus 5.5", ClassLarge, 1_000_000, 128_000},
@@ -81,7 +84,7 @@ func TestCurrentProviderModelAvailability(t *testing.T) {
 		"grok-4.6":           true,
 		"qwen/qwen4-max":     true,
 		"qwen4-35b-a3b":      true,
-		"qwen3.8-max":        true,
+		"qwen3.8":            true,
 		"inkling-2-mini":     true,
 		"inkling-2-small":    true,
 	})
@@ -95,7 +98,7 @@ func TestCurrentProviderModelAvailability(t *testing.T) {
 		"gpt-6.3-astra", "gpt-6.2-astra", "openai/gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra",
 		"gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
 		"claude-sonnet-5-5", "glm-5.3", "kimi-k3", "grok-4.6",
-		"qwen/qwen4-max", "qwen4-35b-a3b", "qwen3.8-max",
+		"qwen/qwen4-max", "qwen4-35b-a3b", "qwen3.8",
 		"inkling-2-small", "inkling-2-mini",
 	}
 	if !slices.Equal(ids, want) {
@@ -114,6 +117,49 @@ func TestFable52ModelAvailability(t *testing.T) {
 		ids = append(ids, m.ID)
 	}
 	want := []string{"~anthropic/CLAUDE-FABLE-5-2:latest"}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("Available() ids = %v, want %v", ids, want)
+	}
+}
+
+func TestOpenRouterModelAvailability(t *testing.T) {
+	available := Available(map[string]bool{
+		"~openai/gpt-astra-latest":              true,
+		"openai/gpt-6.3-astra":                  true,
+		"openai/gpt-6.3-astra:batch":            true,
+		"anthropic/claude-opus-5.5":             true,
+		"anthropic/claude-sonnet-5.5":           true,
+		"anthropic/claude-haiku-5.5":            true,
+		"anthropic/claude-fable-5.2":            true,
+		"google/gemini-4-hydrogen":              true,
+		"google/gemini-helium":                  true,
+		"~google/gemini-helium-latest":          true,
+		"deepseek/deepseek-v4.1-flash":          true,
+		"deepseek/deepseek-v4.1-flash-1017":     true,
+		"deepseek/deepseek-v4.1-flash-1214":     true,
+		"deepseek/deepseek-v4.1-flash-1214:tee": true,
+		"qwen/qwen4-max":                        true,
+		"qwen/qwen4-35b-a3b":                    true,
+		"qwen/qwen3.8-27b":                      true,
+		"qwen/qwen3.8-max-0902":                 true,
+		"qwen/qwen3.8-flash":                    true,
+		"qwen/qwen3.7-max":                      true,
+		"qwen/qwen3.7-plus":                     true,
+		"qwen/qwen3.5-plus-20260420":            true,
+		"nvidia/nemotron-3.5-lightning:free":    true,
+	})
+	var ids []string
+	for _, m := range available {
+		ids = append(ids, m.ID)
+	}
+	want := []string{
+		"openai/gpt-6.3-astra",
+		"anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5", "anthropic/claude-haiku-5.5", "anthropic/claude-fable-5.2",
+		"google/gemini-helium", "google/gemini-4-hydrogen",
+		"deepseek/deepseek-v4.1-flash-1214",
+		"qwen/qwen4-max", "qwen/qwen4-35b-a3b", "qwen/qwen3.8-27b",
+		"nvidia/nemotron-3.5-lightning:free",
+	}
 	if !slices.Equal(ids, want) {
 		t.Fatalf("Available() ids = %v, want %v", ids, want)
 	}
@@ -255,15 +301,10 @@ func TestOllamaModelMapping(t *testing.T) {
 		name    string
 		context int
 	}{
-		{"qwen3.7:27b-mlx", "Qwen 3.7 Plus", 1_000_000},
+		{"qwen4-35b:latest", "Qwen4 35B", 1_000_000},
 		{"qwen3.8:27b-mlx", "Qwen 3.8", 262_144},
 		{"qwen3.8-27b:latest", "Qwen 3.8", 262_144},
-		{"qwen3.8-max:latest", "Qwen 3.8 Max", 1_000_000},
 		{"qwen/qwen3.8-27b", "Qwen 3.8", 262_144},
-		{"qwen/qwen3.8-max", "Qwen 3.8 Max", 1_000_000},
-		{"qwen/qwen3.8-2.4t-a95b", "Qwen 3.8 Max", 1_000_000},
-		{"qwen/qwen3.8-max-0902", "Qwen 3.8 Max", 1_000_000},
-		{"qwen/qwen3.8-flash", "Qwen 3.8 Flash", 1_000_000},
 		{"deepseek/deepseek-flash", "DeepSeek V4.1 Flash", 1_000_000},
 		{"deepseek/deepseek-v4.1-flash-1017", "DeepSeek V4.1 Flash", 1_000_000},
 		{"openai/gpt-5.6-sol", "GPT 5.6 Sol", 1_050_000},
@@ -281,9 +322,9 @@ func TestOllamaModelMapping(t *testing.T) {
 		}
 	}
 
-	available := Available(map[string]bool{"qwen3.7:27b-mlx": true})
-	if len(available) != 1 || available[0].ID != "qwen3.7:27b-mlx" || available[0].Name != "Qwen 3.7 Plus" {
-		t.Fatalf("Available() = %+v, want the Ollama model mapped to Qwen 3.7 Plus", available)
+	available := Available(map[string]bool{"qwen3.7:27b-mlx": true, "qwen3.8:27b-mlx": true})
+	if len(available) != 1 || available[0].ID != "qwen3.8:27b-mlx" || available[0].Name != "Qwen 3.8" {
+		t.Fatalf("Available() = %+v, want the Ollama model mapped to Qwen 3.8", available)
 	}
 
 	available = Available(map[string]bool{"qwen/qwen3.8-27b": true})
@@ -294,6 +335,11 @@ func TestOllamaModelMapping(t *testing.T) {
 
 func TestCanonicalID(t *testing.T) {
 	for id, want := range map[string]string{
+		"openai/gpt-6.3-astra":               "gpt-6.3-astra",
+		"~google/gemini-helium-latest":       "gemini-helium",
+		"~deepseek/deepseek-flash-latest":    "deepseek-v4.1-flash",
+		"deepseek/deepseek-v4.1-flash-1214":  "deepseek-v4.1-flash",
+		"anthropic/claude-sonnet-5.5":        "claude-sonnet-5-5",
 		"openai/gpt-5.6":                     "gpt-5.6-sol",
 		"~openai/GPT-6-ASTRA:latest":         "gpt-6-astra",
 		"~openai/GPT-6.1-SOL:latest":         "gpt-6.1-sol",
@@ -444,9 +490,20 @@ func TestRemovedModelsAreNotInCatalog(t *testing.T) {
 		"kimi-k2.6",
 		"kimi-k2.7-code",
 		"kimi-k2.7-code-highspeed",
+		"qwen3.8-max",
+		"qwen3.8-2.4t-a95b",
+		"qwen3.8-max-0902",
+		"qwen3.8-flash",
+		"qwen3.7-max",
+		"qwen3.7-plus",
+		"qwen3.7",
 		"qwen3.6",
 		"qwen3.6-plus",
 		"qwen3.6-flash",
+		"qwen3.5-plus",
+		"qwen3.5",
+		"qwen3.5-plus-02-15",
+		"qwen3.5-plus-20260420",
 		"qwen3",
 		"qwen3-next",
 		"qwen3-coder",
