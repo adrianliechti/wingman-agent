@@ -159,7 +159,11 @@ func TestFetchRedactsCredentialsAndDoesNotForwardThemAcrossOrigins(t *testing.T)
 	defer target.Close()
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") == "" {
-			t.Error("initial request lost credentials")
+			t.Errorf("request to %s lost credentials", r.URL.Path)
+		}
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/next", http.StatusFound)
+			return
 		}
 		http.Redirect(w, r, target.URL, http.StatusFound)
 	}))

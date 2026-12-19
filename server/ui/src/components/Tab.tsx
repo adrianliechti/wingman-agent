@@ -3,6 +3,7 @@ import {
 	ChartColumn,
 	FileText,
 	GitCompare,
+	Globe2,
 	Loader2,
 	MessageSquare,
 	Plug,
@@ -16,6 +17,7 @@ export type TabKind =
 	| "diff"
 	| "compare"
 	| "terminal"
+	| "browser"
 	| "task"
 	| "insights"
 	| "connections";
@@ -60,17 +62,19 @@ export function Tab({
 	const Icon =
 		kind === "chat"
 			? MessageSquare
-			: kind === "terminal"
-				? SquareTerminal
-				: kind === "diff" || kind === "compare"
-					? GitCompare
-					: kind === "task"
-						? Bot
-						: kind === "insights"
-							? ChartColumn
-							: kind === "connections"
-								? Plug
-								: FileText;
+			: kind === "browser"
+				? Globe2
+				: kind === "terminal"
+					? SquareTerminal
+					: kind === "diff" || kind === "compare"
+						? GitCompare
+						: kind === "task"
+							? Bot
+							: kind === "insights"
+								? ChartColumn
+								: kind === "connections"
+									? Plug
+									: FileText;
 
 	return (
 		<button

@@ -27,7 +27,7 @@ scoop bucket add adrianliechti https://github.com/adrianliechti/scoop-bucket
 scoop install wingman
 ```
 
-Or install from source with Go 1.26.3 or later:
+To install from source with Go 1.27.5 or later, run the following command.
 
 ```bash
 go install github.com/adrianliechti/wingman-agent/cmd/wingman@latest
@@ -104,6 +104,29 @@ Opens the web UI at `http://localhost:9000`, or another available port. Use
 `--port 9001` to choose a port. The UI includes chat, an agent picker, a file
 editor, changes, and terminals. Select code to chat about it or preview an AI
 edit.
+
+Select **New → Browser** or **New Browser** in the command palette to open
+[Scout](https://github.com/adrianliechti/scout) for the current chat. Enter an
+HTTP or HTTPS address, including a local development server such as
+`localhost:3000`. Scout runs on the Wingman host with file URLs disabled.
+The **Shared** button returns to the chat that can read and control this tab.
+The built-in agent gets the `browser` tool on its next turn and can inspect the
+page, take screenshots, navigate, scroll, click and fill forms. Closing the tab
+or disconnecting ends access and discards the browser session.
+
+The address bar allows requests to the origin you enter for the life of the
+tab. Agent visits to new origins and form interactions go through Wingman's
+review policy. Requests to other origins, including redirects and embedded
+resources, are blocked until you or the agent visit them directly. External
+agents can use their own tools but cannot drive this tab.
+
+Use the `browser` tool's `read` action to read the current tab as Markdown
+without reloading it. For independent reads, `fetch` opens the URL directly in
+a fresh Scout browser. Scout handles redirects, cookies and page scripts for
+that read. The page can only make same-origin GET and HEAD requests. Both
+tools support `find`, `offset` and `limit` for numbered excerpts. `fetch`
+also reads images, documents and plain text. Set `WINGMAN_DISABLE_WEBFETCH=1`
+to disable both agent tools.
 
 The session list shows the sessions of every agent in the folder, with what
 needs you first. In the desktop app it holds the sessions of every project, and

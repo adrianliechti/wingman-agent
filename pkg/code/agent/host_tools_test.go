@@ -42,3 +42,11 @@ func TestHostToolsJoinTheSessionNotItsSubagents(t *testing.T) {
 		t.Fatalf("session has %d tools, its catalogue %d", len(tools), len(own))
 	}
 }
+
+func TestBrowserToolRespectsWebFetchSetting(t *testing.T) {
+	a := New(newOptionsTestWorkspace(t), Config{Options: Options{DisableWebFetch: true}}, nil)
+	defer a.Close()
+	if _, ok := a.BrowserTool(nil); ok {
+		t.Fatal("disabled web fetch exposed browser control")
+	}
+}

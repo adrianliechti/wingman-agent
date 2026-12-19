@@ -38,9 +38,12 @@ func (a *Chat) offerTools() []tool.Tool {
 	defer a.project.host.mu.Unlock()
 	a.offered = map[string]string{}
 	var tools []tool.Tool
+	if a.browser != nil && a.browser.control.Name != "" {
+		tools = append(tools, a.browser.control)
+	}
 	for _, client := range a.session.state.ActiveClients {
 		for _, def := range client.Tools {
-			if !toolName.MatchString(def.Name) || a.offered[def.Name] != "" {
+			if !toolName.MatchString(def.Name) || a.offered[def.Name] != "" || (a.browser != nil && a.browser.control.Name == def.Name) {
 				continue
 			}
 			a.offered[def.Name] = client.ClientId

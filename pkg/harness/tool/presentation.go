@@ -102,6 +102,10 @@ var presentationSpecs = indexPresentationSpecs([]presentationSpec{
 		omit: []string{"session_id", "input"}, derivedHint: "extract",
 	},
 	{
+		names: []string{"browser", "Browser"},
+		title: "Browser", kind: "browser", primary: []string{"action"}, omit: []string{"text"},
+	},
+	{
 		names: []string{"fetch", "Open page"},
 		title: "Open page", kind: "fetch", primary: []string{"url"},
 	},

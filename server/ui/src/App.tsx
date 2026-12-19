@@ -128,6 +128,7 @@ import { InsightsView } from "./components/InsightsView";
 import { ConnectionsView } from "./components/ConnectionsView";
 import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
+import { BrowserView } from "./components/BrowserView";
 import { TerminalView } from "./components/TerminalView";
 import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
 import {
@@ -1938,6 +1939,38 @@ export default function App() {
 			attachments,
 		);
 
+	const openBrowser = async () => {
+		try {
+			const id = isDraft(sessionId)
+				? await createSessionForDraft(
+						sessionId,
+						activeTab.type === "chat" ? activeTab.id : undefined,
+					)
+				: sessionId;
+			const tab: CenterTab = {
+				id: `browser:${id}`,
+				type: "browser",
+				label: "Browser",
+				sessionId: id,
+				pane:
+					!mobile && !rightTab && activeTab.type === "chat"
+						? "right"
+						: activePane,
+			};
+			setTabs((current) =>
+				current.some((item) => item.id === tab.id)
+					? current
+					: [...current, tab],
+			);
+			activateTab(tab);
+		} catch (error) {
+			toast({
+				title: "Could not open browser",
+				description: errorText(error),
+				tone: "error",
+			});
+		}
+	};
 	const focusChat = () => {
 		const tab =
 			tabs.find((t) => t.type === "chat" && t.sessionId === currentSessionId) ??
@@ -2259,6 +2292,12 @@ export default function App() {
 			icon: <Plug size={12} className="text-fg-dim shrink-0" />,
 			run: openConnections,
 		},
+		{
+			id: "new-browser",
+			label: "New Browser",
+			icon: <Globe2 size={12} className="text-fg-dim shrink-0" />,
+			run: () => void openBrowser(),
+		},
 		...(terminalShells.length === 0
 			? [
 					{
@@ -2354,14 +2393,16 @@ export default function App() {
 				? (sessions[tab.sessionId]?.phase ?? "idle") !== "idle"
 				: false,
 		status:
-			tab.sessionId && sessions[tab.sessionId]?.needsInput
-				? "Needs input"
-				: tab.sessionId &&
-					  sessions[tab.sessionId]?.completed &&
-					  seenCompletions[tab.sessionId] !==
-							sessions[tab.sessionId]?.completed
-					? "Completed"
-					: undefined,
+			tab.type === "browser"
+				? undefined
+				: tab.sessionId && sessions[tab.sessionId]?.needsInput
+					? "Needs input"
+					: tab.sessionId &&
+						  sessions[tab.sessionId]?.completed &&
+						  seenCompletions[tab.sessionId] !==
+								sessions[tab.sessionId]?.completed
+						? "Completed"
+						: undefined,
 		closable: true,
 	});
 	const leftStripItems: TabStripItem[] = leftPool.map(stripItem);
@@ -2430,7 +2471,7 @@ export default function App() {
 				</ChatTabLayout>
 			);
 		}
-		if (tab.type === "terminal") return null;
+		if (tab.type === "terminal" || tab.type === "browser") return null;
 		if (tab.type === "task" && tab.taskId) {
 			return (
 				<TaskTab
@@ -2586,6 +2627,41 @@ export default function App() {
 			) : (
 				renderPane(leftTab, leftPool)
 			)}
+			{/* Keep the connection alive across tab switches and pane moves. */}
+			{centerTabs
+				.filter((tab) => tab.type === "browser")
+				.map((tab) => {
+					const visible = mobile
+						? activeTab.id === tab.id
+						: leftTab?.id === tab.id || rightTab?.id === tab.id;
+					const owner = centerTabs.find(
+						(t) => t.type === "chat" && t.sessionId === tab.sessionId,
+					);
+					return (
+						<div
+							key={tab.id}
+							className={
+								visible
+									? "absolute inset-y-0 z-10 overflow-hidden bg-bg"
+									: "hidden"
+							}
+							style={
+								!rightTab || mobile
+									? { left: 0, right: 0 }
+									: tab.pane === "right"
+										? { right: 0, width: "var(--right-pane-width)" }
+										: { left: 0, right: "calc(var(--right-pane-width) + 4px)" }
+							}
+							onPointerDownCapture={() => activateTab(tab)}
+						>
+							<BrowserView
+								sessionId={tab.sessionId!}
+								chatLabel={owner ? chatTabLabel(owner) : "Wingman"}
+								onChat={() => openChatTab(tab.sessionId!)}
+							/>
+						</div>
+					);
+				})}
 			{dragTab && (
 				<PaneDropZones
 					allowLeft={paneOf(dragTab) === "right"}
@@ -2725,6 +2801,7 @@ export default function App() {
 			<NewItemLauncher
 				onNewChat={() => void handleNewSession()}
 				onNewTerminal={() => void createTerminal()}
+				onNewBrowser={() => void openBrowser()}
 				onNewTextFile={workspaceSwitching ? undefined : openUntitledFile}
 			/>
 		</div>
@@ -4063,10 +4140,12 @@ function WorkspaceTabButton({
 
 function NewItemLauncher({
 	onNewChat,
+	onNewBrowser,
 	onNewTerminal,
 	onNewTextFile,
 }: {
 	onNewChat: () => void;
+	onNewBrowser: () => void;
 	onNewTerminal?: () => void;
 	onNewTextFile?: () => void;
 }) {
@@ -4106,6 +4185,11 @@ function NewItemLauncher({
 					icon={<MessageSquarePlus size={12} />}
 					label="Chat"
 					onClick={() => run(onNewChat)}
+				/>
+				<NewItemMenuButton
+					icon={<Globe2 size={12} />}
+					label="Browser"
+					onClick={() => run(onNewBrowser)}
 				/>
 				{onNewTerminal && (
 					<NewItemMenuButton

@@ -2,9 +2,7 @@ package fetch
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -29,7 +27,7 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 
 	lines := []string{
 		"Read a known HTTP(S) URL: documentation, issues, changelogs, API responses, supported documents (PDF, Office, RTF, email), or images. Use exec/curl to save downloads or make custom HTTP requests.",
-		fmt.Sprintf("HTML becomes Markdown with links. Text/document sources are limited to %d MiB; oversized text returns a marked preview, while oversized documents return an error. Text output is capped at %d KiB with a truncation notice. PDF pages that need OCR are reported.", maxReadBytes/(1024*1024), maxOutputBytes/1024),
+		fmt.Sprintf("Scout navigates directly to the URL in an isolated browser and reads the rendered page as Markdown with links. Only same-origin GET and HEAD resources can load. Use browser for the live tab when available. Text/document sources are limited to %d MiB; oversized text returns a marked preview, while oversized documents return an error. Text output is capped at %d KiB with a truncation notice. PDF pages that need OCR are reported.", maxReadBytes/(1024*1024), maxOutputBytes/1024),
 		fmt.Sprintf("PNG, JPEG, GIF, and WebP responses are attached as images. Sources up to %dMB and 64 megapixels are supported; large images are resized to fit attachment limits. Resized GIFs show the first frame; animated WebP must already fit attachment limits. Other binary content is rejected; SVG remains text.", tool.MaxImageSourceBytes/(1024*1024)),
 		"Use URLs supplied by the user, found in workspace/search results, or known documentation URLs; do not invent URLs.",
 		"Use find to locate a passage in the rendered text, then offset and limit to read nearby numbered lines.",
@@ -39,12 +37,8 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 		lines = append(lines, "New origins (scheme, host, and port) require session approval; redirects to unapproved origins are refused.")
 	}
 
-	properties := map[string]any{
-		"url":    map[string]any{"type": "string", "description": "HTTP(S) URL to read."},
-		"find":   map[string]any{"type": "string", "minLength": 1, "maxLength": maxFindRunes, "description": "Case-insensitive literal text. Return the first matching line at or after offset and the lines following it."},
-		"offset": map[string]any{"type": "integer", "minimum": 1, "description": "1-based line of rendered text at which to start reading or searching."},
-		"limit":  map[string]any{"type": "integer", "minimum": 1, "description": fmt.Sprintf("Maximum lines to return. A numbered excerpt defaults to %d lines.", defaultExcerptLines)},
-	}
+	properties := ReadParameters()
+	properties["url"] = map[string]any{"type": "string", "description": "HTTP(S) URL to read."}
 
 	return []tool.Tool{{
 		Name:   "fetch",
@@ -81,7 +75,7 @@ func execute(ctx context.Context, args map[string]any, elicit *tool.Elicitation,
 	if err != nil {
 		return tool.Result{}, fmt.Errorf("invalid url: %w", err)
 	}
-	origin, err := fetchOrigin(parsed)
+	origin, err := Origin(parsed)
 	if err != nil {
 		return tool.Result{}, err
 	}
@@ -99,53 +93,10 @@ func execute(ctx context.Context, args map[string]any, elicit *tool.Elicitation,
 	reqCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return tool.Result{}, err
+	if elicit == nil || elicit.Confirm == nil {
+		approvals = nil
 	}
-	req.Header.Set("User-Agent", "wingman-agent")
-	req.Header.Set("Accept", "text/html, text/markdown;q=0.9, text/plain;q=0.8, application/json;q=0.7, image/png, image/jpeg, image/gif, image/webp, */*;q=0.1")
-
-	client := &http.Client{
-		// A redirect must not smuggle the request to an origin the user never
-		// approved; the model can fetch the reported location directly, which
-		// runs the approval gate for the new origin.
-		CheckRedirect: func(redirect *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return fmt.Errorf("stopped after %d redirects", maxRedirects)
-			}
-			target, err := fetchOrigin(redirect.URL)
-			if err != nil {
-				return err
-			}
-			prevOrigin, _ := fetchOrigin(via[len(via)-1].URL)
-			if target != origin || target != prevOrigin {
-				redirect.Header.Del("Authorization")
-				redirect.URL.User = nil
-				if elicit != nil && elicit.Confirm != nil && !approvals.allowed(target) {
-					return fmt.Errorf("redirect to unapproved origin %s (%s); fetch that URL directly to approve it", target, redirect.URL.Redacted())
-				}
-			}
-			return nil
-		},
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		if urlErr, ok := errors.AsType[*url.Error](err); ok {
-			if u, parseErr := url.Parse(urlErr.URL); parseErr == nil {
-				urlErr.URL = u.Redacted()
-			}
-		}
-		return tool.Result{}, fmt.Errorf("fetch %s: %w", displayURL, err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.StatusCode == http.StatusPartialContent {
-		return tool.Result{}, fmt.Errorf("fetch %s: HTTP %d %s", displayURL, resp.StatusCode, http.StatusText(resp.StatusCode))
-	}
-
-	result, err := readResponse(reqCtx, resp, view)
+	result, err := navigate(reqCtx, parsed, approvals, view)
 	if err != nil {
 		return tool.Result{}, fmt.Errorf("fetch %s: %w", displayURL, err)
 	}

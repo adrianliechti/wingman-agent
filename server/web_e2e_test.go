@@ -167,6 +167,14 @@ func (m *webE2EModel) handleElicit(w http.ResponseWriter, body []byte) {
 
 func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/scout-test":
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<!doctype html><title>Scout fixture</title><body style="margin:0">
+			<input style="width:160px;height:50px" oninput="document.title='Typed '+this.value">
+			<p>Scout form</p></body>`)
+	case "/scout-done":
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<!doctype html><title>Agent visit</title><p>Done</p>`)
 	case "/v1/models":
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"object":"list","data":[{"id":"gpt-5.4","object":"model"},{"id":"gpt-transcribe","object":"model"},{"id":"gpt-realtime-test","object":"model"}]}`)
@@ -191,6 +199,45 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case strings.Contains(string(body), "scout tab fixture"):
+			var request struct {
+				Tools []struct{ Name string }
+				Input []struct {
+					CallID string `json:"call_id"`
+					Type   string
+					Output any
+				}
+			}
+			if err := json.Unmarshal(body, &request); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			for _, def := range request.Tools {
+				if def.Name != "browser" {
+					continue
+				}
+				id, args := "read_tab", `{"action":"state"}`
+				for _, item := range request.Input {
+					if item.Type != "function_call_output" {
+						continue
+					}
+					if item.CallID == "read_tab" && strings.Contains(fmt.Sprint(item.Output), "Typed abc") {
+						id, args = "visit_tab", fmt.Sprintf(`{"action":"navigate","url":"http://%s/scout-done"}`, r.Host)
+					}
+					if item.CallID == "visit_tab" && strings.Contains(fmt.Sprint(item.Output), "Agent visit") {
+						emitE2ETextResponse(w, "msg_visited", "Saw the form and navigated.")
+						return
+					}
+				}
+				emitE2EEvent(w, map[string]any{
+					"type": "response.output_item.done", "sequence_number": 1, "output_index": 0,
+					"item": map[string]any{"type": "function_call", "id": "fc_" + id, "call_id": id, "name": "browser", "arguments": args, "status": "completed"},
+				})
+				emitE2EEvent(w, map[string]any{"type": "response.completed", "sequence_number": 2, "response": map[string]any{"usage": map[string]any{"input_tokens": 3, "output_tokens": 1}}})
+				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			emitE2ETextResponse(w, "msg_no_browser", "No browser available.")
 		case strings.Contains(string(body), "voice conversation fixture"):
 			var request struct{ Model string }
 			if json.Unmarshal(body, &request) != nil || request.Model != "gpt-5.4" {

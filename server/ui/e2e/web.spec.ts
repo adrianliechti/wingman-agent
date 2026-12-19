@@ -4349,6 +4349,44 @@ test("steers an active turn without merging response boundaries", async ({
 	await expect(page.getByText("Queue paused", { exact: true })).toHaveCount(0);
 });
 
+test("Scout browser shares the rendered tab only while open", async ({
+	page,
+}) => {
+	const chat = await composer(page);
+	const menu = await openNewMenu(page);
+	await menu.getByRole("menuitem", { name: "Browser", exact: true }).click();
+	const panel = page.getByRole("tabpanel", { name: "Browser" });
+	await expect(panel.getByRole("button", { name: "Shared" })).toBeVisible();
+	const address = panel.getByRole("textbox", { name: "Browser address" });
+	await address.fill(`${controlURL()}/scout-test`);
+	await address.press("Enter");
+	const frame = panel.getByRole("img");
+	await expect(frame).toHaveAttribute("alt", "Scout fixture");
+	await expect
+		.poll(() => frame.evaluate((img) => (img as HTMLImageElement).naturalWidth))
+		.toBeGreaterThan(0);
+	await frame.click({ position: { x: 30, y: 20 } });
+	await page.keyboard.type("abc");
+	await expect(frame).toHaveAttribute("alt", "Typed abc");
+
+	await chat.fill("scout tab fixture");
+	await chat.press("Enter");
+	await expect(
+		page.getByText("Saw the form and navigated.", { exact: true }),
+	).toBeVisible();
+	await expect(frame).toHaveAttribute("alt", "Agent visit");
+	await expect(address).toHaveValue(`${controlURL()}/scout-done`);
+	await panel.getByRole("button", { name: "Back", exact: true }).click();
+	await expect(address).toHaveValue(`${controlURL()}/scout-test`);
+	await page.getByRole("tab", { name: /^Browser/ }).press("Delete");
+	await expect(panel).toHaveCount(0);
+	await chat.fill("check scout tab fixture again");
+	await chat.press("Enter");
+	await expect(
+		page.getByText("No browser available.", { exact: true }),
+	).toBeVisible();
+});
+
 test("runs a command in a terminal tab", async ({ page }) => {
 	await composer(page);
 

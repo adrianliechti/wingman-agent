@@ -9,6 +9,7 @@ export interface CenterTab {
 		| "diff"
 		| "compare"
 		| "terminal"
+		| "browser"
 		| "task"
 		| "insights"
 		| "connections";

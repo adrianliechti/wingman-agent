@@ -23,6 +23,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/codemode"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
@@ -684,6 +685,15 @@ func (a *Agent) SetUnattended(_ context.Context, sessionID string, enabled bool)
 		s.unattended.Store(enabled)
 	}
 	return nil
+}
+
+// BrowserTool binds an open web tab to the same review policy as native tools.
+// The host offers it only to the chat that owns the tab.
+func (a *Agent) BrowserTool(tab *browser.Session) (tool.Tool, bool) {
+	if a.cfg.DisableWebFetch {
+		return tool.Tool{}, false
+	}
+	return tab.Tool(a.prompts), true
 }
 
 func (a *Agent) SetHostTools(sessionID string, tools func() []tool.Tool) error {

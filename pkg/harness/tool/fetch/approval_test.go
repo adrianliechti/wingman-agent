@@ -26,7 +26,7 @@ func TestFetchOriginCanonicalization(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := fetchOrigin(u); err != nil || got != want {
+		if got, err := Origin(u); err != nil || got != want {
 			t.Errorf("origin(%s) = %q, %v; want %q", raw, got, err, want)
 		}
 	}

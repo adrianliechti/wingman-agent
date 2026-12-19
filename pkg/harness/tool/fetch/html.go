@@ -12,9 +12,8 @@ import (
 	"github.com/adrianliechti/go-extract"
 )
 
-// htmlToText converts a fetched page to Markdown. pageURL resolves relative
-// links and contentType carries the response charset. Conversion failures fall
-// back to the raw source so a malformed page never breaks fetching.
+// htmlToText is the static fallback for incomplete pages or a failed render.
+// It never executes scripts or makes another request.
 func htmlToText(ctx context.Context, src []byte, pageURL, contentType string, truncated bool) (string, error) {
 	if bytes.HasPrefix(src, []byte{0xff, 0xfe}) || bytes.HasPrefix(src, []byte{0xfe, 0xff}) {
 		decoded, err := decodeFetchedText(src, contentType, truncated)
@@ -37,6 +36,9 @@ func htmlToText(ctx context.Context, src []byte, pageURL, contentType string, tr
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	doc, err := extract.Extract(ctx, extract.Input{
 		MediaType: contentType,
 		Data:      src,

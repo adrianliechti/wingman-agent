@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -16,47 +17,74 @@ import (
 	"golang.org/x/net/html/charset"
 )
 
-func readResponse(ctx context.Context, resp *http.Response, view pageView) (tool.Result, error) {
+// A navigation yields either a page, a document to extract, or an image.
+// Keep the bounded source for static extraction if the page cannot render.
+type response struct {
+	origin      string
+	url         *url.URL
+	contentType string
+	body        []byte
+	image       *tool.Result
+}
+
+func readResponse(ctx context.Context, resp *http.Response, view pageView) (*response, error) {
 	reader := bufio.NewReader(resp.Body)
 	head, err := reader.Peek(512)
 	if err != nil && err != io.EOF {
-		return tool.Result{}, fmt.Errorf("read response: %w", err)
+		return nil, fmt.Errorf("read response: %w", err)
 	}
 	finalURL := resp.Request.URL.Redacted()
 	if tool.ImageMIME(head) != "" {
 		if view != (pageView{}) {
-			return tool.Result{}, fmt.Errorf("find, offset, and limit require a text or document response")
+			return nil, fmt.Errorf("find, offset, and limit require a text or document response")
 		}
 		if resp.ContentLength > tool.MaxImageSourceBytes {
-			return tool.Result{}, fmt.Errorf("image exceeds the %dMB source limit", tool.MaxImageSourceBytes/(1024*1024))
+			return nil, fmt.Errorf("image exceeds the %dMB source limit", tool.MaxImageSourceBytes/(1024*1024))
 		}
 		result, err := tool.ReadImage(ctx, reader)
 		if err != nil {
-			return tool.Result{}, err
+			return nil, err
 		}
 		result.Metadata["url"] = finalURL
-		return result, nil
+		return &response{image: &result}, nil
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, maxReadBytes+1))
 	if err != nil {
-		return tool.Result{}, fmt.Errorf("read response: %w", err)
+		return nil, fmt.Errorf("read response: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return tool.Result{}, err
+		return nil, err
 	}
+	return &response{url: resp.Request.URL, contentType: resp.Header.Get("Content-Type"), body: body}, nil
+}
+
+func (r *response) renderable() bool {
+	if r.image != nil || len(r.body) > maxReadBytes || !isHTML(r.contentType, r.body) || fetchedDocumentData(r.body) {
+		return false
+	}
+	// Scout decodes UTF-16 with a BOM. Otherwise reject binary content
+	// before any scripts can execute.
+	return bytes.HasPrefix(r.body, []byte{0xff, 0xfe}) || bytes.HasPrefix(r.body, []byte{0xfe, 0xff}) || !isBinary(r.body)
+}
+
+func (r *response) result(ctx context.Context, view pageView) (tool.Result, error) {
+	if r.image != nil {
+		return *r.image, nil
+	}
+	finalURL := r.url.Redacted()
+	metadata := map[string]any{"url": finalURL, "media_type": r.contentType}
+	body, contentType := r.body, r.contentType
 	bodyTruncated := len(body) > maxReadBytes
 	if bodyTruncated {
 		body = body[:maxReadBytes]
 	}
-	contentType := resp.Header.Get("Content-Type")
-	if bodyTruncated && (fetchedDocumentData(body) || (isFetchedDocument(body, resp.Request.URL.Path, contentType) && !isHTML(contentType, body))) {
+	if bodyTruncated && (fetchedDocumentData(body) || (isFetchedDocument(body, r.url.Path, contentType) && !isHTML(contentType, body))) {
 		return tool.Result{}, fmt.Errorf("document exceeds the %d MiB source limit; download it with exec/curl and use read", maxReadBytes/(1024*1024))
 	}
-	doc, err := extractFetchedDocument(ctx, body, resp.Request.URL.Path, contentType)
+	doc, err := extractFetchedDocument(ctx, body, r.url.Path, contentType)
 	if err != nil {
 		return tool.Result{}, fmt.Errorf("extract document: %w", err)
 	}
-	metadata := map[string]any{"url": finalURL, "media_type": contentType}
 	var content, warning string
 	if doc != nil {
 		content = doc.Markdown
@@ -79,6 +107,10 @@ func readResponse(ctx context.Context, resp *http.Response, view pageView) (tool
 	if err != nil {
 		return tool.Result{}, err
 	}
+	return view.result(ctx, content, metadata, bodyTruncated, warning)
+}
+
+func (view pageView) result(ctx context.Context, content string, metadata map[string]any, bodyTruncated bool, warning string) (tool.Result, error) {
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
 	}

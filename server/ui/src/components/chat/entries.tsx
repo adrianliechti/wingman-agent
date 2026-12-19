@@ -513,6 +513,7 @@ const toolIcons: Record<ToolBucket, typeof FileText> = {
 	read: FileText,
 	search: Search,
 	fetch: Globe,
+	browser: Globe,
 };
 
 function ToolIcon({ entry }: { entry: ChatEntry }) {

@@ -9,6 +9,7 @@ const phrases = {
 	read: ["read a file", (n) => `read ${n} files`],
 	search: ["ran a search", (n) => `ran ${n} searches`],
 	fetch: ["fetched a page", (n) => `fetched ${n} pages`],
+	browser: ["used the browser", (n) => `used the browser ${n} times`],
 } satisfies Record<string, [one: string, many: (n: number) => string]>;
 export type ToolBucket = keyof typeof phrases;
 const order = Object.keys(phrases) as ToolBucket[];

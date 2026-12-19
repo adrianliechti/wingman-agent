@@ -30,6 +30,7 @@ type Chat struct {
 	usageStart       UsageView                    // the controller's totals when the active turn started
 	offered          map[string]string            // the client behind each tool the agent was last given
 	clientCalls      map[string]*clientCall
+	browser          *liveBrowser
 	decoded          map[string]decodedMessage // the queued messages by input
 	projected        bool                      // turns created after the first projection are live, not history
 	projectedInput   string

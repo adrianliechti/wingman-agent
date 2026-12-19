@@ -92,7 +92,8 @@ func approveHost(ctx context.Context, elicit *tool.Elicitation, approvals *hostA
 	}
 }
 
-func fetchOrigin(u *url.URL) (string, error) {
+// Origin validates an HTTP(S) URL and returns its canonical approval key.
+func Origin(u *url.URL) (string, error) {
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
 		return "", fmt.Errorf("unsupported scheme %q: only http and https are allowed", u.Scheme)
