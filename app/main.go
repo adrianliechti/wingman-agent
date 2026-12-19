@@ -34,6 +34,7 @@ type App struct {
 	reconnecting atomic.Bool
 
 	launcher http.Handler
+	renderer *shell.Renderer
 	// start starts the shared host with a first project; tests run it in process.
 	start func(dir string) (hostInfo, error)
 	// openWindow opens another window of this process, and startWindow
@@ -60,12 +61,14 @@ func main() {
 	ensureShellPath()
 
 	app := &App{start: spawnHost, openWindow: shell.NewWindow, startWindow: startWindowProcess}
+	app.renderer = new(shell.Renderer)
 	app.launcher = app.newLauncher()
 
 	err := shell.Run(shell.Options{
 		Title: "Wingman Agent",
 
-		Handler: app,
+		Handler:  app,
+		Renderer: app.renderer,
 
 		Width:  1280,
 		Height: 800,
@@ -133,6 +136,7 @@ func (a *App) newLauncher() http.Handler {
 	// The start page's own files, which stay its once a folder opened.
 	mux.Handle("GET /app/", http.StripPrefix("/app", files))
 
+	mux.HandleFunc("GET /app/browser/{chat}", a.handleBrowser)
 	mux.HandleFunc("GET /app/workspaces", a.handleWorkspaces)
 	mux.HandleFunc("POST /app/workspaces/remove", a.handleRemoveWorkspace)
 	mux.HandleFunc("POST /app/workspaces/open", a.handleOpenWorkspace)
@@ -224,7 +228,8 @@ func (a *App) handleTemporaryChat(w http.ResponseWriter, r *http.Request) {
 // a single window, it starts another process of the app, which shares the
 // host all the same.
 func (a *App) handleNewWindow(w http.ResponseWriter, r *http.Request) {
-	err := a.openWindow(nil)
+	// go-shell attaches the renderer to the first window only.
+	err := a.openWindow(map[string]string{"secondary": "1"})
 	if errors.Is(err, errors.ErrUnsupported) {
 		err = a.startWindow()
 	}

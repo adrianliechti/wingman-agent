@@ -24,6 +24,7 @@ interface LocationInfo {
 	forward: boolean;
 	loading: boolean;
 	shared: boolean;
+	native?: boolean;
 	error?: string;
 	failedUrl?: string;
 }
@@ -74,27 +75,82 @@ export function BrowserView({
 	useEffect(() => {
 		const host = viewport.current!;
 		const frame = image.current!;
-		const url = new URL(
-			workspaceURL(`${chatPath(sessionId)}/browser`),
-			location.href,
-		);
+		const path = window.shell
+			? `/app/browser/${encodeURIComponent(sessionId)}`
+			: `${chatPath(sessionId)}/browser`;
+		const url = new URL(workspaceURL(path), location.href);
+		const surface =
+			!!window.shell && !sessionStorage.getItem("wingman.secondaryWindow");
+		if (surface) url.searchParams.set("surface", "1");
 		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 		const ws = new WebSocket(url);
 		socket.current = ws;
 		let src = "";
+		let animation = 0;
+		let previous = "";
+		let checkOverlays = true;
+		let covered = false;
+		const overlays = new MutationObserver(() => {
+			checkOverlays = true;
+		});
 		const resize = () => {
 			const width = host.clientWidth,
 				height = host.clientHeight;
-			send(
-				width && height
-					? { type: "resize", width, height }
+			const { left, top } = host.getBoundingClientRect();
+			// Shell surfaces sit above the web view, including its dialogs.
+			// Use inline frames while Wingman needs to draw over the page.
+			if (surface && checkOverlays) {
+				checkOverlays = false;
+				covered = !!document.querySelector(
+					'body > [aria-live="polite"] > *, [role="dialog"], [role="menu"], [role="listbox"]',
+				);
+			}
+			const next = JSON.stringify(
+				width && height && !document.hidden
+					? {
+							type: "resize",
+							width,
+							height,
+							left,
+							top,
+							ratio: devicePixelRatio,
+							covered,
+						}
 					: { type: "hidden" },
 			);
+			if (next !== previous && ws.readyState === WebSocket.OPEN) {
+				ws.send(next);
+				previous = next;
+			}
 		};
-		const observer = new ResizeObserver(resize);
-		ws.onopen = () => {
+		// A pane can move without resizing when it changes sides. Track the
+		// window coordinates only for the visible native surface.
+		const track = () => {
 			resize();
+			if (surface && host.clientWidth && !document.hidden)
+				animation = requestAnimationFrame(track);
+		};
+		const restart = () => {
+			cancelAnimationFrame(animation);
+			track();
+		};
+		const observer = new ResizeObserver(restart);
+		const stop = () => {
+			observer.disconnect();
+			overlays.disconnect();
+			cancelAnimationFrame(animation);
+			document.removeEventListener("visibilitychange", restart);
+		};
+		ws.onopen = () => {
+			if (surface)
+				overlays.observe(document.body, {
+					childList: true,
+					subtree: true,
+					attributeFilter: ["role"],
+				});
+			restart();
 			observer.observe(host);
+			document.addEventListener("visibilitychange", restart);
 		};
 		ws.onmessage = (event) => {
 			if (typeof event.data === "string") {
@@ -106,11 +162,11 @@ export function BrowserView({
 			frame.src = src;
 		};
 		ws.onclose = (event) => {
-			observer.disconnect();
+			stop();
 			setDisconnected(event.reason || "The browser connection closed.");
 		};
 		return () => {
-			observer.disconnect();
+			stop();
 			ws.onclose = ws.onmessage = ws.onopen = null;
 			socket.current = null;
 			ws.close();
@@ -121,13 +177,19 @@ export function BrowserView({
 
 	function pointer(type: string, event: MouseEvent, dx = 0, dy = 0) {
 		const img = image.current!;
-		const rect = img.getBoundingClientRect();
-		if (!rect.width || !img.naturalWidth) return;
+		const rect = viewport.current!.getBoundingClientRect();
+		const width = page?.native
+			? viewport.current!.clientWidth
+			: img.naturalWidth;
+		const height = page?.native
+			? viewport.current!.clientHeight
+			: img.naturalHeight;
+		if (!rect.width || !rect.height || !width || !height) return;
 		send({
 			type,
 			mouse: {
-				x: ((event.clientX - rect.left) * img.naturalWidth) / rect.width,
-				y: ((event.clientY - rect.top) * img.naturalHeight) / rect.height,
+				x: ((event.clientX - rect.left) * width) / rect.width,
+				y: ((event.clientY - rect.top) * height) / rect.height,
 				button: event.button,
 				buttons: event.buttons,
 				clickCount: Math.max(1, event.detail),
@@ -142,24 +204,31 @@ export function BrowserView({
 			event.deltaMode === 1
 				? 16
 				: event.deltaMode === 2
-					? image.current!.height
+					? viewport.current!.clientHeight
 					: 1;
 		pointer("mouseWheel", event, event.deltaX * scale, event.deltaY * scale);
 	}
 	function key(type: string, event: KeyboardEvent) {
+		if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+		const paste =
+			(event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "v";
 		if (event.metaKey || event.ctrlKey) {
 			if (event.key.toLowerCase() === "l") {
 				event.preventDefault();
 				input.current?.select();
 				return;
 			}
-			if (["v", "w", "r"].includes(event.key.toLowerCase())) return;
+			if (
+				["w", "r"].includes(event.key.toLowerCase()) ||
+				(paste && !window.shell)
+			)
+				return;
 		}
 		if (event.key === "Escape") {
 			input.current?.focus();
 			return;
 		}
-		event.preventDefault();
+		if (!paste) event.preventDefault();
 		send({
 			type,
 			key: {
@@ -291,16 +360,18 @@ export function BrowserView({
 				</div>
 			)}
 			<div ref={viewport} className="relative min-h-0 flex-1 overflow-hidden">
-				<img
-					ref={image}
-					alt={page?.title || "Scout browser viewport"}
-					draggable={false}
+				<div
+					aria-label={
+						page?.native ? page.title || "Scout browser viewport" : undefined
+					}
+					role={page?.native ? "img" : undefined}
 					className={
 						ready && page.url
 							? "block size-full select-none bg-white outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
 							: "hidden"
 					}
 					tabIndex={0}
+					onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
 					onMouseDown={(e) => {
 						e.preventDefault();
 						e.currentTarget.focus();
@@ -311,15 +382,39 @@ export function BrowserView({
 					onWheel={wheel}
 					onKeyDown={(e) => key("keyDown", e)}
 					onKeyUp={(e) => key("keyUp", e)}
+					onCopy={(e) => {
+						if (window.shell && e.isTrusted) {
+							e.preventDefault();
+							send({ type: "copy" });
+						}
+					}}
+					onCut={(e) => {
+						if (window.shell && e.isTrusted) {
+							e.preventDefault();
+							send({ type: "cut" });
+						}
+					}}
 					onPaste={(e) => {
+						if (!e.isTrusted) return;
 						e.preventDefault();
-						send({
-							type: "paste",
-							text: e.clipboardData.getData("text/plain"),
-						});
+						send(
+							window.shell
+								? { type: "paste" }
+								: {
+										type: "paste",
+										text: e.clipboardData.getData("text/plain"),
+									},
+						);
 					}}
 					onContextMenu={(e) => e.preventDefault()}
-				/>
+				>
+					<img
+						ref={image}
+						alt={page?.title || "Scout browser viewport"}
+						draggable={false}
+						className={page?.native ? "hidden" : "block size-full"}
+					/>
+				</div>
 				{(!ready || !page.url) && (
 					<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-5 text-center text-xs text-fg-dim">
 						<Globe2 size={26} strokeWidth={1.4} />

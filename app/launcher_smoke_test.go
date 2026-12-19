@@ -606,7 +606,7 @@ func TestNewWindowOpensTheStartPage(t *testing.T) {
 	if rec := serve(app, "POST", "/app/window", "{}"); rec.Code != http.StatusNoContent {
 		t.Fatalf("new window: %d %q", rec.Code, rec.Body.String())
 	}
-	if len(opened) != 1 || len(opened[0]) != 0 || started != 0 {
+	if len(opened) != 1 || opened[0]["secondary"] != "1" || started != 0 {
 		t.Fatalf("opened %v, started %d processes", opened, started)
 	}
 

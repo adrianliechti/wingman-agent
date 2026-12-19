@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
 	"image/jpeg"
+	"log"
+	"math"
 	"net/http"
 	"net/url"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,7 +26,6 @@ import (
 // A live browser belongs to the WebSocket that opened it. The chat's pointer
 // is protected by host.mu, like the other tools offered at the start of a turn.
 type liveBrowser struct {
-	tab     *web.Session
 	control tool.Tool
 	cancel  context.CancelFunc
 }
@@ -35,12 +38,14 @@ func (a *Chat) closeBrowser() {
 }
 
 type browserInput struct {
-	Type          string
-	URL           string
-	Width, Height int
-	Mouse         browser.MouseInit
-	Key           browser.KeyInit
-	Text          string
+	Type             string
+	URL              string
+	Width, Height    int
+	Left, Top, Ratio float64
+	Covered          bool
+	Mouse            browser.MouseInit
+	Key              browser.KeyInit
+	Text             string
 }
 
 type browserLocation struct {
@@ -50,6 +55,7 @@ type browserLocation struct {
 	Forward   bool   `json:"forward"`
 	Loading   bool   `json:"loading"`
 	Shared    bool   `json:"shared"`
+	Native    bool   `json:"native,omitempty"`
 	Error     string `json:"error,omitempty"`
 	FailedURL string `json:"failedUrl,omitempty"`
 }
@@ -69,12 +75,22 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = conn.CloseNow() })
 	defer stop()
-	live := &liveBrowser{tab: web.New(ctx), cancel: cancel}
-	defer live.tab.Close()
+	live := &liveBrowser{cancel: cancel}
+	var controller web.Controller
+	var tab *web.Session
+	var remote *browserControl
+	if r.Context().Value(browserControlKey{}) == true {
+		remote = newBrowserControl(ctx, conn)
+		controller = remote
+	} else {
+		tab = web.New(ctx)
+		defer tab.Close()
+		controller = tab
+	}
 	if provider, ok := c.backend.agent.(interface {
-		BrowserTool(*web.Session) (tool.Tool, bool)
+		BrowserTool(web.Controller) (tool.Tool, bool)
 	}); ok {
-		if control, enabled := provider.BrowserTool(live.tab); enabled {
+		if control, enabled := provider.BrowserTool(controller); enabled {
 			live.control = control
 		}
 	}
@@ -97,6 +113,57 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 		h.mu.Unlock()
 	}()
 
+	shared := live.control.Name != ""
+	if remote != nil {
+		remote.serve(shared)
+		return
+	}
+	serveBrowserView(ctx, conn, tab, shared, BrowserWindow{})
+}
+
+// BrowserWindow supplies desktop-only services to the same view and input
+// loop used by the web UI. A window without a surface receives JPEG frames.
+type BrowserWindow struct {
+	web.WindowOptions
+	Surface        BrowserSurface
+	ReadClipboard  func() (browser.ClipboardItem, error)
+	WriteClipboard func(browser.ClipboardItem) error
+}
+
+// BrowserSurface accepts viewport changes even while the page is busy.
+// SetBounds and Present can run concurrently. Empty bounds hide the tab.
+type BrowserSurface interface {
+	SetBounds(image.Rectangle, float64)
+	Present(browser.CompositorFrame) error
+	Close()
+}
+
+// ServeBrowserWindow runs Scout next to the native window. The UI socket
+// carries input and location updates. Only the private host socket carries
+// tool calls, reviews and results.
+func ServeBrowserWindow(ctx context.Context, ui, host *websocket.Conn, window BrowserWindow) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	host.SetReadLimit(2 * tool.MaxImageResultBytes)
+	var shared bool
+	if err := wsjson.Read(ctx, host, &shared); err != nil {
+		_ = ui.Close(websocket.StatusPolicyViolation, "Browser unavailable or already open for this chat")
+		return
+	}
+	tab := web.NewWindow(ctx, window.WindowOptions)
+	defer tab.Close()
+	go func() {
+		defer cancel()
+		serveBrowserCalls(ctx, host, tab)
+	}()
+	serveBrowserView(ctx, ui, tab, shared, window)
+	cancel()
+}
+
+func serveBrowserView(ctx context.Context, conn *websocket.Conn, tab *web.Session, shared bool, window BrowserWindow) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	conn.SetReadLimit(128 << 10)
 	// Keep reading during tool approval and page loads so disconnects cancel
 	// the pending action even while the page is busy.
 	inputs := make(chan browserInput, 128)
@@ -106,6 +173,11 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 			var input browserInput
 			if err := wsjson.Read(ctx, conn, &input); err != nil {
 				return
+			}
+			// A tool may hold the page while waiting on a review. Never
+			// leave a native surface over a dialog or a different tab.
+			if window.Surface != nil && (input.Type == "resize" || input.Type == "hidden") {
+				window.Surface.SetBounds(input.bounds(), input.Ratio)
 			}
 			select {
 			case inputs <- input:
@@ -118,9 +190,13 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 		}
 	}()
 
-	view := browserView{tab: live.tab, width: 1024, height: 720, visible: true}
+	view := browserView{tab: tab, window: window, width: 1024, height: 720, visible: true}
 	defer view.detach()
-	tick := time.NewTicker(time.Second / 15)
+	fps := 15
+	if window.Surface != nil {
+		fps = 60
+	}
+	tick := time.NewTicker(time.Second / time.Duration(fps))
 	defer tick.Stop()
 	var last browserLocation
 	first := true
@@ -139,10 +215,14 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		loc, frame, err := view.render(ctx)
+		if fps != 15 && view.window.Surface == nil {
+			fps = 15
+			tick.Reset(time.Second / time.Duration(fps))
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		loc.Shared = live.control.Name != ""
+		loc.Shared = shared
 		if err != nil {
 			loc.Error = err.Error()
 		}
@@ -168,7 +248,21 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 	}
 }
 
+func (in browserInput) bounds() image.Rectangle {
+	if in.Type != "resize" || in.Covered || in.Width < 1 || in.Width > 8192 || in.Height < 1 || in.Height > 8192 ||
+		in.Ratio < 0.25 || in.Ratio > 16 || math.Abs(in.Left) > 32768 || math.Abs(in.Top) > 32768 {
+		return image.Rectangle{}
+	}
+	pixel := func(css float64) int { return int(math.Round(css * in.Ratio)) }
+	return image.Rect(pixel(in.Left), pixel(in.Top), pixel(in.Left+float64(in.Width)), pixel(in.Top+float64(in.Height)))
+}
+
 type browserView struct {
+	window        BrowserWindow
+	compositor    *browser.Compositor
+	presented     bool
+	scale         float64
+	preventPaste  bool
 	tab           *web.Session
 	width, height int
 	visible       bool
@@ -209,7 +303,11 @@ func (v *browserView) watch(p *browser.Page) {
 	v.detach()
 	v.page = p
 	p.SetViewport(v.width, v.height)
-	v.renderer = p.NewRenderer(nil)
+	v.renderer, v.compositor = nil, nil
+	v.preventPaste = false
+	if v.window.MediaHost != nil {
+		p.SetMediaHost(v.window.MediaHost)
+	}
 	v.failure = navigationFailure{}
 	events := make(chan navigationFailure, 8)
 	v.navigation = events
@@ -250,9 +348,36 @@ func (v *browserView) render(ctx context.Context) (loc browserLocation, frame br
 		}); err != nil {
 			return err
 		}
-		if loc.URL == "about:blank" {
+		if loc.URL == "about:blank" || loc.URL == "" {
 			loc.URL = ""
+			if v.presented {
+				_ = v.window.Surface.Present(browser.CompositorFrame{Reset: true})
+				v.presented = false
+				v.compositor = nil
+			}
 			return nil
+		}
+		if surface := v.window.Surface; surface != nil && v.scale > 0 {
+			if v.compositor == nil {
+				v.compositor = p.NewCompositor(nil)
+			}
+			f, err := v.compositor.Frame(browser.CompositeOptions{Live: true, Scale: v.scale})
+			if err == nil {
+				err = surface.Present(f)
+			}
+			if err == nil {
+				loc.Native, v.presented = true, true
+				v.renderer = nil
+				return nil
+			}
+			log.Printf("Scout: falling back to web frames: %v", err)
+			surface.Close()
+			v.presented = false
+			v.window.Surface = nil
+			v.compositor = nil
+		}
+		if v.renderer == nil {
+			v.renderer = p.NewRenderer(nil)
 		}
 		var err error
 		frame, err = v.renderer.Render(browser.RenderOptions{Live: true})
@@ -276,8 +401,16 @@ func (v *browserView) input(ctx context.Context, in browserInput) error {
 		switch in.Type {
 		case "resize":
 			v.visible = true
-			v.width, v.height = min(2560, max(1, in.Width)), min(1600, max(1, in.Height))
-			p.SetViewport(v.width, v.height)
+			width, height := min(2560, max(1, in.Width)), min(1600, max(1, in.Height))
+			v.scale = 0
+			if v.window.Surface != nil && !in.bounds().Empty() {
+				width, height = in.Width, in.Height
+				v.scale = min(in.Ratio, 4, math.Sqrt(16<<20/float64(width*height)))
+			}
+			if v.width != width || v.height != height {
+				v.width, v.height = width, height
+				p.SetViewport(width, height)
+			}
 		case "back":
 			if _, index := p.HistoryEntries(); index <= 0 && len(a.Browser().Pages()) > 1 {
 				return a.CloseTab("")
@@ -293,25 +426,70 @@ func (v *browserView) input(ctx context.Context, in browserInput) error {
 			} else {
 				p.Reload(func(string, error) {})
 			}
-		case "mousePressed", "mouseReleased", "mouseMoved", "mouseWheel", "keyDown", "keyUp", "paste":
-			return p.Do(func(c *browser.Context) {
-				if c == nil {
-					return
-				}
-				switch in.Type {
-				case "keyDown":
-					c.KeyDown(in.Key)
-				case "keyUp":
-					c.KeyUp(in.Key)
-				case "paste":
-					c.InsertText(in.Text)
-				default:
-					c.MouseEvent(in.Type, in.Mouse)
-				}
-			})
+		case "mousePressed", "mouseReleased", "mouseMoved", "mouseWheel", "keyDown", "keyUp", "paste", "copy", "cut":
+			return v.pageInput(p, in)
 		default:
 			return errors.New("unknown browser input")
 		}
 		return nil
 	})
+}
+
+// Clipboard access is confined to the window input path. A tool's key
+// presses and the page's asynchronous clipboard API stay inside Scout.
+func (v *browserView) pageInput(p *browser.Page, in browserInput) error {
+	var item browser.ClipboardItem
+	if in.Type == "paste" && v.window.ReadClipboard != nil {
+		if v.preventPaste {
+			v.preventPaste = false
+			return nil
+		}
+		var err error
+		item, err = v.window.ReadClipboard()
+		if err != nil {
+			return err
+		}
+	}
+	err := p.Do(func(c *browser.Context) {
+		if c == nil {
+			return
+		}
+		switch in.Type {
+		case "keyDown":
+			allowed := c.KeyDown(in.Key)
+			key := strings.ToLower(in.Key.Key)
+			shortcut := in.Key.Modifiers == 2 || in.Key.Modifiers == 4
+			v.preventPaste = !allowed && in.Key.Modifiers&(2|4) != 0 && key == "v"
+			if allowed && shortcut && v.window.WriteClipboard != nil {
+				switch key {
+				case "c":
+					item = c.Copy()
+				case "x":
+					item = c.Cut()
+				}
+			}
+		case "keyUp":
+			c.KeyUp(in.Key)
+		case "paste":
+			if v.window.ReadClipboard != nil {
+				c.Paste(item)
+			} else {
+				c.InsertText(in.Text)
+			}
+		case "copy", "cut":
+			if v.window.WriteClipboard != nil {
+				if in.Type == "copy" {
+					item = c.Copy()
+				} else {
+					item = c.Cut()
+				}
+			}
+		default:
+			c.MouseEvent(in.Type, in.Mouse)
+		}
+	})
+	if err == nil && item != nil && in.Type != "paste" {
+		return v.window.WriteClipboard(item)
+	}
+	return err
 }

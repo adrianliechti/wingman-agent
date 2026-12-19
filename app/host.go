@@ -247,6 +247,12 @@ func (h *hostHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.touch()
 	r.Header.Del(hostTokenHeader)
+	// The window proxy blocks /__wingman/. Only a direct, authenticated
+	// connection from the native app can register a browser controller.
+	if strings.HasPrefix(r.URL.Path, "/__wingman/api/") {
+		http.StripPrefix("/__wingman", http.HandlerFunc(h.srv.ServeBrowserControl)).ServeHTTP(w, r)
+		return
+	}
 	h.srv.ServeHTTP(w, r)
 }
 

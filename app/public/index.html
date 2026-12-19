@@ -570,6 +570,11 @@
     </div>
 
     <script type="module">
+      // Keep the window identity when the launcher navigates to a project.
+      if (new URLSearchParams(location.search).has("secondary")) {
+        sessionStorage.setItem("wingman.secondaryWindow", "1");
+      }
+
       async function api(path, body) {
         const response = await fetch(
           path,

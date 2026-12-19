@@ -13,7 +13,29 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fetch"
 )
 
+// Controller binds a browser tab to the owning agent's review policy.
+type Controller interface {
+	Tool(*tool.Elicitation) tool.Tool
+}
+
 func (s *Session) Tool(elicit *tool.Elicitation) tool.Tool {
+	return Tool(func(ctx context.Context, args map[string]any) (tool.Result, error) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stop := context.AfterFunc(s.ctx, cancel)
+		defer stop()
+		var result tool.Result
+		err := s.Use(ctx, func(a *agent.Session) error {
+			var err error
+			result, err = s.execute(ctx, a, elicit, args)
+			return err
+		})
+		return result, err
+	})
+}
+
+// Tool keeps the schema and effects identical for local and desktop tabs.
+func Tool(execute func(context.Context, map[string]any) (tool.Result, error)) tool.Tool {
 	properties := map[string]any{
 		"action":    map[string]any{"type": "string", "enum": []string{"state", "read", "navigate", "click", "type", "select", "press", "scroll", "back", "forward", "screenshot"}},
 		"url":       map[string]any{"type": "string", "description": "Absolute HTTP(S) URL for navigate."},
@@ -40,19 +62,7 @@ func (s *Session) Tool(elicit *tool.Elicitation) tool.Tool {
 				return tool.EffectMutates
 			}
 		},
-		Execute: func(ctx context.Context, args map[string]any) (tool.Result, error) {
-			ctx, cancel := context.WithCancel(ctx)
-			defer cancel()
-			stop := context.AfterFunc(s.ctx, cancel)
-			defer stop()
-			var result tool.Result
-			err := s.Use(ctx, func(a *agent.Session) error {
-				var err error
-				result, err = s.execute(ctx, a, elicit, args)
-				return err
-			})
-			return result, err
-		},
+		Execute: execute,
 	}
 }
 
@@ -91,7 +101,7 @@ func (s *Session) execute(ctx context.Context, a *agent.Session, elicit *tool.El
 			return tool.Result{}, err
 		}
 		if !s.approved(key) {
-			if err := approve(ctx, elicit, "Allow browser requests to "+key+" until this tab closes?\n"+u.String(), map[string]any{"type": "browser", "action": action, "url": u.String(), "origin": key, "scope": "all requests from this browser until the tab closes"}); err != nil {
+			if err := approve(ctx, elicit, "Allow browser requests to "+key+" and its HTTPS or www redirects until this tab closes?\n"+u.String(), map[string]any{"type": "browser", "action": action, "url": u.String(), "origin": key, "scope": "all requests to this origin and its canonical HTTPS or www redirects until the tab closes"}); err != nil {
 				return tool.Result{}, err
 			}
 			s.allow(key)

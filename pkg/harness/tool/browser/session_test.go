@@ -140,3 +140,42 @@ func TestCloseCancelsBrowserApproval(t *testing.T) {
 		t.Fatal("tab close did not cancel approval")
 	}
 }
+
+func TestBrowserSiteRedirect(t *testing.T) {
+	tab := New(t.Context())
+	defer tab.Close()
+	for _, tc := range []struct {
+		from, to, dest string
+		want           bool
+	}{
+		{"https://example.org/", "https://www.example.org/news", "document", true},
+		{"https://www.example.co.uk/", "https://example.co.uk/", "document", true},
+		{"http://example.org/", "https://example.org/", "document", true},
+		{"https://example.org/", "https://www.example.org/", "script", false},
+		{"https://example.org/", "https://www.example.org/", "iframe", false},
+		{"https://example.org/", "https://other.example.org/", "document", false},
+		{"https://example.org/", "https://www.example.org.evil.net/", "document", false},
+		{"https://example.org/", "http://www.example.org/", "document", false},
+		{"https://example.org/", "https://www.example.org:8443/", "document", false},
+		{"https://example.org:8443/", "https://www.example.org/", "document", false},
+		{"https://github.io/", "https://www.github.io/", "document", false},
+	} {
+		first, _ := http.NewRequest("GET", tc.from, nil)
+		next, _ := http.NewRequest("GET", tc.to, nil)
+		next.Header.Set("Sec-Fetch-Dest", tc.dest)
+		next.Header.Set("Sec-Fetch-Site", "none")
+		key, _ := origin(first.URL)
+		tab.allow(key)
+		if tab.siteRedirect(next) {
+			t.Fatal("allowed a direct request")
+		}
+		next.Response = &http.Response{Request: first}
+		if tab.siteRedirect(next) != tc.want {
+			t.Errorf("redirect from %s to %s (%s), want %t", tc.from, tc.to, tc.dest, tc.want)
+		}
+		next.Header.Set("Sec-Fetch-Site", "same-origin")
+		if tab.siteRedirect(next) {
+			t.Error("allowed a script-initiated navigation")
+		}
+	}
+}

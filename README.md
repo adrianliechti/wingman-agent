@@ -108,16 +108,23 @@ edit.
 Select **New → Browser** or **New Browser** in the command palette to open
 [Scout](https://github.com/adrianliechti/scout) for the current chat. Enter an
 HTTP or HTTPS address, including a local development server such as
-`localhost:3000`. Scout runs on the Wingman host with file URLs disabled.
+`localhost:3000`. Scout runs in the desktop window or on the Wingman server
+when using the web UI. File URLs are disabled in both.
 The **Shared** button returns to the chat that can read and control this tab.
 The built-in agent gets the `browser` tool on its next turn and can inspect the
 page, take screenshots, navigate, scroll, click and fill forms. Closing the tab
 or disconnecting ends access and discards the browser session.
 
+The desktop app uses native file and folder pickers, a Save dialog for
+downloads, and the system clipboard for copy, cut and paste. The first
+window in each process can draw Scout directly and play supported media.
+Other windows use the same image stream as the web UI.
+
 The address bar allows requests to the origin you enter for the life of the
-tab. Agent visits to new origins and form interactions go through Wingman's
-review policy. Requests to other origins, including redirects and embedded
-resources, are blocked until you or the agent visit them directly. External
+tab. A page can redirect to HTTPS or between the bare domain and its
+`www` address on standard ports. Agent visits to new origins and form
+interactions go through Wingman's review policy. Other origins, including
+embedded resources, stay blocked until visited directly. External
 agents can use their own tools but cannot drive this tab.
 
 Use the `browser` tool's `read` action to read the current tab as Markdown

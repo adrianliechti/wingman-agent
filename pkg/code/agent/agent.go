@@ -689,7 +689,7 @@ func (a *Agent) SetUnattended(_ context.Context, sessionID string, enabled bool)
 
 // BrowserTool binds an open web tab to the same review policy as native tools.
 // The host offers it only to the chat that owns the tab.
-func (a *Agent) BrowserTool(tab *browser.Session) (tool.Tool, bool) {
+func (a *Agent) BrowserTool(tab browser.Controller) (tool.Tool, bool) {
 	if a.cfg.DisableWebFetch {
 		return tool.Tool{}, false
 	}

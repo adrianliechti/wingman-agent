@@ -1,7 +1,9 @@
 package server
 
 import (
+	"errors"
 	"fmt"
+	"image"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/scout/agent"
+	"github.com/adrianliechti/scout/browser"
 	web "github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
 )
 
@@ -75,5 +79,69 @@ func TestBrowserRetriesFailedAddress(t *testing.T) {
 	send("reload", "")
 	if got := wait("Article", false); got.URL != target || got.FailedURL != "" {
 		t.Fatalf("after retry: %+v", got)
+	}
+}
+
+type testBrowserSurface struct {
+	frame        browser.CompositorFrame
+	fail, closed bool
+}
+
+func (*testBrowserSurface) SetBounds(image.Rectangle, float64) {}
+func (s *testBrowserSurface) Present(f browser.CompositorFrame) error {
+	if s.fail {
+		return errors.New("surface lost")
+	}
+	s.frame = f
+	return nil
+}
+func (s *testBrowserSurface) Close() { s.closed = true }
+
+func TestBrowserSurfaceFallback(t *testing.T) {
+	ctx := t.Context()
+	surface := new(testBrowserSurface)
+	v := browserView{tab: web.New(ctx), window: BrowserWindow{Surface: surface}}
+	defer v.tab.Close()
+	defer v.detach()
+	size := browserInput{Type: "resize", Width: 400, Height: 300, Top: 45, Left: 100, Ratio: 1.5}
+	if size.bounds() != image.Rect(150, 68, 750, 518) {
+		t.Fatalf("bounds %v", size.bounds())
+	}
+	if err := v.input(ctx, size); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.tab.Use(ctx, func(a *agent.Session) error {
+		return a.Active().Page.Navigate(ctx, "data:text/html,<title>Surface</title><p>Example</p>")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(native bool) {
+		t.Helper()
+		loc, frame, err := v.render(ctx)
+		if err != nil || loc.Title != "Surface" || loc.Native != native || frame.Changed() == native {
+			t.Fatalf("native=%t: %+v, frame changed=%t, %v", native, loc, frame.Changed(), err)
+		}
+	}
+	check(true)
+	if surface.frame.Scale != 1.5 || len(surface.frame.Tiles) == 0 {
+		t.Fatal("no native tiles")
+	}
+	size.Covered = true
+	if !size.bounds().Empty() {
+		t.Fatal("surface over a dialog")
+	}
+	if err := v.input(ctx, size); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	size.Covered = false
+	if err := v.input(ctx, size); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	surface.fail = true
+	check(false)
+	if !surface.closed {
+		t.Fatal("failed surface still open")
 	}
 }

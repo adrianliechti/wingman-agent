@@ -16,6 +16,7 @@ import (
 	"github.com/adrianliechti/scout/browser"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fetch"
 	"github.com/adrianliechti/wingman-agent/pkg/httpclient"
+	"golang.org/x/net/publicsuffix"
 )
 
 type Session struct {
@@ -28,6 +29,20 @@ type Session struct {
 }
 
 func New(ctx context.Context) *Session {
+	return NewWindow(ctx, WindowOptions{})
+}
+
+// WindowOptions supplies the optional native facilities of a desktop tab.
+// All tabs use the same transport, origin checks and script limits.
+type WindowOptions struct {
+	FilePicker browser.FilePicker
+	Download   func(context.Context, browser.Download) error
+	Video      *browser.VideoPlayer
+	Audio      *browser.AudioPlayer
+	MediaHost  browser.MediaHost
+}
+
+func NewWindow(ctx context.Context, opts WindowOptions) *Session {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &Session{ctx: ctx, cancel: cancel, gate: make(chan struct{}, 1), allowed: make(map[string]bool)}
 	b := browser.New(browser.Options{
@@ -35,9 +50,10 @@ func New(ctx context.Context) *Session {
 		// parser as well can duplicate downloads on image-heavy sites.
 		Transport: s, AllowFileURLs: false, ScriptTimeout: 3 * time.Second,
 		ViewportWidth: 1024, ViewportHeight: 720,
+		FilePicker: opts.FilePicker, Download: opts.Download, Video: opts.Video, Audio: opts.Audio,
 	})
 	s.scout = agent.New(b, agent.Options{WaitUntil: "domcontentloaded"})
-	s.scout.NewTab()
+	s.scout.NewTab().Page.SetMediaHost(opts.MediaHost)
 	return s
 }
 
@@ -111,6 +127,32 @@ func (s *Session) approved(key string) bool {
 	return s.allowed[key]
 }
 
+// A top-level visit can be redirected between a site's bare and www
+// addresses, or upgraded to HTTPS. Only follow actual document redirects,
+// never requests made by a script or an embedded resource. Check the
+// registrable domain so a public suffix cannot grant access to a tenant.
+func (s *Session) siteRedirect(req *http.Request) bool {
+	if req.Response == nil || req.Response.Request == nil || req.Method != http.MethodGet ||
+		req.Header.Get("Sec-Fetch-Dest") != "document" || req.Header.Get("Sec-Fetch-Site") != "none" ||
+		req.URL.Scheme != "https" || (req.URL.Port() != "" && req.URL.Port() != "443") {
+		return false
+	}
+	from := req.Response.Request.URL
+	previous, err := origin(from)
+	if err != nil || !s.approved(previous) {
+		return false
+	}
+	if port := from.Port(); port != "" && !(from.Scheme == "https" && port == "443" || from.Scheme == "http" && port == "80") {
+		return false
+	}
+	src, dst := strings.ToLower(from.Hostname()), strings.ToLower(req.URL.Hostname())
+	if src == dst {
+		return true
+	}
+	site, err := publicsuffix.EffectiveTLDPlusOne(src)
+	return err == nil && (src == site && dst == "www."+site || src == "www."+site && dst == site)
+}
+
 // Scout installs its own redirect handler. Enforce the allowlist here for every
 // hop, including scripts, frames, popups and WebSocket handshakes.
 func (s *Session) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -122,7 +164,10 @@ func (s *Session) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if !s.approved(key) {
-		return nil, fmt.Errorf("blocked %s; navigate to that origin directly to allow it", key)
+		if !s.siteRedirect(req) {
+			return nil, fmt.Errorf("blocked %s; navigate to that origin directly to allow it", key)
+		}
+		s.allow(key)
 	}
 	ctx, cancel := context.WithCancel(req.Context())
 	stop := context.AfterFunc(s.ctx, cancel)
