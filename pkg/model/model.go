@@ -616,6 +616,22 @@ var Models = []Model{
 
 		Efforts: []string{"none", "low", "medium", "high", "xhigh", "max"},
 	},
+
+	// Meta
+
+	{
+		ID:        "muse-glimmer-1.5",
+		Aliases:   []string{"muse-glimmer-1.5-30b", "muse-glimmer-1.5-30b-nvfp4", "muse-glimmer-1.5-30b-int4"},
+		Namespace: "meta",
+		Name:      "Muse Glimmer 1.5",
+		Class:     ClassSmall,
+
+		// Budget for local inference with a 256K window.
+		Output:  65_536,
+		Context: 262_144,
+
+		Efforts: []string{"low", "medium", "high", "xhigh"},
+	},
 }
 
 // Available returns the catalog entries a backend serves, in preference order
@@ -693,6 +709,10 @@ func splitID(id string) (string, string) {
 
 func find(id string) int {
 	namespace, name := splitID(id)
+	// Local servers may advertise Meta's Hugging Face checkpoint IDs.
+	if strings.EqualFold(namespace, "meta-models") {
+		namespace = "meta"
+	}
 	for index, m := range Models {
 		if namespace != "" && !strings.EqualFold(m.Namespace, namespace) {
 			continue
