@@ -61,8 +61,8 @@ func copyPathInRoot(root *os.Root, src, dst string, info os.FileInfo) error {
 	}
 	if info.IsDir() {
 		perm := info.Mode().Perm()
-		// Keep the directory writable until its children are copied.
-		if err := root.MkdirAll(dst, perm|0o700); err != nil {
+		// Writable until its entries are copied, then the source's mode.
+		if err := root.MkdirAll(dst, perm|0700); err != nil {
 			return err
 		}
 		entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(src))
@@ -78,7 +78,7 @@ func copyPathInRoot(root *os.Root, src, dst string, info os.FileInfo) error {
 				return err
 			}
 		}
-		if perm&0o700 != 0o700 {
+		if perm&0700 != 0700 {
 			return root.Chmod(dst, perm)
 		}
 		return nil
@@ -99,7 +99,7 @@ func copyPathInRoot(root *os.Root, src, dst string, info os.FileInfo) error {
 		return err
 	}
 	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
+		_ = out.Close()
 		return err
 	}
 	return out.Close()

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
@@ -97,5 +98,43 @@ func TestFileCopyPreservesSymlinks(test *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFileCopyKeepsReadOnlyDirectories(test *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		test.Skip("needs POSIX permissions enforced for the current user")
+	}
+	dir := test.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "source", "nested"), 0755); err != nil {
+		test.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "source", "nested", "file.txt"), []byte("contents"), 0644); err != nil {
+		test.Fatal(err)
+	}
+	dirs := []string{"source", "source/nested", "source-copy", "source-copy/nested"}
+	test.Cleanup(func() {
+		for _, name := range dirs {
+			_ = os.Chmod(filepath.Join(dir, name), 0755)
+		}
+	})
+	for _, name := range dirs[:2] {
+		if err := os.Chmod(filepath.Join(dir, name), 0555); err != nil {
+			test.Fatal(err)
+		}
+	}
+	app := newEditorTestServer(test, dir)
+	if err := copyResource(test, app, "source", "source-copy"); err != nil {
+		test.Fatal(err)
+	}
+	content, err := app.Project.workspace.Root.ReadFile("source-copy/nested/file.txt")
+	if err != nil || string(content) != "contents" {
+		test.Fatalf("copy content = %q, error = %v", content, err)
+	}
+	for _, name := range dirs[2:] {
+		info, err := app.Project.workspace.Root.Stat(name)
+		if err != nil || info.Mode().Perm() != 0555 {
+			test.Errorf("copied directory %s: %v, %v; want mode 0555", name, info, err)
+		}
 	}
 }
