@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,12 +35,15 @@ type App struct {
 	reconnecting atomic.Bool
 
 	launcher http.Handler
-	renderer *shell.Renderer
+	renderer *shell.Renderer // the first window's
+	// renderers holds the renderer of each further window by its ID.
+	renderers  sync.Map
+	lastWindow atomic.Uint64
 	// start starts the shared host with a first project; tests run it in process.
 	start func(dir string) (hostInfo, error)
 	// openWindow opens another window of this process, and startWindow
 	// another process of the app where a process has a single window.
-	openWindow  func(params map[string]string) error
+	openWindow  func(shell.WindowOptions) error
 	startWindow func() error
 }
 
@@ -60,7 +64,7 @@ func main() {
 	// ~/.local/bin CLIs like codex and copilot.
 	ensureShellPath()
 
-	app := &App{start: spawnHost, openWindow: shell.NewWindow, startWindow: startWindowProcess}
+	app := &App{start: spawnHost, openWindow: shell.OpenWindow, startWindow: startWindowProcess}
 	app.renderer = new(shell.Renderer)
 	app.launcher = app.newLauncher()
 
@@ -79,11 +83,8 @@ func main() {
 		Microphone: true,
 
 		TitleBar: shell.TitleBarOptions{
-			Overlay:         true,
-			ControlsOffsetX: 6,
-			ControlsOffsetY: 4,
-
-			Height: 40,
+			Overlay: true,
+			Height:  40,
 		},
 		// go-shell installs this menu natively on macOS. The Windows title bar
 		// renders the same commands in the web UI and owns their Ctrl shortcuts.
@@ -224,12 +225,21 @@ func (a *App) handleTemporaryChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"path": dir})
 }
 
-// handleNewWindow opens another window on the start page. Where a process has
-// a single window, it starts another process of the app, which shares the
-// host all the same.
+// handleNewWindow opens another window on the start page, with a renderer of
+// its own. Where a process has a single window, it starts another process of
+// the app, which shares the host all the same.
 func (a *App) handleNewWindow(w http.ResponseWriter, r *http.Request) {
-	// go-shell attaches the renderer to the first window only.
-	err := a.openWindow(map[string]string{"secondary": "1"})
+	id := strconv.FormatUint(a.lastWindow.Add(1), 10)
+	renderer := new(shell.Renderer)
+	a.renderers.Store(id, renderer)
+	err := a.openWindow(shell.WindowOptions{
+		Params:   map[string]string{"window": id},
+		Renderer: renderer,
+		OnClose:  func() { a.renderers.Delete(id) },
+	})
+	if err != nil {
+		a.renderers.Delete(id)
+	}
 	if errors.Is(err, errors.ErrUnsupported) {
 		err = a.startWindow()
 	}
@@ -238,6 +248,18 @@ func (a *App) handleNewWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// rendererOf returns the renderer of the window with the ID, or nil once
+// it closed. The first window has no ID.
+func (a *App) rendererOf(id string) *shell.Renderer {
+	if id == "" {
+		return a.renderer
+	}
+	if r, ok := a.renderers.Load(id); ok {
+		return r.(*shell.Renderer)
+	}
+	return nil
 }
 
 // startWindowProcess starts another process of the app, with its own window.

@@ -2634,9 +2634,6 @@ export default function App() {
 					const visible = mobile
 						? activeTab.id === tab.id
 						: leftTab?.id === tab.id || rightTab?.id === tab.id;
-					const owner = centerTabs.find(
-						(t) => t.type === "chat" && t.sessionId === tab.sessionId,
-					);
 					return (
 						<div
 							key={tab.id}
@@ -2654,11 +2651,7 @@ export default function App() {
 							}
 							onPointerDownCapture={() => activateTab(tab)}
 						>
-							<BrowserView
-								sessionId={tab.sessionId!}
-								chatLabel={owner ? chatTabLabel(owner) : "Wingman"}
-								onChat={() => openChatTab(tab.sessionId!)}
-							/>
+							<BrowserView sessionId={tab.sessionId!} />
 						</div>
 					);
 				})}

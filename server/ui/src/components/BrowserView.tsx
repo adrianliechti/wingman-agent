@@ -1,11 +1,4 @@
-import {
-	ArrowLeft,
-	ArrowRight,
-	Bot,
-	Globe2,
-	Loader2,
-	RotateCw,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, Globe2, Loader2, RotateCw } from "lucide-react";
 import {
 	useEffect,
 	useRef,
@@ -48,15 +41,7 @@ function modifiers(e: MouseEvent | KeyboardEvent) {
 const buttonStyle =
 	"flex size-7 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-bg-hover hover:text-fg disabled:opacity-35 disabled:hover:bg-transparent";
 
-export function BrowserView({
-	sessionId,
-	chatLabel,
-	onChat,
-}: {
-	sessionId: string;
-	chatLabel: string;
-	onChat: () => void;
-}) {
+export function BrowserView({ sessionId }: { sessionId: string }) {
 	const socket = useRef<WebSocket | null>(null);
 	const viewport = useRef<HTMLDivElement>(null);
 	const image = useRef<HTMLImageElement>(null);
@@ -79,9 +64,12 @@ export function BrowserView({
 			? `/app/browser/${encodeURIComponent(sessionId)}`
 			: `${chatPath(sessionId)}/browser`;
 		const url = new URL(workspaceURL(path), location.href);
-		const surface =
-			!!window.shell && !sessionStorage.getItem("wingman.secondaryWindow");
-		if (surface) url.searchParams.set("surface", "1");
+		const surface = !!window.shell;
+		if (surface) {
+			url.searchParams.set("surface", "1");
+			const id = sessionStorage.getItem("wingman.window");
+			if (id) url.searchParams.set("window", id);
+		}
 		url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 		const ws = new WebSocket(url);
 		socket.current = ws;
@@ -325,17 +313,6 @@ export function BrowserView({
 						}
 					}}
 				/>
-				{ready && page.shared && (
-					<button
-						type="button"
-						onClick={onChat}
-						className="flex h-7 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] text-accent hover:bg-bg-hover"
-						title={`Shared with ${chatLabel}. Open chat`}
-					>
-						<Bot size={14} />
-						Shared
-					</button>
-				)}
 			</form>
 			{message && !disconnected && (
 				<div

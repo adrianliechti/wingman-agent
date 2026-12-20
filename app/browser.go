@@ -47,9 +47,9 @@ func (a *App) handleBrowser(w http.ResponseWriter, r *http.Request) {
 	window.WriteClipboard = func(item browser.ClipboardItem) error {
 		return shell.WriteClipboard(shell.ClipboardItem(item))
 	}
-	if a.renderer != nil && q.Get("surface") == "1" {
-		if surface, err := a.renderer.NewSurface(); err == nil {
-			media := newMediaHost(a.renderer)
+	if renderer := a.rendererOf(q.Get("window")); renderer != nil && q.Get("surface") == "1" {
+		if surface, err := renderer.NewSurface(); err == nil {
+			media := newMediaHost(renderer)
 			defer media.close()
 			window.Video, window.Audio = mediaPlayers()
 			window.MediaHost = media

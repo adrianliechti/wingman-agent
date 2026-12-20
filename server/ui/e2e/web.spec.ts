@@ -4356,7 +4356,9 @@ test("Scout browser shares the rendered tab only while open", async ({
 	const menu = await openNewMenu(page);
 	await menu.getByRole("menuitem", { name: "Browser", exact: true }).click();
 	const panel = page.getByRole("tabpanel", { name: "Browser" });
-	await expect(panel.getByRole("button", { name: "Shared" })).toBeVisible();
+	await expect(
+		panel.getByText("Enter a URL or ask Wingman to open a page."),
+	).toBeVisible();
 	const address = panel.getByRole("textbox", { name: "Browser address" });
 	await address.fill(`${controlURL()}/scout-test`);
 	await address.press("Enter");

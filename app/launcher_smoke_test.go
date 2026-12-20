@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-shell"
 	"github.com/coder/websocket"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
@@ -97,7 +98,7 @@ func (h *testHosts) start(dir string) (hostInfo, error) {
 func newTestApp(hosts *testHosts) *App {
 	app := &App{
 		start:       hosts.start,
-		openWindow:  func(map[string]string) error { return errors.New("no windows in tests") },
+		openWindow:  func(shell.WindowOptions) error { return errors.New("no windows in tests") },
 		startWindow: func() error { return errors.New("no windows in tests") },
 	}
 	app.launcher = app.newLauncher()
@@ -590,11 +591,11 @@ func TestWindowStartsTheHostInTheBackground(t *testing.T) {
 // New Window opens another window of the process on the start page; where a
 // process has a single window, it starts another process of the app.
 func TestNewWindowOpensTheStartPage(t *testing.T) {
-	var opened []map[string]string
+	var opened []shell.WindowOptions
 	started := 0
 	app := &App{
-		openWindow: func(params map[string]string) error {
-			opened = append(opened, params)
+		openWindow: func(opts shell.WindowOptions) error {
+			opened = append(opened, opts)
 			return nil
 		},
 		startWindow: func() error {
@@ -606,11 +607,19 @@ func TestNewWindowOpensTheStartPage(t *testing.T) {
 	if rec := serve(app, "POST", "/app/window", "{}"); rec.Code != http.StatusNoContent {
 		t.Fatalf("new window: %d %q", rec.Code, rec.Body.String())
 	}
-	if len(opened) != 1 || opened[0]["secondary"] != "1" || started != 0 {
+	if len(opened) != 1 || started != 0 {
 		t.Fatalf("opened %v, started %d processes", opened, started)
 	}
+	id := opened[0].Params["window"]
+	if id == "" || app.rendererOf(id) == nil || app.rendererOf(id) != opened[0].Renderer || app.rendererOf(id) == app.renderer {
+		t.Fatalf("window %q has no renderer of its own", id)
+	}
+	opened[0].OnClose()
+	if app.rendererOf(id) != nil {
+		t.Fatal("a closed window keeps its renderer")
+	}
 
-	app.openWindow = func(map[string]string) error { return fmt.Errorf("shell: %w", errors.ErrUnsupported) }
+	app.openWindow = func(shell.WindowOptions) error { return fmt.Errorf("shell: %w", errors.ErrUnsupported) }
 	if rec := serve(app, "POST", "/app/window", "{}"); rec.Code != http.StatusNoContent || started != 1 {
 		t.Fatalf("new window without windows in the process: %d, started %d processes", rec.Code, started)
 	}
