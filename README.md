@@ -35,7 +35,7 @@ go install github.com/adrianliechti/wingman-agent/cmd/wingman@latest
 
 ### Desktop app
 
-macOS (Apple Silicon):
+macOS 26 or later (Apple Silicon):
 
 ```bash
 brew install --cask adrianliechti/tap/wingman-app
