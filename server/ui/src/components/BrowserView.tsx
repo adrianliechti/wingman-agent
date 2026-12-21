@@ -9,6 +9,7 @@ import {
 } from "react";
 import { workspaceURL } from "../api/http.ts";
 import { chatPath } from "../state/workspaceClient.ts";
+import { browserAddress } from "../utils/browserAddress.ts";
 
 interface LocationInfo {
 	url: string;
@@ -20,13 +21,6 @@ interface LocationInfo {
 	native?: boolean;
 	error?: string;
 	failedUrl?: string;
-}
-
-function address(value: string) {
-	const raw = value.trim();
-	if (/^[a-z][\w+.-]*:\/\//i.test(raw)) return raw;
-	const local = /^(localhost|\[::1\]|\d+\.\d+\.\d+\.\d+)([:/?#]|$)/i.test(raw);
-	return (local ? "http://" : "https://") + raw;
 }
 
 function modifiers(e: MouseEvent | KeyboardEvent) {
@@ -244,7 +238,7 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 					event.preventDefault();
 					const value = input.current!.value.trim();
 					if (!ready || !value) return;
-					const url = address(value);
+					const url = browserAddress(value);
 					if (!URL.canParse(url) || !/^https?:\/\//i.test(url)) {
 						setInvalid("Enter an HTTP or HTTPS address.");
 						return;

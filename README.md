@@ -150,6 +150,52 @@ To use Wingman in VS Code's Agents window, connect to the server's
 `wingman host` for a host without the web UI that opens any project in your home
 directory, at `ws://localhost:9100/ahp`.
 
+### Computer Use
+
+Choose **+ → Computer Use** or **Computer Use** in the command palette.
+Select what to share, then give the associated chat a task.
+
+- **Window** is the default in the macOS desktop app. Bring a window
+  forward in its app, refresh the picker, select it and choose **Start
+  sharing**. For example, open a new title slide in Keynote and ask
+  “Use Computer Use to set the slide title to ‘Wingman demo’. Leave it
+  unsaved.”
+- **Entire Display** lets the model see multiple apps on one monitor.
+  Hide sensitive windows and notifications before selecting a monitor
+  and choosing **Share entire display**. Wingman windows are excluded.
+  Input goes to one visible app window per approval. To switch apps,
+  the model needs a new screenshot and approval.
+- **Web page** opens a fresh Scout page using the origin rules above.
+  Enter a starting address and choose **Start sharing**. Scout has no
+  system clipboard or file picker in this mode. Set
+  `WINGMAN_DISABLE_WEBFETCH=1` to disable this option.
+
+Desktop sharing requires macOS 14 or later. Allow Screen Recording for
+the preview. For input, check **System Settings → Privacy & Security**
+and the panel named in the picker. On macOS 27.3 or later, open
+**System & App Protection Override** and choose just the app you want
+Wingman Agent to control. For a local build, the picker shows the path
+to add with **+**. Approved input brings the app's front window forward.
+
+Review proposed input directly below the screenshot in **Computer Use**.
+Select the image to enlarge it and check the numbered click targets.
+Choose **Allow once** or **Deny**. For a single window you can also
+choose **Allow for this window** or check **Allow control of this window
+until I stop sharing** before starting. This lets Wingman click, type and
+use shortcuts that may change files without asking again. Entire Display
+and Web page always require approval for each batch, even in unattended
+mode.
+
+The model can request screenshots while sharing is active. Screenshots
+and tool calls can remain in the chat history, so keep sensitive information
+out of the shared view. **Stop**, closing the tab, or disconnecting ends
+access and clears the window grant.
+
+The built-in agent uses the OpenAI Responses `computer` tool with the
+Wingman gateway or a compatible endpoint. No MCP server is required.
+Set `WINGMAN_COMPUTER_USE=function` for endpoints that support ordinary
+function tools with image results. Set it to `off` to disable Computer Use.
+
 ## Language servers
 
 Wingman uses language servers for the editor's code intelligence and for the

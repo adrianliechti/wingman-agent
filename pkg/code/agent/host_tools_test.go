@@ -50,3 +50,23 @@ func TestBrowserToolRespectsWebFetchSetting(t *testing.T) {
 		t.Fatal("disabled web fetch exposed browser control")
 	}
 }
+
+func TestComputerUseRequiresExplicitApprovalEvenWhenUnattended(t *testing.T) {
+	t.Setenv("WINGMAN_COMPUTER_USE", "function")
+	t.Setenv("WINGMAN_DISABLE_WEBFETCH", "1")
+	state := &sessionState{}
+	state.unattended.Store(true)
+	a := &Agent{cfg: Config{Options: optionsFromEnvironment()}, sessions: map[string]*sessionState{"owner": state}}
+	opts, enabled := a.ComputerUse()
+	if !enabled || !opts.Function || !opts.DisableWeb {
+		t.Fatalf("computer options: %+v, enabled %t", opts, enabled)
+	}
+	if opts.Approve != nil {
+		t.Fatal("unattended agent supplied its own computer approval")
+	}
+	t.Setenv("WINGMAN_COMPUTER_USE", "off")
+	a.cfg.Options = optionsFromEnvironment()
+	if _, enabled := a.ComputerUse(); enabled {
+		t.Fatal("disabled computer use was offered")
+	}
+}

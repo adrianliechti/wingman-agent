@@ -340,7 +340,7 @@ func (a *Session) chatDeleted(ch *Chat) {
 		a.project.host.forgetEverywhere()
 		previous := a.summary()
 		a.chats = slices.DeleteFunc(a.chats, func(other *Chat) bool { return other == ch })
-		ch.closeBrowser()
+		ch.closeLiveTools()
 		delete(a.project.host.chats, ch.chat.Resource)
 		for client := range a.project.host.clients {
 			delete(client.subscriptions, ch.chat.Resource)
@@ -353,7 +353,7 @@ func (a *Session) chatDeleted(ch *Chat) {
 	for _, other := range a.chats {
 		// The session's subscribers learn of every chat that goes with it.
 		a.sessionAction(types.StateAction{Value: &types.SessionChatRemovedAction{Type: types.ActionTypeSessionChatRemoved, Chat: other.chat.Resource}})
-		other.closeBrowser()
+		other.closeLiveTools()
 		delete(a.project.host.chats, other.chat.Resource)
 		for client := range a.project.host.clients {
 			delete(client.subscriptions, other.chat.Resource)

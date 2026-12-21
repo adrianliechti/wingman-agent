@@ -3,6 +3,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/computer"
 	"github.com/adrianliechti/wingman-agent/pkg/remote"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -165,6 +167,60 @@ func (m *webE2EModel) handleElicit(w http.ResponseWriter, body []byte) {
 	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
+func handleComputerFixture(w http.ResponseWriter, body []byte) {
+	var request struct {
+		Tools []struct{ Type string }
+		Input []struct {
+			CallID string `json:"call_id"`
+			Type   string
+			Output json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	enabled := false
+	for _, def := range request.Tools {
+		enabled = enabled || def.Type == "computer"
+	}
+	if !enabled {
+		emitE2ETextResponse(w, "msg_no_computer", "No computer shared.")
+		return
+	}
+	id, actions := "see_page", `[{"type":"screenshot"}]`
+	var before string
+	for _, item := range request.Input {
+		if item.Type != "computer_call_output" {
+			continue
+		}
+		var shot struct {
+			Type, Detail string
+			ImageURL     string `json:"image_url"`
+		}
+		if json.Unmarshal(item.Output, &shot) != nil || shot.Type != "computer_screenshot" || shot.Detail != "original" || !strings.HasPrefix(shot.ImageURL, "data:image/") {
+			emitE2ETextResponse(w, "msg_bad_screen", "Invalid computer screenshot.")
+			return
+		}
+		switch item.CallID {
+		case "see_page":
+			before = shot.ImageURL
+			id, actions = "fill_form", `[{"type":"click","x":30,"y":20,"button":"left"},{"type":"type","text":"abc"}]`
+		case "fill_form":
+			if before != "" && before != shot.ImageURL {
+				emitE2ETextResponse(w, "msg_computer", "Saw the updated form.")
+			} else {
+				emitE2ETextResponse(w, "msg_bad_screen", "Computer screen did not change.")
+			}
+			return
+		}
+	}
+	item := map[string]any{"type": "computer_call", "id": "cu_" + id, "call_id": id, "actions": json.RawMessage(actions), "status": "completed", "pending_safety_checks": []any{}}
+	emitE2EEvent(w, map[string]any{"type": "response.output_item.done", "sequence_number": 1, "output_index": 0, "item": item})
+	emitE2EEvent(w, map[string]any{"type": "response.completed", "sequence_number": 2, "response": map[string]any{"output": []any{item}, "usage": map[string]any{"input_tokens": 3, "output_tokens": 1}}})
+	fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
 func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/scout-test":
@@ -199,6 +255,8 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case strings.Contains(string(body), "computer use fixture"):
+			handleComputerFixture(w, body)
 		case strings.Contains(string(body), "scout tab fixture"):
 			var request struct {
 				Tools []struct{ Name string }
@@ -498,7 +556,25 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	ctx := t.Context()
 	// The browser tests cover the desktop app's server, whose windows may
 	// move between projects.
-	app, err := New(ctx, workDir, &ServerOptions{NoBrowser: true, Projects: true})
+	// Exercise the desktop picker without enumerating or capturing the host.
+	target := func(kind, label string) ComputerTarget {
+		return ComputerTarget{
+			Kind: kind, Label: label,
+			Access: func(prompt bool) ComputerAccess {
+				a := ComputerAccess{Screen: true, Panel: "System & App Protection Override", Bundle: "/Test/Wingman Agent.app"}
+				if kind == "window" {
+					a.App, a.Control = "Keynote", prompt
+				}
+				return a
+			},
+			Open: func(context.Context) (computer.Surface, error) {
+				return &testComputerTarget{label: label, closed: make(chan struct{})}, nil
+			},
+		}
+	}
+	app, err := New(ctx, workDir, &ServerOptions{NoBrowser: true, Projects: true, ComputerTargets: func() ([]ComputerTarget, error) {
+		return []ComputerTarget{target("window", "Keynote — Slide deck"), target("display", "Display 1 (main)")}, nil
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}

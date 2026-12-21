@@ -146,7 +146,9 @@ func serveHost(ctx context.Context, project string, ready func(hostInfo), timing
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// The desktop app's windows open any folder and list every project's sessions.
-	srv, err := server.New(ctx, project, &server.ServerOptions{NoBrowser: true, Projects: true})
+	srv, err := server.New(ctx, project, &server.ServerOptions{
+		NoBrowser: true, Projects: true, ComputerTargets: computerTargets,
+	})
 	if err != nil {
 		return err
 	}

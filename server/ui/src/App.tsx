@@ -39,6 +39,7 @@ import {
 	type LucideIcon,
 	MessageSquare,
 	MessageSquarePlus,
+	Monitor,
 	Menu as MenuIcon,
 	PanelBottom,
 	PanelLeftClose,
@@ -129,6 +130,7 @@ import { ConnectionsView } from "./components/ConnectionsView";
 import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
 import { BrowserView } from "./components/BrowserView";
+import { ComputerUseView } from "./components/ComputerUseView";
 import { TerminalView } from "./components/TerminalView";
 import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
 import {
@@ -1939,7 +1941,11 @@ export default function App() {
 			attachments,
 		);
 
-	const openBrowser = async () => {
+	const [sharing, setSharing] = useState<
+		Record<string, "Sharing" | "Needs input" | undefined>
+	>({});
+	const openSharedTab = async (type: "browser" | "computer") => {
+		const label = type === "browser" ? "Browser" : "Computer";
 		try {
 			const id = isDraft(sessionId)
 				? await createSessionForDraft(
@@ -1948,9 +1954,9 @@ export default function App() {
 					)
 				: sessionId;
 			const tab: CenterTab = {
-				id: `browser:${id}`,
-				type: "browser",
-				label: "Browser",
+				id: `${type}:${id}`,
+				type,
+				label,
 				sessionId: id,
 				pane:
 					!mobile && !rightTab && activeTab.type === "chat"
@@ -1965,7 +1971,7 @@ export default function App() {
 			activateTab(tab);
 		} catch (error) {
 			toast({
-				title: "Could not open browser",
+				title: `Could not open ${label}`,
 				description: errorText(error),
 				tone: "error",
 			});
@@ -2296,7 +2302,13 @@ export default function App() {
 			id: "new-browser",
 			label: "New Browser",
 			icon: <Globe2 size={12} className="text-fg-dim shrink-0" />,
-			run: () => void openBrowser(),
+			run: () => void openSharedTab("browser"),
+		},
+		{
+			id: "new-computer",
+			label: "Computer",
+			icon: <Monitor size={12} className="text-fg-dim shrink-0" />,
+			run: () => void openSharedTab("computer"),
 		},
 		...(terminalShells.length === 0
 			? [
@@ -2393,16 +2405,18 @@ export default function App() {
 				? (sessions[tab.sessionId]?.phase ?? "idle") !== "idle"
 				: false,
 		status:
-			tab.type === "browser"
-				? undefined
-				: tab.sessionId && sessions[tab.sessionId]?.needsInput
-					? "Needs input"
-					: tab.sessionId &&
-						  sessions[tab.sessionId]?.completed &&
-						  seenCompletions[tab.sessionId] !==
-								sessions[tab.sessionId]?.completed
-						? "Completed"
-						: undefined,
+			tab.type === "computer"
+				? sharing[tab.id]
+				: tab.type === "browser"
+					? undefined
+					: tab.sessionId && sessions[tab.sessionId]?.needsInput
+						? "Needs input"
+						: tab.sessionId &&
+							  sessions[tab.sessionId]?.completed &&
+							  seenCompletions[tab.sessionId] !==
+									sessions[tab.sessionId]?.completed
+							? "Completed"
+							: undefined,
 		closable: true,
 	});
 	const leftStripItems: TabStripItem[] = leftPool.map(stripItem);
@@ -2471,7 +2485,12 @@ export default function App() {
 				</ChatTabLayout>
 			);
 		}
-		if (tab.type === "terminal" || tab.type === "browser") return null;
+		if (
+			tab.type === "terminal" ||
+			tab.type === "browser" ||
+			tab.type === "computer"
+		)
+			return null;
 		if (tab.type === "task" && tab.taskId) {
 			return (
 				<TaskTab
@@ -2629,7 +2648,7 @@ export default function App() {
 			)}
 			{/* Keep the connection alive across tab switches and pane moves. */}
 			{centerTabs
-				.filter((tab) => tab.type === "browser")
+				.filter((tab) => tab.type === "browser" || tab.type === "computer")
 				.map((tab) => {
 					const visible = mobile
 						? activeTab.id === tab.id
@@ -2651,7 +2670,17 @@ export default function App() {
 							}
 							onPointerDownCapture={() => activateTab(tab)}
 						>
-							<BrowserView sessionId={tab.sessionId!} />
+							{tab.type === "computer" ? (
+								<ComputerUseView
+									sessionId={tab.sessionId!}
+									onChat={() => openSession(tab.sessionId!)}
+									onSharing={(active) =>
+										setSharing((old) => ({ ...old, [tab.id]: active }))
+									}
+								/>
+							) : (
+								<BrowserView sessionId={tab.sessionId!} />
+							)}
 						</div>
 					);
 				})}
@@ -2794,7 +2823,8 @@ export default function App() {
 			<NewItemLauncher
 				onNewChat={() => void handleNewSession()}
 				onNewTerminal={() => void createTerminal()}
-				onNewBrowser={() => void openBrowser()}
+				onNewBrowser={() => void openSharedTab("browser")}
+				onNewComputer={() => void openSharedTab("computer")}
 				onNewTextFile={workspaceSwitching ? undefined : openUntitledFile}
 			/>
 		</div>
@@ -4134,11 +4164,13 @@ function WorkspaceTabButton({
 function NewItemLauncher({
 	onNewChat,
 	onNewBrowser,
+	onNewComputer,
 	onNewTerminal,
 	onNewTextFile,
 }: {
 	onNewChat: () => void;
 	onNewBrowser: () => void;
+	onNewComputer: () => void;
 	onNewTerminal?: () => void;
 	onNewTextFile?: () => void;
 }) {
@@ -4183,6 +4215,11 @@ function NewItemLauncher({
 					icon={<Globe2 size={12} />}
 					label="Browser"
 					onClick={() => run(onNewBrowser)}
+				/>
+				<NewItemMenuButton
+					icon={<Monitor size={12} />}
+					label="Computer"
+					onClick={() => run(onNewComputer)}
 				/>
 				{onNewTerminal && (
 					<NewItemMenuButton

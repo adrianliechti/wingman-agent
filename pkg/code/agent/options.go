@@ -26,6 +26,8 @@ type Options struct {
 	SandboxCredentials bool
 	DisableWebSearch   bool
 	DisableWebFetch    bool
+	DisableComputerUse bool
+	ComputerFunction   bool
 	DisableVoice       bool
 
 	// Empty role models are selected automatically from available models.
@@ -46,6 +48,8 @@ func optionsFromEnvironment() Options {
 		SandboxCredentials:     environmentSwitch("WINGMAN_SANDBOX_CREDENTIALS") != "off",
 		DisableWebSearch:       environmentEnabled("WINGMAN_DISABLE_WEBSEARCH"),
 		DisableWebFetch:        environmentEnabled("WINGMAN_DISABLE_WEBFETCH"),
+		DisableComputerUse:     environmentSwitch("WINGMAN_COMPUTER_USE") == "off",
+		ComputerFunction:       strings.EqualFold(strings.TrimSpace(os.Getenv("WINGMAN_COMPUTER_USE")), "function"),
 		DisableVoice:           environmentEnabled("WINGMAN_DISABLE_VOICE"),
 		ComplexModel:           harness.DefaultComplexModel(),
 		UtilityModel:           harness.DefaultUtilityModel(),

@@ -7,6 +7,15 @@ import (
 	"testing"
 )
 
+func TestPresentComputerHidesRawInput(t *testing.T) {
+	for _, input := range []string{`{"actions":[{"type":"type","text":"private`, `{"actions":[{"type":"double_click"},{"type":"type","text":"private"}]}`} {
+		p := Present("computer", "", input, false)
+		if p.Args != "" || p.Title != "Computer Use" || p.Kind != "computer" || p.Hint != "" && p.Hint != "double click, type" {
+			t.Fatalf("preview: %+v", p)
+		}
+	}
+}
+
 func TestPresentGlobUsesAbsolutePatternDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "src")
 	pattern := filepath.Join(dir, "**", "*.go")

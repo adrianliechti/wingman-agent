@@ -106,6 +106,11 @@ var presentationSpecs = indexPresentationSpecs([]presentationSpec{
 		title: "Browser", kind: "browser", primary: []string{"action"}, omit: []string{"text"},
 	},
 	{
+		names: []string{"computer", "Computer Use"},
+		title: "Computer Use", kind: "computer",
+		derivedHint: "computer",
+	},
+	{
 		names: []string{"fetch", "Open page"},
 		title: "Open page", kind: "fetch", primary: []string{"url"},
 	},
@@ -223,6 +228,20 @@ func Present(name, kind, argsJSON string, hasLocation bool) Presentation {
 		kind = spec.kind
 	}
 	p := Presentation{Title: title, Kind: kind, Args: argsJSON}
+	if spec.derivedHint == "computer" {
+		// Typed text belongs in the approval prompt. Never show raw input in a
+		// tool preview, even while the streamed argument JSON is incomplete.
+		p.Args = ""
+		var call struct{ Actions []struct{ Type string } }
+		if json.Unmarshal([]byte(argsJSON), &call) == nil {
+			var labels []string
+			for _, a := range call.Actions {
+				labels = append(labels, strings.ReplaceAll(a.Type, "_", " "))
+			}
+			p.Hint = strings.Join(labels, ", ")
+		}
+		return p
+	}
 
 	var args map[string]any
 	if strings.TrimSpace(argsJSON) == "" {

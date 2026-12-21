@@ -43,6 +43,8 @@ type ServerOptions struct {
 	// the sessions of every folder. Without it the server shows the folder it
 	// started in and no other.
 	Projects bool
+	// Only the authenticated desktop host supplies a local window picker.
+	ComputerTargets func() ([]ComputerTarget, error)
 }
 
 // Server serves the web UI and HTTP adapters for one project of its host. The
@@ -53,6 +55,7 @@ type Server struct {
 	editor           editorState
 	searches         atomic.Int32
 	noBrowser        bool
+	computerTargets  func() ([]ComputerTarget, error)
 	mux              chi.Router
 	handler          http.Handler
 	preview          *filePreviewServer
@@ -82,7 +85,7 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 		return nil, err
 	}
 	h.show(p)
-	s := &Server{Project: p, noBrowser: opts.NoBrowser}
+	s := &Server{Project: p, noBrowser: opts.NoBrowser, computerTargets: opts.ComputerTargets}
 	if err := s.startWeb(opts); err != nil {
 		s.Close()
 		return nil, err
@@ -134,7 +137,7 @@ func (s *Server) window(p *Project) (*Server, error) {
 	if p.window != nil {
 		return p.window, nil
 	}
-	w := &Server{Project: p, noBrowser: true, front: s}
+	w := &Server{Project: p, noBrowser: true, front: s, computerTargets: s.computerTargets}
 	if err := w.startWindow(); err != nil {
 		return nil, err
 	}

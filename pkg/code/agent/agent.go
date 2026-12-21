@@ -25,6 +25,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/codemode"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/computer"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
@@ -694,6 +695,14 @@ func (a *Agent) BrowserTool(tab browser.Controller) (tool.Tool, bool) {
 		return tool.Tool{}, false
 	}
 	return tab.Tool(a.prompts), true
+}
+
+// The sharing tab owns the grant. Chat approval and unattended mode cannot
+// authorize input on someone else's window.
+func (a *Agent) ComputerUse() (computer.Options, bool) {
+	return computer.Options{
+		Function: a.cfg.ComputerFunction, DisableWeb: a.cfg.DisableWebFetch,
+	}, !a.cfg.DisableComputerUse
 }
 
 func (a *Agent) SetHostTools(sessionID string, tools func() []tool.Tool) error {

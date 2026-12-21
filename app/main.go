@@ -53,7 +53,7 @@ func main() {
 	// The background host shares the executable and runs without a window;
 	// it inherits the PATH its window repaired.
 	if len(os.Args) > 1 && os.Args[1] == hostCommand {
-		if err := runHost(os.Args[2:]); err != nil {
+		if err := runDesktopHost(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return

@@ -282,9 +282,16 @@ type response struct {
 }
 
 func (c *Config) complete(ctx context.Context, r *request, yield func(Message, error) bool) (*response, error) {
+	computer := findTool("computer", r.tools)
+	nativeComputer := computer != nil && computer.NativeComputer && !r.disableTools
+	instructions := r.instructions
+	if nativeComputer {
+		// Native declarations have no description of the shared surface.
+		instructions += "\n\nComputer Use: " + computer.Description
+	}
 	params := responses.ResponseNewParams{
 		Model:        r.model,
-		Instructions: openai.String(r.instructions),
+		Instructions: openai.String(instructions),
 
 		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: toInput(r.messages)},
 
@@ -354,6 +361,33 @@ func (c *Config) complete(ctx context.Context, r *request, yield func(Message, e
 	defer stream.Close()
 
 	var outputItems []responses.ResponseInputItemUnionParam
+	deferItems := false
+	checkComputer := func(item responses.ResponseOutputItemUnion, added bool) error {
+		if item.Type == "function_call" && item.Name == "computer" {
+			if r.disableTools || computer == nil {
+				return errors.New("provider requested computer use without a shared computer")
+			}
+			if nativeComputer {
+				return errors.New("expected a native computer_call, received a function call")
+			}
+			// Also wait for completion in function compatibility mode.
+			deferItems = true
+		}
+		if item.Type != "computer_call" {
+			return nil
+		}
+		deferItems = true
+		if !nativeComputer {
+			return errors.New("provider requested computer use without a shared computer")
+		}
+		if len(item.PendingSafetyChecks) != 0 {
+			return errors.New("computer use stopped for a pending safety check. Review the target and take over manually")
+		}
+		if !added && (item.CallID == "" || item.Status != "" && item.Status != "completed") {
+			return errors.New("invalid or unfinished computer call")
+		}
+		return nil
+	}
 	var final *responses.Response
 	incomplete := false
 
@@ -482,6 +516,9 @@ func (c *Config) complete(ctx context.Context, r *request, yield func(Message, e
 			}
 
 		case responses.ResponseOutputItemAddedEvent:
+			if err := checkComputer(e.Item, true); err != nil {
+				return nil, err
+			}
 			switch item := e.Item.AsAny().(type) {
 			case responses.ResponseFunctionToolCall:
 				if item.CallID == "" {
@@ -527,9 +564,14 @@ func (c *Config) complete(ctx context.Context, r *request, yield func(Message, e
 			}
 
 		case responses.ResponseOutputItemDoneEvent:
+			// Wait for the authoritative response (including safety checks)
+			// before sending input. Keep subsequent items in order.
+			if err := checkComputer(e.Item, false); err != nil {
+				return nil, err
+			}
 			items := outputItemsToInput([]responses.ResponseOutputItemUnion{e.Item})
 			outputItems = append(outputItems, items...)
-			if r.onOutputItem != nil && len(items) > 0 {
+			if r.onOutputItem != nil && len(items) > 0 && !deferItems {
 				if err := reconcile(items); err != nil {
 					return nil, err
 				}
@@ -582,7 +624,16 @@ func (c *Config) complete(ctx context.Context, r *request, yield func(Message, e
 	// Completed responses must not discard items already received. After a
 	// cutoff, prefer the final output even when shorter: it includes partial
 	// items that never received output_item.done and must survive continuation.
-	if items := outputItemsToInput(final.Output); len(items) > 0 && (incomplete || len(items) >= len(outputItems)) {
+	for _, item := range final.Output {
+		if err := checkComputer(item, false); err != nil {
+			return nil, err
+		}
+	}
+	items := outputItemsToInput(final.Output)
+	if deferItems && (incomplete || final.Output != nil && len(items) < len(outputItems)) {
+		return nil, errors.New("computer request incomplete, no input sent")
+	}
+	if len(items) > 0 && (incomplete || len(items) >= len(outputItems)) {
 		outputItems = items
 	}
 	if err := reconcile(outputItems); err != nil {
@@ -643,6 +694,15 @@ func outputItemsToInput(output []responses.ResponseOutputItemUnion) []responses.
 				items = append(items, responses.ResponseInputItemUnionParam{OfFunctionCall: &p})
 			}
 
+		case responses.ResponseComputerToolCall:
+			if !finished(string(it.Status)) || it.CallID == "" {
+				continue
+			}
+			// Keep the raw objects. Re-encoding typed SDK actions fills
+			// missing required coordinates with zeros.
+			p := it.ToParam()
+			p.CallID = it.CallID
+			items = append(items, responses.ResponseInputItemUnionParam{OfComputerCall: &p})
 		}
 	}
 

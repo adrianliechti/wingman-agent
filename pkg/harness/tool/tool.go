@@ -32,6 +32,10 @@ type Tool struct {
 	Effect      func(args map[string]any) Effect
 	Telemetry   TelemetryMetadata
 
+	// NativeComputer declares the Responses computer tool. A function called
+	// "computer" alone must never opt a client into native desktop actions.
+	NativeComputer bool
+
 	// OutputSchema is the JSON Schema of the tool's result, for tools whose
 	// text output is JSON of a declared shape.
 	OutputSchema map[string]any

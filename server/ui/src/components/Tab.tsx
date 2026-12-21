@@ -6,6 +6,7 @@ import {
 	Globe2,
 	Loader2,
 	MessageSquare,
+	Monitor,
 	Plug,
 	SquareTerminal,
 	X,
@@ -18,6 +19,7 @@ export type TabKind =
 	| "compare"
 	| "terminal"
 	| "browser"
+	| "computer"
 	| "task"
 	| "insights"
 	| "connections";
@@ -44,7 +46,7 @@ export function Tab({
 	id: string;
 	kind: TabKind;
 	label: string;
-	status?: "Needs input" | "Completed";
+	status?: "Needs input" | "Completed" | "Sharing";
 	active: boolean;
 	preview: boolean;
 	closable: boolean;
@@ -64,17 +66,19 @@ export function Tab({
 			? MessageSquare
 			: kind === "browser"
 				? Globe2
-				: kind === "terminal"
-					? SquareTerminal
-					: kind === "diff" || kind === "compare"
-						? GitCompare
-						: kind === "task"
-							? Bot
-							: kind === "insights"
-								? ChartColumn
-								: kind === "connections"
-									? Plug
-									: FileText;
+				: kind === "computer"
+					? Monitor
+					: kind === "terminal"
+						? SquareTerminal
+						: kind === "diff" || kind === "compare"
+							? GitCompare
+							: kind === "task"
+								? Bot
+								: kind === "insights"
+									? ChartColumn
+									: kind === "connections"
+										? Plug
+										: FileText;
 
 	return (
 		<button
@@ -155,7 +159,7 @@ export function Tab({
 					data-tab-status={status}
 					className={`text-[10px] ${status === "Needs input" ? "text-warning" : "text-success"}`}
 				>
-					{status === "Needs input" ? "Needs input" : "✓"}
+					{status === "Completed" ? "✓" : status}
 				</span>
 			)}
 		</button>

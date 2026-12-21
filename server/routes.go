@@ -17,6 +17,7 @@ func (s *Server) registerSessionRoutes(r chi.Router) {
 		r.Route("/chats/{chat}", func(r chi.Router) {
 			r.Get("/conversation", s.chatHandler(handleConversation))
 			r.Get("/browser", s.chatHandler(handleBrowser))
+			r.Get("/computer", s.chatHandler(s.handleComputer))
 			r.Get("/reviews", s.chatHandler(handleTurnReviews))
 			r.Get("/reviews/{turnID}", s.chatHandler(handleTurnReviews))
 			r.Post("/reviews/{turnID}/undo", s.chatHandler(handleTurnUndo))

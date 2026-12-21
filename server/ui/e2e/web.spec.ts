@@ -4349,6 +4349,207 @@ test("steers an active turn without merging response boundaries", async ({
 	await expect(page.getByText("Queue paused", { exact: true })).toHaveCount(0);
 });
 
+test("Computer uses the native picker for exactly the requested kind of share", async ({
+	page,
+}) => {
+	const requests: unknown[] = [];
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) => {
+		socket.onMessage((data) => requests.push(JSON.parse(String(data))));
+		socket.send(
+			JSON.stringify({
+				status: "ready",
+				desktop: true,
+				web: true,
+				targets: [
+					{ kind: "window", label: "", systemPicker: true },
+					{ kind: "display", label: "", systemPicker: true },
+				],
+			}),
+		);
+	});
+	await composer(page);
+	const menu = await openNewMenu(page);
+	await menu.getByRole("menuitem", { name: "Computer", exact: true }).click();
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const button = (name: string) =>
+		panel.getByRole("button", { name, exact: true });
+	await expect(button("Window")).toHaveAttribute("aria-pressed", "true");
+	await expect(button("Choose window in macOS")).toBeEnabled();
+	await expect(button("Web page")).toHaveCount(0);
+	await expect(panel.getByRole("textbox")).toHaveCount(0);
+	await expect(panel.getByRole("combobox")).toHaveCount(0);
+	await expect(
+		panel.getByRole("group", { name: "Share" }).getByRole("button"),
+	).toHaveCount(2);
+	const grant = panel.getByRole("checkbox", {
+		name: /Allow control of this window/,
+	});
+	await grant.check();
+	await button("Entire Display").click();
+	await expect(grant).toHaveCount(0);
+	await expect(panel.getByText(/Wingman may also be visible/)).toBeVisible();
+	expect(requests).toHaveLength(0);
+	await button("Choose display in macOS").click();
+	await expect
+		.poll(() => requests)
+		.toEqual([
+			{ type: "start", kind: "display", target: 2, windowControl: false },
+		]);
+	await expect(panel.getByText(/Choose what to share in macOS/)).toBeVisible();
+	await button("Stop").click();
+	await button("Choose target").click();
+	await expect(grant).not.toBeChecked();
+	await button("Choose window in macOS").click();
+	await expect
+		.poll(() => requests[1])
+		.toEqual({
+			type: "start",
+			kind: "window",
+			target: 1,
+			windowControl: false,
+		});
+	await button("Stop").click();
+});
+
+test("Computer defaults to a window and requires explicit display selection", async ({
+	page,
+}) => {
+	const chat = await composer(page);
+	const menu = await openNewMenu(page);
+	await menu.getByRole("menuitem", { name: "Computer", exact: true }).click();
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const button = (name: string) =>
+		panel.getByRole("button", { name, exact: true });
+	const window = panel.getByRole("combobox", { name: "Application window" });
+	const display = panel.getByRole("combobox", { name: "Display" });
+	await expect(button("Window")).toHaveAttribute("aria-pressed", "true");
+	await expect(button("Start sharing")).toBeDisabled();
+	await window.selectOption({ label: "Keynote — Slide deck" });
+	await expect(button("Start sharing")).toBeEnabled();
+	await expect(
+		panel.getByText("System & App Protection Override"),
+	).toBeVisible();
+	await expect(panel.getByText("/Test/Wingman Agent.app")).toBeVisible();
+	await button("Request access").click();
+	await expect(
+		panel.getByText("Control of Keynote allowed by macOS"),
+	).toBeVisible();
+	const control = panel.getByRole("checkbox", {
+		name: /Allow control of this window/,
+	});
+	await expect(control).not.toBeChecked();
+	await control.check();
+	await expect(button("Share and allow control")).toBeEnabled();
+	await button("Entire Display").click();
+	await expect(control).toHaveCount(0);
+	await expect(
+		panel.getByText("Control of Keynote allowed by macOS"),
+	).toHaveCount(0);
+	await expect(panel.getByText(/other apps and notifications/)).toBeVisible();
+	await expect(button("Share entire display")).toBeDisabled();
+	await display.selectOption({ label: "Display 1 (main)" });
+	await button("Refresh").click();
+	await expect(display).toHaveValue("0");
+	await expect(button("Share entire display")).toBeDisabled();
+	await display.selectOption({ label: "Display 1 (main)" });
+	await button("Share entire display").click();
+	await expect(panel.getByTitle("Display 1 (main)")).toBeVisible();
+	await button("Stop").click();
+	await button("Choose target").click();
+	await expect(window).toHaveValue("0");
+	await expect(button("Start sharing")).toBeDisabled();
+	await window.selectOption({ label: "Keynote — Slide deck" });
+	await expect(control).not.toBeChecked();
+	await control.check();
+	await button("Share and allow control").click();
+	await expect(panel.getByTitle("Keynote — Slide deck")).toBeVisible();
+	await expect(panel.getByText("Control on")).toBeVisible();
+	await chat.fill("computer use fixture");
+	await chat.press("Enter");
+	await expect(
+		page.getByText("Saw the updated form.", { exact: true }),
+	).toBeVisible();
+	await expect(panel.getByText("Type 3 characters")).toBeVisible();
+	await expect(
+		panel.getByRole("group", { name: "Review computer input" }),
+	).toHaveCount(0);
+	await expect(page.getByText(/Allow computer input on/)).toHaveCount(0);
+	await button("Stop").click();
+	await expect(panel.getByRole("img")).toHaveCount(0);
+});
+
+test("Computer shares screenshots and confirms input until stopped", async ({
+	page,
+}) => {
+	const chat = await composer(page);
+	const menu = await openNewMenu(page);
+	await menu.getByRole("menuitem", { name: "Computer", exact: true }).click();
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	await expect(panel.getByRole("button", { name: "Web page" })).toHaveCount(0);
+	await expect(
+		panel.getByRole("textbox", { name: "Starting address" }),
+	).toHaveCount(0);
+	await panel.getByRole("button", { name: "Entire Display" }).click();
+	await panel
+		.getByRole("combobox", { name: "Display" })
+		.selectOption({ label: "Display 1 (main)" });
+	await panel.getByRole("button", { name: "Share entire display" }).click();
+	const frame = panel.getByRole("img", { name: "Latest computer screenshot" });
+	await expect
+		.poll(() => frame.evaluate((img) => (img as HTMLImageElement).naturalWidth))
+		.toBeGreaterThan(0);
+	await expect(
+		page.getByRole("tab", { name: /Computer, Sharing/ }),
+	).toBeVisible();
+	await chat.fill("computer use fixture");
+	await chat.press("Enter");
+	await expect(panel.getByText(/Allow input on/)).toBeVisible();
+	await expect(panel).toContainText('Type "abc"');
+	await expect(
+		panel.getByRole("button", { name: "Allow for this window" }),
+	).toHaveCount(0);
+	await expect(page.getByText(/Allow computer input on/)).toHaveCount(0);
+	await expect(
+		page.getByRole("tab", { name: /Computer, Needs input/ }),
+	).toBeVisible();
+	await expect(panel.locator("[data-action-marker='1']")).toBeVisible();
+	await panel.getByRole("button", { name: "Enlarge screenshot" }).click();
+	const zoom = page.getByRole("dialog", { name: "Latest computer screenshot" });
+	await expect(zoom).toBeVisible();
+	await expect(zoom.getByRole("button", { name: "Allow once" })).toBeVisible();
+	const image = (await zoom.getByRole("img").boundingBox())!;
+	const marker = (await zoom
+		.locator("[data-action-marker='1']")
+		.boundingBox())!;
+	expect(marker.x + marker.width / 2).toBeCloseTo(
+		image.x + (30 * image.width) / 100,
+		0,
+	);
+	expect(marker.y + marker.height / 2).toBeCloseTo(
+		image.y + (20 * image.height) / 80,
+		0,
+	);
+	await page.keyboard.press("Escape");
+	await expect(zoom).toHaveCount(0);
+	await panel.getByRole("button", { name: "Allow once", exact: true }).click();
+	await expect(
+		page.getByText("Saw the updated form.", { exact: true }),
+	).toBeVisible();
+	await expect(panel.getByText(/Type 3 characters/)).toBeVisible();
+	await expect(panel.locator("[data-action-marker]")).toHaveCount(0);
+	await expect(panel).not.toContainText("abc");
+	await panel.getByRole("button", { name: "Stop" }).click();
+	await expect(frame).toHaveCount(0);
+	await expect(
+		page.getByRole("tab", { name: /Computer, Sharing/ }),
+	).toHaveCount(0);
+	await chat.fill("check computer use fixture again");
+	await chat.press("Enter");
+	await expect(
+		page.getByText("No computer shared.", { exact: true }),
+	).toBeVisible();
+});
+
 test("Scout browser shares the rendered tab only while open", async ({
 	page,
 }) => {

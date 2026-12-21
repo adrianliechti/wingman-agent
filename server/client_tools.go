@@ -31,6 +31,24 @@ type clientCall struct {
 // Model APIs take no other tool names.
 var toolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
+// A live tool belongs to the WebSocket that opened it. The chat's pointers
+// are protected by host.mu, like the other tools offered at the start of a turn.
+type liveTool struct {
+	control tool.Tool
+	cancel  context.CancelFunc
+}
+
+func (a *Chat) closeLiveTools() {
+	if a.browser != nil {
+		a.browser.cancel()
+		a.browser = nil
+	}
+	if a.computer != nil {
+		a.computer.cancel()
+		a.computer = nil
+	}
+}
+
 // offerTools gives the agent the tools of the session's active clients for its
 // next turn. The first client to offer a name keeps it.
 func (a *Chat) offerTools() []tool.Tool {
@@ -38,12 +56,16 @@ func (a *Chat) offerTools() []tool.Tool {
 	defer a.project.host.mu.Unlock()
 	a.offered = map[string]string{}
 	var tools []tool.Tool
-	if a.browser != nil && a.browser.control.Name != "" {
-		tools = append(tools, a.browser.control)
+	var reserved []string
+	for _, live := range []*liveTool{a.browser, a.computer} {
+		if live != nil && live.control.Name != "" {
+			tools = append(tools, live.control)
+			reserved = append(reserved, live.control.Name)
+		}
 	}
 	for _, client := range a.session.state.ActiveClients {
 		for _, def := range client.Tools {
-			if !toolName.MatchString(def.Name) || a.offered[def.Name] != "" || (a.browser != nil && a.browser.control.Name == def.Name) {
+			if !toolName.MatchString(def.Name) || a.offered[def.Name] != "" || slices.Contains(reserved, def.Name) {
 				continue
 			}
 			a.offered[def.Name] = client.ClientId

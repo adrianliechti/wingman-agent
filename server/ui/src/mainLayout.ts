@@ -10,6 +10,7 @@ export interface CenterTab {
 		| "compare"
 		| "terminal"
 		| "browser"
+		| "computer"
 		| "task"
 		| "insights"
 		| "connections";

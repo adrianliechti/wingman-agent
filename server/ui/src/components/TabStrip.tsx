@@ -8,7 +8,7 @@ export interface TabStripItem {
 	dirty: boolean;
 	running: boolean;
 	closable: boolean;
-	status?: "Needs input" | "Completed";
+	status?: "Needs input" | "Completed" | "Sharing";
 }
 
 export function TabStrip({
