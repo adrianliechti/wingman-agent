@@ -95,9 +95,6 @@ func TestMacComputerInput(t *testing.T) {
 	if access := surface.ControlAccess(false); !access.Control {
 		t.Fatalf("input unavailable to the test app: %+v", access)
 	}
-	if err := testPointer(); err != nil {
-		t.Fatal(err)
-	}
 	view, err := surface.View()
 	if err != nil {
 		t.Fatal(err)

@@ -54,13 +54,13 @@ static NSUInteger captureCount;
     self.registered = YES;
     SCContentSharingPicker *picker = SCContentSharingPicker.sharedPicker;
     SCContentSharingPickerConfiguration *config = [SCContentSharingPickerConfiguration new];
-    config.allowedPickerModes = self.display ? SCContentSharingPickerModeSingleDisplay : SCContentSharingPickerModeSingleWindow;
-    if (!self.display) config.excludedBundleIDs = @[@"com.adrianliechti.wingman-agent"];
+    config.allowedPickerModes = SCContentSharingPickerModeSingleWindow | SCContentSharingPickerModeSingleDisplay;
+    config.excludedBundleIDs = @[@"com.adrianliechti.wingman-agent"];
     config.allowsChangingSelectedContent = NO;
     picker.defaultConfiguration = config;
     [picker addObserver:self];
     picker.active = YES;
-    // Show the standard system picker with only the requested mode enabled.
+    // One system picker offers both a single window and a single display.
     [picker present];
 }
 
@@ -86,18 +86,19 @@ static NSUInteger captureCount;
         if (pendingSelection != self || self.cancelled || self.failure) return;
         pendingSelection = nil;
         CGRect bounds;
-        if (self.display && filter.style == SCShareableContentStyleDisplay && filter.includedDisplays.count == 1) {
+        if (filter.style == SCShareableContentStyleDisplay && filter.includedDisplays.count == 1) {
             SCDisplay *display = filter.includedDisplays.firstObject;
+            self.display = YES;
             self.targetID = display.displayID;
             bounds = CGDisplayBounds(self.targetID);
-        } else if (!self.display && filter.style == SCShareableContentStyleWindow && filter.includedWindows.count == 1) {
+        } else if (filter.style == SCShareableContentStyleWindow && filter.includedWindows.count == 1) {
             SCWindow *window = filter.includedWindows.firstObject;
             self.targetID = window.windowID;
             self.pid = window.owningApplication.processID;
             self.title = window.title;
             bounds = CGRectIntegral(window.frame);
         } else {
-            self.failure = @"Choose a single target of the requested kind.";
+            self.failure = @"Choose a single window or display.";
             return;
         }
         if (!self.targetID || (!self.display && self.pid <= 0) || CGRectIsEmpty(bounds)) {
@@ -125,7 +126,7 @@ static NSUInteger captureCount;
         }
         [self.stream startCaptureWithCompletionHandler:^(NSError *error) {
             if (error.code == SCStreamErrorUserDeclined) {
-                self.failure = [NSString stringWithFormat:@"macOS denied screen capture. If Wingman Agent is already enabled in Screen & System Audio Recording, remove the old entry, add this copy and reopen it.\n%@", NSBundle.mainBundle.bundlePath];
+                self.failure = @"macOS denied screen capture.";
             } else if (error) {
                 self.failure = error.localizedDescription;
             }
@@ -178,14 +179,13 @@ static NSUInteger captureCount;
 }
 @end
 
-void *wmPick(bool display) {
+void *wmPick(void) {
     WMPickedCapture *capture = [WMPickedCapture new];
-    capture.display = display;
     dispatch_async(dispatch_get_main_queue(), ^{ [capture present]; });
     return (__bridge_retained void *)capture;
 }
 
-int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, char **failure) {
+int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, bool *display, char **failure) {
     @autoreleasepool {
         WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
         if (capture.cancelled) return -2;
@@ -197,6 +197,7 @@ int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, char **failure) {
         if (!capture.frame) return 0;
         if (wid) *wid = capture.targetID;
         if (pid) *pid = capture.pid;
+        if (display) *display = capture.display;
         return 1;
     }
 }

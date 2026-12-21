@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/computer"
 	"github.com/adrianliechti/wingman-agent/pkg/remote"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -185,7 +184,8 @@ func handleComputerFixture(w http.ResponseWriter, body []byte) {
 		enabled = enabled || def.Type == "computer"
 	}
 	if !enabled {
-		if !strings.Contains(string(body), "Omitted sections (no longer apply): Chat tabs") {
+		// Stopping keeps the tab open, so it must report nothing shared.
+		if !strings.Contains(string(body), "no computer target is shared") {
 			emitE2ETextResponse(w, "msg_stale_tab", "Stale Computer tab context.")
 			return
 		}
@@ -572,26 +572,13 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	ctx := t.Context()
 	// The browser tests cover the desktop app's server, whose windows may
 	// move between projects.
-	// Exercise the desktop picker without enumerating or capturing the host.
-	target := func(kind, label string) ComputerTarget {
-		allowed := kind == "display"
-		return ComputerTarget{
-			Kind: kind, Label: label,
-			Access: func(prompt bool) ComputerAccess {
-				allowed = allowed || prompt
-				a := ComputerAccess{Control: allowed, Screen: true, Panel: "System & App Protection Override", Bundle: "/Test/Wingman Agent.app"}
-				if kind == "window" {
-					a.App = "Keynote"
-				}
-				return a
-			},
-			Open: func(context.Context) (computer.Surface, error) {
-				return &testComputerTarget{label: label, closed: make(chan struct{})}, nil
-			},
-		}
-	}
-	app, err := New(ctx, workDir, &ServerOptions{NoBrowser: true, Projects: true, ComputerTargets: func() ([]ComputerTarget, error) {
-		return []ComputerTarget{target("window", "Keynote — Slide deck"), target("display", "Display 1 (main)")}, nil
+	// Exercise the desktop picker without opening the macOS picker or
+	// capturing the host: every pick shares the main display.
+	app, err := New(ctx, workDir, &ServerOptions{NoBrowser: true, Projects: true, ComputerPicker: func(context.Context) (DesktopSurface, error) {
+		display := newTestPicked("Display 1 (main)")
+		display.kind = "display"
+		display.allowed.Store(true)
+		return display, nil
 	}})
 	if err != nil {
 		t.Fatal(err)

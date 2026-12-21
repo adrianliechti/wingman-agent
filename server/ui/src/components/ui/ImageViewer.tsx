@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { createPortal } from "react-dom";
 
 // ImageViewer shows an image full size inside the app. Chat images are data
@@ -8,12 +8,10 @@ export function ImageViewer({
 	src,
 	alt,
 	onClose,
-	children,
 }: {
 	src: string;
 	alt: string;
 	onClose: () => void;
-	children?: ReactNode;
 }) {
 	const closeRef = useRef<HTMLButtonElement>(null);
 	const handleClose = useEffectEvent(onClose);
@@ -46,13 +44,11 @@ export function ImageViewer({
 				if (event.target === event.currentTarget) onClose();
 			}}
 		>
-			{children ?? (
-				<img
-					src={src}
-					alt={alt}
-					className="block max-h-full max-w-full rounded object-contain shadow-2xl"
-				/>
-			)}
+			<img
+				src={src}
+				alt={alt}
+				className="block max-h-full max-w-full rounded object-contain shadow-2xl"
+			/>
 			<button
 				ref={closeRef}
 				type="button"

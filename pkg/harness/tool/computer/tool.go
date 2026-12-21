@@ -43,9 +43,8 @@ type inputPlanner interface {
 }
 
 type Options struct {
-	Approve    func(context.Context, Update) (bool, error)
-	Function   bool // Use a regular function declaration on non-native endpoints.
-	DisableWeb bool
+	Approve  func(context.Context, Update) (bool, error)
+	Function bool // Use a regular function declaration on non-native endpoints.
 }
 
 type Update struct {

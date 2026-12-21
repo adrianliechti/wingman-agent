@@ -701,9 +701,7 @@ func (a *Agent) BrowserTool(tab browser.Controller) (tool.Tool, bool) {
 // The sharing tab owns the grant. Chat approval and unattended mode cannot
 // authorize input on someone else's window.
 func (a *Agent) ComputerUse() (computer.Options, bool) {
-	return computer.Options{
-		Function: a.cfg.ComputerFunction, DisableWeb: a.cfg.DisableWebFetch,
-	}, !a.cfg.DisableComputerUse
+	return computer.Options{Function: a.cfg.ComputerFunction}, !a.cfg.DisableComputerUse
 }
 
 func (a *Agent) SetHostTools(sessionID string, tools func() []tool.Tool) error {

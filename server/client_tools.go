@@ -58,12 +58,10 @@ func (a *Chat) tabContext() string {
 			lines = append(lines, "The Computer tab shares one window with this chat.")
 		case "display":
 			lines = append(lines, "The Computer tab shares an entire display with this chat.")
-		case "web":
-			lines = append(lines, "The Computer tab shares one web page with this chat.")
 		}
 		lines = append(lines, "Use computer for that target. Start with a fresh screenshot.")
 	} else if a.computerTabs > 0 {
-		lines = append(lines, "The Computer tab is open but no computer target is shared. The user must start sharing before you can inspect it.")
+		lines = append(lines, "The Computer tab is open but no computer target is shared. The user must choose a window or display before you can inspect it.")
 	}
 	return strings.Join(lines, "\n")
 }

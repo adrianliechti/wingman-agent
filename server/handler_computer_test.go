@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -50,22 +49,15 @@ func TestComputerSharingLifetime(t *testing.T) {
 	ch := &Chat{project: p, session: &Session{}}
 	h.chats[ch.chat.Resource] = ch
 	controller := &sessionController{chat: ch, backend: &backendRuntime{Project: p, agent: &agent.Agent{}}}
-	var opens atomic.Int32
+	var picks atomic.Int32
 	var allowed atomic.Bool
-	var tests atomic.Int32
-	windows := make(chan *testComputerTarget, 2)
-	s := &Server{Project: p, computerTargets: func() ([]ComputerTarget, error) {
-		return []ComputerTarget{{Kind: "window", Label: "Test app", Access: func(bool) ComputerAccess {
-			return ComputerAccess{Control: allowed.Load(), Screen: true}
-		}, TestControl: func() error {
-			tests.Add(1)
-			return nil
-		}, Open: func(context.Context) (computer.Surface, error) {
-			opens.Add(1)
-			w := &testComputerTarget{label: "Test app", closed: make(chan struct{})}
-			windows <- w
-			return w, nil
-		}}, {Kind: "display", Label: "Display 1", Open: func(context.Context) (computer.Surface, error) { panic("a window selection must never open a display") }}}, nil
+	windows := make(chan *testPicked, 2)
+	s := &Server{Project: p, computerPicker: func(context.Context) (DesktopSurface, error) {
+		picks.Add(1)
+		w := newTestPicked("Test app")
+		w.allowed.Store(allowed.Load())
+		windows <- w
+		return w, nil
 	}}
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.handleComputer(controller, w, r)
@@ -85,23 +77,20 @@ func TestComputerSharingLifetime(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { conn.CloseNow() })
-		var ready struct {
-			Status  string
-			Targets []ComputerTarget
-		}
-		if err := wsjson.Read(ctx, conn, &ready); err != nil || ready.Status != "ready" || len(ready.Targets) != 2 || ready.Targets[0].Label != "Test app" || ready.Targets[1].Kind != "display" {
-			t.Fatalf("picker %+v: %v", ready, err)
+		var ready computer.Update
+		if err := wsjson.Read(ctx, conn, &ready); err != nil || ready.Status != "ready" {
+			t.Fatalf("ready %+v: %v", ready, err)
 		}
 		return conn
 	}
-	start := func(conn *websocket.Conn, id int, status string) {
+	send := func(conn *websocket.Conn, msg map[string]any, status string) {
 		t.Helper()
-		if err := wsjson.Write(ctx, conn, map[string]any{"type": "start", "kind": "window", "target": id}); err != nil {
+		if err := wsjson.Write(ctx, conn, msg); err != nil {
 			t.Fatal(err)
 		}
-		var msg computer.Update
-		if err := wsjson.Read(ctx, conn, &msg); err != nil || msg.Status != status {
-			t.Fatalf("start %+v, want %s: %v", msg, status, err)
+		var u computer.Update
+		if err := wsjson.Read(ctx, conn, &u); err != nil || u.Status != status {
+			t.Fatalf("%v: got %+v, want %s: %v", msg, u, status, err)
 		}
 		if status == "shared" {
 			if kind, preview, err := conn.Read(ctx); err != nil || kind != websocket.MessageBinary || len(preview) == 0 {
@@ -109,34 +98,27 @@ func TestComputerSharingLifetime(t *testing.T) {
 			}
 		}
 	}
+	pick := map[string]any{"type": "pick"}
 
 	first := connect()
-	if opens.Load() != 0 || len(ch.offerTools()) != 0 || !strings.Contains(ch.tabContext(), "no computer target is shared") {
+	if picks.Load() != 0 || len(ch.offerTools()) != 0 || !strings.Contains(ch.tabContext(), "no computer target is shared") {
 		t.Fatal("opening the tab shared a computer")
 	}
-	start(first, 1, "blocked")
-	if tests.Load() != 0 || opens.Load() != 0 || len(ch.offerTools()) != 0 {
-		t.Fatal("missing input permission allowed a probe or capture")
+	send(first, pick, "blocked")
+	window := <-windows
+	if len(ch.offerTools()) != 0 {
+		t.Fatal("missing input permission shared the window")
 	}
 	allowed.Store(true)
-	start(connect(), 2, "error")
-	display := connect()
-	if err := wsjson.Write(ctx, display, map[string]any{"type": "start", "kind": "display", "target": 2, "windowControl": true}); err != nil {
-		t.Fatal(err)
+	window.allowed.Store(true)
+	send(first, map[string]any{"type": "check"}, "shared")
+	if !strings.Contains(ch.tabContext(), "one window") || strings.Contains(ch.tabContext(), window.label) {
+		t.Fatalf("unexpected shared window state %q", ch.tabContext())
 	}
-	var rejected computer.Update
-	if err := wsjson.Read(ctx, display, &rejected); err != nil || rejected.Status != "error" {
-		t.Fatalf("display accepted window control: %+v %v", rejected, err)
-	}
-	start(first, 1, "shared")
-	window := <-windows
-	if tests.Load() != 1 || !strings.Contains(ch.tabContext(), "one window") || strings.Contains(ch.tabContext(), window.label) {
-		t.Fatalf("unexpected shared window state %q, probes=%d", ch.tabContext(), tests.Load())
-	}
-	start(connect(), 1, "error")
+	send(connect(), pick, "error")
 	tools := ch.offerTools()
-	if opens.Load() != 1 || tests.Load() != 1 || len(tools) != 1 || tools[0].Name != "computer" || !tools[0].NativeComputer {
-		t.Fatalf("opens=%d tools=%+v", opens.Load(), tools)
+	if picks.Load() != 1 || len(tools) != 1 || tools[0].Name != "computer" || !tools[0].NativeComputer {
+		t.Fatalf("picks=%d tools=%+v", picks.Load(), tools)
 	}
 	capture := map[string]any{"actions": []any{map[string]any{"type": "screenshot"}}}
 	if _, err := tools[0].Execute(ctx, capture); err != nil {
@@ -192,8 +174,9 @@ func TestComputerSharingLifetime(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	// The pick itself starts sharing once macOS allows input.
 	second := connect()
-	start(second, 1, "shared")
+	send(second, pick, "shared")
 	if _, err := tools[0].Execute(ctx, capture); err == nil {
 		t.Fatal("old grant reached a replacement window")
 	}
@@ -216,17 +199,31 @@ func TestComputerSharingLifetime(t *testing.T) {
 	}
 }
 
-type testPickedWindow struct {
+// testPicked is a target chosen in the native picker. The test controls
+// its macOS input grant.
+type testPicked struct {
 	*testComputerTarget
+	kind    string
 	allowed atomic.Bool
 	prompts atomic.Int32
 }
 
-func (w *testPickedWindow) ControlAccess(prompt bool) ComputerAccess {
+func newTestPicked(label string) *testPicked {
+	return &testPicked{testComputerTarget: &testComputerTarget{label: label, closed: make(chan struct{})}}
+}
+
+func (w *testPicked) Kind() string {
+	if w.kind == "" {
+		return "window"
+	}
+	return w.kind
+}
+
+func (w *testPicked) ControlAccess(prompt bool) ComputerAccess {
 	if prompt {
 		w.prompts.Add(1)
 	}
-	return ComputerAccess{App: "Notes", Screen: true, Control: w.allowed.Load()}
+	return ComputerAccess{App: "Notes", Control: w.allowed.Load()}
 }
 
 func TestComputerPickerAndInputPermissions(t *testing.T) {
@@ -237,19 +234,11 @@ func TestComputerPickerAndInputPermissions(t *testing.T) {
 	ch := &Chat{project: p, session: &Session{}}
 	h.chats[ch.chat.Resource] = ch
 	controller := &sessionController{chat: ch, backend: &backendRuntime{Project: p, agent: &agent.Agent{}}}
-	windows := make(chan *testPickedWindow, 1)
-	var probes atomic.Int32
-	s := &Server{Project: p, computerTargets: func() ([]ComputerTarget, error) {
-		return []ComputerTarget{{Kind: "window", SystemPicker: true, TestControl: func() error {
-			if probes.Add(1) == 1 {
-				return errors.New("pointer moved")
-			}
-			return nil
-		}, Open: func(context.Context) (computer.Surface, error) {
-			w := &testPickedWindow{testComputerTarget: &testComputerTarget{label: "Notes — Draft", closed: make(chan struct{})}}
-			windows <- w
-			return w, nil
-		}}}, nil
+	windows := make(chan *testPicked, 1)
+	s := &Server{Project: p, computerPicker: func(context.Context) (DesktopSurface, error) {
+		w := newTestPicked("Notes — Draft")
+		windows <- w
+		return w, nil
 	}}
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.handleComputer(controller, w, r)
@@ -270,7 +259,7 @@ func TestComputerPickerAndInputPermissions(t *testing.T) {
 			t.Fatalf("expected %s, got %+v %v", status, u, err)
 		}
 		switch status {
-		case "selected", "shared", "done":
+		case "shared", "done":
 			if kind, data, err := conn.Read(ctx); err != nil || kind != websocket.MessageBinary || len(data) == 0 {
 				t.Fatalf("%s frame: %v", status, err)
 			}
@@ -288,31 +277,30 @@ func TestComputerPickerAndInputPermissions(t *testing.T) {
 		read("ready")
 	}
 	connect()
-	send(computerMessage{Type: "start", Kind: "window", Target: 1})
+	send(computerMessage{Type: "start"})
 	read("error")
 	if len(windows) != 0 {
 		t.Fatal("started without a native selection")
 	}
-	pick := func() (*testPickedWindow, computerMessage) {
+	pick := func() *testPicked {
 		t.Helper()
 		connect()
-		msg := computerMessage{Type: "pick", Kind: "window", Target: 1}
-		send(msg)
-		u := read("selected")
+		send(computerMessage{Type: "pick"})
+		u := read("blocked")
 		w := <-windows
-		if u.PickID == "" || u.Target != w.label || u.Access == nil || u.Access.Control || u.Access.App != "Notes" ||
-			!u.Access.Screen || len(ch.offerTools()) > 0 || w.prompts.Load() != 0 {
-			t.Fatalf("invalid preview %+v", u)
+		// Only the first check after the pick may show the macOS prompt.
+		if u.Target != w.label || u.Access == nil || u.Access.Control || u.Access.App != "Notes" ||
+			len(ch.offerTools()) > 0 || w.prompts.Load() != 1 {
+			t.Fatalf("invalid selection %+v", u)
 		}
-		msg.PickID = u.PickID
-		return w, msg
+		return w
 	}
-	previous, stale := pick()
+	previous := pick()
 	conn.CloseNow()
 	select {
 	case <-previous.closed:
 	case <-ctx.Done():
-		t.Fatal("preview leaked on disconnect")
+		t.Fatal("selection leaked on disconnect")
 	}
 	// Wait for the previous handler to release the chat.
 	waitIdle := func() {
@@ -326,45 +314,23 @@ func TestComputerPickerAndInputPermissions(t *testing.T) {
 			}
 			select {
 			case <-ctx.Done():
-				t.Fatal("preview retained chat")
+				t.Fatal("selection retained chat")
 			case <-time.After(time.Millisecond):
 			}
 		}
 	}
 	waitIdle()
-	pick()
-	stale.Type = "start"
-	send(stale)
-	read("error")
-	waitIdle()
 
-	window, msg := pick()
+	window := pick()
 	if got := ch.tabContext(); !strings.Contains(got, "no computer target is shared") || strings.Contains(got, "Notes") {
-		t.Fatalf("leaked private preview: %s", got)
+		t.Fatalf("leaked private selection: %s", got)
 	}
-	msg.Type = "request"
-	send(msg)
-	if u := read("access"); u.Access.Control || u.PickID != msg.PickID || window.prompts.Load() != 1 {
-		t.Fatal("permission request authorized input")
-	}
-	window.allowed.Store(true)
-	msg.Type = "check"
-	send(msg)
-	if !read("access").Access.Control || len(ch.offerTools()) != 0 {
-		t.Fatal("OS permission alone changed sharing")
-	}
-	msg.Type = "start"
-	window.allowed.Store(false)
-	send(msg)
-	if u := read("blocked"); u.Access.Control || u.PickID != msg.PickID || probes.Load() != 0 || len(ch.offerTools()) != 0 {
-		t.Fatal("stale grant enabled a probe or shared the preview")
+	send(computerMessage{Type: "check"})
+	if u := read("blocked"); u.Access.Control || window.prompts.Load() != 1 || len(ch.offerTools()) != 0 {
+		t.Fatal("a check without a grant shared the window or prompted again")
 	}
 	window.allowed.Store(true)
-	send(msg)
-	if u := read("blocked"); u.Access.Control || u.Access.Issue != "pointer moved" || u.PickID != msg.PickID || len(ch.offerTools()) != 0 {
-		t.Fatal("failed pointer test lost the selection or started sharing")
-	}
-	send(msg)
+	send(computerMessage{Type: "check"})
 	read("shared")
 	control := ch.offerTools()[0]
 	if _, err := control.Execute(ctx, map[string]any{"actions": []any{map[string]any{"type": "screenshot"}}}); err != nil {
@@ -372,40 +338,19 @@ func TestComputerPickerAndInputPermissions(t *testing.T) {
 	}
 	read("running")
 	read("done")
-	window.allowed.Store(false)
+	// The pick approved input. A revoked grant is the surface's input error.
 	result := make(chan error, 1)
 	go func() {
 		_, err := control.Execute(ctx, map[string]any{"actions": []any{map[string]any{"type": "click", "button": "left", "x": 1, "y": 2}, map[string]any{"type": "type", "text": "abc"}}})
 		result <- err
 	}()
-	review := read("review")
-	if review.Access == nil || review.Access.Control || window.prompts.Load() != 1 {
-		t.Fatal("permission check did not reflect revocation")
-	}
-	send(computerMessage{Type: "review", ReviewID: review.ReviewID, Action: "once"})
-	send(computerMessage{Type: "check", ReviewID: review.ReviewID})
-	if read("review").Access.Control || window.inputs.Load() != 0 {
-		t.Fatal("client bypassed OS permission")
-	}
-	window.allowed.Store(true)
-	send(computerMessage{Type: "check", ReviewID: review.ReviewID})
 	read("running")
 	read("running")
 	read("done")
-	if err := <-result; err != nil || window.inputs.Load() != 2 || probes.Load() != 2 {
+	if err := <-result; err != nil || window.inputs.Load() != 2 {
 		t.Fatalf("click and type: %v", err)
 	}
-
-	window.allowed.Store(false)
-	go func() {
-		_, err := control.Execute(ctx, map[string]any{"actions": []any{map[string]any{"type": "type", "text": "cancelled"}}})
-		result <- err
-	}()
-	read("review")
 	conn.CloseNow()
-	if err := <-result; err == nil || window.inputs.Load() != 2 {
-		t.Fatal("disconnect allowed pending input")
-	}
 	waitIdle()
 	if got := ch.tabContext(); got != "" {
 		t.Fatalf("closed tab still in context: %s", got)

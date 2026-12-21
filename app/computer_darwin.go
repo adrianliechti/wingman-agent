@@ -11,18 +11,15 @@ package main
 char *wmTargets(void);
 void wmRunPickerLoop(void);
 void wmStopPickerLoop(void);
-void *wmPick(bool display);
-int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, char **failure);
+void *wmPick(void);
+int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, bool *display, char **failure);
 char *wmPickTitle(void *handle);
 void *wmPickFrame(void *handle, size_t *length, char **failure);
 void wmPickClose(void *handle);
 const char *wmControlPanel(void);
 bool wmInputAllowed(pid_t pid, bool prompt);
 bool wmDisplayControlAllowed(bool prompt);
-bool wmCanReadWindow(CGWindowID wid, pid_t pid, CGRect frame);
-bool wmTestPointer(void);
 bool wmFrame(CGWindowID wid, pid_t pid, bool front, CGRect *rect);
-void wmOpenControlSettings(void);
 void wmActivate(pid_t pid, CGRect frame, bool raise);
 bool wmFocused(pid_t pid, CGRect frame);
 CGEventRef wmMouse(CGWindowID wid, CGEventType type, CGPoint local, CGMouseButton button, int count);
@@ -35,8 +32,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"os"
-	"path/filepath"
 	"time"
 	"unicode/utf16"
 	"unsafe"
@@ -95,67 +90,30 @@ func macTargets() ([]macTarget, error) {
 	return targets, nil
 }
 
-func computerTargets() ([]server.ComputerTarget, error) {
-	return []server.ComputerTarget{
-		{Kind: "window", SystemPicker: true, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, false) }},
-		{Kind: "display", SystemPicker: true, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, true) }},
-	}, nil
-}
-
-func testPointer() error {
-	if !C.wmTestPointer() {
-		return errors.New("Wingman couldn't verify pointer movement. Release the mouse buttons, keep the pointer still and try again.")
-	}
-	return nil
-}
-
-// A picker grant already authorizes the selected content. Don't request
-// system-wide Screen Recording when checking permission to send input.
-func (w *macSurface) ControlAccess(prompt bool) server.ComputerAccess {
-	dest := w.macTarget
+func (w *macSurface) Kind() string {
 	if w.Display {
-		if w.launch != nil {
-			// Opening an application with NSWorkspace posts no input.
-			return server.ComputerAccess{Screen: true, Control: true}
-		}
-		if w.recipient.PID > 0 {
-			dest = w.recipient
-		}
+		return "display"
 	}
-	return dest.permissions(prompt)
+	return "window"
 }
 
-func (t macTarget) permissions(prompt bool) server.ComputerAccess {
-	access := server.ComputerAccess{Panel: C.GoString(C.wmControlPanel()), Screen: true, App: t.App}
-	if exe, err := os.Executable(); err == nil {
-		bundle := filepath.Dir(filepath.Dir(filepath.Dir(exe)))
-		if filepath.Ext(bundle) == ".app" {
-			access.Bundle = bundle
-		}
-	}
-	var frame C.CGRect
-	switch {
-	case t.Display:
+// The picker grant covers capture. Input needs a separate macOS grant, and
+// asking for it shows the system's own prompt.
+func (w *macSurface) ControlAccess(prompt bool) server.ComputerAccess {
+	access := server.ComputerAccess{Panel: C.GoString(C.wmControlPanel())}
+	if w.Display {
 		access.Control = bool(C.wmDisplayControlAllowed(C.bool(prompt)))
-	case t.PID > 0 && !t.Blocked && bool(C.wmFrame(t.ID, t.PID, false, &frame)):
-		access.Control = bool(C.wmInputAllowed(t.PID, C.bool(prompt)))
-		if access.Control && !bool(C.wmCanReadWindow(t.ID, t.PID, frame)) {
-			access.Control = false
-			access.Issue = "Wingman couldn't identify this window through macOS Accessibility. Bring it forward and try again."
-		}
-	default:
-		access.Issue = "The selected window is no longer available. Choose another window."
-	}
-	if prompt && !access.Control && access.Issue == "" {
-		C.wmOpenControlSettings()
+	} else {
+		access.App = w.App
+		access.Control = bool(C.wmInputAllowed(w.PID, C.bool(prompt)))
 	}
 	return access
 }
 
 // Resolve only the exact item returned by the system picker. The picker
 // filter also backs the stream, so a different window can never replace it.
-func pickDesktop(ctx context.Context, display bool) (computer.Surface, error) {
-	handle := C.wmPick(C.bool(display))
+func computerPicker(ctx context.Context) (server.DesktopSurface, error) {
+	handle := C.wmPick()
 	defer func() {
 		if handle != nil {
 			C.wmPickClose(handle)
@@ -163,20 +121,17 @@ func pickDesktop(ctx context.Context, display bool) (computer.Surface, error) {
 	}()
 	tick := time.NewTicker(60 * time.Millisecond)
 	defer tick.Stop()
-	timeout := time.NewTimer(2 * time.Minute)
-	defer timeout.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-timeout.C:
-			return nil, errors.New("the macOS sharing picker timed out")
 		case <-tick.C:
 		}
 		var id C.uint32_t
 		var pid C.pid_t
+		var display C.bool
 		var failure *C.char
-		status := C.wmPickStatus(handle, &id, &pid, &failure)
+		status := C.wmPickStatus(handle, &id, &pid, &display, &failure)
 		if status == -2 {
 			return nil, context.Canceled
 		}
@@ -192,7 +147,7 @@ func pickDesktop(ctx context.Context, display bool) (computer.Surface, error) {
 			return nil, err
 		}
 		for _, item := range items {
-			if item.Display != display || item.ID != C.CGWindowID(id) || item.PID != pid || item.Blocked {
+			if item.Display != bool(display) || item.ID != C.CGWindowID(id) || item.PID != pid || item.Blocked {
 				continue
 			}
 			if title := C.wmPickTitle(handle); title != nil {
@@ -224,7 +179,7 @@ func (w *macSurface) monitor(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if C.wmPickStatus(w.capture, nil, nil, nil) < 0 {
+			if C.wmPickStatus(w.capture, nil, nil, nil, nil) < 0 {
 				return
 			}
 		}
@@ -243,7 +198,7 @@ func (w *macSurface) Close() {
 func (w *macSurface) Stopped() <-chan struct{} { return w.stopped }
 
 func (w *macSurface) View() (computer.View, error) {
-	if w.capture != nil && C.wmPickStatus(w.capture, nil, nil, nil) != 1 {
+	if w.capture != nil && C.wmPickStatus(w.capture, nil, nil, nil, nil) != 1 {
 		return computer.View{}, errors.New("macOS is no longer sharing visible content")
 	}
 	var rect C.CGRect
@@ -415,11 +370,11 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if w.capture != nil && C.wmPickStatus(w.capture, nil, nil, nil) != 1 {
+		if w.capture != nil && C.wmPickStatus(w.capture, nil, nil, nil, nil) != 1 {
 			return errors.New("macOS is no longer sharing visible content")
 		}
 		if !C.wmInputAllowed(dest.PID, false) {
-			return fmt.Errorf("macOS no longer allows input in %s, check %s before continuing", dest.App, C.GoString(C.wmControlPanel()))
+			return fmt.Errorf("macOS doesn't allow Wingman Agent to control %s. Ask the user to allow it in System Settings → Privacy & Security → %s", dest.App, C.GoString(C.wmControlPanel()))
 		}
 		return nil
 	}

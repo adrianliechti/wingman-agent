@@ -1941,9 +1941,9 @@ export default function App() {
 			attachments,
 		);
 
-	const [sharing, setSharing] = useState<
-		Record<string, "Sharing" | "Needs input" | undefined>
-	>({});
+	const [sharing, setSharing] = useState<Record<string, "Sharing" | undefined>>(
+		{},
+	);
 	const openSharedTab = async (type: "browser" | "computer") => {
 		const label = type === "browser" ? "Browser" : "Computer";
 		try {

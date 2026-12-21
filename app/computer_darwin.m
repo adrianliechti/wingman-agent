@@ -55,57 +55,6 @@ bool wmDisplayControlAllowed(bool prompt) {
     }
 }
 
-static bool wmCursorPosition(CGPoint *point) {
-    CGEventRef event = CGEventCreate(NULL);
-    if (!event) return false;
-    *point = CGEventGetLocation(event);
-    CFRelease(event);
-    return true;
-}
-
-static bool wmNearCursor(CGPoint a, CGPoint b) {
-    // Quartz may round a fractional position to the display's pixel grid.
-    return fabs(a.x - b.x) < 1 && fabs(a.y - b.y) < 1;
-}
-
-// A cursor warp posts no events and cannot establish app-specific trust.
-// Only exercise it with global posting access. Choose Apps grants can
-// legitimately allow our process-directed events without that permission.
-bool wmTestPointer(void) {
-    if (!CGPreflightPostEventAccess()) {
-        if (@available(macOS 27.3, *)) return true;
-        return false;
-    }
-    @synchronized(NSProcessInfo.processInfo) {
-        CGPoint start, current;
-        CGDirectDisplayID display;
-        uint32_t count = 0;
-        if (!wmCursorPosition(&start) ||
-            CGGetDisplaysWithPoint(start, 1, &display, &count) != kCGErrorSuccess || !count) return false;
-        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
-            CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight) ||
-            CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonCenter)) return false;
-        CGPoint next = start;
-        next.x += start.x < CGRectGetMidX(CGDisplayBounds(display)) ? 2 : -2;
-        if (CGWarpMouseCursorPosition(next) != kCGErrorSuccess) return false;
-        bool read = wmCursorPosition(&current);
-        bool moved = read && wmNearCursor(current, next);
-        // If the user moved the pointer, don't pull it back.
-        if (read && !moved && !wmNearCursor(current, start)) return false;
-        if (CGWarpMouseCursorPosition(start) != kCGErrorSuccess) return false;
-        return moved && wmCursorPosition(&current) && wmNearCursor(current, start);
-    }
-}
-
-// On newer systems an AX request can just add the requester to the list
-// behind the + button. Only open Settings on an explicit user request.
-void wmOpenControlSettings(void) {
-    @autoreleasepool {
-        NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
-        [NSWorkspace.sharedWorkspace openURL:url];
-    }
-}
-
 // Keep Wingman's windows in hit testing when macOS includes them in a
 // display stream. They must never be selectable or receive input.
 char *wmTargets(void) {
@@ -205,27 +154,6 @@ static AXUIElementRef wmCopyWindow(AXUIElementRef app, CGRect frame) {
     if (match) CFRetain(match);
     CFRelease(windows);
     return match;
-}
-
-bool wmCanReadWindow(CGWindowID wid, pid_t pid, CGRect frame) {
-    AXUIElementRef app = AXUIElementCreateApplication(pid);
-    AXUIElementSetMessagingTimeout(app, 0.5);
-    // As with activation, a front document needs no search. Two documents
-    // can have identical bounds, in which case only the front one is safe.
-    CGRect front;
-    AXUIElementRef window = NULL;
-    if (wmFrame(wid, pid, true, &front) &&
-        AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&window) == kAXErrorSuccess) {
-        bool matches = wmMatchesFrame(window, frame);
-        CFRelease(window);
-        CFRelease(app);
-        return matches;
-    }
-    window = wmCopyWindow(app, frame);
-    CFRelease(app);
-    if (!window) return false;
-    CFRelease(window);
-    return true;
 }
 
 // A picker can select a second document in an app. Raise it only when

@@ -162,46 +162,29 @@ directory, at `ws://localhost:9100/ahp`.
 ### Computer Use
 
 Choose **+ → Computer** or **Computer** in the command palette in the
-macOS desktop app. Select the target, then give the associated chat a task.
+macOS desktop app, then **Choose window or display** and pick one in the
+macOS picker. Sharing starts as soon as you pick. Give the chat a task,
+for example “Click the TextEdit document, type ‘Hello’ and leave it unsaved.”
 
-- **Window** is the default. Choose a window in macOS, check the local
-  preview, then choose **Start sharing**. For example, open a blank
-  TextEdit document and ask “Click the document, type ‘Hello’ and leave
-  it unsaved.” Wingman brings the selected document forward and checks
-  its focus before sending input.
-- **Entire Display** can include other apps, Wingman itself and notifications.
-  Hide sensitive content and move Wingman away from the area you want to
-  control. Check the preview and choose **Share entire display**. Wingman
-  can open installed apps. Each batch of clicks and keystrokes goes to one
-  visible window. Switching windows requires a new screenshot. If Wingman
-  is in front, click a visible field in the target app before typing.
+**Picking a window or display allows control.** Wingman can click, type
+and use shortcuts without asking again, which can send messages, delete
+files or change settings. A shared display includes other apps,
+notifications and Wingman itself. Screenshots go to the chat's model and
+stay in the chat history. **Stop**, closing the tab or disconnecting
+ends access for the chat.
 
-The macOS picker authorizes the selected content. The local preview
-starts capture, and the chat gets access only when you confirm sharing.
+Each batch of clicks and keystrokes goes to one visible window. Wingman
+brings it forward and checks its focus before typing. On a display,
+Wingman can open installed apps, and switching windows needs a new
+screenshot.
 
-Wingman checks input access before enabling sharing. For a window it
-also checks that Accessibility can identify the selected document.
-With global input access, starting a share briefly moves the pointer
-two points and puts it back without clicking. A failed check keeps the
-preview local. For a display, macOS can still require permission for
-each app as you use it.
-
-**Starting a share also allows control.** Wingman can click, type and
-use shortcuts that change files without further confirmation. Each share
-belongs to the chat that started it. Select the screenshot to enlarge it.
-
-macOS also needs to allow control of the target app. If input is blocked,
-choose **Open System Settings** beside the selected window or in the
-Computer tab. On macOS 27.3 and later, go to **Privacy & Security →
-System & App Protection Override**, add Wingman Agent and use **Choose
-Apps** to allow the target app. Earlier versions use **Device Control &
-Data Access** or **Accessibility**. Return to Wingman or choose **Check
-again**. Pending input resumes when access is granted.
-
-The model can request screenshots while sharing is active. Screenshots
-and tool calls can remain in the chat history, so keep sensitive information
-out of the shared view. **Stop**, closing the tab, or disconnecting ends
-access for the chat. Your macOS settings stay in effect.
+macOS must also allow Wingman Agent to control the target. If it does
+not, macOS asks after the pick and the Computer tab names the setting in
+**System Settings → Privacy & Security**: **System & App Protection
+Override** on macOS 27.3 and later, where **Choose Apps** selects the apps
+to control, otherwise **Device Control & Data Access** or
+**Accessibility**. Sharing starts when you return to Wingman. If macOS
+later blocks an app, that action fails and the chat says why.
 
 The built-in agent uses the OpenAI Responses `computer` tool with the
 Wingman gateway or a compatible endpoint. No MCP server is required.

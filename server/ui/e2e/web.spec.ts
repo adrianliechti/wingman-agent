@@ -4349,93 +4349,43 @@ test("steers an active turn without merging response boundaries", async ({
 	await expect(page.getByText("Queue paused", { exact: true })).toHaveCount(0);
 });
 
-test("Computer previews a native selection before enabling control", async ({
+test("Computer shares a macOS selection once input is allowed", async ({
 	page,
 }) => {
 	const requests: unknown[] = [];
 	let cancelled = false;
-	let pointerFailed = false;
+	let checks = 0;
 	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) => {
-		let control = false;
-		const access = () => ({
-			panel: "System & App Protection Override",
-			screen: true,
-			app: "Notes",
-			control,
-		});
 		const send = (msg: unknown) => socket.send(JSON.stringify(msg));
-		const preview = () =>
+		socket.onMessage((data) => {
+			const msg = JSON.parse(String(data));
+			requests.push(msg);
+			if (msg.type === "pick" && !cancelled) {
+				cancelled = true;
+				send({ status: "cancelled" });
+				return;
+			}
+			// The first check after a grant still fails, as when the user
+			// returns before enabling the app.
+			if (msg.type === "pick" || ++checks < 2) {
+				send({
+					status: "blocked",
+					target: "Notes — Draft",
+					access: { panel: "Accessibility", app: "Notes", control: false },
+				});
+				return;
+			}
+			send({ status: "shared", target: "Notes — Draft" });
 			socket.send(
 				Buffer.from(
 					"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
 					"base64",
 				),
 			);
-		socket.onMessage((data) => {
-			const msg = JSON.parse(String(data));
-			requests.push(msg);
-			if (msg.type === "pick") {
-				if (!cancelled) {
-					cancelled = true;
-					send({ status: "cancelled" });
-					return;
-				}
-				send({
-					status: "selected",
-					pickId: "chosen",
-					target: "Notes — Draft",
-					access: access(),
-				});
-				preview();
-			}
-			if (msg.type === "request" || msg.type === "check") {
-				control = msg.type === "check";
-				if (msg.reviewId) {
-					send({ status: "running", actions: ["Type 3 characters"] });
-					send({ status: "done", actions: ["Type 3 characters"] });
-					preview();
-				} else {
-					send({ status: "access", pickId: "chosen", access: access() });
-				}
-			}
-			if (msg.type === "start") {
-				if (!pointerFailed) {
-					pointerFailed = true;
-					send({
-						status: "blocked",
-						pickId: "chosen",
-						access: {
-							...access(),
-							control: false,
-							issue: "Pointer check failed.",
-						},
-					});
-					return;
-				}
-				send({
-					status: "shared",
-					target: "Notes — Draft",
-				});
-				preview();
-				// A revoked OS grant must be resolved during review.
-				control = false;
-				send({
-					status: "review",
-					reviewId: "batch",
-					recipient: "Notes",
-					actions: ['Type "abc"'],
-					access: access(),
-				});
-			}
+			send({ status: "running", actions: ["Type 3 characters"] });
+			send({ status: "done", actions: ["Type 3 characters"] });
 		});
-		send({
-			status: "ready",
-			desktop: true,
-			targets: [
-				{ kind: "window", label: "", systemPicker: true },
-				{ kind: "display", label: "", systemPicker: true },
-			],
-		});
+		send({ status: "ready" });
 	});
 	await composer(page);
 	const menu = await openNewMenu(page);
@@ -4443,133 +4393,38 @@ test("Computer previews a native selection before enabling control", async ({
 	const panel = page.getByRole("tabpanel", { name: "Computer" });
 	const button = (name: string) =>
 		panel.getByRole("button", { name, exact: true });
-	const grant = panel.getByRole("checkbox", {
-		name: /Allow control of this window/,
-	});
-	await expect(button("Window")).toHaveAttribute("aria-pressed", "true");
-	await expect(button("Choose window in macOS")).toBeEnabled();
-	await expect(panel.getByRole("combobox")).toHaveCount(0);
-	await expect(grant).toHaveCount(0);
-	await button("Entire Display").click();
-	await expect(panel.getByText(/Wingman may also be visible/)).toBeVisible();
+	const choose = button("Choose window or display");
+	await expect(choose).toBeEnabled();
+	await expect(
+		panel.getByRole("note", { name: "Before you share" }),
+	).toContainText("Wingman gets full control of what you share");
 	expect(requests).toHaveLength(0);
-	await button("Choose display in macOS").click();
-	await expect(button("Choose display in macOS")).toBeEnabled();
-	expect(requests).toEqual([{ type: "pick", kind: "display", target: 2 }]);
-	await button("Window").click();
-	await button("Choose window in macOS").click();
-	await expect(panel.getByRole("img", { name: "Local preview" })).toBeVisible();
+	// Cancelling in macOS returns to the same choice.
+	await choose.click();
+	await expect(choose).toBeEnabled();
+	expect(requests).toEqual([{ type: "pick" }]);
+	await choose.click();
 	await expect(panel.getByText("Notes — Draft")).toBeVisible();
+	await expect(panel.getByText("Accessibility")).toBeVisible();
+	await expect(button("Open System Settings")).toHaveCount(0);
 	await expect(
 		page.getByRole("tab", { name: /Computer, Sharing/ }),
 	).toHaveCount(0);
-	await expect(grant).toHaveCount(0);
-	await expect(button("Start sharing")).toBeDisabled();
-	await expect(panel.getByText(/Screen Recording/)).toHaveCount(0);
-	await button("Change").click();
-	await expect(panel.getByRole("img")).toHaveCount(0);
-	await button("Choose window in macOS").click();
-	await button("Open System Settings").click();
 	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-	await expect(
-		panel.getByText("Control of Notes allowed by macOS"),
-	).toBeVisible();
-	await button("Start sharing").click();
-	await expect(panel.getByText("Pointer check failed.")).toBeVisible();
-	await expect(button("Start sharing")).toBeDisabled();
-	await expect(panel.getByRole("img", { name: "Local preview" })).toBeVisible();
+	await expect.poll(() => checks).toBe(1);
 	await button("Check again").click();
-	await button("Start sharing").click();
 	await expect(
-		panel.getByText("Waiting for macOS access to Notes"),
-	).toBeVisible();
-	await expect(button("Allow once")).toHaveCount(0);
-	await expect(button("Allow for this window")).toHaveCount(0);
-	await button("Check again").click();
-	await expect(panel.getByText("Type 3 characters")).toBeVisible();
-	expect(requests).toContainEqual({
-		type: "start",
-		kind: "window",
-		target: 1,
-		pickId: "chosen",
-	});
-	expect(requests).toContainEqual({
-		type: "check",
-		kind: "window",
-		target: 1,
-		reviewId: "batch",
-	});
-	await button("Stop").click();
-});
-
-test("Computer defaults to a window and requires explicit display selection", async ({
-	page,
-}) => {
-	const chat = await composer(page);
-	const menu = await openNewMenu(page);
-	await menu.getByRole("menuitem", { name: "Computer", exact: true }).click();
-	const panel = page.getByRole("tabpanel", { name: "Computer" });
-	const button = (name: string) =>
-		panel.getByRole("button", { name, exact: true });
-	const window = panel.getByRole("combobox", { name: "Application window" });
-	const display = panel.getByRole("combobox", { name: "Display" });
-	await expect(button("Window")).toHaveAttribute("aria-pressed", "true");
-	await expect(button("Start sharing")).toBeDisabled();
-	await window.selectOption({ label: "Keynote — Slide deck" });
-	await expect(
-		panel.getByText("System & App Protection Override"),
-	).toBeVisible();
-	await expect(button("Start sharing")).toBeDisabled();
-	await panel.getByText("Find this copy of Wingman Agent").click();
-	await expect(panel.getByText("/Test/Wingman Agent.app")).toBeVisible();
-	await button("Open System Settings").click();
-	await expect(
-		panel.getByText("Control of Keynote allowed by macOS"),
-	).toBeVisible();
-	const control = panel.getByRole("checkbox", {
-		name: /Allow control of this window/,
-	});
-	await expect(control).toHaveCount(0);
-	await expect(button("Start sharing")).toBeEnabled();
-	await button("Entire Display").click();
-	await expect(control).toHaveCount(0);
-	await expect(
-		panel.getByText("Control of Keynote allowed by macOS"),
-	).toHaveCount(0);
-	await expect(panel.getByText(/other apps and notifications/)).toBeVisible();
-	await expect(button("Share entire display")).toBeDisabled();
-	await display.selectOption({ label: "Display 1 (main)" });
-	await button("Refresh").click();
-	await expect(display).toHaveValue("0");
-	await expect(button("Share entire display")).toBeDisabled();
-	await display.selectOption({ label: "Display 1 (main)" });
-	await button("Share entire display").click();
-	await expect(panel.getByTitle("Display 1 (main)")).toBeVisible();
-	await button("Stop").click();
-	await button("Choose target").click();
-	await expect(window).toHaveValue("0");
-	await expect(button("Start sharing")).toBeDisabled();
-	await window.selectOption({ label: "Keynote — Slide deck" });
-	await button("Open System Settings").click();
-	await expect(control).toHaveCount(0);
-	await button("Start sharing").click();
-	await expect(panel.getByTitle("Keynote — Slide deck")).toBeVisible();
-	await expect(panel.getByText("Control on")).toBeVisible();
-	await chat.fill("computer use fixture");
-	await chat.press("Enter");
-	await expect(
-		page.getByText("Saw the updated form.", { exact: true }),
+		page.getByRole("tab", { name: /Computer, Sharing/ }),
 	).toBeVisible();
 	await expect(panel.getByText("Type 3 characters")).toBeVisible();
-	await expect(
-		panel.getByRole("group", { name: "Review computer input" }),
-	).toHaveCount(0);
-	await expect(page.getByText(/Allow computer input on/)).toHaveCount(0);
 	await button("Stop").click();
-	await expect(panel.getByRole("img")).toHaveCount(0);
+	await expect(choose).toBeEnabled();
+	await expect(
+		page.getByRole("tab", { name: /Computer, Sharing/ }),
+	).toHaveCount(0);
 });
 
-test("Computer controls a display without repeated confirmations until stopped", async ({
+test("Computer controls a picked display without confirmations until stopped", async ({
 	page,
 }) => {
 	const chat = await composer(page);
@@ -4580,11 +4435,8 @@ test("Computer controls a display without repeated confirmations until stopped",
 	await expect(
 		panel.getByRole("textbox", { name: "Starting address" }),
 	).toHaveCount(0);
-	await panel.getByRole("button", { name: "Entire Display" }).click();
-	await panel
-		.getByRole("combobox", { name: "Display" })
-		.selectOption({ label: "Display 1 (main)" });
-	await panel.getByRole("button", { name: "Share entire display" }).click();
+	// The fixture display already allows input, so the pick starts sharing.
+	await panel.getByRole("button", { name: "Choose window or display" }).click();
 	const frame = panel.getByRole("img", { name: "Latest computer screenshot" });
 	await expect
 		.poll(() => frame.evaluate((img) => (img as HTMLImageElement).naturalWidth))
@@ -4609,6 +4461,10 @@ test("Computer controls a display without repeated confirmations until stopped",
 	await expect(zoom).toHaveCount(0);
 	await panel.getByRole("button", { name: "Stop" }).click();
 	await expect(frame).toHaveCount(0);
+	await expect(panel.getByRole("region", { name: "Actions" })).toHaveCount(0);
+	await expect(
+		panel.getByRole("button", { name: "Choose window or display" }),
+	).toBeEnabled();
 	await expect(
 		page.getByRole("tab", { name: /Computer, Sharing/ }),
 	).toHaveCount(0);
