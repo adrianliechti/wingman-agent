@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/adrianliechti/go-extract v0.0.0-20261029154039-97b29af3f71f
 	github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393
-	github.com/adrianliechti/go-shell v0.1.13-0.20261221141115-43463a62b05f
+	github.com/adrianliechti/go-shell v0.1.13-0.20261221205321-2618f4418f7d
 	github.com/adrianliechti/scout v0.1.6-0.20261220195610-06948d0d788d
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
