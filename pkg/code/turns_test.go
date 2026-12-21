@@ -224,7 +224,13 @@ func (a *turnManagerTestAgent) Steer(_ context.Context, _ string, input TurnInpu
 	if a.steerErr != nil {
 		return a.steerErr
 	}
-	a.steers = append(a.steers, input.Content[0].Text)
+	// TurnManager prepends any attached context as hidden parts.
+	for _, part := range input.Content {
+		if !part.Hidden {
+			a.steers = append(a.steers, part.Text)
+			break
+		}
+	}
 	return nil
 }
 

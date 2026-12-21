@@ -428,7 +428,7 @@ func (m *webE2EModel) handleRealtime(w http.ResponseWriter, r *http.Request) {
 			}
 		case "conversation.item.create":
 			for _, part := range event.Item.Content {
-				if strings.HasPrefix(part.Text, "[Coding agent]") {
+				if strings.HasPrefix(part.Text, "[Background agent]") {
 					result = true
 				}
 			}
@@ -439,7 +439,7 @@ func (m *webE2EModel) handleRealtime(w http.ResponseWriter, r *http.Request) {
 			// The reply to the spoken request delegates it to the coding agent.
 			if event.Response.ToolChoice == "auto" && !delegated {
 				delegated = true
-				if !send(map[string]any{"type": "response.done", "response": map[string]any{"status": "completed", "output": []any{map[string]any{"type": "function_call", "name": "coding_agent", "call_id": "voice_task", "arguments": `{"text":"voice conversation fixture"}`}}}}) {
+				if !send(map[string]any{"type": "response.done", "response": map[string]any{"status": "completed", "output": []any{map[string]any{"type": "function_call", "name": "background_agent", "call_id": "voice_task", "arguments": `{"text":"voice conversation fixture"}`}}}}) {
 					return
 				}
 				continue

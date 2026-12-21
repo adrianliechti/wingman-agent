@@ -358,14 +358,18 @@ Provider priority is `WINGMAN_URL`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, then
 Ollama. With none set, Wingman uses `http://localhost:4242/v1`. A gateway must run
 separately; `wingman server` starts the web UI.
 
-Voice conversations use a separate speech model while the selected coding model
-continues handling files and tools. With an empty message, the send button in
-the web or desktop composer starts voice; in a local terminal, run `/voice`.
-Speak requests and corrections normally; corrections steer running work. Escape
-ends voice, and coding work continues unless you ask to cancel the task.
-Status questions use a read-only tool and do not add a coding-chat turn or steer work.
-While voice is connected, completed coding turns trigger a spoken summary,
-including work started in chat.
+Start voice with the send button in an empty web or desktop composer, or run
+`/voice` in a local terminal. A separate speech model passes tasks to the
+current chat agent, with the same tools, subagents and permissions as typed
+requests. Try “Ask a subagent to review my changes without editing.” With a
+[Browser tab](#use-the-browser-ui) open in that chat, ask “What's the headline
+on this page?” For [Computer Use](#computer-use), share a window or display
+and ask “What do you see?”
+
+Spoken corrections steer running work. Status questions use a read-only tool
+without adding a chat message or steering the task. While voice is connected,
+Wingman summarizes completed turns aloud, including work started in chat.
+Escape ends voice, and work continues unless you ask to cancel it.
 
 The provider must support the OpenAI Realtime API over WebSockets, including
 server VAD with `create_response: false` and per-response `tool_choice` and
