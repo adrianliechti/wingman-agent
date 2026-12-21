@@ -21,8 +21,10 @@ type Mode = keyof typeof modes;
 interface Update {
 	status:
 		| "ready"
+		| "selected"
+		| "cancelled"
 		| "access"
-		| "control"
+		| "blocked"
 		| "shared"
 		| "review"
 		| "running"
@@ -33,25 +35,26 @@ interface Update {
 	desktop?: boolean;
 	targets?: { kind: Mode; label: string; systemPicker?: boolean }[];
 	selection?: number;
+	pickId?: string;
 	access?: {
 		panel: string;
 		bundle?: string;
 		app?: string;
 		screen: boolean;
 		control: boolean;
+		issue?: string;
 	};
 	notice?: string;
 	error?: string;
 	actions?: string[];
 	reviewId?: string;
 	recipient?: string;
-	windowControl?: boolean;
 	markers?: { number: number; x: number; y: number }[];
 	index?: number;
 }
 
 const button =
-	"inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg";
+	"inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md px-2 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50";
 const field =
 	"mt-1.5 w-full rounded-md border border-border bg-bg-surface px-2.5 py-2 text-fg outline-none focus:border-fg-muted";
 const primary =
@@ -69,10 +72,10 @@ export function ComputerUseView({
 	const socket = useRef<WebSocket | null>(null);
 	const [attempt, setAttempt] = useState(0);
 	const [options, setOptions] = useState<Update>();
+	const [picked, setPicked] = useState<Update>();
 	const [permissions, setPermissions] = useState<Update>();
 	const [mode, setMode] = useState<Mode>("window");
 	const [selection, select] = useState(0);
-	const [windowControl, setWindowControl] = useState(false);
 	const [starting, setStarting] = useState(false);
 	const [target, setTarget] = useState("");
 	const [frame, setFrame] = useState("");
@@ -106,25 +109,38 @@ export function ComputerUseView({
 				return;
 			}
 			const update: Update = JSON.parse(data);
-			if (update.target) setTarget(update.target);
+
 			switch (update.status) {
 				case "ready":
 					setOptions(update);
 					setPermissions(undefined);
 					select(0);
-					setWindowControl(false);
+					break;
+				case "cancelled":
+					ws.onclose = null;
+					setStarting(false);
+					setOptions(undefined);
+					setAttempt((n) => n + 1);
+					break;
+				case "selected":
+					setStarting(false);
+					setPicked(update);
+					setPermissions(update);
+					break;
+				case "blocked":
+					setStarting(false);
+					setPermissions(update);
 					break;
 				case "access":
 					setPermissions(update);
 					break;
 				case "shared":
+					setTarget(update.target ?? "");
+					setPicked(undefined);
+					setPermissions(undefined);
 					setStarting(false);
 					active = true;
 					sharing("Sharing");
-					setWindowControl(!!update.windowControl);
-					break;
-				case "control":
-					setWindowControl(!!update.windowControl);
 					break;
 				case "review":
 				case "running":
@@ -165,11 +181,14 @@ export function ComputerUseView({
 		}
 		setFrame("");
 		setCurrent(undefined);
-		setWindowControl(false);
 		setEnded(true);
 		setError("Sharing stopped.");
 	}
 	function restart() {
+		setFrame("");
+		setPicked(undefined);
+		setPermissions(undefined);
+		select(0);
 		setStarting(false);
 		setCurrent(undefined);
 		setEnded(false);
@@ -182,63 +201,17 @@ export function ComputerUseView({
 	function checkAccess(id: number, type: "check" | "request" = "check") {
 		const ws = socket.current;
 		if (ws?.readyState === WebSocket.OPEN && id) {
-			ws.send(JSON.stringify({ type, kind: mode, target: id }));
+			ws.send(
+				JSON.stringify({
+					type,
+					kind: mode,
+					target: id,
+					pickId: picked?.pickId,
+					reviewId: current?.reviewId,
+				}),
+			);
 		}
 	}
-	function decide(action: "deny" | "once" | "window") {
-		const ws = socket.current;
-		if (!current?.reviewId || ws?.readyState !== WebSocket.OPEN) return;
-		ws.send(
-			JSON.stringify({ type: "review", reviewId: current.reviewId, action }),
-		);
-		setCurrent(undefined);
-	}
-	const review =
-		current?.status === "review" ? (
-			<div
-				className="flex min-h-0 flex-col gap-2 border-t border-warning/40 bg-bg px-3 py-2 text-[12px] text-fg"
-				role="group"
-				aria-label="Review computer input"
-			>
-				<div className="truncate font-medium" title={current.recipient}>
-					Allow input on {current.recipient}?
-				</div>
-				<ol className="min-h-0 overflow-auto text-fg-muted">
-					{current.actions?.map((label, i) => (
-						<li className="flex items-start gap-2 py-1" key={i}>
-							<span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-blue-700 text-[10px] text-white">
-								{i + 1}
-							</span>
-							<span className="min-w-0 break-words whitespace-pre-wrap">
-								{label}
-							</span>
-						</li>
-					))}
-				</ol>
-				<div className="flex shrink-0 flex-wrap justify-end gap-1">
-					<button className={button} onClick={() => decide("deny")}>
-						Deny
-					</button>
-					{mode === "window" && (
-						<button
-							className={button + " border border-border"}
-							onClick={() => decide("window")}
-							title="Allow further input in this window until sharing stops"
-						>
-							Allow for this window
-						</button>
-					)}
-					<button
-						className={button + " bg-fg !text-bg hover:!bg-fg-muted"}
-						onClick={() => decide("once")}
-					>
-						Allow once
-					</button>
-				</div>
-			</div>
-		) : null;
-	const access =
-		permissions?.selection === selection ? permissions?.access : undefined;
 	const busy = starting || !!target;
 	const choices =
 		options?.targets
@@ -247,6 +220,52 @@ export function ComputerUseView({
 	const systemPicker = choices.find((target) => target.systemPicker);
 	const chosen = systemPicker?.id ?? selection;
 	const ready = choices.some((target) => target.id === chosen);
+	const access = picked
+		? permissions?.pickId === picked.pickId
+			? permissions?.access
+			: undefined
+		: permissions?.selection === selection
+			? permissions?.access
+			: undefined;
+	const picking = !!systemPicker && !picked;
+	const canStart =
+		ready &&
+		(picking ||
+			((picked ? !!frame : permissions?.selection === selection) &&
+				access?.control !== false));
+	const review =
+		current?.status === "review" && current.access ? (
+			<div
+				className="flex min-h-0 flex-col gap-2 border-t border-warning/40 bg-bg px-3 py-2 text-[12px] text-fg"
+				role="group"
+				aria-label="macOS input permission"
+			>
+				<div className="truncate font-medium" title={current.recipient}>
+					Waiting for macOS access to {current.access.app}
+				</div>
+				<div className="min-h-0 overflow-auto">
+					<ControlPermission
+						access={current.access}
+						onCheck={(type) => checkAccess(chosen, type)}
+					/>
+					<p className="my-2 text-fg-muted">
+						Input resumes when access is granted.
+					</p>
+					<ol className="text-fg-muted">
+						{current.actions?.map((label, i) => (
+							<li className="flex items-start gap-2 py-1" key={i}>
+								<span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-blue-700 text-[10px] text-white">
+									{i + 1}
+								</span>
+								<span className="min-w-0 break-words whitespace-pre-wrap">
+									{label}
+								</span>
+							</li>
+						))}
+					</ol>
+				</div>
+			</div>
+		) : null;
 	return (
 		<div
 			role="tabpanel"
@@ -262,9 +281,11 @@ export function ComputerUseView({
 					)}
 					<span className="min-w-0 flex-1 truncate" title={target}>
 						{target ||
-							(systemPicker ? "Choose what to share in macOS…" : "Starting…")}
+							(picking
+								? "Choose what to share in macOS…"
+								: "Checking control…")}
 					</span>
-					{windowControl && !starting && (
+					{!starting && !review && (
 						<span className="text-[11px] text-success">Control on</span>
 					)}
 					<button
@@ -307,16 +328,16 @@ export function ComputerUseView({
 						onSubmit={(event) => {
 							event.preventDefault();
 							const ws = socket.current;
-							if (!options || !ready || ws?.readyState !== WebSocket.OPEN)
+							if (!options || !canStart || ws?.readyState !== WebSocket.OPEN)
 								return;
 							setError("");
 							setStarting(true);
 							ws.send(
 								JSON.stringify({
-									type: "start",
+									type: picking ? "pick" : "start",
 									kind: mode,
 									target: chosen,
-									windowControl: mode === "window" && windowControl,
+									pickId: picked?.pickId,
 								}),
 							);
 						}}
@@ -329,7 +350,7 @@ export function ComputerUseView({
 							<p className="mt-2 leading-relaxed text-fg-muted">
 								{options && !options.desktop
 									? "Open Wingman Agent on macOS to share a window or display."
-									: "Share one app window or a display with this chat. The model can request screenshots, which stay in chat history. Review input below the screenshot."}
+									: "Sharing lets Wingman take screenshots, click, type and use shortcuts without asking again. Screenshots stay in chat history. Stop sharing to end access."}
 							</p>
 						</div>
 						{!options ? (
@@ -341,29 +362,29 @@ export function ComputerUseView({
 									aria-label="Share"
 									className="flex flex-wrap gap-1 rounded-lg border border-border-subtle bg-bg-surface p-1"
 								>
-									{(Object.keys(modes) as Mode[])
-
-										.map((k) => (
-											<button
-												type="button"
-												key={k}
-												aria-pressed={mode === k}
-												className={
-													"flex-1 whitespace-nowrap rounded-md px-2 py-1.5 text-[11.5px] font-medium " +
-													(mode === k
-														? "bg-bg-elevated text-fg shadow-sm ring-1 ring-border"
-														: "text-fg-muted hover:bg-bg-hover")
-												}
-												onClick={() => {
-													setMode(k);
-													select(0);
-													setWindowControl(false);
-													setError("");
-												}}
-											>
-												{modes[k]}
-											</button>
-										))}
+									{(Object.keys(modes) as Mode[]).map((k) => (
+										<button
+											type="button"
+											key={k}
+											aria-pressed={mode === k}
+											className={
+												"flex-1 whitespace-nowrap rounded-md px-2 py-1.5 text-[11.5px] font-medium " +
+												(mode === k
+													? "bg-bg-elevated text-fg shadow-sm ring-1 ring-border"
+													: "text-fg-muted hover:bg-bg-hover")
+											}
+											onClick={() => {
+												if (mode === k) return;
+												if (picked) restart();
+												setMode(k);
+												setPermissions(undefined);
+												select(0);
+												setError("");
+											}}
+										>
+											{modes[k]}
+										</button>
+									))}
 								</div>
 								{!systemPicker && (
 									<div>
@@ -387,7 +408,7 @@ export function ComputerUseView({
 											onChange={(e) => {
 												const id = Number(e.target.value);
 												select(id);
-												setWindowControl(false);
+												setPermissions(undefined);
 												checkAccess(id);
 											}}
 										>
@@ -404,115 +425,84 @@ export function ComputerUseView({
 										</select>
 									</div>
 								)}
+								{picked && (
+									<div className="rounded-lg border border-border-subtle bg-bg-surface p-2">
+										<div className="mb-2 flex items-center gap-2">
+											<span
+												className="min-w-0 flex-1 truncate font-medium"
+												title={picked.target}
+											>
+												{picked.target}
+											</span>
+											<button
+												type="button"
+												className={button}
+												onClick={restart}
+											>
+												Change
+											</button>
+										</div>
+										{frame && (
+											<img
+												src={frame}
+												alt="Local preview"
+												className="max-h-40 w-full rounded object-contain"
+											/>
+										)}
+										<p className="mt-2 text-center text-[11px] text-fg-muted">
+											Local preview · waiting to share with chat
+										</p>
+									</div>
+								)}
 								{mode === "window" ? (
-									<p className="leading-relaxed text-fg-muted">
-										{systemPicker
-											? "In the macOS sharing picker, choose the front window of the app you want to control."
-											: "Only the front window of each app is listed. Bring the window forward, then refresh."}
-									</p>
+									picking && (
+										<p className="leading-relaxed text-fg-muted">
+											Select a window in macOS, then check the preview and input
+											permissions here.
+										</p>
+									)
 								) : (
 									<p className="rounded-md border border-warning/25 bg-warning/5 p-3 leading-relaxed text-fg">
-										Screenshots can include other apps and notifications. Hide
-										private content first.{" "}
+										Screenshots can include other apps and notifications.{" "}
 										{systemPicker
-											? "Wingman may also be visible. Move it away from the area you want to control."
-											: "Wingman windows are excluded."}
+											? "Wingman may also be visible."
+											: "Wingman windows are excluded."}{" "}
+										Wingman can open apps and control visible windows on this
+										display.
+									</p>
+								)}
+								{access && !access.screen && (
+									<p className="text-fg-muted">
+										macOS will ask for Screen Recording when you start sharing.
 									</p>
 								)}
 								{access && (
-									<div
-										className="flex flex-col gap-2 rounded-md border border-border-subtle p-3 leading-relaxed text-fg-muted"
-										role="status"
-									>
-										{!access.screen && (
-											<p>
-												macOS will ask for Screen Recording when you start
-												sharing.
-											</p>
-										)}
-										{access.app && access.control ? (
-											<p className="flex items-center gap-1.5">
-												<Check size={13} className="text-success" />
-												Control of {access.app} allowed by macOS
-											</p>
-										) : (
-											<>
-												<p>
-													In System Settings → Privacy &amp; Security →{" "}
-													<strong className="font-medium text-fg">
-														{access.panel}
-													</strong>
-													, add Wingman Agent and allow control of{" "}
-													{access.app || "the apps you want to use"}.
-												</p>
-												{access.bundle && (
-													<p>
-														In the + picker, press ⌘⇧G and paste this path.
-														<code className="mt-1 block select-all break-all text-[11px] text-fg">
-															{access.bundle}
-														</code>
-													</p>
-												)}
-												{access.app && (
-													<div className="flex flex-wrap gap-2">
-														<button
-															type="button"
-															className={button + " border border-border"}
-															onClick={() => checkAccess(selection, "request")}
-														>
-															Request access
-														</button>
-														<button
-															type="button"
-															className={button}
-															onClick={() => checkAccess(selection)}
-														>
-															Check again
-														</button>
-													</div>
-												)}
-											</>
-										)}
-									</div>
+									<ControlPermission
+										access={access}
+										onCheck={(type) => checkAccess(chosen, type)}
+									/>
 								)}
 								{options.notice && (
 									<p className="text-fg-muted">{options.notice}</p>
-								)}
-								{mode === "window" && chosen > 0 && (
-									<label className="flex items-start gap-2 leading-relaxed">
-										<input
-											className="mt-0.5"
-											type="checkbox"
-											checked={windowControl}
-											onChange={(e) => setWindowControl(e.target.checked)}
-										/>
-										<span>
-											Allow control of this window until I stop sharing
-											<span className="block text-[11px] text-fg-muted">
-												Wingman can click, type and use shortcuts without asking
-												again, including actions that change files.
-											</span>
-										</span>
-									</label>
 								)}
 								{error && (
 									<p role="alert" className="text-danger">
 										{error}
 									</p>
 								)}
-								<button type="submit" className={primary} disabled={!ready}>
-									{mode === "display"
-										? systemPicker
-											? "Choose display in macOS"
-											: "Share entire display"
-										: windowControl
-											? "Share and allow control"
-											: systemPicker
-												? "Choose window in macOS"
-												: "Start sharing"}
+								<button type="submit" className={primary} disabled={!canStart}>
+									{picking
+										? mode === "window"
+											? "Choose window in macOS"
+											: "Choose display in macOS"
+										: mode === "display"
+											? "Share entire display"
+											: "Start sharing"}
 								</button>
 								<p className="text-center text-[11px] text-fg-dim">
-									Stop sharing at any time or close this tab.
+									{!picking &&
+										"Starting may briefly move your pointer and put it back. "}
+									Closing this tab also ends control.
 								</p>
 							</>
 						) : null}
@@ -588,6 +578,90 @@ export function ComputerUseView({
 					</section>
 				)
 			)}
+		</div>
+	);
+}
+
+function ControlPermission({
+	access,
+	onCheck,
+}: {
+	access: NonNullable<Update["access"]>;
+	onCheck: (type: "check" | "request") => void;
+}) {
+	const refresh = useEffectEvent(() => onCheck("check"));
+	useEffect(() => {
+		const check = () => refresh();
+		window.addEventListener("focus", check);
+		return () => window.removeEventListener("focus", check);
+	}, []);
+	if (access.control) {
+		return (
+			<p className="flex items-center gap-1.5 text-fg-muted" role="status">
+				<Check size={13} className="text-success" />
+				{access.app
+					? `Control of ${access.app} allowed by macOS`
+					: "Control enabled. macOS may ask for access to individual apps."}
+			</p>
+		);
+	}
+	return (
+		<div
+			className="flex flex-col gap-2 rounded-md border border-border-subtle p-3 leading-relaxed text-fg-muted"
+			role="status"
+		>
+			{access.issue ? (
+				<p role="alert">{access.issue}</p>
+			) : (
+				<p>
+					To click and type
+					{access.app && (
+						<>
+							{" "}
+							in <strong className="font-medium text-fg">{access.app}</strong>
+						</>
+					)}
+					, allow Wingman Agent in System Settings → Privacy &amp; Security →{" "}
+					<strong className="font-medium text-fg">{access.panel}</strong>.
+					{access.panel === "System & App Protection Override" && (
+						<>
+							{" "}
+							Use +, then Choose Apps and select{" "}
+							{access.app || "the apps you want to control"}.
+						</>
+					)}
+				</p>
+			)}
+			{!access.issue && access.bundle && (
+				<details>
+					<summary className="cursor-pointer">
+						Find this copy of Wingman Agent
+					</summary>
+					If an enabled entry is for an older build, remove it and add this
+					copy. Press ⌘⇧G in the file chooser and paste this path.
+					<code className="mt-1 block select-all break-all text-[11px] text-fg">
+						{access.bundle}
+					</code>
+				</details>
+			)}
+			<div className="flex flex-wrap gap-2">
+				{!access.issue && (
+					<button
+						type="button"
+						className={button + " border border-border"}
+						onClick={() => onCheck("request")}
+					>
+						Open System Settings
+					</button>
+				)}
+				<button
+					type="button"
+					className={button}
+					onClick={() => onCheck("check")}
+				>
+					Check again
+				</button>
+			</div>
 		</div>
 	);
 }

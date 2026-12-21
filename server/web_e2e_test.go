@@ -185,7 +185,15 @@ func handleComputerFixture(w http.ResponseWriter, body []byte) {
 		enabled = enabled || def.Type == "computer"
 	}
 	if !enabled {
+		if !strings.Contains(string(body), "Omitted sections (no longer apply): Chat tabs") {
+			emitE2ETextResponse(w, "msg_stale_tab", "Stale Computer tab context.")
+			return
+		}
 		emitE2ETextResponse(w, "msg_no_computer", "No computer shared.")
+		return
+	}
+	if !strings.Contains(string(body), "The Computer tab shares") {
+		emitE2ETextResponse(w, "msg_missing_tab", "Missing Computer tab context.")
 		return
 	}
 	id, actions := "see_page", `[{"type":"screenshot"}]`
@@ -274,6 +282,10 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 				if def.Name != "browser" {
 					continue
 				}
+				if !strings.Contains(string(body), "The Scout Browser tab is shared") {
+					emitE2ETextResponse(w, "msg_missing_tab", "Missing Browser tab context.")
+					return
+				}
 				id, args := "read_tab", `{"action":"state"}`
 				for _, item := range request.Input {
 					if item.Type != "function_call_output" {
@@ -293,6 +305,10 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 				})
 				emitE2EEvent(w, map[string]any{"type": "response.completed", "sequence_number": 2, "response": map[string]any{"usage": map[string]any{"input_tokens": 3, "output_tokens": 1}}})
 				fmt.Fprint(w, "data: [DONE]\n\n")
+				return
+			}
+			if !strings.Contains(string(body), "Omitted sections (no longer apply): Chat tabs") {
+				emitE2ETextResponse(w, "msg_stale_tab", "Stale Browser tab context.")
 				return
 			}
 			emitE2ETextResponse(w, "msg_no_browser", "No browser available.")
@@ -558,12 +574,14 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	// move between projects.
 	// Exercise the desktop picker without enumerating or capturing the host.
 	target := func(kind, label string) ComputerTarget {
+		allowed := kind == "display"
 		return ComputerTarget{
 			Kind: kind, Label: label,
 			Access: func(prompt bool) ComputerAccess {
-				a := ComputerAccess{Screen: true, Panel: "System & App Protection Override", Bundle: "/Test/Wingman Agent.app"}
+				allowed = allowed || prompt
+				a := ComputerAccess{Control: allowed, Screen: true, Panel: "System & App Protection Override", Bundle: "/Test/Wingman Agent.app"}
 				if kind == "window" {
-					a.App, a.Control = "Keynote", prompt
+					a.App = "Keynote"
 				}
 				return a
 			},

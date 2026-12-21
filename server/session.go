@@ -60,6 +60,9 @@ func (a *Session) addChat(c *sessionController, resource, title string, origin *
 	if agent, ok := c.backend.agent.(code.HostToolAgent); ok {
 		_ = agent.SetHostTools(c.ref.SessionID, ch.offerTools)
 	}
+	if agent, ok := c.backend.agent.(code.HostContextAgent); ok {
+		_ = agent.SetHostContext(c.ref.SessionID, ch.tabContext)
+	}
 	a.chats = append(a.chats, ch)
 	a.project.host.chats[resource] = ch
 	if len(a.chats) == 1 {

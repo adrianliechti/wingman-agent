@@ -32,6 +32,7 @@ type Chat struct {
 	clientCalls      map[string]*clientCall
 	browser          *liveTool
 	computer         *liveTool
+	computerTabs     int                       // includes setup sockets that have no share yet
 	decoded          map[string]decodedMessage // the queued messages by input
 	projected        bool                      // turns created after the first projection are live, not history
 	projectedInput   string

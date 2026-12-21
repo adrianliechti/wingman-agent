@@ -21,15 +21,56 @@ type ComputerTarget struct {
 	SystemPicker bool                                            `json:"systemPicker,omitempty"`
 	Open         func(context.Context) (computer.Surface, error) `json:"-"`
 	Access       func(prompt bool) ComputerAccess                `json:"-"`
+	TestControl  func() error                                    `json:"-"`
 }
 
-// ComputerAccess is shown only in the local picker, never sent to the model.
+// ComputerAccess is shown only to the sharing client, never sent to the model.
 type ComputerAccess struct {
 	Panel   string `json:"panel"`
 	Bundle  string `json:"bundle,omitempty"`
 	App     string `json:"app,omitempty"`
 	Control bool   `json:"control"`
 	Screen  bool   `json:"screen"`
+	Issue   string `json:"issue,omitempty"`
+}
+
+// Recheck the OS grant on Start even if the client skipped setup or
+// permission changed since the preview. Only Start may move the pointer.
+func (t ComputerTarget) blocked(ctx context.Context, a *ComputerAccess) bool {
+	if a == nil {
+		return false
+	}
+	if a.Control && t.TestControl != nil && ctx.Err() == nil {
+		if err := t.TestControl(); err != nil {
+			a.Control = false
+			a.Issue = err.Error()
+		}
+	}
+	return !a.Control
+}
+
+// The native picker identifies a window only after Open. For a display,
+// InputTarget binds the recipient of each batch before we ask for approval.
+// All permission checks run serially with input on that same surface.
+type computerPermissions interface {
+	ControlAccess(prompt bool) ComputerAccess
+}
+
+type computerMessage struct {
+	Type          string
+	URL           string
+	Kind          string
+	Target        int
+	PickID        string
+	WindowControl *bool // Refuse older clients that expect separate approval.
+	ReviewID      string
+	Action        string
+}
+
+type computerPrompt struct {
+	computer.Update
+	PickID string          `json:"pickId,omitempty"`
+	Access *ComputerAccess `json:"access,omitempty"`
 }
 
 func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *http.Request) {
@@ -79,17 +120,29 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 		fail("No desktop targets available and web access is disabled. " + notice)
 		return
 	}
-	write(map[string]any{"status": "ready", "web": !opts.DisableWeb, "desktop": s.computerTargets != nil, "targets": targets, "notice": notice}, nil)
-	type selection struct {
-		Type          string
-		URL           string
-		Kind          string
-		Target        int
-		WindowControl bool
+	h := c.backend.Project.host
+	h.mu.Lock()
+	ch := c.chat
+	if ch == nil || h.chats[ch.chat.Resource] != ch {
+		h.mu.Unlock()
+		fail("Computer Use is unavailable for this chat.")
+		return
 	}
-	var start selection
+	ch.computerTabs++
+	h.mu.Unlock()
+	live := &liveTool{cancel: cancel}
+	defer func() {
+		h.mu.Lock()
+		ch.computerTabs--
+		if ch.computer == live {
+			ch.computer = nil
+		}
+		h.mu.Unlock()
+	}()
+	write(map[string]any{"status": "ready", "web": !opts.DisableWeb, "desktop": s.computerTargets != nil, "targets": targets, "notice": notice}, nil)
+	var start computerMessage
 	for {
-		var choice selection
+		var choice computerMessage
 		if err := wsjson.Read(ctx, conn, &choice); err != nil {
 			return
 		}
@@ -99,88 +152,94 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 			choice.Target > 0 && choice.Target <= len(targets) && choice.URL == "" &&
 			targets[choice.Target-1].Kind == choice.Kind
 		if desktop && (choice.Type == "check" || choice.Type == "request") {
+			var result *ComputerAccess
 			if access := targets[choice.Target-1].Access; access != nil {
-				write(map[string]any{"status": "access", "selection": choice.Target, "access": access(choice.Type == "request")}, nil)
+				a := access(choice.Type == "request")
+				result = &a
 			}
+			write(map[string]any{"status": "access", "selection": choice.Target, "access": result}, nil)
 			continue
 		}
-		if choice.Type != "start" || !page && !desktop || choice.WindowControl && choice.Kind != "window" {
+		valid := choice.Type == "start" && (page || desktop && choice.WindowControl == nil)
+		if desktop && targets[choice.Target-1].SystemPicker {
+			valid = choice.Type == "pick" && choice.WindowControl == nil
+		}
+		if !valid {
 			fail("Choose one of the available targets.")
 			return
+		}
+		// Reserve the chat before running any active control test.
+		h.mu.Lock()
+		if h.chats[ch.chat.Resource] != ch || ch.computer != nil {
+			h.mu.Unlock()
+			fail("Computer Use is unavailable or already active for this chat.")
+			return
+		}
+		ch.computer = live
+		h.mu.Unlock()
+		if desktop && choice.Type == "start" {
+			target := targets[choice.Target-1]
+			if target.Access != nil {
+				a := target.Access(false)
+				if target.blocked(ctx, &a) {
+					h.mu.Lock()
+					if ch.computer == live {
+						ch.computer = nil
+					}
+					h.mu.Unlock()
+					write(map[string]any{"status": "blocked", "selection": choice.Target, "access": a}, nil)
+					continue
+				}
+			}
 		}
 		start = choice
 		break
 	}
-	h := c.backend.Project.host
-	live := &liveTool{cancel: cancel}
-	h.mu.Lock()
-	ch := c.chat
-	if ch == nil || h.chats[ch.chat.Resource] != ch || ch.computer != nil {
-		h.mu.Unlock()
-		fail("Computer Use is unavailable or already active for this chat.")
-		return
-	}
-	ch.computer = live
-	h.mu.Unlock()
-	defer func() {
-		h.mu.Lock()
-		if ch.computer == live {
-			ch.computer = nil
-		}
-		h.mu.Unlock()
-	}()
 
-	// Only the socket that started this share can answer a pending review.
-	// It never accepts coordinates, keystrokes or a replacement target.
-	type decision struct {
-		Type     string
-		ReviewID string
-		Action   string
-	}
-	decisions := make(chan decision, 1)
+	// Read during native selection too. Closing the tab cancels a pending
+	// picker, preview or review, including while a macOS prompt is open.
+	messages := make(chan computerMessage, 8)
 	go func() {
 		defer cancel()
 		for {
-			var d decision
-			if err := wsjson.Read(ctx, conn, &d); err != nil || d.Type != "review" || d.ReviewID == "" {
+			var msg computerMessage
+			if err := wsjson.Read(ctx, conn, &msg); err != nil {
 				return
 			}
 			select {
-			case decisions <- d:
+			case messages <- msg:
 			default:
 				return
 			}
 		}
 	}()
-	windowControl := start.WindowControl
-	opts.Approve = func(ctx context.Context, review computer.Update) (bool, error) {
-		if windowControl {
-			return true, ctx.Err()
-		}
-		review.ReviewID = uuid.NewString()
-		write(review, nil)
+	go func() {
+		defer cancel()
+		heartbeat := time.NewTicker(20 * time.Second)
+		defer heartbeat.Stop()
 		for {
 			select {
 			case <-ctx.Done():
-				return false, ctx.Err()
-			case d := <-decisions:
-				if d.ReviewID != review.ReviewID {
-					continue
+				return
+			case <-heartbeat.C:
+				deadline, stop := context.WithTimeout(ctx, 5*time.Second)
+				err := conn.Ping(deadline)
+				stop()
+				if err != nil {
+					return
 				}
-				if d.Action == "window" && start.Kind == "window" {
-					windowControl = true
-					write(computer.Update{Status: "control", WindowControl: true}, nil)
-					return true, ctx.Err()
-				}
-				return d.Action == "once", ctx.Err()
 			}
 		}
-	}
+	}()
 	var surface computer.Surface
 	if start.Kind == "web" {
 		surface, err = browser.ComputerPage(ctx, start.URL)
 	} else {
 		surface, err = targets[start.Target-1].Open(ctx)
+	}
+	if start.Type == "pick" && err == context.Canceled && ctx.Err() == nil {
+		write(computer.Update{Status: "cancelled"}, nil)
+		return
 	}
 	if err != nil {
 		fail(err.Error())
@@ -206,28 +265,95 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 		fail(err.Error())
 		return
 	}
-	h.mu.Lock()
-	if ctx.Err() == nil && ch.computer == live {
-		live.control = session.Tool(opts)
+	access := func(prompt bool) *ComputerAccess {
+		if native, ok := surface.(computerPermissions); ok {
+			a := native.ControlAccess(prompt)
+			return &a
+		}
+		return nil
 	}
-	h.mu.Unlock()
-	preview.WindowControl = start.WindowControl
-	write(preview, preview.Image)
-	close(ready)
-	// Detect a lost network connection even if no close frame arrives.
-	heartbeat := time.NewTicker(20 * time.Second)
-	defer heartbeat.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-heartbeat.C:
-			deadline, stop := context.WithTimeout(ctx, 5*time.Second)
-			err := conn.Ping(deadline)
-			stop()
-			if err != nil {
+	if start.Type == "pick" {
+		// A local preview owns a capture, but the chat has no tool yet.
+		// Confirmation is valid only for the exact object we just showed.
+		pickID := uuid.NewString()
+		preview.Status = "selected"
+		write(computerPrompt{Update: preview, PickID: pickID, Access: access(false)}, preview.Image)
+		for start.Type == "pick" {
+			select {
+			case <-ctx.Done():
 				return
+			case msg := <-messages:
+				if msg.PickID != pickID || msg.Target != start.Target || msg.Kind != start.Kind || msg.URL != "" {
+					fail("The selected target changed. Choose it again.")
+					return
+				}
+				switch msg.Type {
+				case "check", "request":
+					write(computerPrompt{Update: computer.Update{Status: "access"}, PickID: pickID, Access: access(msg.Type == "request")}, nil)
+				case "start":
+					if msg.WindowControl != nil {
+						fail("Reload Wingman to start sharing.")
+						return
+					}
+					if a := access(false); targets[start.Target-1].blocked(ctx, a) {
+						write(computerPrompt{Update: computer.Update{Status: "blocked"}, PickID: pickID, Access: a}, nil)
+						continue
+					}
+					start = msg
+				default:
+					fail("Confirm the selected target first.")
+					return
+				}
+			}
+		}
+		// The window may have moved or closed during setup.
+		preview, err = session.Preview()
+		if err != nil {
+			fail(err.Error())
+			return
+		}
+	}
+
+	// Starting a desktop share authorizes input for this surface until
+	// disconnect. Only a missing macOS grant can pause a desktop batch.
+	// The separate web-page protocol still requires a one-shot review.
+	opts.Approve = func(ctx context.Context, review computer.Update) (bool, error) {
+		desktop := start.Kind != "web"
+		a := access(false)
+		if desktop && (a == nil || a.Control) {
+			return true, ctx.Err()
+		}
+		review.ReviewID = uuid.NewString()
+		write(computerPrompt{Update: review, Access: a}, nil)
+		for {
+			select {
+			case <-ctx.Done():
+				return false, ctx.Err()
+			case d := <-messages:
+				if d.ReviewID != review.ReviewID {
+					continue
+				}
+				if !desktop {
+					return d.Type == "review" && d.Action == "once", ctx.Err()
+				}
+				if d.Type != "check" && d.Type != "request" {
+					continue
+				}
+				a = access(d.Type == "request")
+				if a != nil && a.Control {
+					return true, ctx.Err()
+				}
+				write(computerPrompt{Update: review, Access: a}, nil)
 			}
 		}
 	}
+	h.mu.Lock()
+	if ctx.Err() == nil && ch.computer == live {
+		live.kind = start.Kind
+		live.control = session.Tool(opts)
+	}
+	h.mu.Unlock()
+	write(preview, preview.Image)
+	close(ready)
+	<-ctx.Done()
 }

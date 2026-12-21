@@ -35,11 +35,15 @@ go install github.com/adrianliechti/wingman-agent/cmd/wingman@latest
 
 ### Desktop app
 
-macOS (Apple Silicon):
+macOS 14 or later on Apple Silicon
 
 ```bash
 brew install --cask adrianliechti/tap/wingman-app
 ```
+
+Homebrew installs the self-signed app from the release ZIP. Developers
+installing the cask don't need a certificate or a signing step. The app
+isn't notarized by Apple. The cask removes its download quarantine attribute.
 
 Windows (x64):
 
@@ -115,6 +119,11 @@ The built-in agent gets the `browser` tool on its next turn and can inspect the
 page, take screenshots, navigate, scroll, click and fill forms. Closing the tab
 or disconnecting ends access and discards the browser session.
 
+The built-in agent receives a short update when Browser or Computer
+opens, sharing changes or a tab closes in its chat. It can tell which
+tool to use and whether a window or display is shared. The update
+omits page addresses, window titles, screenshots and permission details.
+
 The desktop app uses native file and folder pickers, a Save dialog for
 downloads, and the system clipboard for copy, cut and paste. The first
 window in each process can draw Scout directly and play supported media.
@@ -152,49 +161,86 @@ directory, at `ws://localhost:9100/ahp`.
 
 ### Computer Use
 
-Choose **+ → Computer Use** or **Computer Use** in the command palette.
-Select what to share, then give the associated chat a task.
+Choose **+ → Computer** or **Computer** in the command palette in the
+macOS desktop app. Select the target, then give the associated chat a task.
 
-- **Window** is the default in the macOS desktop app. Bring a window
-  forward in its app, refresh the picker, select it and choose **Start
-  sharing**. For example, open a new title slide in Keynote and ask
-  “Use Computer Use to set the slide title to ‘Wingman demo’. Leave it
-  unsaved.”
-- **Entire Display** lets the model see multiple apps on one monitor.
-  Hide sensitive windows and notifications before selecting a monitor
-  and choosing **Share entire display**. Wingman windows are excluded.
-  Input goes to one visible app window per approval. To switch apps,
-  the model needs a new screenshot and approval.
-- **Web page** opens a fresh Scout page using the origin rules above.
-  Enter a starting address and choose **Start sharing**. Scout has no
-  system clipboard or file picker in this mode. Set
-  `WINGMAN_DISABLE_WEBFETCH=1` to disable this option.
+- **Window** is the default. Choose a window in macOS, check the local
+  preview, then choose **Start sharing**. For example, open a blank
+  TextEdit document and ask “Click the document, type ‘Hello’ and leave
+  it unsaved.” Wingman brings the selected document forward and checks
+  its focus before sending input.
+- **Entire Display** can include other apps, Wingman itself and notifications.
+  Hide sensitive content and move Wingman away from the area you want to
+  control. Check the preview and choose **Share entire display**. Wingman
+  can open installed apps. Each batch of clicks and keystrokes goes to one
+  visible window. Switching windows requires a new screenshot. If Wingman
+  is in front, click a visible field in the target app before typing.
 
-Desktop sharing requires macOS 14 or later. Allow Screen Recording for
-the preview. For input, check **System Settings → Privacy & Security**
-and the panel named in the picker. On macOS 27.3 or later, open
-**System & App Protection Override** and choose just the app you want
-Wingman Agent to control. For a local build, the picker shows the path
-to add with **+**. Approved input brings the app's front window forward.
+On macOS 15.2 and later the system picker authorizes the selected content.
+The local preview starts capture, and the chat gets access only when you
+confirm sharing. On macOS 14 through 15.1, select from the list in Wingman
+and allow Screen Recording when asked.
 
-Review proposed input directly below the screenshot in **Computer Use**.
-Select the image to enlarge it and check the numbered click targets.
-Choose **Allow once** or **Deny**. For a single window you can also
-choose **Allow for this window** or check **Allow control of this window
-until I stop sharing** before starting. This lets Wingman click, type and
-use shortcuts that may change files without asking again. Entire Display
-and Web page always require approval for each batch, even in unattended
-mode.
+Wingman checks input access before enabling sharing. For a window it
+also checks that Accessibility can identify the selected document.
+With global input access, starting a share briefly moves the pointer
+two points and puts it back without clicking. A failed check keeps the
+preview local. For a display, macOS can still require permission for
+each app as you use it.
+
+**Starting a share also allows control.** Wingman can click, type and
+use shortcuts that change files without further confirmation. Each share
+belongs to the chat that started it. Select the screenshot to enlarge it.
+
+macOS also needs to allow control of the target app. If input is blocked,
+choose **Open System Settings** beside the selected window or in the
+Computer tab. On macOS 27.3 and later, go to **Privacy & Security →
+System & App Protection Override**, add Wingman Agent and use **Choose
+Apps** to allow the target app. Earlier versions use **Device Control &
+Data Access** or **Accessibility**. Return to Wingman or choose **Check
+again**. Pending input resumes when access is granted.
 
 The model can request screenshots while sharing is active. Screenshots
 and tool calls can remain in the chat history, so keep sensitive information
 out of the shared view. **Stop**, closing the tab, or disconnecting ends
-access and clears the window grant.
+access for the chat. Your macOS settings stay in effect.
 
 The built-in agent uses the OpenAI Responses `computer` tool with the
 Wingman gateway or a compatible endpoint. No MCP server is required.
 Set `WINGMAN_COMPUTER_USE=function` for endpoints that support ordinary
 function tools with image results. Set it to `off` to disable Computer Use.
+
+#### macOS signing and permissions
+
+For builds from source, run `task install:app`. The first build with
+the macOS signing tools creates **Wingman Agent Local Development** in
+your login Keychain. Approve the prompt for `codesign` to use the key.
+Local builds reuse the certificate fingerprint saved
+in `~/Library/Application Support/Wingman Agent/local-signing-identity`.
+To use an existing local certificate, set `WINGMAN_MACOS_SIGN_IDENTITY`
+to its name or fingerprint. CI skips automatic key creation. Setting the
+variable to `-` forces ad hoc signing for local builds and snapshots.
+
+`task release:app` signs with the certificate pinned in
+`scripts/macos-release-identity`. Only its public fingerprint is in Git.
+The private key stays in the release Mac's Keychain. The release fails
+if the key is missing, and the cask publisher checks the signed app
+inside the ZIP before updating the tap. The generated key is
+non-exportable. If you lose it, switch to a new certificate by updating
+the pin and expect developers to grant access again.
+See [Apple’s guide to code identity](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+
+Switching signing identities, including the first upgrade from an ad hoc
+build, may require a fresh macOS grant even if the switch looks enabled.
+If access stops working, quit Wingman Agent, remove its stale entry in
+the affected privacy pane and add the exact copy you run.
+For `task install:app` that is `/Applications/Wingman Agent.app`. Reopen
+the app and select the target again.
+
+To test native input from a graphical session that already has permission,
+run `WINGMAN_TEST_MAC_INPUT=1 go test ./app -run TestMacComputerInput -count=1`.
+The test launches a temporary AppKit app, clicks a field in its second
+window and verifies typed text and a keypress.
 
 ## Language servers
 

@@ -30,6 +30,18 @@ BUNDLE_ID="com.adrianliechti.wingman-agent"
 LEGACY_BUNDLE_ID="com.wails.Wingman Agent"
 REPO_URL="https://github.com/adrianliechti/wingman-agent"
 
+# Check the actual ZIP before updating the tap, including in dry runs.
+verify_app() (
+  local dir fingerprint
+  fingerprint=$(cat "$(dirname "$0")/macos-release-identity")
+  [[ "$fingerprint" =~ ^[0-9A-Fa-f]{40}$ ]] || exit 1
+  dir=$(mktemp -d)
+  trap 'rm -rf "$dir"' EXIT
+  /usr/bin/ditto -x -k "$ARCHIVE" "$dir"
+  /usr/bin/codesign --verify --strict \
+    -R="identifier \"$BUNDLE_ID\" and certificate leaf = H\"$fingerprint\"" "$dir/$APP_NAME"
+)
+
 case "$CASK_NAME" in
   wingman-app)
     ARCHIVE="dist/app/${CASK_NAME}_${VERSION}_macOS_arm64.zip"
@@ -37,6 +49,7 @@ case "$CASK_NAME" in
       echo "publish-cask: archive not found: $ARCHIVE" >&2
       exit 1
     fi
+    verify_app
     SHA256="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
     echo "publish-cask: ${CASK_NAME} ${VERSION} sha256=${SHA256}" >&2
     ;;
@@ -104,12 +117,11 @@ cask "${CASK_NAME}" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: :monterey
+  depends_on macos: :sonoma
 
   app "${APP_NAME}"
 
-  # The app is not code-signed / notarized, so macOS quarantines the download
-  # and refuses to open it. Strip the quarantine attribute on install.
+  # The archive is signed at build time but isn't notarized by Apple.
   postflight_steps do
     run "/usr/bin/xattr",
         args: ["-dr", "com.apple.quarantine", "{{appdir}}/${APP_NAME}"]

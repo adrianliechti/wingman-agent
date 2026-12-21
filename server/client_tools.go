@@ -36,6 +36,36 @@ var toolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 type liveTool struct {
 	control tool.Tool
 	cancel  context.CancelFunc
+	kind    string
+}
+
+// Keep this to host-owned state. Page URLs, titles, local previews and OS
+// permission details never become automatic model input.
+func (a *Chat) tabContext() string {
+	a.project.host.mu.Lock()
+	defer a.project.host.mu.Unlock()
+	var lines []string
+	if b := a.browser; b != nil {
+		if b.control.Name == "browser" {
+			lines = append(lines, "The Scout Browser tab is shared with this chat. Use browser with action state to inspect the current page before navigating.")
+		} else {
+			lines = append(lines, "The Browser tab is open without agent access.")
+		}
+	}
+	if c := a.computer; c != nil && c.control.Name == "computer" {
+		switch c.kind {
+		case "window":
+			lines = append(lines, "The Computer tab shares one window with this chat.")
+		case "display":
+			lines = append(lines, "The Computer tab shares an entire display with this chat.")
+		case "web":
+			lines = append(lines, "The Computer tab shares one web page with this chat.")
+		}
+		lines = append(lines, "Use computer for that target. Start with a fresh screenshot.")
+	} else if a.computerTabs > 0 {
+		lines = append(lines, "The Computer tab is open but no computer target is shared. The user must start sharing before you can inspect it.")
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (a *Chat) closeLiveTools() {

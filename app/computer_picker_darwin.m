@@ -35,9 +35,11 @@ API_AVAILABLE(macos(15.2))
 @property BOOL display;
 @property uint32_t targetID;
 @property pid_t pid;
+@property (copy) NSString *title;
 @property (strong) SCStream *stream;
 @property (strong) CIImage *frame;
 @property (copy) NSString *failure;
+@property BOOL cancelled;
 @property BOOL closed;
 @property BOOL registered;
 - (void)present;
@@ -60,17 +62,18 @@ static NSUInteger captureCount;
     SCContentSharingPicker *picker = SCContentSharingPicker.sharedPicker;
     SCContentSharingPickerConfiguration *config = [SCContentSharingPickerConfiguration new];
     config.allowedPickerModes = self.display ? SCContentSharingPickerModeSingleDisplay : SCContentSharingPickerModeSingleWindow;
-    config.excludedBundleIDs = @[@"com.adrianliechti.wingman-agent"];
+    if (!self.display) config.excludedBundleIDs = @[@"com.adrianliechti.wingman-agent"];
     config.allowsChangingSelectedContent = NO;
     picker.defaultConfiguration = config;
     [picker addObserver:self];
     picker.active = YES;
-    [picker presentPickerUsingContentStyle:self.display ? SCShareableContentStyleDisplay : SCShareableContentStyleWindow];
+    // Show the standard system picker with only the requested mode enabled.
+    [picker present];
 }
 
 - (void)contentSharingPicker:(SCContentSharingPicker *)picker didCancelForStream:(SCStream *)stream {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!stream && pendingSelection == self) self.failure = @"Sharing cancelled.";
+        if (!stream && pendingSelection == self) self.cancelled = YES;
     });
 }
 
@@ -87,7 +90,7 @@ static NSUInteger captureCount;
             if (stream == self.stream) self.failure = @"The shared target changed. Start a new share.";
             return;
         }
-        if (pendingSelection != self || self.failure) return;
+        if (pendingSelection != self || self.cancelled || self.failure) return;
         pendingSelection = nil;
         CGRect bounds;
         if (self.display && filter.style == SCShareableContentStyleDisplay && filter.includedDisplays.count == 1) {
@@ -98,6 +101,7 @@ static NSUInteger captureCount;
             SCWindow *window = filter.includedWindows.firstObject;
             self.targetID = window.windowID;
             self.pid = window.owningApplication.processID;
+            self.title = window.title;
             bounds = CGRectIntegral(window.frame);
         } else {
             self.failure = @"Choose a single target of the requested kind.";
@@ -117,6 +121,8 @@ static NSUInteger captureCount;
         config.height = bounds.size.height;
         config.minimumFrameInterval = CMTimeMake(1, 12);
         config.queueDepth = 3;
+        // Start with the exact picker filter. Setting a per-stream picker
+        // configuration here sends an update before the stream has started.
         self.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
         NSError *error = nil;
         dispatch_queue_t queue = dispatch_queue_create("wingman.computer.frames", DISPATCH_QUEUE_SERIAL);
@@ -125,7 +131,11 @@ static NSUInteger captureCount;
             return;
         }
         [self.stream startCaptureWithCompletionHandler:^(NSError *error) {
-            if (error) self.failure = error.localizedDescription;
+            if (error.code == SCStreamErrorUserDeclined) {
+                self.failure = [NSString stringWithFormat:@"macOS denied screen capture. If Wingman Agent is already enabled in Screen & System Audio Recording, remove the old entry, add this copy and reopen it.\n%@", NSBundle.mainBundle.bundlePath];
+            } else if (error) {
+                self.failure = error.localizedDescription;
+            }
         }];
         __weak WMPickedCapture *weakCapture = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -189,6 +199,7 @@ int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, char **failure) {
     @autoreleasepool {
         if (@available(macOS 15.2, *)) {
             WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
+            if (capture.cancelled) return -2;
             NSString *reason = capture.failure;
             if (reason) {
                 if (failure) *failure = strdup(reason.UTF8String);
@@ -200,6 +211,19 @@ int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, char **failure) {
             return 1;
         }
         return -1;
+    }
+}
+
+// The selected title can be available on the picker filter even when
+// macOS redacts window names in CGWindowListCopyWindowInfo.
+char *wmPickTitle(void *handle) {
+    @autoreleasepool {
+        if (@available(macOS 15.2, *)) {
+            WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
+            NSString *title = capture.title;
+            if (title.length) return strdup(title.UTF8String);
+        }
+        return NULL;
     }
 }
 

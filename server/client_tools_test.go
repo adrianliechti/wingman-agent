@@ -24,6 +24,24 @@ const clientToolName = "editor_selection"
 
 const clientToolInput = `{"query":"selection","line":3}`
 
+func TestTabContextIsChatLocal(t *testing.T) {
+	project := &Project{host: &Host{}}
+	ch := &Chat{project: project, browser: &liveTool{}, computerTabs: 1}
+	other := &Chat{project: project}
+	if got := ch.tabContext(); !strings.Contains(got, "without agent access") || !strings.Contains(got, "no computer target is shared") {
+		t.Fatalf("private tabs: %q", got)
+	}
+	ch.browser.control.Name = "browser"
+	ch.computer = &liveTool{kind: "display"}
+	ch.computer.control.Name = "computer"
+	if got := ch.tabContext(); !strings.Contains(got, "action state") || !strings.Contains(got, "entire display") {
+		t.Fatalf("shared tabs: %q", got)
+	}
+	if got := other.tabContext(); got != "" {
+		t.Fatalf("unrelated chat saw %q", got)
+	}
+}
+
 // clientToolModel calls the client's tool once, then answers with its output.
 type clientToolModel struct {
 	mu    sync.Mutex

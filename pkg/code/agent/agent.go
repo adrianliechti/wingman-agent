@@ -72,11 +72,12 @@ type sessionState struct {
 	effort  *string // nil inherits the agent default; an empty value selects auto.
 
 	// Plan mode can change while a turn is running.
-	planMode   atomic.Bool
-	unattended atomic.Bool
-	reviews    reviewBreaker
-	tools      []tool.Tool
-	hostTools  atomic.Pointer[func() []tool.Tool]
+	planMode    atomic.Bool
+	unattended  atomic.Bool
+	reviews     reviewBreaker
+	tools       []tool.Tool
+	hostTools   atomic.Pointer[func() []tool.Tool]
+	hostContext atomic.Pointer[func() string]
 
 	schedules     schedule.ObservableStore
 	scriptOptions *schedule.Options
@@ -714,6 +715,15 @@ func (a *Agent) SetHostTools(sessionID string, tools func() []tool.Tool) error {
 	return nil
 }
 
+func (a *Agent) SetHostContext(sessionID string, current func() string) error {
+	s := a.session(sessionID)
+	if s == nil {
+		return fmt.Errorf("session %s not found", sessionID)
+	}
+	s.hostContext.Store(&current)
+	return nil
+}
+
 func (a *Agent) Tools(id string) []tool.Tool {
 	s := a.session(id)
 	if s == nil {
@@ -1067,6 +1077,11 @@ func (s *sessionState) contextSections() []harness.ContextSection {
 	out := make([]harness.ContextSection, len(sections))
 	for i, sec := range sections {
 		out[i] = harness.ContextSection{Title: sec.Title, Content: sec.Content}
+	}
+	if host := s.hostContext.Load(); host != nil && *host != nil {
+		if current := (*host)(); current != "" {
+			out = append(out, harness.ContextSection{Title: "Chat tabs", Content: current})
+		}
 	}
 	return out
 }

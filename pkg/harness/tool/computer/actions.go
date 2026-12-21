@@ -53,6 +53,8 @@ func (a Action) Summary() string {
 		modifiers = strings.Join(a.Keys, "+") + " + "
 	}
 	switch a.Type {
+	case "open_app": // Locally resolved. Never accepted by parseAction.
+		return fmt.Sprintf("Open %q", a.Text)
 	case "click":
 		return modifiers + fmt.Sprintf("Click %s at %d, %d", a.Button, a.Point.X, a.Point.Y)
 	case "double_click":

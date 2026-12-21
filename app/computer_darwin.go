@@ -14,12 +14,18 @@ void wmRunPickerLoop(void);
 void wmStopPickerLoop(void);
 void *wmPick(bool display);
 int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, char **failure);
+char *wmPickTitle(void *handle);
 void *wmPickFrame(void *handle, size_t *length, char **failure);
 void wmPickClose(void *handle);
 const char *wmControlPanel(void);
 bool wmInputAllowed(pid_t pid, bool prompt);
+bool wmDisplayControlAllowed(bool prompt);
+bool wmCanReadWindow(CGWindowID wid, pid_t pid, CGRect frame);
+bool wmTestPointer(void);
 bool wmFrame(CGWindowID wid, pid_t pid, bool front, CGRect *rect);
-bool wmFocus(pid_t pid, CGRect frame, bool activate);
+void wmOpenControlSettings(void);
+void wmActivate(pid_t pid, CGRect frame, bool raise);
+bool wmFocused(pid_t pid, CGRect frame);
 CGEventRef wmMouse(CGWindowID wid, CGEventType type, CGPoint local, CGMouseButton button, int count);
 void *wmScreenshot(uint32_t wid, pid_t pid, bool display, size_t *length, char **failure);
 */
@@ -51,6 +57,7 @@ type macTarget struct {
 	Display bool
 	Blocked bool
 	Own     bool
+	Active  bool
 }
 
 type macSurface struct {
@@ -61,7 +68,8 @@ type macSurface struct {
 	size        image.Point
 	activate    bool
 	windows     []macTarget
-	focused     macTarget
+	recipient   macTarget
+	launch      *macLaunch
 }
 
 // The host shares the app's executable but normally serves HTTP without a
@@ -95,8 +103,8 @@ func macTargets() ([]macTarget, error) {
 func computerTargets() ([]server.ComputerTarget, error) {
 	if C.wmHasPicker() {
 		return []server.ComputerTarget{
-			{Kind: "window", SystemPicker: true, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, false) }},
-			{Kind: "display", SystemPicker: true, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, true) }},
+			{Kind: "window", SystemPicker: true, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, false) }},
+			{Kind: "display", SystemPicker: true, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, true) }},
 		}, nil
 	}
 	targets, err := macTargets()
@@ -112,7 +120,7 @@ func computerTargets() ([]server.ComputerTarget, error) {
 		if target.Display {
 			kind = "display"
 		}
-		choices = append(choices, server.ComputerTarget{Kind: kind, Label: target.Label, Access: target.access, Open: func(ctx context.Context) (computer.Surface, error) {
+		choices = append(choices, server.ComputerTarget{Kind: kind, Label: target.Label, Access: target.access, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
@@ -122,8 +130,35 @@ func computerTargets() ([]server.ComputerTarget, error) {
 	return choices, nil
 }
 
+func testPointer() error {
+	if !C.wmTestPointer() {
+		return errors.New("Wingman couldn't verify pointer movement. Release the mouse buttons, keep the pointer still and try again.")
+	}
+	return nil
+}
+
 func (t macTarget) access(prompt bool) server.ComputerAccess {
-	access := server.ComputerAccess{Panel: C.GoString(C.wmControlPanel()), Screen: bool(C.CGPreflightScreenCaptureAccess()), App: t.App}
+	return t.permissions(prompt, bool(C.CGPreflightScreenCaptureAccess()))
+}
+
+// A picker grant already authorizes the selected content. Don't request
+// system-wide Screen Recording when checking permission to send input.
+func (w *macSurface) ControlAccess(prompt bool) server.ComputerAccess {
+	dest := w.macTarget
+	if w.Display {
+		if w.launch != nil {
+			// Opening an application with NSWorkspace posts no input.
+			return server.ComputerAccess{Screen: true, Control: true}
+		}
+		if w.recipient.PID > 0 {
+			dest = w.recipient
+		}
+	}
+	return dest.permissions(prompt, true)
+}
+
+func (t macTarget) permissions(prompt, screen bool) server.ComputerAccess {
+	access := server.ComputerAccess{Panel: C.GoString(C.wmControlPanel()), Screen: screen, App: t.App}
 	if exe, err := os.Executable(); err == nil {
 		bundle := filepath.Dir(filepath.Dir(filepath.Dir(exe)))
 		if filepath.Ext(bundle) == ".app" {
@@ -131,8 +166,20 @@ func (t macTarget) access(prompt bool) server.ComputerAccess {
 		}
 	}
 	var frame C.CGRect
-	if !t.Display && bool(C.wmFrame(t.ID, t.PID, true, &frame)) {
+	switch {
+	case t.Display:
+		access.Control = bool(C.wmDisplayControlAllowed(C.bool(prompt)))
+	case t.PID > 0 && !t.Blocked && bool(C.wmFrame(t.ID, t.PID, false, &frame)):
 		access.Control = bool(C.wmInputAllowed(t.PID, C.bool(prompt)))
+		if access.Control && !bool(C.wmCanReadWindow(t.ID, t.PID, frame)) {
+			access.Control = false
+			access.Issue = "Wingman couldn't identify this window through macOS Accessibility. Bring it forward and try again."
+		}
+	default:
+		access.Issue = "The selected window is no longer available. Choose another window."
+	}
+	if prompt && !access.Control && access.Issue == "" {
+		C.wmOpenControlSettings()
 	}
 	return access
 }
@@ -165,6 +212,9 @@ func pickDesktop(ctx context.Context, display bool) (computer.Surface, error) {
 		var pid C.pid_t
 		var failure *C.char
 		status := C.wmPickStatus(handle, &id, &pid, &failure)
+		if status == -2 {
+			return nil, context.Canceled
+		}
 		if status < 0 {
 			defer C.free(unsafe.Pointer(failure))
 			return nil, errors.New(C.GoString(failure))
@@ -180,6 +230,10 @@ func pickDesktop(ctx context.Context, display bool) (computer.Surface, error) {
 			if item.Display != display || item.ID != C.CGWindowID(id) || item.PID != pid || item.Blocked {
 				continue
 			}
+			if title := C.wmPickTitle(handle); title != nil {
+				item.Label = item.App + " — " + C.GoString(title)
+				C.free(unsafe.Pointer(title))
+			}
 			w := &macSurface{macTarget: item, capture: handle, stopped: make(chan struct{})}
 			v, err := w.View()
 			if err != nil {
@@ -192,7 +246,7 @@ func pickDesktop(ctx context.Context, display bool) (computer.Surface, error) {
 			go w.monitor(monitor)
 			return w, nil
 		}
-		return nil, errors.New("choose a visible display or the front window of an app other than Wingman")
+		return nil, errors.New("choose a visible display or a window of an app other than Wingman")
 	}
 }
 
@@ -282,6 +336,8 @@ func (w *macSurface) Screenshot(ctx context.Context) ([]byte, error) {
 	if n > tool.MaxImageSourceBytes {
 		return nil, errors.New("screenshot too large")
 	}
+	w.recipient = macTarget{}
+	w.launch = nil
 	w.activate = true
 	return C.GoBytes(data, C.int(n)), ctx.Err()
 }
@@ -295,12 +351,13 @@ func displayRecipient(windows []macTarget, view computer.View, a computer.Action
 		if window.Display || !window.Bounds.Overlaps(display) {
 			continue
 		}
-		// Reviewing a batch brings Wingman to the front. Skip that reviewer
-		// for keyboard input, but never click through its visible window.
-		if window.Own && (a.Type == "type" || a.Type == "keypress") {
-			continue
-		}
-		if a.Type != "type" && a.Type != "keypress" && !a.Point.Add(view.Origin).In(window.Bounds) {
+		if a.Type == "type" || a.Type == "keypress" {
+			// Never guess a keyboard recipient behind Wingman or on another
+			// display. The caller can click a visible field to establish focus.
+			if !window.Active || window.Own {
+				return macTarget{}, errors.New("click a visible window on this display before typing, or share that window directly")
+			}
+		} else if !a.Point.Add(view.Origin).In(window.Bounds) {
 			continue
 		}
 		if window.Blocked || window.PID <= 0 {
@@ -313,6 +370,10 @@ func displayRecipient(windows []macTarget, view computer.View, a computer.Action
 
 func (w *macSurface) InputTarget(view computer.View, actions []computer.Action) (string, error) {
 	if !w.Display {
+		return view.Target, nil
+	}
+	w.recipient = macTarget{}
+	if w.launch != nil && len(actions) > 0 && actions[0].Type == "open_app" {
 		return view.Target, nil
 	}
 	var dest macTarget
@@ -340,12 +401,18 @@ func (w *macSurface) InputTarget(view computer.View, actions []computer.Action) 
 			}
 		}
 	}
+	w.recipient = dest
 	return dest.Label + " on " + view.Target, nil
 }
 
 func (w *macSurface) inputWindow(view computer.View, a computer.Action) (macTarget, error) {
 	if !w.Display {
 		return w.macTarget, nil
+	}
+	if !w.activate && (a.Type == "type" || a.Type == "keypress") {
+		// The preceding click focused this exact window. Input still checks
+		// its PID, frame and AX focus before each key.
+		return w.recipient, nil
 	}
 	current, err := macTargets()
 	if err != nil {
@@ -355,13 +422,7 @@ func (w *macSurface) inputWindow(view computer.View, a computer.Action) (macTarg
 	if err != nil {
 		return macTarget{}, err
 	}
-	expected := w.focused
-	if w.activate {
-		expected, err = displayRecipient(w.windows, view, a)
-		if err != nil {
-			return macTarget{}, err
-		}
-	}
+	expected := w.recipient
 	if expected.ID != dest.ID || expected.PID != dest.PID || expected.Bounds != dest.Bounds {
 		return macTarget{}, errors.New("the destination window changed, take a fresh screenshot")
 	}
@@ -372,16 +433,16 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if a.Type == "open_app" {
+		return w.openApplication(ctx, a.Text)
+	}
 	dest, err := w.inputWindow(view, a)
 	if err != nil {
 		return err
 	}
-	if !C.wmInputAllowed(dest.PID, true) {
-		return fmt.Errorf("allow Wingman Agent to control %s in System Settings → Privacy & Security → %s, then try again", dest.App, C.GoString(C.wmControlPanel()))
-	}
-	frame := func() (C.CGRect, bool) {
+	frame := func(front bool) (C.CGRect, bool) {
 		var rect C.CGRect
-		if !C.wmFrame(dest.ID, dest.PID, true, &rect) {
+		if !C.wmFrame(dest.ID, dest.PID, C.bool(front), &rect) {
 			return rect, false
 		}
 		actual := dest.view(rect)
@@ -390,32 +451,55 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 		}
 		return rect, actual == view
 	}
-	// A user approves in Wingman. Bring the app forward once after this
-	// approval, then stop if focus changes instead of taking it back.
-	if w.activate {
-		w.activate = false
-		w.focused = dest
-		rect, ok := frame()
-		if !ok {
-			return errors.New("make the selected window the front window of its application first")
+	authorized := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if !C.wmFocus(dest.PID, rect, true) {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(200 * time.Millisecond):
-			}
-		}
-	}
-	check := func() error {
 		if w.capture != nil && C.wmPickStatus(w.capture, nil, nil, nil) != 1 {
 			return errors.New("macOS is no longer sharing visible content")
 		}
-		rect, ok := frame()
-		if !ok || !bool(C.wmFocus(dest.PID, rect, false)) {
+		if !C.wmInputAllowed(dest.PID, false) {
+			return fmt.Errorf("macOS no longer allows input in %s, check %s before continuing", dest.App, C.GoString(C.wmControlPanel()))
+		}
+		return nil
+	}
+	focused := func() bool {
+		rect, ok := frame(true)
+		return ok && bool(C.wmFocused(dest.PID, rect))
+	}
+	check := func() error {
+		if err := authorized(); err != nil {
+			return err
+		}
+		if !focused() {
 			return errors.New("shared window moved or lost focus")
 		}
 		return ctx.Err()
+	}
+	// Activate once per approved batch. Wait for the selected window, not
+	// just its app, and never retake focus between actions.
+	if w.activate {
+		w.activate = false
+		if err := authorized(); err != nil {
+			return err
+		}
+		rect, ok := frame(false)
+		if !ok {
+			return errors.New("shared window moved before activation")
+		}
+		_, front := frame(true)
+		C.wmActivate(dest.PID, rect, C.bool(!front))
+		deadline := time.Now().Add(time.Second)
+		for !focused() {
+			if time.Now().After(deadline) {
+				return errors.New("could not focus the selected window, bring it forward and take a fresh screenshot")
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(30 * time.Millisecond):
+			}
+		}
 	}
 	if err := check(); err != nil {
 		return err

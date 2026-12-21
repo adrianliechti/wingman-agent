@@ -3,6 +3,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <dlfcn.h>
 
 bool wmHasPicker(void);
 
@@ -26,14 +27,85 @@ bool wmInputAllowed(pid_t pid, bool prompt) {
         if (!app || wmIsWingman(pid, app.bundleIdentifier)) return false;
         NSMutableDictionary *options = [NSMutableDictionary dictionaryWithObject:@(prompt)
             forKey:(__bridge NSString *)kAXTrustedCheckOptionPrompt];
-#ifdef __MAC_27_3
         if (@available(macOS 27.3, *)) {
-            if (!app.bundleIdentifier.length) return false;
-            options[(__bridge NSString *)kAXTrustedCheckOptionTargetBundleIdentifier] = app.bundleIdentifier;
-        }
+            // Resolve the public key at runtime even when built with an older
+            // SDK. Never substitute a general grant for a missing target key.
+#ifdef __MAC_27_3
+            CFStringRef key = kAXTrustedCheckOptionTargetBundleIdentifier;
+#else
+            CFStringRef const *symbol = dlsym(RTLD_DEFAULT, "kAXTrustedCheckOptionTargetBundleIdentifier");
+            CFStringRef key = symbol ? *symbol : NULL;
 #endif
+            if (!key || !app.bundleIdentifier.length) return false;
+            options[(__bridge NSString *)key] = app.bundleIdentifier;
+            // The global post-event preflight can be false with Choose Apps.
+            // All of our events go directly to this process via CGEventPostToPid.
+            return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+        }
         if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options)) return false;
         return CGPreflightPostEventAccess() || (prompt && CGRequestPostEventAccess());
+    }
+}
+
+// At display setup there is no recipient yet. On 27.3 even a single
+// granted app suffices here. Recheck the exact app before each input.
+bool wmDisplayControlAllowed(bool prompt) {
+    @autoreleasepool {
+        NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @(prompt)};
+        if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options)) return false;
+        if (@available(macOS 27.3, *)) return true;
+        return CGPreflightPostEventAccess() || (prompt && CGRequestPostEventAccess());
+    }
+}
+
+static bool wmCursorPosition(CGPoint *point) {
+    CGEventRef event = CGEventCreate(NULL);
+    if (!event) return false;
+    *point = CGEventGetLocation(event);
+    CFRelease(event);
+    return true;
+}
+
+static bool wmNearCursor(CGPoint a, CGPoint b) {
+    // Quartz may round a fractional position to the display's pixel grid.
+    return fabs(a.x - b.x) < 1 && fabs(a.y - b.y) < 1;
+}
+
+// A cursor warp posts no events and cannot establish app-specific trust.
+// Only exercise it with global posting access. Choose Apps grants can
+// legitimately allow our process-directed events without that permission.
+bool wmTestPointer(void) {
+    if (!CGPreflightPostEventAccess()) {
+        if (@available(macOS 27.3, *)) return true;
+        return false;
+    }
+    @synchronized(NSProcessInfo.processInfo) {
+        CGPoint start, current;
+        CGDirectDisplayID display;
+        uint32_t count = 0;
+        if (!wmCursorPosition(&start) ||
+            CGGetDisplaysWithPoint(start, 1, &display, &count) != kCGErrorSuccess || !count) return false;
+        if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft) ||
+            CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonRight) ||
+            CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonCenter)) return false;
+        CGPoint next = start;
+        next.x += start.x < CGRectGetMidX(CGDisplayBounds(display)) ? 2 : -2;
+        if (CGWarpMouseCursorPosition(next) != kCGErrorSuccess) return false;
+        bool read = wmCursorPosition(&current);
+        bool moved = read && wmNearCursor(current, next);
+        // If the user moved the pointer, don't pull it back.
+        if (read && !moved && !wmNearCursor(current, start)) return false;
+        if (CGWarpMouseCursorPosition(start) != kCGErrorSuccess) return false;
+        return moved && wmCursorPosition(&current) && wmNearCursor(current, start);
+    }
+}
+
+// On newer systems an AX request can just add the requester to the list
+// behind the + button. Only open Settings on an explicit user request.
+void wmOpenControlSettings(void) {
+    @autoreleasepool {
+        NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+        [NSWorkspace.sharedWorkspace openURL:url];
     }
 }
 
@@ -45,9 +117,6 @@ char *wmTargets(void) {
             NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
                 kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
             NSMutableArray *items = [NSMutableArray array];
-            // Match wmFrame's input rule. A background window of a multi-
-            // window app cannot safely receive process-directed keystrokes.
-            NSMutableSet *seen = [NSMutableSet set];
             for (NSDictionary *entry in list) {
                 if ([entry[(__bridge id)kCGWindowLayer] intValue] != 0) continue;
                 NSNumber *pid = entry[(__bridge id)kCGWindowOwnerPID];
@@ -64,11 +133,10 @@ char *wmTargets(void) {
                 // Keep occluding windows in hit testing, but never offer them
                 // as targets or direct an event through them to another app.
                 BOOL blocked = own || !app || app.activationPolicy != NSApplicationActivationPolicyRegular ||
-                    [seen containsObject:pid] || frame.size.width < 100 || frame.size.height < 60 || !label.length;
-                [seen addObject:pid];
+                    frame.size.width < 100 || frame.size.height < 60 || !label.length;
                 [items addObject:@{@"id":entry[(__bridge id)kCGWindowNumber], @"pid":pid, @"label":label ?: @"",
                     @"app":app.localizedName ?: owner ?: @"",
-                    @"own":@(own), @"blocked":@(blocked), @"bounds":@{
+                    @"own":@(own), @"active":@(app.active), @"blocked":@(blocked), @"bounds":@{
                         @"Min":@{@"X":@(CGRectGetMinX(frame)), @"Y":@(CGRectGetMinY(frame))},
                         @"Max":@{@"X":@(CGRectGetMaxX(frame)), @"Y":@(CGRectGetMaxY(frame))}
                     }}];
@@ -111,28 +179,95 @@ bool wmFrame(CGWindowID wid, pid_t pid, bool front, CGRect *rect) {
     }
 }
 
-// AX is used only for bringing the chosen app forward and checking the
-// focused window. The event destination is always the selected PID.
-bool wmFocus(pid_t pid, CGRect frame, bool activate) {
+static bool wmMatchesFrame(AXUIElementRef window, CGRect frame) {
+    AXValueRef pos = NULL, size = NULL;
+    CGRect bounds = CGRectZero;
+    bool matches =
+        AXUIElementCopyAttributeValue(window, kAXPositionAttribute, (CFTypeRef *)&pos) == kAXErrorSuccess &&
+        AXUIElementCopyAttributeValue(window, kAXSizeAttribute, (CFTypeRef *)&size) == kAXErrorSuccess &&
+        AXValueGetValue(pos, kAXValueTypeCGPoint, &bounds.origin) &&
+        AXValueGetValue(size, kAXValueTypeCGSize, &bounds.size) &&
+        CGRectEqualToRect(CGRectIntegral(bounds), frame);
+    if (pos) CFRelease(pos);
+    if (size) CFRelease(size);
+    return matches;
+}
+
+// AX trust is advisory. Exercise the same window lookup used by activation
+// without raising a document, changing focus or sending any input.
+static AXUIElementRef wmCopyWindow(AXUIElementRef app, CGRect frame) {
+    CFArrayRef windows = NULL;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, (CFTypeRef *)&windows) != kAXErrorSuccess)
+        return NULL;
+    AXUIElementRef match = NULL;
+    for (CFIndex i = 0; i < CFArrayGetCount(windows); i++) {
+        AXUIElementRef window = CFArrayGetValueAtIndex(windows, i);
+        if (!wmMatchesFrame(window, frame)) continue;
+        if (match) {
+            match = NULL;
+            break;
+        }
+        match = window;
+    }
+    if (match) CFRetain(match);
+    CFRelease(windows);
+    return match;
+}
+
+bool wmCanReadWindow(CGWindowID wid, pid_t pid, CGRect frame) {
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    AXUIElementSetMessagingTimeout(app, 0.5);
+    // As with activation, a front document needs no search. Two documents
+    // can have identical bounds, in which case only the front one is safe.
+    CGRect front;
+    AXUIElementRef window = NULL;
+    if (wmFrame(wid, pid, true, &front) &&
+        AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&window) == kAXErrorSuccess) {
+        bool matches = wmMatchesFrame(window, frame);
+        CFRelease(window);
+        CFRelease(app);
+        return matches;
+    }
+    window = wmCopyWindow(app, frame);
+    CFRelease(app);
+    if (!window) return false;
+    CFRelease(window);
+    return true;
+}
+
+// A picker can select a second document in an app. Raise it only when
+// unambiguous. The caller verifies the actual front CGWindowID and focused
+// AX window after activation and before sending input.
+void wmActivate(pid_t pid, CGRect frame, bool raise) {
     @autoreleasepool {
         AXUIElementRef app = AXUIElementCreateApplication(pid);
         AXUIElementSetMessagingTimeout(app, 0.5);
-        if (activate) AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+        if (raise) {
+            AXUIElementRef match = wmCopyWindow(app, frame);
+            if (!match) {
+                CFRelease(app);
+                return;
+            }
+            AXUIElementPerformAction(match, kAXRaiseAction);
+            AXUIElementSetAttributeValue(match, kAXMainAttribute, kCFBooleanTrue);
+            CFRelease(match);
+        }
+        AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+        CFRelease(app);
+    }
+}
+
+bool wmFocused(pid_t pid, CGRect frame) {
+    @autoreleasepool {
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        AXUIElementSetMessagingTimeout(app, 0.5);
         CFBooleanRef front = NULL;
         AXUIElementRef window = NULL;
-        AXValueRef pos = NULL, size = NULL;
-        CGRect focused = CGRectZero;
         bool matches =
             AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute, (CFTypeRef *)&front) == kAXErrorSuccess &&
             front == kCFBooleanTrue &&
             AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&window) == kAXErrorSuccess &&
-            AXUIElementCopyAttributeValue(window, kAXPositionAttribute, (CFTypeRef *)&pos) == kAXErrorSuccess &&
-            AXUIElementCopyAttributeValue(window, kAXSizeAttribute, (CFTypeRef *)&size) == kAXErrorSuccess &&
-            AXValueGetValue(pos, kAXValueTypeCGPoint, &focused.origin) &&
-            AXValueGetValue(size, kAXValueTypeCGSize, &focused.size) &&
-            CGRectEqualToRect(CGRectIntegral(focused), CGRectIntegral(frame));
-        if (pos) CFRelease(pos);
-        if (size) CFRelease(size);
+            wmMatchesFrame(window, frame);
         if (window) CFRelease(window);
         if (front) CFRelease(front);
         CFRelease(app);
@@ -242,5 +377,52 @@ void *wmScreenshot(uint32_t wid, pid_t pid, bool display, size_t *length, char *
             return bytes;
         }
         return NULL;
+    }
+}
+
+// Resolve only installed GUI bundles, using the on-disk and localized names.
+// Never pass model text to openURL or to a command interpreter.
+char *wmApplicationPath(const char *name) {
+    @autoreleasepool {
+        NSString *query = [NSString stringWithUTF8String:name];
+        NSString *found = nil;
+        NSFileManager *files = NSFileManager.defaultManager;
+        for (NSString *root in @[@"/Applications", @"/System/Applications", @"/System/Applications/Utilities"]) {
+            for (NSString *entry in [files contentsOfDirectoryAtPath:root error:nil]) {
+                if (![entry.pathExtension isEqualToString:@"app"]) continue;
+                NSString *path = [root stringByAppendingPathComponent:entry];
+                NSBundle *bundle = [NSBundle bundleWithPath:path];
+                if (!bundle.bundleIdentifier.length || !bundle.executableURL ||
+                    [bundle.bundleIdentifier isEqualToString:@"com.adrianliechti.wingman-agent"] ||
+                    [[bundle objectForInfoDictionaryKey:@"LSBackgroundOnly"] boolValue] ||
+                    [[bundle objectForInfoDictionaryKey:@"LSUIElement"] boolValue]) continue;
+                for (NSString *label in @[entry.stringByDeletingPathExtension,
+                        [bundle objectForInfoDictionaryKey:@"CFBundleName"] ?: @"",
+                        [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @""]) {
+                    if (![label isKindOfClass:NSString.class] || [query caseInsensitiveCompare:label] != NSOrderedSame) continue;
+                    if (found && ![found isEqualToString:path]) return NULL;
+                    found = path;
+                    break;
+                }
+            }
+        }
+        return found ? strdup(found.fileSystemRepresentation) : NULL;
+    }
+}
+
+char *wmOpenApplication(const char *path) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:YES relativeToURL:nil];
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        __block NSString *failure;
+        [NSWorkspace.sharedWorkspace openApplicationAtURL:url configuration:NSWorkspaceOpenConfiguration.configuration
+            completionHandler:^(NSRunningApplication *app, NSError *error) {
+                if (!app) failure = error.localizedDescription ?: @"macOS could not open the selected app.";
+                dispatch_semaphore_signal(done);
+            }];
+        if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC))) {
+            return strdup("macOS has not finished opening the app. Check the display before trying again.");
+        }
+        return failure ? strdup(failure.UTF8String) : NULL;
     }
 }

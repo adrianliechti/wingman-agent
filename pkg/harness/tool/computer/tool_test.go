@@ -103,7 +103,7 @@ func TestComputerBatch(t *testing.T) {
 
 func TestComputerRejectsWholeInvalidBatch(t *testing.T) {
 	for _, bad := range []string{
-		`null`, `{}`, `{"type":"open"}`, `{"type":"click","x":1,"button":"left"}`,
+		`null`, `{}`, `{"type":"open"}`, `{"type":"open_app","text":"/Applications/Example.app"}`, `{"type":"click","x":1,"button":"left"}`,
 		`{"type":"click","x":1,"y":1,"button":"invalid"}`,
 		`{"type":"click","x":1,"y":1,"button":"left","keys":["B"]}`,
 		`{"type":"move","x":200,"y":0}`, `{"type":"move","x":1.5,"y":1}`,
