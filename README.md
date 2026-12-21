@@ -176,10 +176,8 @@ macOS desktop app. Select the target, then give the associated chat a task.
   visible window. Switching windows requires a new screenshot. If Wingman
   is in front, click a visible field in the target app before typing.
 
-On macOS 15.2 and later the system picker authorizes the selected content.
-The local preview starts capture, and the chat gets access only when you
-confirm sharing. On macOS 14 through 15.1, select from the list in Wingman
-and allow Screen Recording when asked.
+The macOS picker authorizes the selected content. The local preview
+starts capture, and the chat gets access only when you confirm sharing.
 
 Wingman checks input access before enabling sharing. For a window it
 also checks that Accessibility can identify the selected document.

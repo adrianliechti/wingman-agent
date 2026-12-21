@@ -4,12 +4,6 @@
 #import <CoreImage/CoreImage.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
-bool wmHasPicker(void) {
-    // Only these versions report the exact selected window or display.
-    if (@available(macOS 15.2, *)) return true;
-    return false;
-}
-
 void wmRunPickerLoop(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -30,7 +24,6 @@ void wmStopPickerLoop(void) {
 // A picker grant is carried by its filter. Rebuilding that filter from the
 // window list or asking SCScreenshotManager for a still requires separate,
 // system-wide Screen Recording access. Retain only the latest local frame.
-API_AVAILABLE(macos(15.2))
 @interface WMPickedCapture : NSObject <SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate>
 @property BOOL display;
 @property uint32_t targetID;
@@ -47,7 +40,7 @@ API_AVAILABLE(macos(15.2))
 @end
 
 // Accessed on the main queue. A picker without a stream has no request ID.
-static WMPickedCapture *pendingSelection API_AVAILABLE(macos(15.2));
+static WMPickedCapture *pendingSelection;
 static NSUInteger captureCount;
 
 @implementation WMPickedCapture
@@ -186,31 +179,25 @@ static NSUInteger captureCount;
 @end
 
 void *wmPick(bool display) {
-    if (@available(macOS 15.2, *)) {
-        WMPickedCapture *capture = [WMPickedCapture new];
-        capture.display = display;
-        dispatch_async(dispatch_get_main_queue(), ^{ [capture present]; });
-        return (__bridge_retained void *)capture;
-    }
-    return NULL;
+    WMPickedCapture *capture = [WMPickedCapture new];
+    capture.display = display;
+    dispatch_async(dispatch_get_main_queue(), ^{ [capture present]; });
+    return (__bridge_retained void *)capture;
 }
 
 int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, char **failure) {
     @autoreleasepool {
-        if (@available(macOS 15.2, *)) {
-            WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
-            if (capture.cancelled) return -2;
-            NSString *reason = capture.failure;
-            if (reason) {
-                if (failure) *failure = strdup(reason.UTF8String);
-                return -1;
-            }
-            if (!capture.frame) return 0;
-            if (wid) *wid = capture.targetID;
-            if (pid) *pid = capture.pid;
-            return 1;
+        WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
+        if (capture.cancelled) return -2;
+        NSString *reason = capture.failure;
+        if (reason) {
+            if (failure) *failure = strdup(reason.UTF8String);
+            return -1;
         }
-        return -1;
+        if (!capture.frame) return 0;
+        if (wid) *wid = capture.targetID;
+        if (pid) *pid = capture.pid;
+        return 1;
     }
 }
 
@@ -218,45 +205,38 @@ int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, char **failure) {
 // macOS redacts window names in CGWindowListCopyWindowInfo.
 char *wmPickTitle(void *handle) {
     @autoreleasepool {
-        if (@available(macOS 15.2, *)) {
-            WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
-            NSString *title = capture.title;
-            if (title.length) return strdup(title.UTF8String);
-        }
+        WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
+        NSString *title = capture.title;
+        if (title.length) return strdup(title.UTF8String);
         return NULL;
     }
 }
 
 void *wmPickFrame(void *handle, size_t *length, char **failure) {
     @autoreleasepool {
-        if (@available(macOS 15.2, *)) {
-            WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
-            CIImage *frame = capture.frame;
-            if (capture.failure || !frame) {
-                *failure = strdup("The selected content is not currently visible.");
-                return NULL;
-            }
-            static CIContext *context;
-            static dispatch_once_t once;
-            dispatch_once(&once, ^{ context = [CIContext contextWithOptions:nil]; });
-            CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            NSData *png = [context PNGRepresentationOfImage:frame format:kCIFormatRGBA8 colorSpace:color options:@{}];
-            CGColorSpaceRelease(color);
-            if (!png.length || capture.failure) return NULL;
-            void *bytes = malloc(png.length);
-            if (bytes) {
-                *length = png.length;
-                memcpy(bytes, png.bytes, *length);
-            }
-            return bytes;
+        WMPickedCapture *capture = (__bridge WMPickedCapture *)handle;
+        CIImage *frame = capture.frame;
+        if (capture.failure || !frame) {
+            *failure = strdup("The selected content is not currently visible.");
+            return NULL;
         }
-        return NULL;
+        static CIContext *context;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ context = [CIContext contextWithOptions:nil]; });
+        CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        NSData *png = [context PNGRepresentationOfImage:frame format:kCIFormatRGBA8 colorSpace:color options:@{}];
+        CGColorSpaceRelease(color);
+        if (!png.length || capture.failure) return NULL;
+        void *bytes = malloc(png.length);
+        if (bytes) {
+            *length = png.length;
+            memcpy(bytes, png.bytes, *length);
+        }
+        return bytes;
     }
 }
 
 void wmPickClose(void *handle) {
-    if (@available(macOS 15.2, *)) {
-        WMPickedCapture *capture = (__bridge_transfer WMPickedCapture *)handle;
-        dispatch_async(dispatch_get_main_queue(), ^{ [capture close]; });
-    }
+    WMPickedCapture *capture = (__bridge_transfer WMPickedCapture *)handle;
+    dispatch_async(dispatch_get_main_queue(), ^{ [capture close]; });
 }

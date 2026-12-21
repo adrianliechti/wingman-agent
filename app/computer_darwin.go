@@ -9,7 +9,6 @@ package main
 #include <stdlib.h>
 
 char *wmTargets(void);
-bool wmHasPicker(void);
 void wmRunPickerLoop(void);
 void wmStopPickerLoop(void);
 void *wmPick(bool display);
@@ -27,7 +26,6 @@ void wmOpenControlSettings(void);
 void wmActivate(pid_t pid, CGRect frame, bool raise);
 bool wmFocused(pid_t pid, CGRect frame);
 CGEventRef wmMouse(CGWindowID wid, CGEventType type, CGPoint local, CGMouseButton button, int count);
-void *wmScreenshot(uint32_t wid, pid_t pid, bool display, size_t *length, char **failure);
 */
 import "C"
 
@@ -75,9 +73,6 @@ type macSurface struct {
 // The host shares the app's executable but normally serves HTTP without a
 // run loop. ScreenCaptureKit delivers picker callbacks on the main queue.
 func runDesktopHost(args []string) error {
-	if !C.wmHasPicker() {
-		return runHost(args)
-	}
 	done := make(chan error, 1)
 	go func() {
 		done <- runHost(args)
@@ -90,7 +85,7 @@ func runDesktopHost(args []string) error {
 func macTargets() ([]macTarget, error) {
 	list := C.wmTargets()
 	if list == nil {
-		return nil, errors.New("Desktop sharing requires macOS 14 or later.")
+		return nil, errors.New("macOS did not list the open windows and displays")
 	}
 	defer C.free(unsafe.Pointer(list))
 	var targets []macTarget
@@ -101,33 +96,10 @@ func macTargets() ([]macTarget, error) {
 }
 
 func computerTargets() ([]server.ComputerTarget, error) {
-	if C.wmHasPicker() {
-		return []server.ComputerTarget{
-			{Kind: "window", SystemPicker: true, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, false) }},
-			{Kind: "display", SystemPicker: true, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, true) }},
-		}, nil
-	}
-	targets, err := macTargets()
-	if err != nil {
-		return nil, err
-	}
-	var choices []server.ComputerTarget
-	for _, target := range targets {
-		if target.Blocked {
-			continue
-		}
-		kind := "window"
-		if target.Display {
-			kind = "display"
-		}
-		choices = append(choices, server.ComputerTarget{Kind: kind, Label: target.Label, Access: target.access, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			return &macSurface{macTarget: target}, nil
-		}})
-	}
-	return choices, nil
+	return []server.ComputerTarget{
+		{Kind: "window", SystemPicker: true, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, false) }},
+		{Kind: "display", SystemPicker: true, TestControl: testPointer, Open: func(ctx context.Context) (computer.Surface, error) { return pickDesktop(ctx, true) }},
+	}, nil
 }
 
 func testPointer() error {
@@ -135,10 +107,6 @@ func testPointer() error {
 		return errors.New("Wingman couldn't verify pointer movement. Release the mouse buttons, keep the pointer still and try again.")
 	}
 	return nil
-}
-
-func (t macTarget) access(prompt bool) server.ComputerAccess {
-	return t.permissions(prompt, bool(C.CGPreflightScreenCaptureAccess()))
 }
 
 // A picker grant already authorizes the selected content. Don't request
@@ -154,11 +122,11 @@ func (w *macSurface) ControlAccess(prompt bool) server.ComputerAccess {
 			dest = w.recipient
 		}
 	}
-	return dest.permissions(prompt, true)
+	return dest.permissions(prompt)
 }
 
-func (t macTarget) permissions(prompt, screen bool) server.ComputerAccess {
-	access := server.ComputerAccess{Panel: C.GoString(C.wmControlPanel()), Screen: screen, App: t.App}
+func (t macTarget) permissions(prompt bool) server.ComputerAccess {
+	access := server.ComputerAccess{Panel: C.GoString(C.wmControlPanel()), Screen: true, App: t.App}
 	if exe, err := os.Executable(); err == nil {
 		bundle := filepath.Dir(filepath.Dir(filepath.Dir(exe)))
 		if filepath.Ext(bundle) == ".app" {
@@ -188,9 +156,6 @@ func (t macTarget) permissions(prompt, screen bool) server.ComputerAccess {
 // filter also backs the stream, so a different window can never replace it.
 func pickDesktop(ctx context.Context, display bool) (computer.Surface, error) {
 	handle := C.wmPick(C.bool(display))
-	if handle == nil {
-		return nil, errors.New("the macOS sharing picker is unavailable")
-	}
 	defer func() {
 		if handle != nil {
 			C.wmPickClose(handle)
@@ -319,12 +284,7 @@ func (w *macSurface) Screenshot(ctx context.Context) ([]byte, error) {
 	}
 	var n C.size_t
 	var failure *C.char
-	var data unsafe.Pointer
-	if w.capture != nil {
-		data = C.wmPickFrame(w.capture, &n, &failure)
-	} else {
-		data = C.wmScreenshot(C.uint32_t(w.ID), w.PID, C.bool(w.Display), &n, &failure)
-	}
+	data := C.wmPickFrame(w.capture, &n, &failure)
 	if failure != nil {
 		defer C.free(unsafe.Pointer(failure))
 		return nil, errors.New(C.GoString(failure))
