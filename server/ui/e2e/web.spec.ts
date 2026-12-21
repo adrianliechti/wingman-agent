@@ -3706,6 +3706,22 @@ test("resizes and collapses the unified side panel", async ({ page }) => {
 	await toolbar.getByRole("button", { name: "Show Side Panel" }).click();
 	await expect(sidePanel).toHaveCSS("width", "480px");
 	await expect(sideContent).toHaveCSS("opacity", "1");
+
+	// Hiding uses the same spot at the panel's outer edge.
+	const hide = toolbar.getByRole("button", { name: "Hide Side Panel" });
+	const shown = await hide.boundingBox();
+	expect(shown).not.toBeNull();
+	await hide.click();
+	await expect(sidePanel).toHaveCSS("width", "0px");
+	const show = toolbar.getByRole("button", { name: "Show Side Panel" });
+	await expect
+		.poll(async () => {
+			const box = await show.boundingBox();
+			return box ? Math.round(box.x - shown!.x) : null;
+		})
+		.toBe(0);
+	await show.click();
+	await expect(sidePanel).toHaveCSS("width", "480px");
 });
 test("moves the sidebar between sides and persists its position", async ({
 	page,

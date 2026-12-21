@@ -44,6 +44,7 @@ import {
 	PanelBottom,
 	PanelLeftClose,
 	PanelLeftOpen,
+	PanelRightClose,
 	PanelRightOpen,
 	PanelTop,
 	Plug,
@@ -428,6 +429,7 @@ export default function App() {
 	const sidebarPosition = sidebarLayout.position;
 	const sidebarOnRight = sidebarPosition === "right";
 	const SidePanelOpenIcon = sidebarOnRight ? PanelRightOpen : PanelLeftOpen;
+	const SidePanelCloseIcon = sidebarOnRight ? PanelRightClose : PanelLeftClose;
 	// The chat tab beside which the agents show: one at a time.
 	const [agentsTab, setAgentsTab] = useState<string | null>(null);
 	// The session list belongs to the window, not to a tab: it stays at the
@@ -2900,11 +2902,30 @@ export default function App() {
 		</aside>
 	);
 	const renderSidePanelTitlebar = () => {
+		// The toggle keeps its place at the outer edge whether the panel is
+		// shown or hidden, like the sessions toggle.
+		const toggle = (
+			<button
+				type="button"
+				data-window-panel-toggle={sidebarPosition}
+				className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-dim transition-colors hover:!bg-bg-hover hover:text-fg"
+				onClick={toggleSidePanel}
+				aria-pressed={sidePanelDocked}
+				title={sidePanelDocked ? "Hide Side Panel" : "Show Side Panel"}
+				aria-label={sidePanelDocked ? "Hide Side Panel" : "Show Side Panel"}
+			>
+				{sidePanelDocked ? (
+					<SidePanelCloseIcon size={13} />
+				) : (
+					<SidePanelOpenIcon size={13} />
+				)}
+			</button>
+		);
 		return (
 			<div
 				data-window-interactive
 				data-titlebar-side-panel={sidebarPosition}
-				className={`relative z-20 flex shrink-0 items-center overflow-hidden ${sidePanelDocked ? (sidebarOnRight ? "pr-2" : "pl-2") : "gap-1 px-1"}`}
+				className={`relative z-20 flex shrink-0 items-center gap-1 overflow-hidden px-1 ${sidePanelDocked && sidebarOnRight ? "flex-row-reverse" : ""}`}
 				style={{
 					width: sidePanelDocked
 						? sidebarOnRight
@@ -2915,18 +2936,8 @@ export default function App() {
 						: `${collapsedSideTitlebarWidth}px`,
 				}}
 			>
-				{sidePanelCollapsed ? (
-					<button
-						type="button"
-						data-window-panel-toggle={sidebarPosition}
-						className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-dim transition-colors hover:!bg-bg-hover hover:text-fg"
-						onClick={toggleSidePanel}
-						title="Show Side Panel"
-						aria-label="Show Side Panel"
-					>
-						<SidePanelOpenIcon size={13} />
-					</button>
-				) : (
+				{toggle}
+				{sidePanelDocked && (
 					<div
 						data-titlebar-workspace-tabs
 						className="min-w-0 flex-1 self-stretch"
