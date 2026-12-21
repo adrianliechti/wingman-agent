@@ -117,7 +117,7 @@ tasks:
     deps: [build:ui]
     dir: app
     cmds:
-      - go tool appbundle -name "Wingman Agent" -id com.adrianliechti.wingman-agent -description "Wingman Agent" -company "Adrian Liechti" -copyright "© Adrian Liechti" -microphone "Wingman uses the microphone for voice input." -package .
+      - go tool appbundle -name "Wingman Agent" -id com.adrianliechti.wingman-agent -description "Wingman Agent" -company "Adrian Liechti" -copyright "© Adrian Liechti" -microphone "Wingman uses the microphone for voice input." -package . -minos 26.0
       - cmd: sh ../scripts/prepare-macos-app.sh "build/bin/Wingman Agent.app"
         platforms: [darwin]
 

@@ -19,8 +19,8 @@ github.com/adrianliechti/go-extract v0.0.0-20261029154039-97b29af3f71f h1:YosMo9
 github.com/adrianliechti/go-extract v0.0.0-20261029154039-97b29af3f71f/go.mod h1:LZKkKLbEJucjbYH003wJSifMPs9lVWI7LGpCpyXo4q0=
 github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393 h1:4ysV+vhXMYhezzSueGXZBMCm+Jxz48r0MNgcb0kWF2s=
 github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393/go.mod h1:PYWwD8FhhWYnxb6GgqcC/Gn75MD7U590kysL8TICTpE=
-github.com/adrianliechti/go-shell v0.1.13-0.20261220195249-0a3941f3fff4 h1:OB6BMBx3BEp1vSoW0uTUgeraQJtuwnAbzbyqWZ/FDuo=
-github.com/adrianliechti/go-shell v0.1.13-0.20261220195249-0a3941f3fff4/go.mod h1:WwNDLx2RxEuyTc8kb90wyytIG21QfTL4yjnLyAtU9uo=
+github.com/adrianliechti/go-shell v0.1.13-0.20261221141115-43463a62b05f h1:pykftqpSgp66P1zX9B5iOk+DfKwRwtcqjL4JYf/i++0=
+github.com/adrianliechti/go-shell v0.1.13-0.20261221141115-43463a62b05f/go.mod h1:WwNDLx2RxEuyTc8kb90wyytIG21QfTL4yjnLyAtU9uo=
 github.com/adrianliechti/scout v0.1.6-0.20261220195610-06948d0d788d h1:b7My53qZQrWDYZo9kFdktml8/jXu+OQxfVFIJWYHULQ=
 github.com/adrianliechti/scout v0.1.6-0.20261220195610-06948d0d788d/go.mod h1:aBjDSOF9N5mJA/gD5mQZWjoNUyvv5R1mdfV75l+bqRo=
 github.com/alecthomas/assert/v2 v2.11.0 h1:2Q9r3ki8+JYXvGsDyBXwH3LcJ+WK5D0gc5E8vS6K3D0=
