@@ -3,68 +3,20 @@ import { useEffect, useId, useState } from "react";
 import { useColorScheme } from "../hooks/useColorScheme";
 import { PanZoomCanvas } from "./PanZoomCanvas";
 
-function prepareSVG(svg: string) {
-	// Mermaid's C4 renderer currently emits xlink:href for person icons without
-	// declaring the namespace. Inline HTML accepts it, but an isolated SVG image
-	// is correctly rejected as malformed XML, leaving an otherwise empty canvas.
-	let normalized =
-		svg.includes("xlink:href") && !svg.includes("xmlns:xlink")
-			? svg.replace(/<svg\b/, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"')
-			: svg;
-	const document = new DOMParser().parseFromString(normalized, "image/svg+xml");
-	const root = document.documentElement;
-	if (root.getAttribute("aria-roledescription") === "c4") {
-		const groups = Array.from(root.children).filter(
-			(child): child is SVGGElement => child.tagName.toLowerCase() === "g",
-		);
-		const relationships = groups.filter((group) =>
-			Array.from(group.children).some(
-				(child) => child.getAttribute("marker-end") !== null,
-			),
-		);
-		const firstNode = groups.find(
-			(group) =>
-				!relationships.includes(group) &&
-				Array.from(group.children).some(
-					(child) =>
-						child.tagName.toLowerCase() === "rect" &&
-						child.getAttribute("fill") !== "none",
-				),
-		);
-		if (firstNode) {
-			for (const relationship of relationships) {
-				root.insertBefore(relationship, firstNode);
-			}
-			normalized = new XMLSerializer().serializeToString(root);
-		}
-	}
-	const viewBox = (root.getAttribute("viewBox") ?? "")
-		.trim()
-		.split(/[\s,]+/)
-		.map(Number);
-	const width = viewBox[2];
-	const height = viewBox[3];
-	const size =
-		Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0
-			? { width, height }
-			: null;
-	return { normalized, size };
-}
-
 export function MermaidPreview({ text, path }: { text: string; path: string }) {
 	const scheme = useColorScheme();
 	const reactId = useId();
-	const [imageURL, setImageURL] = useState<string | null>(null);
-	const [size, setSize] = useState<{ width: number; height: number } | null>(
-		null,
-	);
+	const [preview, setPreview] = useState<{
+		url: string;
+		width: number;
+		height: number;
+	} | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	const [previousInput, setPreviousInput] = useState({ text, scheme });
 	if (previousInput.text !== text || previousInput.scheme !== scheme) {
 		setPreviousInput({ text, scheme });
-		setImageURL(null);
-		setSize(null);
+		setPreview(null);
 		setError(null);
 	}
 
@@ -72,25 +24,22 @@ export function MermaidPreview({ text, path }: { text: string; path: string }) {
 		let active = true;
 		let nextURL: string | null = null;
 
-		void import("mermaid")
+		void import("@mermaid-js/mermaid-max")
 			.then(async ({ default: mermaid }) => {
-				mermaid.initialize({
-					startOnLoad: false,
-					securityLevel: "strict",
-					suppressErrorRendering: true,
-					theme: scheme === "dark" ? "redux-dark-color" : "redux-color",
-				});
-				const renderId = `mermaid-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-				const { svg } = await mermaid.render(renderId, text);
 				if (!active) return;
-				const prepared = prepareSVG(svg);
+				const renderId = `mermaid-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+				const { svg, width, height } = await mermaid.render(renderId, text, {
+					config: {
+						securityLevel: "strict",
+						layout: "elk",
+						theme: scheme === "dark" ? "redux-dark-color" : "redux-color",
+					},
+				});
+				if (!active) return;
 				nextURL = URL.createObjectURL(
-					new Blob([prepared.normalized], {
-						type: "image/svg+xml;charset=utf-8",
-					}),
+					new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
 				);
-				setSize(prepared.size);
-				setImageURL(nextURL);
+				setPreview({ url: nextURL, width, height });
 			})
 			.catch((reason: unknown) => {
 				if (!active) return;
@@ -114,7 +63,7 @@ export function MermaidPreview({ text, path }: { text: string; path: string }) {
 		);
 	}
 
-	if (!imageURL) {
+	if (!preview) {
 		return (
 			<div className="flex h-full items-center justify-center text-fg-dim">
 				<Loader2
@@ -129,26 +78,18 @@ export function MermaidPreview({ text, path }: { text: string; path: string }) {
 	return (
 		<div data-mermaid-preview className="h-full min-h-0 w-full">
 			<PanZoomCanvas
-				width={size?.width ?? 0}
-				height={size?.height ?? 0}
-				fitKey={size ? imageURL : null}
+				width={preview.width}
+				height={preview.height}
+				fitKey={preview.url}
 				wheelMode="zoom-only"
 			>
 				<img
-					src={imageURL}
+					src={preview.url}
 					alt={`Preview of ${path}`}
 					draggable={false}
-					onLoad={(event) => {
-						if (size) return;
-						const image = event.currentTarget;
-						setSize({
-							width: image.naturalWidth || 800,
-							height: image.naturalHeight || 600,
-						});
-					}}
 					onError={() => setError(`Could not load the rendered ${path}`)}
 					className="absolute top-0 left-0 max-w-none"
-					style={size ? { width: size.width, height: size.height } : undefined}
+					style={{ width: preview.width, height: preview.height }}
 				/>
 			</PanZoomCanvas>
 		</div>

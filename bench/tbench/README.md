@@ -25,7 +25,7 @@ Set either `WINGMAN_URL` with an optional `WINGMAN_TOKEN`, or `OPENAI_API_KEY`
 with an optional `OPENAI_BASE_URL`. The endpoint must be reachable from the
 selected sandbox, including from Modal for cloud runs.
 
-The Taskfile installs Harbor 0.24.0 with its Modal dependencies in an isolated
+The Taskfile installs Harbor 0.25.0 with its Modal dependencies in an isolated
 Python 3.12 environment automatically, using `bench/uv.lock`.
 
 ## Run tasks
@@ -84,6 +84,9 @@ full-budget Terminal-Bench scores.
 The comparison's [Docker overlay](docker-smoke.yaml) uses Docker's existing
 bridge for these single-service tasks and their separate verifiers. It avoids
 allocating new Compose networks on hosts with exhausted address pools.
+Harbor is pinned to 0.25.0 because 0.26.0 introduced validation that rejects
+`environment.kwargs.extra_docker_compose`. The top-level environment option
+applies the overlay only to the agent and leaves out the separate verifier.
 
 Both agents connect to the same Wingman gateway at
 `http://host.docker.internal:4242` by default. Override `WINGMAN_BENCH_URL` and

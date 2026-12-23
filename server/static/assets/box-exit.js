@@ -1,0 +1,1 @@
+function e(e,t,n,r){let i=n===0?1/0:e/Math.abs(n),a=r===0?1/0:t/Math.abs(r);return Math.min(i,a)}export{e as t};

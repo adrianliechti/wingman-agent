@@ -26,7 +26,7 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 	approvals := &hostApprovals{approved: map[string]bool{}}
 
 	lines := []string{
-		"Read a known HTTP(S) URL: documentation, issues, changelogs, API responses, supported documents (PDF, Office, RTF, email), or images. Use exec/curl to save downloads or make custom HTTP requests.",
+		"Read a known HTTP(S) URL: documentation, issues, changelogs, API responses, supported documents (PDF, Office, OpenDocument, EPUB, RTF, email), or images. Use exec/curl to save downloads or make custom HTTP requests.",
 		fmt.Sprintf("Scout navigates directly to the URL in an isolated browser and reads the rendered page as Markdown with links. Only same-origin GET and HEAD resources can load. Use browser for the live tab when available. Text/document sources are limited to %d MiB; oversized text returns a marked preview, while oversized documents return an error. Text output is capped at %d KiB with a truncation notice. PDF pages that need OCR are reported.", maxReadBytes/(1024*1024), maxOutputBytes/1024),
 		fmt.Sprintf("PNG, JPEG, GIF, and WebP responses are attached as images. Sources up to %dMB and 64 megapixels are supported; large images are resized to fit attachment limits. Resized GIFs show the first frame; animated WebP must already fit attachment limits. Other binary content is rejected; SVG remains text.", tool.MaxImageSourceBytes/(1024*1024)),
 		"Use URLs supplied by the user, found in workspace/search results, or known documentation URLs; do not invent URLs.",
