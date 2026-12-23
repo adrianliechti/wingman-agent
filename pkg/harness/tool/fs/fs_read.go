@@ -27,7 +27,7 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 		Name:   "read",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
 
-		Description: fmt.Sprintf("Read a file as numbered text (including HTML/SVG). At %d KiB continue from the returned offset. PDF, RTF, Office, EML and MSG convert to Markdown. PNG, JPEG, GIF and WebP attach as images up to %d MB and 64 MP. Resizing keeps only the first GIF frame. Animated WebP must fit. Other binaries rejected.", DefaultMaxBytes/1024, tool.MaxImageSourceBytes/(1024*1024)),
+		Description: fmt.Sprintf("Read a file as numbered text (including HTML/SVG). At %d KiB continue from the returned offset. PDF, RTF, Office, OpenDocument, EPUB, EML and MSG convert to Markdown. PNG, JPEG, GIF and WebP attach as images up to %d MB and 64 MP. Resizing keeps only the first GIF frame. Animated WebP must fit. Other binaries rejected.", DefaultMaxBytes/1024, tool.MaxImageSourceBytes/(1024*1024)),
 
 		Parameters: map[string]any{
 			"type": "object",

@@ -14,7 +14,11 @@ import {
 	changesetReducer,
 } from "@microsoft/agent-host-protocol";
 import { AHPConnection } from "../src/state/ahpConnection.ts";
-import { SessionStatus } from "../src/state/ahpValues.ts";
+import {
+	ActionType,
+	PendingMessageKind,
+	SessionStatus,
+} from "../src/state/ahpValues.ts";
 import { WorkspaceClient } from "../src/state/workspaceClient.ts";
 import { setWorkspaceHTTP } from "../src/api/http.ts";
 import { streamWorkspaceSearch } from "../src/api/search.ts";
@@ -436,7 +440,7 @@ test(
 			},
 		);
 		await t.test(
-			"pending messages edit and remove through standard AHP actions",
+			"queued messages can be edited, steered and removed across AHP 1.0 and 1.1",
 			async () => {
 				await browser.send(key, "queued");
 				await until(
@@ -457,11 +461,47 @@ test(
 				const id = chat.state.queuedMessages[0].id;
 				await browser.updateQueued(key, id, "edited");
 				await until(
-					() => chat.state.queuedMessages[0]?.message.text === "edited",
+					() =>
+						chat.state.queuedMessages[0]?.message.text === "edited" &&
+						legacyChat.state.queuedMessages?.[0]?.message.text === "edited",
 					"queue update",
 				);
+				// Only the 1.0 reducer stores steering outside the queue.
+				const pending = {
+					type: ActionType.ChatPendingMessageSet,
+					id,
+					message: chat.state.queuedMessages[0].message,
+				} as const;
+				await ahp.dispatch(chatURI, {
+					...pending,
+					kind: PendingMessageKind.Steering,
+				});
+				await until(
+					() =>
+						chat.state.queuedMessages?.[0]?.kind === "steering" &&
+						legacyChat.state.steeringMessage?.id === id,
+					"steering update",
+				);
+				assert.equal(chat.state.queuedMessages[0].id, id);
+				assert.ok(!legacyChat.state.queuedMessages?.length);
+				await ahp.dispatch(chatURI, {
+					...pending,
+					kind: PendingMessageKind.Queued,
+				});
+				await until(
+					() =>
+						chat.state.queuedMessages?.[0]?.kind === "queued" &&
+						legacyChat.state.queuedMessages?.[0]?.id === id,
+					"return steering message to queue",
+				);
+				assert.equal(legacyChat.state.steeringMessage, undefined);
 				await browser.removeQueued(key, id);
-				await until(() => !chat.state.queuedMessages?.length, "queue removal");
+				await until(
+					() =>
+						!chat.state.queuedMessages?.length &&
+						!legacyChat.state.queuedMessages?.length,
+					"queue removal",
+				);
 			},
 		);
 		await t.test(

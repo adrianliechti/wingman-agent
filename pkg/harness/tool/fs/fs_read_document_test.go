@@ -128,18 +128,27 @@ func TestReadToolSniffsDocumentsBeforeTextSizeThreshold(t *testing.T) {
 	}
 }
 
-func TestReadToolReportsMalformedPDF(t *testing.T) {
+func TestReadToolReportsMalformedDocuments(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "broken.pdf"), []byte("%PDF-1.7\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if _, err := ReadTool(root).Execute(t.Context(), map[string]any{"file_path": "broken.pdf"}); err == nil || !strings.Contains(err.Error(), "read document") {
-		t.Fatalf("malformed PDF error = %v", err)
+	for _, tc := range []struct{ name, data string }{
+		{"broken.pdf", "%PDF-1.7\n"},
+		// Without a ZIP signature, the extension must still select the document reader.
+		{"broken.odt", "incomplete"},
+		{"broken.ods", "incomplete"},
+		{"broken.odp", "incomplete"},
+		{"broken.EPUB", "incomplete"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, tc.name), []byte(tc.data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadTool(root).Execute(t.Context(), map[string]any{"file_path": tc.name}); err == nil || !strings.Contains(err.Error(), "read document") {
+			t.Errorf("%s error = %v", tc.name, err)
+		}
 	}
 }
 

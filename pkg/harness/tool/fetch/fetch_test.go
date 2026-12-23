@@ -79,6 +79,17 @@ func TestFetchDecodesHTMLCharset(t *testing.T) {
 	}
 }
 
+func TestStaticHTMLServedAsPlainText(t *testing.T) {
+	src := []byte("<!doctype html><p>caf\xe9 <a href=\"next\">more</a></p><script>hidden()</script>")
+	got, err := htmlToText(t.Context(), src, "https://example.com/docs/", "text/plain; charset=iso-8859-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "café [more](https://example.com/docs/next)" {
+		t.Fatalf("static HTML = %q", got)
+	}
+}
+
 func TestFetchPlainTextPassthrough(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -263,6 +274,22 @@ func TestFetchHostApprovalGate(t *testing.T) {
 	}
 	if prompts != 2 {
 		t.Fatalf("prompts = %d, want 2 (decline + approve, then remembered)", prompts)
+	}
+}
+
+func TestFetchOpenDocumentAndEPUBHints(t *testing.T) {
+	for _, tc := range []struct{ path, mediaType string }{
+		{"/report.odt", "application/vnd.oasis.opendocument.text"},
+		{"/sheet.ods", "application/vnd.oasis.opendocument.spreadsheet"},
+		{"/slides.odp", "application/vnd.oasis.opendocument.presentation"},
+		{"/book.EPUB", "application/epub+zip"},
+	} {
+		if !isFetchedDocument(nil, tc.path, "") || !isFetchedDocument(nil, "/download", tc.mediaType) {
+			t.Errorf("missing document hint for %s or %s", tc.path, tc.mediaType)
+		}
+		if isFetchedDocument(nil, tc.path, "text/html") {
+			t.Errorf("HTML response at %s treated as a document", tc.path)
+		}
 	}
 }
 

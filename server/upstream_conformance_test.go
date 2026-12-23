@@ -182,7 +182,10 @@ func fixtureRequest(body []byte) ([]byte, error) {
 		return nil, err
 	}
 	var input []map[string]json.RawMessage
-	if err := json.Unmarshal(request["input"], &input); err != nil {
+	if raw := bytes.TrimSpace(request["input"]); len(raw) > 0 && raw[0] == '"' {
+		// The Responses API also accepts a string as a single user message.
+		input = []map[string]json.RawMessage{{"role": json.RawMessage(`"user"`), "content": raw}}
+	} else if err := json.Unmarshal(raw, &input); err != nil {
 		return nil, err
 	}
 	for _, item := range input {
@@ -246,5 +249,21 @@ func TestAHPFixtureRequest(t *testing.T) {
 	_, err = fixtureRequest([]byte(`{"input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}`))
 	if err == nil {
 		t.Fatal("image input was silently flattened to text")
+	}
+}
+
+func TestAHPFixtureStringInput(t *testing.T) {
+	got, err := fixtureRequest([]byte(`{"input":"hello\n雪"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Input []struct{ Role, Content string }
+	}
+	if err := json.Unmarshal(got, &request); err != nil {
+		t.Fatal(err)
+	}
+	if len(request.Input) != 1 || request.Input[0].Role != "user" || request.Input[0].Content != "hello\n雪" {
+		t.Fatalf("adapted request = %s", got)
 	}
 }

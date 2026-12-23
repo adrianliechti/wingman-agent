@@ -39,11 +39,13 @@ func htmlToText(ctx context.Context, src []byte, pageURL, contentType string, tr
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	// We already identified HTML, even if the server declared text/plain.
+	// Use the original header for decoding without selecting the text extractor.
 	doc, err := extract.Extract(ctx, extract.Input{
-		MediaType: contentType,
+		MediaType: "text/html",
 		Data:      src,
 	}, extract.Options{
-		HTML: extract.HTMLOptions{BaseURL: pageURL},
+		HTML: extract.HTMLOptions{BaseURL: pageURL, ContentType: contentType},
 	})
 	if ctx.Err() != nil {
 		return "", ctx.Err()
@@ -103,11 +105,14 @@ func isFetchedDocument(data []byte, urlPath, contentType string) bool {
 		strings.Contains(ct, "text/rtf") ||
 		strings.Contains(ct, "officedocument") ||
 		strings.Contains(ct, "application/vnd.ms-") ||
+		strings.Contains(ct, "application/vnd.oasis.opendocument.") ||
+		strings.Contains(ct, "application/epub+zip") ||
 		strings.Contains(ct, "message/rfc822") {
 		return true
 	}
 	switch strings.ToLower(path.Ext(urlPath)) {
 	case ".pdf", ".rtf",
+		".odt", ".ods", ".odp", ".epub",
 		".docx", ".docm", ".dotx", ".dotm",
 		".xlsx", ".xlsm", ".xltx", ".xltm",
 		".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm",

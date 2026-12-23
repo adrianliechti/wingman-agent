@@ -21,9 +21,9 @@ Vite uses Oxc for React transforms, including automatic memoization through
 `oxc-transform-react`. This native React Compiler integration is experimental;
 keep its version compatible with `@vitejs/plugin-react` when updating dependencies.
 
-Mermaid 12 previews require an ES2024-capable browser (Safari 17.4+). Diagram
-renderers load on demand and use Mermaid's default layouts and look, with
-light and dark color themes that follow the app.
+Mermaid 13 previews use `@mermaid-js/mermaid-max` to load diagram renderers
+and layout engines on demand. Flowcharts default to ELK, and light and dark
+color themes follow the app.
 
 ## Frontend development
 

@@ -20,6 +20,7 @@ const MaxDocumentBytes = 128 * 1024 * 1024
 func documentPath(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".pdf", ".rtf",
+		".odt", ".ods", ".odp", ".epub",
 		".docx", ".docm", ".dotx", ".dotm",
 		".xlsx", ".xlsm", ".xltx", ".xltm",
 		".pptx", ".pptm", ".ppsx", ".ppsm", ".potx", ".potm",
@@ -57,7 +58,7 @@ func readDocument(
 			if !explicit {
 				return tool.Result{}, false, nil
 			}
-			return tool.Result{}, true, fmt.Errorf("cannot read document %q: unsupported format (supported: PDF, DOCX, XLSX, PPTX, HTML, EML, MSG)", inputPath)
+			return tool.Result{}, true, fmt.Errorf("cannot read document %q: unsupported format (supported: PDF, RTF, DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB, EML, MSG)", inputPath)
 		}
 		return tool.Result{}, true, fmt.Errorf("read document %q: %w", inputPath, err)
 	}

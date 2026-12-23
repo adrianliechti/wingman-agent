@@ -4,7 +4,7 @@ provenance from `microsoft/mxc`. The LF-normalized schema SHA-256 is
 The Microsoft MIT license applies to the schema.
 
 Wingman's Windows encoder in `sandbox_psec_windows.go` writes only the PSEC
-1.0 fields, using FlatBuffers Go runtime 25.12.19. It preserves schema slot
+1.0 fields, using FlatBuffers Go runtime 26.12.11. It preserves schema slot
 numbers and defaults and omits the 1.1 enumeration and ingress fields.
 The encoder is handwritten; no generated Go bindings or build-time compiler
 are required. The adjacent provenance file describes MXC's upstream Rust

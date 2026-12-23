@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 )
 
 func TestMain(m *testing.M) {
@@ -329,7 +330,7 @@ func TestWindowOpensFoldersAfterOneThatIsGone(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "removed")
 	openFolder(t, app, first)
 
-	for _, target := range []string{gone, "file://" + filepath.ToSlash(gone)} {
+	for _, target := range []string{gone, fileuri.FromPath(gone)} {
 		if rec := serve(app, "GET", "/api/workspace?project="+url.QueryEscape(target), ""); rec.Code != http.StatusNotFound {
 			t.Fatalf("the folder that is gone, as %s: %d %s", target, rec.Code, rec.Body.String())
 		}

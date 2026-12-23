@@ -28,7 +28,13 @@ export default defineConfig({
 			output: {
 				// Keep checked-in assets stable; Vite handles chunk splitting.
 				entryFileNames: "assets/[name].js",
-				chunkFileNames: "assets/[name].js",
+				chunkFileNames: ({ facadeModuleId }) => {
+					// Mermaid's lazy diagram and layout packages share generic entry names.
+					const plugin = facadeModuleId?.match(/\/@mermaid-js\/([^/]+)\//)?.[1];
+					return plugin
+						? `assets/mermaid/${plugin}-[name].js`
+						: "assets/[name].js";
+				},
 				assetFileNames: "assets/[name].[ext]",
 			},
 		},
