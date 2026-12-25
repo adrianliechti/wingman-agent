@@ -48,6 +48,25 @@ scoop bucket add adrianliechti https://github.com/adrianliechti/scoop-bucket
 scoop install wingman-app
 ```
 
+### macOS signing
+
+The app and CLI are self-signed. Each Homebrew cask checks the installed
+identifier and certificate before clearing quarantine on that app or
+executable. This skips Gatekeeper's first-launch check. Only install from
+a tap you trust.
+
+For local builds, run `task setup:signing` once to create a reusable
+**Wingman Agent** identity in Keychain. You can also set
+`WINGMAN_AGENT_MACOS_IDENTITY` to a signing certificate's 40-character
+fingerprint. Run `task release -- --snapshot` to build both packages
+without publishing.
+
+`task release` requires the certificate pinned in
+`scripts/macos-release-identity` and its private key on the release Mac.
+Creating a new certificate with the same name gives it a different fingerprint.
+To test release signing on a clean tag without uploading anything, run
+`task release -- --skip=publish,announce`.
+
 ## Get started
 
 Set up a model provider, then run Wingman in your project directory:

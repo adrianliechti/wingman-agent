@@ -16,6 +16,9 @@ builds:
     ldflags:
       - -s -w
     mod_timestamp: "{{ .CommitTimestamp }}"
+    hooks:
+      post:
+        - '{{ if eq .Os "darwin" }}./scripts/sign-macos.sh "{{ .Path }}" {{ if .IsSnapshot }}snapshot{{ else }}release{{ end }}{{ end }}'
     goos:
       - linux
       - windows

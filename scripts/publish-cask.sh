@@ -29,6 +29,12 @@ APP_NAME="Wingman Agent.app"
 BUNDLE_ID="com.adrianliechti.wingman-agent"
 LEGACY_BUNDLE_ID="com.wails.Wingman Agent"
 REPO_URL="https://github.com/adrianliechti/wingman-agent"
+PIN=$(cat "$(dirname "$0")/macos-release-identity")
+[[ "$PIN" =~ ^[0-9a-fA-F]{40}$ ]] || exit 1
+APP_REQUIREMENT="identifier \"$BUNDLE_ID\" and certificate leaf = H\"$PIN\""
+CLI_REQUIREMENT="identifier \"$BUNDLE_ID.cli\" and certificate leaf = H\"$PIN\""
+WORKDIR="$(mktemp -d)"
+trap 'rm -rf "$WORKDIR"' EXIT
 
 case "$CASK_NAME" in
   wingman-app)
@@ -38,6 +44,12 @@ case "$CASK_NAME" in
       exit 1
     fi
     SHA256="$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')"
+    grep -Fqx "$SHA256  ${ARCHIVE##*/}" "dist/app/${CASK_NAME}_checksums.txt" || {
+      echo "publish-cask: checksum mismatch for $ARCHIVE" >&2
+      exit 1
+    }
+    /usr/bin/ditto -x -k "$ARCHIVE" "$WORKDIR"
+    /usr/bin/codesign --verify --strict -R="$APP_REQUIREMENT" "$WORKDIR/$APP_NAME"
     echo "publish-cask: ${CASK_NAME} ${VERSION} sha256=${SHA256}" >&2
     ;;
   wingman-cli)
@@ -50,6 +62,16 @@ case "$CASK_NAME" in
       echo "publish-cask: regenerate $CLI_CASK with the current GoReleaser configuration for $VERSION" >&2
       exit 1
     fi
+    for arch in arm64 amd64; do
+      archive="dist/wingman-agent_${VERSION}_darwin_${arch}.tar.gz"
+      hash=$(shasum -a 256 "$archive" | awk '{print $1}')
+      grep -Fq "sha256 \"$hash\"" "$CLI_CASK" || {
+        echo "publish-cask: checksum mismatch for $archive" >&2
+        exit 1
+      }
+      tar -xOzf "$archive" wingman > "$WORKDIR/wingman"
+      /usr/bin/codesign --verify --strict -R="$CLI_REQUIREMENT" "$WORKDIR/wingman"
+    done
     ;;
   *)
     echo "publish-cask: unsupported cask: $CASK_NAME" >&2
@@ -59,27 +81,26 @@ esac
 
 # CASK_DRY_RUN=1 renders the cask to stdout and exits — no tap clone/push.
 if [ "${CASK_DRY_RUN:-0}" = "1" ]; then
-  CASK_FILE="$(mktemp)"
-  trap 'rm -f "$CASK_FILE"' EXIT
+  CASK_FILE="$WORKDIR/$CASK_NAME.rb"
 else
   : "${GITHUB_TOKEN:?GITHUB_TOKEN is required to push the cask to the tap}"
-  WORKDIR="$(mktemp -d)"
-  trap 'rm -rf "$WORKDIR"' EXIT
-  git clone --depth 1 \
-    "https://x-access-token:${GITHUB_TOKEN}@github.com/${TAP_OWNER}/${TAP_REPO}.git" \
-    "$WORKDIR/tap" >/dev/null 2>&1
+  # Keep the token out of the remote URL and the temporary Git config.
+  auth=(-c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f')
+  git "${auth[@]}" clone --quiet --depth 1 "https://github.com/${TAP_OWNER}/${TAP_REPO}.git" "$WORKDIR/tap"
   mkdir -p "$WORKDIR/tap/Casks"
   CASK_FILE="$WORKDIR/tap/Casks/${CASK_NAME}.rb"
 fi
 
 if [ "$CASK_NAME" = "wingman-cli" ]; then
   # Keep GoReleaser's platform URLs and checksums, then close the cask after
-  # adding the unsigned macOS binary's install step.
+  # adding the macOS signature check.
   sed '$d' "$CLI_CASK" > "$CASK_FILE"
-  cat >> "$CASK_FILE" <<'EOF'
+  cat >> "$CASK_FILE" <<EOF
 
   postflight_steps do
     on_macos do
+      run "/usr/bin/codesign",
+          args: ["--verify", "--strict", '-R=$CLI_REQUIREMENT', "{{staged_path}}/wingman"]
       run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{staged_path}}/wingman"]
     end
   end
@@ -108,9 +129,10 @@ cask "${CASK_NAME}" do
 
   app "${APP_NAME}"
 
-  # The app is not code-signed / notarized, so macOS quarantines the download
-  # and refuses to open it. Strip the quarantine attribute on install.
+  # Check the installed app before clearing its quarantine flag.
   postflight_steps do
+    run "/usr/bin/codesign",
+        args: ["--verify", "--strict", '-R=$APP_REQUIREMENT', "{{appdir}}/${APP_NAME}"]
     run "/usr/bin/xattr",
         args: ["-dr", "com.apple.quarantine", "{{appdir}}/${APP_NAME}"]
   end
@@ -149,6 +171,6 @@ git \
   -c user.name="Adrian Liechti" \
   -c user.email="adrian@localhost" \
   commit -m "${CASK_NAME} ${VERSION}" >/dev/null
-git push origin HEAD >/dev/null 2>&1
+git "${auth[@]}" push origin HEAD
 
 echo "publish-cask: pushed ${CASK_NAME} ${VERSION} to ${TAP_OWNER}/${TAP_REPO}"

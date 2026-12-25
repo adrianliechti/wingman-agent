@@ -66,9 +66,9 @@ fi
 : "${GITHUB_TOKEN:?GITHUB_TOKEN is required to push the manifest to the Scoop bucket}"
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "$WORKDIR"' EXIT
-git clone --depth 1 \
-  "https://x-access-token:${GITHUB_TOKEN}@github.com/${BUCKET_OWNER}/${BUCKET_REPO}.git" \
-  "$WORKDIR/bucket" >/dev/null 2>&1
+# Keep the token out of the remote URL and the temporary Git config.
+auth=(-c credential.helper= -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f')
+git "${auth[@]}" clone --quiet --depth 1 "https://github.com/${BUCKET_OWNER}/${BUCKET_REPO}.git" "$WORKDIR/bucket"
 
 MANIFEST_FILE="$WORKDIR/bucket/${APP_NAME}.json"
 render_manifest > "$MANIFEST_FILE"
@@ -86,6 +86,6 @@ git \
   -c user.name="Adrian Liechti" \
   -c user.email="adrian@localhost" \
   commit -m "${APP_NAME} ${VERSION}" >/dev/null
-git push origin HEAD >/dev/null 2>&1
+git "${auth[@]}" push origin HEAD
 
 echo "publish-scoop-app: pushed ${APP_NAME} ${VERSION} to ${BUCKET_OWNER}/${BUCKET_REPO}"

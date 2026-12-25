@@ -112,12 +112,20 @@ tasks:
     cmds:
       - go run ./cmd/wingman server
 
+  setup:signing:
+    desc: Create a reusable Wingman Agent signing identity in the macOS Keychain
+    platforms: [darwin]
+    cmds:
+      - ./scripts/sign-macos.sh --setup
+
   build:app:
     desc: Build the desktop app for this platform; all resources are generated from app/appicon.png
     deps: [build:ui]
     dir: app
     cmds:
       - go tool appbundle -name "Wingman Agent" -id com.adrianliechti.wingman-agent -description "Wingman Agent" -company "Adrian Liechti" -copyright "© Adrian Liechti" -microphone "Wingman uses the microphone for voice input." -package . -minos 26.0
+      - cmd: ../scripts/sign-macos.sh "build/bin/Wingman Agent.app"
+        platforms: [darwin]
 
   run:app:
     desc: Build and launch the desktop app with web inspection enabled
@@ -151,15 +159,27 @@ tasks:
     desc: Build and install the CLI to GOPATH/bin or GOBIN
     deps: [build:ui]
     cmds:
-      - dest="$(go env GOBIN)" && [ -z "$dest" ] && dest="$(go env GOPATH)/bin" && go build -o "$dest/wingman" ./cmd/wingman
+      - |
+        dest="$(go env GOBIN)"
+        if [ -z "$dest" ]; then dest="$(go env GOPATH)/bin"; fi
+        go build -o "$dest/wingman" ./cmd/wingman
+        if [ "{{OS}}" = darwin ]; then ./scripts/sign-macos.sh "$dest/wingman"; fi
 
   install:app:
     desc: Build and install the desktop app to /Applications (macOS)
     deps: [build:app]
     dir: app
+    platforms: [darwin]
     cmds:
-      - rm -rf "/Applications/Wingman Agent.app"
-      - cp -R "build/bin/Wingman Agent.app" "/Applications/Wingman Agent.app"
+      - |
+        app="/Applications/Wingman Agent.app"
+        codesign --verify --strict "build/bin/Wingman Agent.app"
+        if [ -L "$app" ]; then
+          echo "Cannot install over symbolic link $app" >&2
+          exit 1
+        fi
+        rsync -a --checksum --delete-after "build/bin/Wingman Agent.app/" "$app/"
+        codesign --verify --strict "$app"
 
   install:
     desc: Build and install both the CLI and the desktop app locally
@@ -170,13 +190,12 @@ tasks:
   release:cli:
     desc: Release the CLI for all platforms + Homebrew cask + Scoop (needs GITHUB_TOKEN)
     cmds:
-      - goreleaser release --clean -f .goreleaser.yml
+      - goreleaser release --clean -f .goreleaser.yml {{.CLI_ARGS}}
 
   release:app:
     desc: Release the macOS and Windows desktop apps + Homebrew cask + Scoop (run on macOS; needs GITHUB_TOKEN)
     cmds:
-      # --skip=validate: skip git-state checks so snapshot/dry runs work from a dirty tree.
-      - goreleaser release --clean --skip=validate -f .goreleaser.app.yml
+      - goreleaser release --clean -f .goreleaser.app.yml {{.CLI_ARGS}}
 
   release:
     desc: Full release — CLI (all platforms) then desktop apps, on the current git tag
