@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	codetui "github.com/adrianliechti/wingman-agent/pkg/tui/code"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
@@ -16,6 +17,21 @@ type tuiOptions struct {
 	Agent     string
 	SessionID string
 	Fork      bool
+}
+
+func tuiOptionsFrom(cmd *cli.Command) (tuiOptions, error) {
+	opts := tuiOptions{
+		Agent:     cmd.String("agent"),
+		SessionID: cmd.String("resume"),
+		Fork:      cmd.Bool("fork"),
+	}
+	if cmd.Bool("continue") && opts.SessionID == "" {
+		opts.SessionID = "latest"
+	}
+	if opts.Fork && opts.SessionID == "" {
+		return tuiOptions{}, errors.New("--fork requires --continue or --resume")
+	}
+	return opts, nil
 }
 
 func latestSessionID(sessions []code.SessionInfo) string {

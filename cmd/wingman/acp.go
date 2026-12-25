@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/antigravity"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/codex"
@@ -36,80 +37,61 @@ func parseACPBackend(value string) (acpBackend, error) {
 	}
 }
 
-func printACPHelp() {
-	fmt.Fprint(os.Stdout, `Usage:
-  wingman acp [wingman] [--listen ADDRESS]
-  wingman acp antigravity [--backend native|wingman]
-  wingman acp claude      [--backend native|wingman] [--model ID] [--effort LEVEL]
-  wingman acp codex       [--backend native|wingman] [--model ID] [--effort LEVEL]
-  wingman acp pi          [--backend native|wingman]
-
-The native backend reuses the agent's existing configuration and login.
-The wingman backend routes model traffic through WINGMAN_URL (default: http://localhost:4242).
-`)
-}
-
-func runACP(ctx context.Context, args []string) {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-
-	target := "wingman"
-	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
-		printACPHelp()
-		return
-	}
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		target = args[0]
-		args = args[1:]
-	}
-
-	switch target {
-	case "wingman":
-		listen := ""
-		fs := newFlags("wingman acp wingman")
-		fs.String(&listen, "--listen ADDRESS", "serve ACP over TCP instead of stdin/stdout")
-		if err := fs.Parse(args); err != nil {
-			fatal(err)
-		}
-
-		var err error
-		if listen == "" {
-			err = server.Run(ctx, os.Stdin, os.Stdout)
-		} else {
-			err = server.ListenAndServe(ctx, listen)
-		}
-		if err != nil {
-			fatal(err)
-		}
-	case "antigravity":
-		runACPAntigravity(ctx, args)
-	case "claude":
-		runACPClaude(ctx, args)
-	case "codex":
-		runACPCodex(ctx, args)
-	case "pi":
-		runACPPi(ctx, args)
-	default:
-		fatal(fmt.Errorf("unknown ACP target %q (choose wingman, antigravity, claude, codex, or pi)", target))
+func acpCommand() *cli.Command {
+	listen := cli.StringFlag{Name: "listen", ActionOnly: true, Usage: "Serve ACP over TCP at `ADDRESS` instead of using stdin and stdout"}
+	model := cli.StringFlag{Name: "model", Value: "default", Usage: "Use model `ID` for new sessions"}
+	effort := cli.StringFlag{Name: "effort", Usage: "Set the reasoning effort `LEVEL` for the selected model"}
+	return &cli.Command{
+		Name:         "acp",
+		Usage:        "Run an Agent Client Protocol server",
+		Description:  "The default server is wingman. External agents use their own configuration and login by default. Choose --backend wingman to send model requests through WINGMAN_URL (default http://localhost:4242).",
+		Flags:        []cli.Flag{listen},
+		ValidateArgs: cli.ExactArgs(0),
+		Action:       runACP,
+		Commands: []*cli.Command{
+			{
+				Name:         "wingman",
+				Usage:        "Serve the built-in agent",
+				Flags:        []cli.Flag{listen},
+				ValidateArgs: cli.ExactArgs(0),
+				Action:       runACP,
+			},
+			acpTarget("antigravity", runACPAntigravity),
+			acpTarget("claude", runACPClaude, model, effort),
+			acpTarget("codex", runACPCodex, model, effort),
+			acpTarget("pi", runACPPi),
+		},
 	}
 }
 
-func runACPAntigravity(ctx context.Context, args []string) {
-	backendName := string(acpBackendNative)
-	debug := false
-
-	fs := newFlags("wingman acp antigravity")
-	fs.String(&backendName, "--backend NAME", "model backend (native|wingman)")
-	fs.Bool(&debug, "--debug", "log JSON-RPC traffic to stderr")
-
-	if err := fs.Parse(args); err != nil {
-		fatal(err)
+func runACP(ctx context.Context, cmd *cli.Command) error {
+	slog.SetDefault(slog.New(slog.NewTextHandler(cmd.ErrWriter, nil)))
+	if listen := cmd.String("listen"); listen != "" {
+		return server.ListenAndServe(ctx, listen)
 	}
+	return server.Run(ctx, cmd.Reader, cmd.Writer)
+}
 
-	backend, err := parseACPBackend(backendName)
-	if err != nil {
-		fatal(err)
+func acpTarget(name string, run func(context.Context, *cli.Command, acpBackend) error, flags ...cli.Flag) *cli.Command {
+	return &cli.Command{
+		Name: name,
+		Flags: append(flags,
+			cli.StringFlag{Name: "backend", Value: string(acpBackendNative), Usage: "Choose the model backend `NAME` (native or wingman)"},
+			cli.BoolFlag{Name: "debug", Usage: "Log JSON-RPC traffic to stderr"},
+		),
+		ValidateArgs: cli.ExactArgs(0),
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			backend, err := parseACPBackend(cmd.String("backend"))
+			if err != nil {
+				return err
+			}
+			slog.SetDefault(slog.New(slog.NewTextHandler(cmd.ErrWriter, nil)))
+			return run(ctx, cmd, backend)
+		},
 	}
+}
 
+func runACPAntigravity(ctx context.Context, cmd *cli.Command, backend acpBackend) error {
 	opts := antigravity.Options{
 		Path: antigravitycli.BinPath(),
 		Env:  os.Environ(),
@@ -117,106 +99,62 @@ func runACPAntigravity(ctx context.Context, args []string) {
 	if backend == acpBackendWingman {
 		cfg, err := antigravitycli.NewConfig(ctx, nil)
 		if err != nil {
-			fatal(err)
+			return err
 		}
 		dir, err := antigravitycli.ConfigDir()
 		if err != nil {
-			fatal(err)
+			return err
 		}
 		if err := antigravitycli.WriteSettings(dir); err != nil {
-			fatal(err)
+			return err
 		}
 		opts.Env = antigravitycli.BuildEnv(os.Environ(), cfg)
 		opts.Args = antigravitycli.BuildArgs(dir, cfg, []string{"acp"})
 	}
 
-	if err := antigravity.Run(ctx, opts, os.Stdin, os.Stdout, acpLogger(debug)); err != nil {
-		fatal(err)
-	}
+	return antigravity.Run(ctx, opts, cmd.Reader, cmd.Writer, acpLogger(cmd))
 }
 
-func runACPClaude(ctx context.Context, args []string) {
-	model := "default"
-	effort := ""
-	backendName := string(acpBackendNative)
-	debug := false
-
-	fs := newFlags("wingman acp claude")
-	fs.String(&model, "--model ID", "default model id for new sessions")
-	fs.String(&effort, "--effort LEVEL", "default effort level (validated for the selected model)")
-	fs.String(&backendName, "--backend NAME", "model backend (native|wingman)")
-	fs.Bool(&debug, "--debug", "log JSON-RPC traffic to stderr")
-
-	if err := fs.Parse(args); err != nil {
-		fatal(err)
-	}
-
-	backend, err := parseACPBackend(backendName)
-	if err != nil {
-		fatal(err)
-	}
-
+func runACPClaude(ctx context.Context, cmd *cli.Command, backend acpBackend) error {
 	cwd, err := os.Getwd()
 	if err != nil {
-		fatal(err)
+		return err
 	}
 
 	opts := claude.Options{
-		Model:  model,
-		Effort: effort,
+		Model:  cmd.String("model"),
+		Effort: cmd.String("effort"),
 		Cwd:    cwd,
 		Env:    os.Environ(),
 	}
 	if backend == acpBackendWingman {
 		cfg, err := claudecli.NewConfig(ctx, nil)
 		if err != nil {
-			fatal(err)
+			return err
 		}
 		opts.Env = claudecli.BuildEnv(os.Environ(), cfg)
 		opts.Args = claudecli.BuildArgs(cfg)
 	}
 
-	if err := claude.Run(ctx, opts, os.Stdin, os.Stdout, acpLogger(debug)); err != nil {
-		fatal(err)
-	}
+	return claude.Run(ctx, opts, cmd.Reader, cmd.Writer, acpLogger(cmd))
 }
 
-func runACPCodex(ctx context.Context, args []string) {
-	model := "default"
-	effort := ""
-	backendName := string(acpBackendNative)
-	debug := false
-
-	fs := newFlags("wingman acp codex")
-	fs.String(&model, "--model ID", "default model id for new sessions")
-	fs.String(&effort, "--effort LEVEL", "default reasoning effort (validated for the selected model)")
-	fs.String(&backendName, "--backend NAME", "model backend (native|wingman)")
-	fs.Bool(&debug, "--debug", "log JSON-RPC traffic to stderr")
-
-	if err := fs.Parse(args); err != nil {
-		fatal(err)
-	}
-
-	backend, err := parseACPBackend(backendName)
-	if err != nil {
-		fatal(err)
-	}
-
+func runACPCodex(ctx context.Context, cmd *cli.Command, backend acpBackend) error {
 	opts := codex.Options{
-		Model:  model,
-		Effort: effort,
+		Model:  cmd.String("model"),
+		Effort: cmd.String("effort"),
 		Env:    os.Environ(),
 	}
-	cleanup := func() {}
 	if backend == acpBackendWingman {
 		cfg, err := codexcli.NewConfig(ctx, nil)
 		if err != nil {
-			fatal(err)
+			return err
 		}
-		cleanup, err = codexcli.PrepareModelCatalog(cfg)
+		cleanup, err := codexcli.PrepareModelCatalog(cfg)
 		if err != nil {
-			fatal(err)
+			return err
 		}
+		defer cleanup()
 		opts.Env = codexcli.BuildEnv(os.Environ(), cfg)
 		opts.ExtraArgs = codexcli.BuildArgs(cfg)
 		endpoint := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"))
@@ -225,11 +163,7 @@ func runACPCodex(ctx context.Context, args []string) {
 		}
 	}
 
-	err = codex.Run(ctx, opts, os.Stdin, os.Stdout, acpLogger(debug))
-	cleanup()
-	if err != nil {
-		fatal(err)
-	}
+	return codex.Run(ctx, opts, cmd.Reader, cmd.Writer, acpLogger(cmd))
 }
 
 func codexOTLPArgs(endpoint string) []string {
@@ -243,23 +177,7 @@ func codexOTLPArgs(endpoint string) []string {
 	}
 }
 
-func runACPPi(ctx context.Context, args []string) {
-	backendName := string(acpBackendNative)
-	debug := false
-
-	fs := newFlags("wingman acp pi")
-	fs.String(&backendName, "--backend NAME", "model backend (native|wingman)")
-	fs.Bool(&debug, "--debug", "log JSON-RPC traffic to stderr")
-
-	if err := fs.Parse(args); err != nil {
-		fatal(err)
-	}
-
-	backend, err := parseACPBackend(backendName)
-	if err != nil {
-		fatal(err)
-	}
-
+func runACPPi(ctx context.Context, cmd *cli.Command, backend acpBackend) error {
 	opts := pi.Options{
 		Path:        picli.BinPath(),
 		Env:         os.Environ(),
@@ -268,29 +186,27 @@ func runACPPi(ctx context.Context, args []string) {
 	if backend == acpBackendWingman {
 		cfg, err := picli.NewConfig(ctx, nil)
 		if err != nil {
-			fatal(err)
+			return err
 		}
 		dir, err := picli.ConfigDir()
 		if err != nil {
-			fatal(err)
+			return err
 		}
 		if err := picli.WriteModels(dir, cfg); err != nil {
-			fatal(err)
+			return err
 		}
 		opts.Env = picli.BuildEnv(os.Environ(), dir)
 		opts.Args = picli.BuildArgs(cfg)
 		opts.SessionsDir = picli.SessionsDir(dir)
 	}
 
-	if err := pi.Run(ctx, opts, os.Stdin, os.Stdout, acpLogger(debug)); err != nil {
-		fatal(err)
-	}
+	return pi.Run(ctx, opts, cmd.Reader, cmd.Writer, acpLogger(cmd))
 }
 
-func acpLogger(debug bool) *slog.Logger {
+func acpLogger(cmd *cli.Command) *slog.Logger {
 	level := slog.LevelWarn
-	if debug {
+	if cmd.Bool("debug") {
 		level = slog.LevelDebug
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	return slog.New(slog.NewTextHandler(cmd.ErrWriter, &slog.HandlerOptions{Level: level}))
 }

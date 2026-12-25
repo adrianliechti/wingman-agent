@@ -3,6 +3,7 @@ module github.com/adrianliechti/wingman-agent
 go 1.27.5
 
 require (
+	github.com/adrianliechti/go-cli v0.1.1
 	github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d
 	github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393
 	github.com/adrianliechti/go-shell v0.1.13-0.20261221205321-2618f4418f7d
@@ -22,7 +23,6 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/odvcencio/gotreesitter v0.59.0
 	github.com/openai/openai-go/v4 v4.15.0
-	github.com/rivo/uniseg v0.4.7
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/sahilm/fuzzy v0.1.3

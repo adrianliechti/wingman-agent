@@ -3,7 +3,7 @@ package ansi
 import (
 	"strings"
 
-	"github.com/rivo/uniseg"
+	"github.com/adrianliechti/go-cli/termtext"
 )
 
 type segment struct {
@@ -42,19 +42,14 @@ func (p *parser) feed(text string) {
 			continue
 		}
 
-		gr := uniseg.NewGraphemes(text)
-		if !gr.Next() {
-			break
-		}
-
-		cluster := gr.Str()
+		n, cells := termtext.Next(text)
 		p.segments = append(p.segments, segment{
-			text:  cluster,
-			width: gr.Width(),
+			text:  text[:n],
+			width: cells,
 			state: p.state,
 			link:  p.link,
 		})
-		text = text[len(cluster):]
+		text = text[n:]
 	}
 }
 
@@ -87,31 +82,8 @@ func readEscape(text string) (string, string) {
 	}
 }
 
-func Strip(text string) string {
-	var sb strings.Builder
-	for len(text) > 0 {
-		if text[0] == 0x1b {
-			_, rest := readEscape(text)
-			text = rest
-			continue
-		}
-		idx := strings.IndexByte(text, 0x1b)
-		if idx < 0 {
-			sb.WriteString(text)
-			break
-		}
-		sb.WriteString(text[:idx])
-		text = text[idx:]
-	}
-	return sb.String()
-}
-
-func Width(text string) int {
-	if !strings.ContainsRune(text, 0x1b) {
-		return uniseg.StringWidth(text)
-	}
-	return uniseg.StringWidth(Strip(text))
-}
+func Strip(text string) string { return termtext.Strip(text) }
+func Width(text string) int    { return termtext.Width(text) }
 
 // Wrap word-wraps styled text to width. Each returned line is self-contained:
 // it restores the SGR state active at its start and ends reset-free (callers
@@ -219,46 +191,7 @@ func wrapSegments(segments []segment, width int) []string {
 // Truncate cuts styled text to at most width columns, appending tail (plain)
 // if anything was cut.
 func Truncate(text string, width int, tail string) string {
-	if Width(text) <= width {
-		return text
-	}
-
-	tailWidth := Width(tail)
-	budget := max(width-tailWidth, 0)
-
-	p := &parser{}
-	p.feed(text)
-
-	var sb strings.Builder
-	used := 0
-	prevState := ""
-	prevLink := ""
-
-	for _, seg := range p.segments {
-		if used+seg.width > budget {
-			break
-		}
-		changeHyperlink(&sb, &prevLink, seg.link)
-		if seg.state != prevState {
-			if seg.state == "" {
-				sb.WriteString(Reset)
-			} else {
-				sb.WriteString(Reset)
-				sb.WriteString(seg.state)
-			}
-			prevState = seg.state
-		}
-		sb.WriteString(seg.text)
-		used += seg.width
-	}
-	changeHyperlink(&sb, &prevLink, "")
-
-	if prevState != "" {
-		sb.WriteString(Reset)
-	}
-	sb.WriteString(tail)
-
-	return sb.String()
+	return termtext.Truncate(text, width, tail)
 }
 
 // Pad extends styled text with spaces to exactly width columns (truncating if
@@ -345,15 +278,12 @@ func CutPlain(text string, from, to int) string {
 			_, text = readEscape(text)
 			continue
 		}
-		gr := uniseg.NewGraphemes(text)
-		if !gr.Next() {
-			break
-		}
+		n, cells := termtext.Next(text)
 		if col >= from {
-			sb.WriteString(gr.Str())
+			sb.WriteString(text[:n])
 		}
-		col += gr.Width()
-		text = text[len(gr.Str()):]
+		col += cells
+		text = text[n:]
 	}
 
 	return sb.String()

@@ -2,38 +2,40 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/remote"
 )
 
-func runRelay(ctx context.Context, args []string) {
+func relayCommand() *cli.Command {
+	return &cli.Command{
+		Name:     "relay",
+		Category: "Services",
+		Usage:    "Run a relay for remote web access",
+		Flags: []cli.Flag{
+			cli.Option[portNumber]{Name: "port", Value: 8080, Usage: "Listen on HTTP port `N` behind a gateway"},
+			cli.StringFlag{Name: "token", Usage: "Authorize workspace registration with `TOKEN`", EnvVar: "WINGMAN_RELAY_TOKEN"},
+		},
+		ValidateArgs: cli.ExactArgs(0),
+		Action:       runRelay,
+	}
+}
+
+func runRelay(ctx context.Context, cmd *cli.Command) error {
+	token := cmd.String("token")
+	if token == "" {
+		return errors.New("set --token or WINGMAN_RELAY_TOKEN to authorize workspace servers")
+	}
+
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGTERM)
 	defer cancel()
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
-
-	port := 8080
-	token := os.Getenv("WINGMAN_RELAY_TOKEN")
-
-	fs := newFlags("wingman relay")
-	fs.Int(&port, "--port N", "HTTP port behind your gateway (default: 8080)")
-	fs.String(&token, "--token TOKEN", "workspace registration token (or WINGMAN_RELAY_TOKEN)")
-
-	if err := fs.Parse(args); err != nil {
-		fatal(err)
-	}
-
-	if token == "" {
-		fatal(fmt.Errorf("set --token or WINGMAN_RELAY_TOKEN to authorize workspace servers"))
-		return
-	}
-	fmt.Fprintf(os.Stderr, "Wingman relay listening on :%d\n", port)
-
-	if err := remote.NewRelay(token).ListenAndServe(ctx, port); err != nil {
-		fatal(err)
-	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(cmd.ErrWriter, nil)))
+	port := cmd.Int("port")
+	fmt.Fprintf(cmd.ErrWriter, "Wingman relay listening on :%d\n", port)
+	return remote.NewRelay(token).ListenAndServe(ctx, port)
 }

@@ -6,8 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rivo/uniseg"
-
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
@@ -85,12 +84,11 @@ func shimmerStatus(text string, elapsed time.Duration, foreground ansi.Color) st
 		// from secondary text to the activity accent instead of fading it out.
 		base = t.BrBlack
 	}
-	graphemes := uniseg.NewGraphemes(text)
-	for graphemes.Next() {
-		w := float64(graphemes.Width())
+	for grapheme, cells := range termtext.Graphemes(text) {
+		w := float64(cells)
 		distance := math.Min(math.Abs(column+w/2-position)/half, 1)
 		alpha := 0.5 * (1 + math.Cos(math.Pi*distance))
-		out.WriteString(colored(ansi.Blend(foreground, base, alpha), graphemes.Str()))
+		out.WriteString(colored(ansi.Blend(foreground, base, alpha), grapheme))
 		column += w
 	}
 	return out.String()

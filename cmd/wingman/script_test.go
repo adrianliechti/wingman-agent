@@ -17,70 +17,57 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/model"
 )
 
-func TestParseScriptArgs(t *testing.T) {
-	opts, err := parseScriptArgs([]string{
-		"--agent", "codex",
-		"fix it",
-		"--json",
-		"--debug",
-		"--model", "gpt-test",
-		"--effort", "high",
-		"--schema", "schema.json",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	want := scriptOptions{
-		Agent: "codex", Prompt: "fix it", JSON: true, Debug: true,
-		Model: "gpt-test", Effort: "high", Schema: "schema.json",
-	}
-	if opts != want {
-		t.Fatalf("parseScriptArgs() = %#v, want %#v", opts, want)
-	}
-}
-
-func TestParseScriptArgsDefaults(t *testing.T) {
-	opts, err := parseScriptArgs([]string{"summarize"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if opts.Agent != code.BuiltinAgentName || opts.JSON {
-		t.Fatalf("unexpected defaults: %#v", opts)
-	}
-}
-
-func TestParseScriptArgsResume(t *testing.T) {
-	tests := []struct {
-		args      []string
-		sessionID string
-		prompt    string
+func TestExecOptions(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want scriptOptions
 	}{
-		{[]string{"resume", "session-1", "continue fixing"}, "session-1", "continue fixing"},
-		{[]string{"resume", "--last", "review it"}, "latest", "review it"},
-		{[]string{"resume", "session-1"}, "session-1", ""},
-	}
-	for _, tt := range tests {
-		opts, err := parseScriptArgs(tt.args)
+		{[]string{"e", "help"}, scriptOptions{Agent: code.BuiltinAgentName, Prompt: "help"}},
+		{[]string{"exec", "--", "resume"}, scriptOptions{Agent: code.BuiltinAgentName, Prompt: "resume"}},
+		{
+			[]string{"exec", "--agent", "codex", "fix it", "--json", "--debug", "--model", "gpt-test", "--effort", "high", "--schema", "schema.json"},
+			scriptOptions{Agent: "codex", Prompt: "fix it", JSON: true, Debug: true, Model: "gpt-test", Effort: "high", Schema: "schema.json"},
+		},
+		{
+			[]string{"e", "--json", "-m", "model", "resume", "--last", "--", "--help"},
+			scriptOptions{Agent: code.BuiltinAgentName, Model: "model", JSON: true, Resume: true, SessionID: "latest", Prompt: "--help"},
+		},
+		{
+			[]string{"exec", "resume", "session", "--agent", "codex", "next"},
+			scriptOptions{Agent: "codex", Resume: true, SessionID: "session", Prompt: "next"},
+		},
+		{
+			[]string{"exec", "resume", "session"},
+			scriptOptions{Agent: code.BuiltinAgentName, Resume: true, SessionID: "session"},
+		},
+	} {
+		cmd, err := command().Parse(tc.args)
 		if err != nil {
-			t.Fatalf("parseScriptArgs(%q): %v", tt.args, err)
+			t.Fatal(err)
 		}
-		if !opts.Resume || opts.SessionID != tt.sessionID || opts.Prompt != tt.prompt {
-			t.Fatalf("parseScriptArgs(%q) = %#v", tt.args, opts)
+		if got, err := scriptOptionsFrom(cmd); err != nil || got != tc.want {
+			t.Errorf("%q: got %+v, %v, want %+v", tc.args, got, err, tc.want)
 		}
 	}
 }
 
-func TestParseScriptArgsRejectsInvalidShapes(t *testing.T) {
+func TestInvalidExecOptions(t *testing.T) {
 	for _, args := range [][]string{
-		{"one", "two"},
-		{"--last", "hello"},
-		{"resume"},
-		{"resume", "--last", "--ephemeral"},
-		{"hello", "--unknown"},
+		{"exec", "one", "two"},
+		{"exec", "--last", "hello"},
+		{"exec", "resume"},
+		{"exec", "resume", "--last", "--ephemeral"},
+		{"exec", "--ephemeral", "resume", "--last"},
+		{"exec", "resume", "--last", "one", "two"},
+		{"exec", "resume", "session", "one", "two"},
+		{"exec", "--agent", " "},
 	} {
-		if _, err := parseScriptArgs(args); err == nil {
-			t.Fatalf("parseScriptArgs(%q) succeeded", args)
+		cmd, err := command().Parse(args)
+		if err == nil {
+			_, err = scriptOptionsFrom(cmd)
+		}
+		if err == nil {
+			t.Errorf("accepted %q", args)
 		}
 	}
 }

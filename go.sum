@@ -9,6 +9,8 @@ github.com/Microsoft/go-winio v0.6.4 h1:kJF2pamtYCWXf0xAT8sAkwKC0pMl2HYBrRPHAqyU
 github.com/Microsoft/go-winio v0.6.4/go.mod h1:1xl5JXG4ze/m74GH6Dc4Mwxfc3VL5siRVQjIAlHH07U=
 github.com/ProtonMail/go-crypto v1.5.2 h1:cucYnvqcY7UOXVD//mSyjeaPY0SSN3v5cDkYPxumINk=
 github.com/ProtonMail/go-crypto v1.5.2/go.mod h1:/RaSu30DaKO4RY+XdV/ACcCcZkGr7AhUIduq5sjzzCo=
+github.com/adrianliechti/go-cli v0.1.1 h1:atUhSy+oKAT/IVWXlTf5NLws9Vx/3m35upX3lW/uhgg=
+github.com/adrianliechti/go-cli v0.1.1/go.mod h1:yUc+Nguq7Wsn+DbY+b2pxF9NbW95o7fvcsGHDxahECQ=
 github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d h1:gbLDqwohC0PwDo8Cjo35un3hTgbiavoFKALNZk5wyNM=
 github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d/go.mod h1:DgBGm0+OlEie7bQKx9V0/MHjGgeBhtlnbfgFlkJ94U4=
 github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393 h1:4ysV+vhXMYhezzSueGXZBMCm+Jxz48r0MNgcb0kWF2s=
@@ -152,8 +154,6 @@ github.com/pjbgf/sha1cd v0.8.0/go.mod h1:pKR5Li+qTCo+ebqITZfwPlJGoCFCvSO00qxjbNt
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
 github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
-github.com/rivo/uniseg v0.4.7 h1:WUdvkW8uEhrYfLC4ZzdpI2ztxP1I582+49Oc5Mq64VQ=
-github.com/rivo/uniseg v0.4.7/go.mod h1:FN3SvrM+Zdj16jyLfmOkMNblXMcoc8DfTHruCPUcx88=
 github.com/robfig/cron/v3 v3.0.1 h1:WdRxkvbJztn8LMz/QEvLN5sBU+xKpSqwwUO1Pjr4qDs=
 github.com/robfig/cron/v3 v3.0.1/go.mod h1:eQICP3HwyT7UooqI/z+Ov+PtYAWygg1TEWWzGIFLtro=
 github.com/rogpeppe/go-internal v1.16.0 h1:O9DK+vNMDVGLr2BeZqmpLeMjiMNkuXfcqntWbZV6S5g=

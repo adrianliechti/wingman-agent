@@ -2,27 +2,26 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 
+	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/go-extract"
 )
 
-func runExtract(ctx context.Context, args []string) error {
-	fs := newFlags("wingman extract <path>")
-
-	positional, err := fs.ParseArgs(args)
-	if err != nil {
-		return err
+func extractCommand() *cli.Command {
+	return &cli.Command{
+		Name:         "extract",
+		Usage:        "Extract text from a document (PDF, DOCX, XLSX, PPTX, ...)",
+		ArgsUsage:    "PATH",
+		ValidateArgs: cli.ExactArgs(1),
+		Action:       runExtract,
 	}
-	if len(positional) != 1 {
-		return errors.New("expected exactly one path (run 'wingman extract --help' for usage)")
-	}
+}
 
-	path := positional[0]
-
+func runExtract(ctx context.Context, cmd *cli.Command) error {
+	path := cmd.Args().First()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -36,6 +35,6 @@ func runExtract(ctx context.Context, args []string) error {
 		return fmt.Errorf("extract %q: %w", path, err)
 	}
 
-	fmt.Println(doc.Markdown)
-	return nil
+	_, err = fmt.Fprintln(cmd.Writer, doc.Markdown)
+	return err
 }

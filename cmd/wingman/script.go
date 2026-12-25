@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
@@ -40,103 +41,87 @@ type scriptOptions struct {
 // stdinNoticeDelay is how long exec reads stdin before saying that it does.
 const stdinNoticeDelay = 2 * time.Second
 
-func defaultScriptOptions() scriptOptions {
-	return scriptOptions{Agent: code.BuiltinAgentName}
+func execCommand() *cli.Command {
+	return &cli.Command{
+		Name:        "exec",
+		Aliases:     []string{"e"},
+		Usage:       "Run a prompt without the terminal UI",
+		Description: "Pipe context on stdin or use - to read the entire prompt from stdin.",
+		ArgsUsage:   "[PROMPT]",
+		// A positional "help" is a prompt. The --help flag still shows usage.
+		HideHelpCommand: true,
+		Flags: []cli.Flag{
+			cli.StringFlag{Name: "agent", Aliases: []string{"a"}, Value: code.BuiltinAgentName, Usage: agentUsage},
+			cli.StringFlag{Name: "cd", Aliases: []string{"C"}, Usage: "Use `PATH` as the workspace root"},
+			cli.StringFlag{Name: "model", Aliases: []string{"m"}, Usage: "Override the `MODEL` for this session"},
+			cli.StringFlag{Name: "effort", Usage: "Override the reasoning effort `LEVEL`"},
+			cli.StringFlag{Name: "schema", Usage: "Require a response matching the JSON Schema at `PATH`"},
+			cli.BoolFlag{Name: "json", Usage: "Return the final response as a JSON object"},
+			cli.BoolFlag{Name: "debug", Usage: "Print reasoning and tool details to stderr"},
+			cli.BoolFlag{Name: "ephemeral", ActionOnly: true, Usage: "Delete the new session after the run"},
+		},
+		Commands: []*cli.Command{{
+			Name:      "resume",
+			Usage:     "Resume a session by ID or use --last for the latest session",
+			ArgsUsage: "(SESSION_ID | --last) [PROMPT]",
+			Flags:     []cli.Flag{cli.BoolFlag{Name: "last", Usage: "Resume the latest session"}},
+			Action:    runExec,
+		}},
+		Action: runExec,
+	}
 }
 
-// parseScriptArgs parses the `wingman exec` command. Its shape intentionally
-// follows other agent CLIs: the prompt is positional and resume is a
-// subcommand rather than a pair of unrelated flags.
-func parseScriptArgs(args []string) (scriptOptions, error) {
-	opts := defaultScriptOptions()
-	if len(args) > 0 && args[0] == "resume" {
-		opts.Resume = true
-		args = args[1:]
+func scriptOptionsFrom(cmd *cli.Command) (scriptOptions, error) {
+	opts := scriptOptions{
+		Agent:     strings.TrimSpace(cmd.String("agent")),
+		Model:     cmd.String("model"),
+		Effort:    cmd.String("effort"),
+		WorkDir:   cmd.String("cd"),
+		Schema:    cmd.String("schema"),
+		JSON:      cmd.Bool("json"),
+		Debug:     cmd.Bool("debug"),
+		Ephemeral: cmd.Bool("ephemeral"),
+		Resume:    cmd.Name == "resume",
 	}
-
-	var latest bool
-	fs := newFlags("wingman exec")
-	fs.String(&opts.Agent, "--agent, -a NAME", "use wingman or any detected/configured agent")
-	fs.Bool(&latest, "--last", "resume the latest session")
-	fs.Bool(&opts.JSON, "--json", "return the final response as a JSON object")
-	fs.Bool(&opts.Debug, "--debug", "print reasoning and tool details to stderr")
-	fs.Bool(&opts.Ephemeral, "--ephemeral", "delete the session after the run")
-	fs.String(&opts.Schema, "--schema PATH", "require the final response to match a JSON Schema")
-	fs.String(&opts.WorkDir, "--cd, -C PATH", "set the workspace root")
-	fs.String(&opts.Model, "--model, -m MODEL", "override the model")
-	fs.String(&opts.Effort, "--effort LEVEL", "override the reasoning effort")
-
-	positional, err := fs.ParseArgs(args)
-	if err != nil {
-		return scriptOptions{}, err
-	}
+	args := cmd.Args()
 	if opts.Resume {
-		if opts.Ephemeral {
-			return scriptOptions{}, errors.New("--ephemeral cannot be used with exec resume")
-		}
-		if latest {
+		switch {
+		case cmd.Bool("last"):
 			opts.SessionID = "latest"
-			if len(positional) > 1 {
-				return scriptOptions{}, errors.New("exec resume --last accepts at most one prompt")
-			}
-			if len(positional) == 1 {
-				opts.Prompt = positional[0]
-			}
-		} else {
-			if len(positional) == 0 {
-				return scriptOptions{}, errors.New("exec resume requires a session ID or --last")
-			}
-			if len(positional) > 2 {
-				return scriptOptions{}, errors.New("exec resume accepts a session ID and at most one prompt")
-			}
-			opts.SessionID = positional[0]
-			if len(positional) == 2 {
-				opts.Prompt = positional[1]
-			}
-		}
-	} else {
-		if latest {
-			return scriptOptions{}, errors.New("--last can only be used with exec resume")
-		}
-		if len(positional) > 1 {
-			return scriptOptions{}, errors.New("exec accepts at most one prompt argument")
-		}
-		if len(positional) == 1 {
-			opts.Prompt = positional[0]
+		case !args.Present():
+			return scriptOptions{}, errors.New("exec resume requires a session ID or --last")
+		default:
+			opts.SessionID, args = args.First(), args[1:]
 		}
 	}
+	if len(args) > 1 {
+		return scriptOptions{}, fmt.Errorf("%s accepts at most one prompt argument", cmd.FullName())
+	}
+	opts.Prompt = args.First()
 
-	return validateScriptOptions(opts)
-}
-
-func validateScriptOptions(opts scriptOptions) (scriptOptions, error) {
-	opts.Agent = strings.TrimSpace(opts.Agent)
 	if opts.Agent == "" {
 		return scriptOptions{}, errors.New("agent name cannot be empty")
 	}
 	return opts, nil
 }
 
-func runExec(ctx context.Context, args []string) error {
-	opts, err := parseScriptArgs(args)
+func runExec(ctx context.Context, cmd *cli.Command) (err error) {
+	opts, err := scriptOptionsFrom(cmd)
 	if err != nil {
 		return err
 	}
-	return runScript(ctx, opts)
-}
-
-func runScript(ctx context.Context, opts scriptOptions) (err error) {
-	readStdin := false
-	if info, statErr := os.Stdin.Stat(); statErr == nil {
-		readStdin = info.Mode()&os.ModeCharDevice == 0
+	readStdin := true
+	if f, ok := cmd.Reader.(*os.File); ok {
+		info, statErr := f.Stat()
+		readStdin = statErr == nil && info.Mode()&os.ModeCharDevice == 0
 	}
 	// A pipe a parent process left open never ends. Say what the wait is for.
 	waiting := time.AfterFunc(stdinNoticeDelay, func() {
 		if readStdin {
-			fmt.Fprintln(os.Stderr, "wingman exec: reading stdin until it closes; redirect it from /dev/null if nothing is piped in")
+			fmt.Fprintln(cmd.ErrWriter, "wingman exec: reading stdin until it closes; redirect it from /dev/null if nothing is piped in")
 		}
 	})
-	prompt, err := scriptPrompt(opts.Prompt, os.Stdin, readStdin, opts.Resume)
+	prompt, err := scriptPrompt(opts.Prompt, cmd.Reader, readStdin, opts.Resume)
 	waiting.Stop()
 	if err != nil {
 		return err
@@ -162,11 +147,11 @@ func runScript(ctx context.Context, opts scriptOptions) (err error) {
 	defer func() { err = errors.Join(err, host.Close()) }()
 
 	if host.builtin {
-		if opts.Context, err = connectMCP(ctx, host.workspace, os.Stderr); err != nil {
+		if opts.Context, err = connectMCP(ctx, host.workspace, cmd.ErrWriter); err != nil {
 			return err
 		}
 	}
-	return executeScript(ctx, host.agent, opts, prompt, os.Stdout, os.Stderr)
+	return executeScript(ctx, host.agent, opts, prompt, cmd.Writer, cmd.ErrWriter)
 }
 
 // connectMCP connects the workspace's MCP servers before the run: a script

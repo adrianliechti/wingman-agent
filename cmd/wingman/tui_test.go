@@ -7,75 +7,33 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 )
 
-func TestParseTUIArgs(t *testing.T) {
-	tests := []struct {
-		name string
+func TestTUISessionOptions(t *testing.T) {
+	for _, tc := range []struct {
 		args []string
 		want tuiOptions
 	}{
-		{
-			name: "defaults to wingman",
-			want: tuiOptions{Agent: "wingman"},
-		},
-		{
-			name: "codex",
-			args: []string{"--agent", "codex"},
-			want: tuiOptions{Agent: "codex"},
-		},
-		{
-			name: "claude latest",
-			args: []string{"--agent", "claude", "--continue"},
-			want: tuiOptions{Agent: "claude", SessionID: "latest"},
-		},
-		{
-			name: "short continue",
-			args: []string{"-c"},
-			want: tuiOptions{Agent: "wingman", SessionID: "latest"},
-		},
-		{
-			name: "specific codex session",
-			args: []string{"--resume", "session-123", "-a", "codex"},
-			want: tuiOptions{Agent: "codex", SessionID: "session-123"},
-		},
-		{
-			name: "fork latest",
-			args: []string{"-c", "--fork"},
-			want: tuiOptions{Agent: "wingman", SessionID: "latest", Fork: true},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseTUIArgs(tt.args)
-			if err != nil {
-				t.Fatalf("parseTUIArgs() error = %v", err)
-			}
-			if got != tt.want {
-				t.Fatalf("parseTUIArgs() = %#v, want %#v", got, tt.want)
-			}
-		})
+		{nil, tuiOptions{Agent: "wingman"}},
+		{[]string{"--agent", "custom-agent", "--continue"}, tuiOptions{Agent: "custom-agent", SessionID: "latest"}},
+		{[]string{"--resume", "session-123", "-a", "codex"}, tuiOptions{Agent: "codex", SessionID: "session-123"}},
+		{[]string{"-c", "--fork"}, tuiOptions{Agent: "wingman", SessionID: "latest", Fork: true}},
+	} {
+		cmd, err := command().Parse(tc.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := tuiOptionsFrom(cmd); err != nil || got != tc.want {
+			t.Errorf("%q: got %+v, %v, want %+v", tc.args, got, err, tc.want)
+		}
 	}
 }
 
-func TestParseTUIArgsRejectsMissingAgent(t *testing.T) {
-	if _, err := parseTUIArgs([]string{"--agent"}); err == nil {
-		t.Fatal("parseTUIArgs() succeeded without an agent name")
-	}
-}
-
-func TestParseTUIArgsRejectsForkWithoutSession(t *testing.T) {
-	if _, err := parseTUIArgs([]string{"--fork"}); err == nil {
-		t.Fatal("parseTUIArgs() accepted --fork without a session to fork")
-	}
-}
-
-func TestParseTUIArgsAcceptsConfiguredAgentName(t *testing.T) {
-	got, err := parseTUIArgs([]string{"--agent", "custom-agent"})
+func TestForkRequiresSession(t *testing.T) {
+	cmd, err := command().Parse([]string{"--fork"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Agent != "custom-agent" {
-		t.Fatalf("agent = %q, want custom-agent", got.Agent)
+	if _, err := tuiOptionsFrom(cmd); err == nil {
+		t.Fatal("accepted --fork without a session to fork")
 	}
 }
 

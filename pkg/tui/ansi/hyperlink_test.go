@@ -27,12 +27,6 @@ func TestHyperlinksSurviveLayoutAndCloseAtRowBoundaries(t *testing.T) {
 			t.Fatalf("hyperlink leaked beyond row: %q", line)
 		}
 	}
-	short := Truncate(source, 6, "…")
-	p := &parser{}
-	p.feed(short)
-	if Width(short) > 6 || p.segments[len(p.segments)-1].link != "" {
-		t.Fatalf("truncation linked the ellipsis or exceeded width: %q", short)
-	}
 	selected := Highlight(lines[0], 0, 3, Reverse)
 	if Strip(selected) != Strip(lines[0]) || !strings.Contains(selected, destination) {
 		t.Fatalf("selection changed text or lost link: %q", selected)

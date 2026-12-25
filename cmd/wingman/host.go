@@ -2,31 +2,32 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"os"
+	"strconv"
 
+	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/server"
 )
 
-func runHost(ctx context.Context, args []string) {
-	var port int
-	token := os.Getenv("WINGMAN_HOST_TOKEN")
-
-	fs := newFlags("wingman host")
-	fs.Int(&port, "--port N", fmt.Sprintf("port to listen on (default: %d, falls back to random if taken)", server.DefaultHostPort))
-	fs.String(&token, "--token TOKEN", "token clients must connect with (or WINGMAN_HOST_TOKEN)")
-
-	if err := fs.Parse(args); err != nil {
-		fatal(err)
+func hostCommand() *cli.Command {
+	return &cli.Command{
+		Name:     "host",
+		Category: "Services",
+		Usage:    "Run an Agent Host Protocol server for local projects",
+		Flags: []cli.Flag{
+			cli.Option[portNumber]{Name: "port", Usage: "Listen on local port `N`. If the default is busy, use a free port", DefaultText: strconv.Itoa(server.DefaultHostPort)},
+			cli.StringFlag{Name: "token", Usage: "Require clients to supply `TOKEN`", EnvVar: "WINGMAN_HOST_TOKEN"},
+		},
+		ValidateArgs: cli.ExactArgs(0),
+		Action:       runHost,
 	}
+}
 
-	host, err := server.NewHost(ctx, &server.HostOptions{Token: token})
+func runHost(ctx context.Context, cmd *cli.Command) error {
+	host, err := server.NewHost(ctx, &server.HostOptions{Token: cmd.String("token")})
 	if err != nil {
-		fatal(err)
+		return err
 	}
 	defer host.Close()
 
-	if err := host.Run(ctx, port); err != nil {
-		fatal(err)
-	}
+	return host.Run(ctx, cmd.Int("port"))
 }

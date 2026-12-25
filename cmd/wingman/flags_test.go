@@ -1,74 +1,67 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/adrianliechti/go-cli"
+	"github.com/adrianliechti/wingman-agent/pkg/external"
 )
 
-func testFlags(agent *string, port *int, plain *bool) *flagSet {
-	fs := newFlags("wingman test")
-	fs.String(agent, "--agent, -a name", "agent name")
-	fs.Int(port, "--port N", "port to listen on")
-	fs.Bool(plain, "--plain", "plain output")
-	return fs
-}
-
-func TestFlagSetParse(t *testing.T) {
-	var agent string
-	var port int
-	var plain bool
-
-	fs := testFlags(&agent, &port, &plain)
-
-	if err := fs.Parse([]string{"-a", "codex", "--port=8080", "--plain"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if agent != "codex" || port != 8080 || !plain {
-		t.Fatalf("agent=%q port=%d plain=%v", agent, port, plain)
-	}
-}
-
-func TestFlagSetParseSingleDash(t *testing.T) {
-	var agent string
-	var port int
-	var plain bool
-
-	fs := testFlags(&agent, &port, &plain)
-
-	if err := fs.Parse([]string{"-port", "9090"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if port != 9090 {
-		t.Fatalf("port = %d, want 9090", port)
-	}
-}
-
-func TestFlagSetParseErrors(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want string
+func TestServiceOptions(t *testing.T) {
+	t.Setenv("WINGMAN_REMOTE_TOKEN", "remote")
+	t.Setenv("WINGMAN_HOST_TOKEN", "host")
+	t.Setenv("WINGMAN_RELAY_TOKEN", "relay")
+	for _, tc := range []struct {
+		args             string
+		port             int
+		tokenFlag, token string
 	}{
-		{"unknown flag", []string{"--nope"}, "unknown flag"},
-		{"unexpected argument", []string{"extra"}, "unexpected argument"},
-		{"missing value", []string{"--agent"}, "requires a value"},
-		{"bool with value", []string{"--plain=true"}, "does not take a value"},
-		{"bad number", []string{"--port", "abc"}, "invalid value"},
+		{"server", 0, "remote-token", "remote"},
+		{"host --port 09090", 9090, "token", "host"}, // decimal even with a leading zero
+		{"relay", 8080, "token", "relay"},
+	} {
+		cmd, err := command().Parse(strings.Fields(tc.args))
+		if err != nil || cmd.Int("port") != tc.port || cmd.String(tc.tokenFlag) != tc.token {
+			t.Errorf("%s: unexpected service options, err=%v", tc.args, err)
+		}
 	}
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var agent string
-			var port int
-			var plain bool
+func TestAgentFlagScope(t *testing.T) {
+	for _, args := range []string{
+		"server --continue",
+		"--agent codex exec prompt",
+		"acp --listen address codex",
+		"acp pi --model invalid",
+		"acp codex --listen address",
+	} {
+		if _, err := command().Parse(strings.Fields(args)); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}
 
-			err := testFlags(&agent, &port, &plain).Parse(tt.args)
-
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("err = %v, want containing %q", err, tt.want)
-			}
-		})
+func TestRunPassesArgumentsThrough(t *testing.T) {
+	want := []string{"--help", "-it", "--", "", "two words", "completion", "--query"}
+	failure := errors.New("agent exited")
+	app := command()
+	run := app.Command("run")
+	run.Commands = []*cli.Command{runTarget("fake", func(ctx context.Context, args []string, opts *external.Options) error {
+		if ctx != t.Context() || !slices.Equal(args, want) || opts != nil {
+			t.Errorf("got %q and options %v", args, opts)
+		}
+		return failure
+	})}
+	if err := app.RunArgs(t.Context(), append([]string{"run", "fake"}, want...)); !errors.Is(err, failure) {
+		t.Fatalf("lost launcher error: %v", err)
+	}
+	for _, args := range [][]string{{"run"}, {"run", "missing"}} {
+		if err := app.RunArgs(t.Context(), args); err == nil {
+			t.Errorf("accepted %q", args)
+		}
 	}
 }

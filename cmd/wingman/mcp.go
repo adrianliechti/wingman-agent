@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 )
 
@@ -27,35 +29,51 @@ type mcpEntry struct {
 	Server mcp.ServerConfig
 }
 
-func runMCP(ctx context.Context, args []string) {
-	if len(args) == 0 {
-		printMCPHelp(os.Stdout)
-		return
+func mcpCommand() *cli.Command {
+	return &cli.Command{
+		Name:        "mcp",
+		Usage:       "Manage MCP servers",
+		Description: "Project servers override global servers with the same name. Adding a remote server or logging in may open a browser for OAuth. Credentials are stored in ~/.wingman/mcp-credentials.json.",
+		Commands: []*cli.Command{
+			{Name: "list", Aliases: []string{"ls"}, Usage: "List configured servers", ValidateArgs: cli.ExactArgs(0), Action: runMCPList},
+			{Name: "get", Usage: "Show a server's configuration", ArgsUsage: "NAME", ValidateArgs: cli.ExactArgs(1), Action: runMCPGet},
+			mcpAddCommand(),
+			{
+				Name: "remove", Aliases: []string{"rm"},
+				Usage: "Remove a server", ArgsUsage: "NAME",
+				Flags:        []cli.Flag{cli.StringFlag{Name: "scope", Aliases: []string{"s"}, Usage: "Remove only from the specified `SCOPE` (global or project)"}},
+				ValidateArgs: cli.ExactArgs(1),
+				Action:       runMCPRemove,
+			},
+			{
+				Name: "login", Usage: "Log in to a remote server with OAuth", ArgsUsage: "NAME",
+				Flags:        []cli.Flag{cli.Option[portNumber]{Name: "callback-port", Usage: "Override the OAuth callback port with `N`"}},
+				ValidateArgs: cli.ExactArgs(1),
+				Action:       runMCPLogin,
+			},
+			{Name: "logout", Usage: "Forget stored OAuth credentials", ArgsUsage: "NAME", ValidateArgs: cli.ExactArgs(1), Action: runMCPLogout},
+		},
 	}
+}
 
-	var err error
-
-	switch args[0] {
-	case "--help", "-h", "help":
-		printMCPHelp(os.Stdout)
-	case "list", "ls":
-		err = runMCPList(args[1:])
-	case "get":
-		err = runMCPGet(args[1:])
-	case "add":
-		err = runMCPAdd(ctx, args[1:])
-	case "remove", "rm":
-		err = runMCPRemove(args[1:])
-	case "login":
-		err = runMCPLogin(ctx, args[1:])
-	case "logout":
-		err = runMCPLogout(args[1:])
-	default:
-		err = fmt.Errorf("unknown mcp command %q (run 'wingman mcp --help' for usage)", args[0])
-	}
-
-	if err != nil {
-		fatal(err)
+func mcpAddCommand() *cli.Command {
+	return &cli.Command{
+		Name:        "add",
+		Usage:       "Add a remote or stdio MCP server",
+		ArgsUsage:   "NAME (URL | -- COMMAND [ARG...])",
+		Description: "Use a URL for a remote server or put the stdio command after --.\n\n  wingman mcp add remote https://mcp.example.com/mcp\n  wingman mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .",
+		Flags: []cli.Flag{
+			cli.StringFlag{Name: "url", Usage: "Set the remote server `URL`"},
+			cli.StringFlag{Name: "transport", Aliases: []string{"t"}, Usage: "Choose the transport `TYPE` (http, sse or stdio)"},
+			cli.StringSliceFlag{Name: "header", Aliases: []string{"H"}, NoSplit: true, Usage: "Send the header `KEY: VALUE` to the remote server (repeatable)"},
+			cli.StringMapFlag{Name: "env", Aliases: []string{"e"}, NoSplit: true, Usage: "Set `KEY=VALUE` for the stdio server (repeatable)"},
+			cli.StringFlag{Name: "client-id", Usage: "Use a pre-registered OAuth client `ID`"},
+			cli.Option[portNumber]{Name: "callback-port", Usage: "Use port `N` for the OAuth callback", DefaultText: strconv.Itoa(mcp.DefaultCallbackPort)},
+			cli.StringFlag{Name: "scope", Aliases: []string{"s"}, Value: mcpScopeGlobal, Usage: "Choose the configuration `SCOPE` (global or project)"},
+			cli.BoolFlag{Name: "no-login", Usage: "Skip connection and login after adding"},
+		},
+		ValidateArgs: cli.MinimumArgs(1),
+		Action:       runMCPAdd,
 	}
 }
 
@@ -166,13 +184,7 @@ func mcpAuthStatus(store *mcp.CredentialStore, server mcp.ServerConfig) string {
 	return "expired"
 }
 
-func runMCPList(args []string) error {
-	fs := newFlags("wingman mcp list")
-
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-
+func runMCPList(_ context.Context, cmd *cli.Command) error {
 	entries, err := loadMCPEntries()
 
 	if err != nil {
@@ -180,13 +192,13 @@ func runMCPList(args []string) error {
 	}
 
 	if len(entries) == 0 {
-		fmt.Println("No MCP servers configured (run 'wingman mcp add --help')")
+		fmt.Fprintln(cmd.Writer, "No MCP servers configured (run 'wingman mcp add --help')")
 		return nil
 	}
 
 	store := mcp.DefaultCredentialStore()
 
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := tabwriter.NewWriter(cmd.Writer, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "NAME\tTYPE\tTARGET\tSCOPE\tAUTH")
 
 	for _, entry := range entries {
@@ -196,26 +208,14 @@ func runMCPList(args []string) error {
 	return w.Flush()
 }
 
-func runMCPGet(args []string) error {
-	fs := newFlags("wingman mcp get NAME")
-
-	positional, err := fs.ParseArgs(args)
+func runMCPGet(_ context.Context, cmd *cli.Command) error {
+	entry, err := findMCPEntry(cmd.Args().First())
 
 	if err != nil {
 		return err
 	}
 
-	if len(positional) != 1 {
-		return errors.New("usage: wingman mcp get NAME")
-	}
-
-	entry, err := findMCPEntry(positional[0])
-
-	if err != nil {
-		return err
-	}
-
-	printMCPEntry(os.Stdout, entry, mcp.DefaultCredentialStore())
+	printMCPEntry(cmd.Writer, entry, mcp.DefaultCredentialStore())
 
 	return nil
 }
@@ -257,40 +257,12 @@ type mcpAddOptions struct {
 	NoLogin bool
 }
 
-func parseMCPAdd(args []string) (string, mcp.ServerConfig, mcpAddOptions, error) {
-	var (
-		url          string
-		transport    string
-		headers      []string
-		env          []string
-		clientID     string
-		callbackPort int
-	)
-
-	opts := mcpAddOptions{Scope: mcpScopeGlobal}
-
-	fs := newFlags("wingman mcp add NAME (URL | -- COMMAND [ARGS...])")
-	fs.String(&url, "--url URL", "endpoint of a remote (HTTP) server")
-	fs.String(&transport, "--transport, -t TYPE", "http (default) or sse for remote servers")
-	fs.Strings(&headers, "--header, -H \"K: V\"", "header sent to a remote server (repeatable)")
-	fs.Strings(&env, "--env, -e K=V", "environment variable for a stdio server (repeatable)")
-	fs.String(&clientID, "--client-id ID", "pre-registered OAuth client ID")
-	fs.Int(&callbackPort, "--callback-port N", fmt.Sprintf("fixed port for the OAuth callback (default: %d)", mcp.DefaultCallbackPort))
-	fs.String(&opts.Scope, "--scope, -s SCOPE", "global (~/.wingman/mcp.json, default) or project (./mcp.json)")
-	fs.Bool(&opts.NoLogin, "--no-login", "do not connect or log in after adding")
-
-	positional, err := fs.ParseArgs(args)
-
-	if err != nil {
-		return "", mcp.ServerConfig{}, opts, err
-	}
-
-	if len(positional) == 0 {
-		return "", mcp.ServerConfig{}, opts, errors.New("usage: wingman mcp add NAME (URL | -- COMMAND [ARGS...])")
-	}
-
-	name := positional[0]
-	command := positional[1:]
+func mcpAddOptionsFrom(cmd *cli.Command) (string, mcp.ServerConfig, mcpAddOptions, error) {
+	opts := mcpAddOptions{Scope: cmd.String("scope"), NoLogin: cmd.Bool("no-login")}
+	name, command := cmd.Args().First(), cmd.Args().Tail()
+	url, transport := cmd.String("url"), cmd.String("transport")
+	headers, env := cmd.StringSlice("header"), cmd.StringMap("env")
+	clientID, callbackPort := cmd.String("client-id"), cmd.Int("callback-port")
 
 	if name == "" || strings.ContainsAny(name, " /\\") {
 		return "", mcp.ServerConfig{}, opts, fmt.Errorf("invalid server name %q", name)
@@ -363,19 +335,7 @@ func parseMCPAdd(args []string) (string, mcp.ServerConfig, mcpAddOptions, error)
 		server.Command = command[0]
 		server.Args = command[1:]
 
-		for _, pair := range env {
-			key, value, ok := strings.Cut(pair, "=")
-
-			if !ok || key == "" {
-				return "", mcp.ServerConfig{}, opts, fmt.Errorf("invalid env %q (expected KEY=value)", pair)
-			}
-
-			if server.Env == nil {
-				server.Env = map[string]string{}
-			}
-
-			server.Env[key] = value
-		}
+		server.Env = env
 
 	default:
 		return "", mcp.ServerConfig{}, opts, errors.New("specify a URL or a command after --")
@@ -388,8 +348,8 @@ func isHTTPURL(value string) bool {
 	return strings.HasPrefix(value, "http://") || strings.HasPrefix(value, "https://")
 }
 
-func runMCPAdd(ctx context.Context, args []string) error {
-	name, server, opts, err := parseMCPAdd(args)
+func runMCPAdd(ctx context.Context, cmd *cli.Command) error {
+	name, server, opts, err := mcpAddOptionsFrom(cmd)
 
 	if err != nil {
 		return err
@@ -405,36 +365,22 @@ func runMCPAdd(ctx context.Context, args []string) error {
 		return err
 	}
 
-	fmt.Printf("Added MCP server %q to %s\n", name, path)
+	fmt.Fprintf(cmd.Writer, "Added MCP server %q to %s\n", name, path)
 
 	if server.URL == "" || opts.NoLogin {
 		return nil
 	}
 
-	if err := loginMCP(ctx, name, server, false, 0); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: could not connect to %q: %v\n", name, err)
+	if err := loginMCP(ctx, cmd, name, server, false, 0); err != nil {
+		fmt.Fprintf(cmd.ErrWriter, "Warning: could not connect to %q: %v\n", name, err)
 	}
 
 	return nil
 }
 
-func runMCPRemove(args []string) error {
-	var scope string
-
-	fs := newFlags("wingman mcp remove NAME")
-	fs.String(&scope, "--scope, -s SCOPE", "only remove from global or project config")
-
-	positional, err := fs.ParseArgs(args)
-
-	if err != nil {
-		return err
-	}
-
-	if len(positional) != 1 {
-		return errors.New("usage: wingman mcp remove NAME")
-	}
-
-	name := positional[0]
+func runMCPRemove(_ context.Context, cmd *cli.Command) error {
+	name := cmd.Args().First()
+	scope := cmd.String("scope")
 	scopes := []string{mcpScopeProject, mcpScopeGlobal}
 
 	if scope != "" {
@@ -458,7 +404,7 @@ func runMCPRemove(args []string) error {
 
 		if ok {
 			removed = true
-			fmt.Printf("Removed MCP server %q from %s\n", name, path)
+			fmt.Fprintf(cmd.Writer, "Removed MCP server %q from %s\n", name, path)
 		}
 	}
 
@@ -469,36 +415,21 @@ func runMCPRemove(args []string) error {
 	return nil
 }
 
-func runMCPLogin(ctx context.Context, args []string) error {
-	var callbackPort int
-
-	fs := newFlags("wingman mcp login NAME")
-	fs.Int(&callbackPort, "--callback-port N", "port for the OAuth callback (overrides the server config)")
-
-	positional, err := fs.ParseArgs(args)
+func runMCPLogin(ctx context.Context, cmd *cli.Command) error {
+	entry, err := findMCPEntry(cmd.Args().First())
 
 	if err != nil {
 		return err
 	}
 
-	if len(positional) != 1 {
-		return errors.New("usage: wingman mcp login NAME")
-	}
-
-	entry, err := findMCPEntry(positional[0])
-
-	if err != nil {
-		return err
-	}
-
-	return loginMCP(ctx, entry.Name, entry.Server, true, callbackPort)
+	return loginMCP(ctx, cmd, entry.Name, entry.Server, true, cmd.Int("callback-port"))
 }
 
-func loginMCP(ctx context.Context, name string, server mcp.ServerConfig, reauthenticate bool, callbackPort int) error {
+func loginMCP(ctx context.Context, cmd *cli.Command, name string, server mcp.ServerConfig, reauthenticate bool, callbackPort int) error {
 	result, err := mcp.Login(ctx, server, mcp.LoginOptions{
 		CallbackPort:   callbackPort,
 		Reauthenticate: reauthenticate,
-		Output:         os.Stderr,
+		Output:         cmd.ErrWriter,
 	})
 
 	if err != nil {
@@ -515,28 +446,16 @@ func loginMCP(ctx context.Context, name string, server mcp.ServerConfig, reauthe
 
 	switch {
 	case result.Prompted:
-		fmt.Printf("Logged in to %q (%d tools available)\n", name, len(tools.Tools))
+		fmt.Fprintf(cmd.Writer, "Logged in to %q (%d tools available)\n", name, len(tools.Tools))
 	default:
-		fmt.Printf("Connected to %q without login (%d tools available)\n", name, len(tools.Tools))
+		fmt.Fprintf(cmd.Writer, "Connected to %q without login (%d tools available)\n", name, len(tools.Tools))
 	}
 
 	return nil
 }
 
-func runMCPLogout(args []string) error {
-	fs := newFlags("wingman mcp logout NAME")
-
-	positional, err := fs.ParseArgs(args)
-
-	if err != nil {
-		return err
-	}
-
-	if len(positional) != 1 {
-		return errors.New("usage: wingman mcp logout NAME")
-	}
-
-	entry, err := findMCPEntry(positional[0])
+func runMCPLogout(_ context.Context, cmd *cli.Command) error {
+	entry, err := findMCPEntry(cmd.Args().First())
 
 	if err != nil {
 		return err
@@ -553,44 +472,11 @@ func runMCPLogout(args []string) error {
 	}
 
 	if !removed {
-		fmt.Printf("No stored credentials for %q\n", entry.Name)
+		fmt.Fprintf(cmd.Writer, "No stored credentials for %q\n", entry.Name)
 		return nil
 	}
 
-	fmt.Printf("Logged out of %q\n", entry.Name)
+	fmt.Fprintf(cmd.Writer, "Logged out of %q\n", entry.Name)
 
 	return nil
-}
-
-func printMCPHelp(w io.Writer) {
-	fmt.Fprintf(w, `wingman mcp — manage MCP servers
-
-Usage:
-  wingman mcp list                               List configured servers (alias: ls)
-  wingman mcp get NAME                           Show a server's configuration
-  wingman mcp add NAME URL [flags]               Add a remote (HTTP/SSE) server
-  wingman mcp add NAME [flags] -- COMMAND [ARGS] Add a stdio server
-  wingman mcp remove NAME [--scope SCOPE]        Remove a server (alias: rm)
-  wingman mcp login NAME [--callback-port N]     Log in to a remote server with OAuth
-  wingman mcp logout NAME                        Forget stored OAuth credentials
-
-Add flags:
-  --url URL             Endpoint of a remote server (same as URL after NAME)
-  --transport, -t TYPE  http (default) or sse for remote servers
-  --header, -H "K: V"   Header sent to a remote server (repeatable)
-  --env, -e K=V         Environment variable for a stdio server (repeatable)
-  --client-id ID        Pre-registered OAuth client ID (default: dynamic registration)
-  --callback-port N     Fixed port for the OAuth callback (default: %d)
-  --scope, -s SCOPE     global (~/.wingman/mcp.json, default) or project (./mcp.json)
-  --no-login            Do not connect or log in after adding
-
-Remote servers that require OAuth open your browser on 'add' and 'login'.
-Tokens are stored in ~/.wingman/mcp-credentials.json and refreshed automatically.
-
-Examples:
-  wingman mcp add remote https://mcp.example.com/mcp
-  wingman mcp add fs -- npx -y @modelcontextprotocol/server-filesystem .
-  wingman mcp add api https://api.example.com/mcp -H "X-Api-Key: secret"
-  wingman mcp login remote
-`, mcp.DefaultCallbackPort)
 }

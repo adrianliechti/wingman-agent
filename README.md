@@ -94,6 +94,16 @@ wingman --resume <session-id>       # Resume a specific session
 wingman --agent codex --continue    # Resume a native agent session
 ```
 
+### Command help and completion
+
+Run `wingman --help` to list commands and `wingman help exec resume` to
+inspect a nested command. `wingman run --help` lists supported external
+agents. Every argument after the agent name goes to its CLI, including
+`--help`.
+
+Load completion for your current shell with `source <(wingman completion bash)`
+in Bash or `source <(wingman completion zsh)` in Zsh after `compinit`.
+
 ## Use the browser UI
 
 ```bash
@@ -257,6 +267,11 @@ wingman exec --json "Extract project metadata"
 wingman exec --schema ./project.schema.json "Extract project metadata"
 wingman exec resume --last "Implement the first suggestion"
 ```
+
+`wingman e` is a short form of `wingman exec`. Use `--` before a prompt
+that starts with a dash or consists of the word `resume`, for example
+`wingman exec -- resume`. Use `--ephemeral` to delete a new session after
+the run. Existing sessions are kept when you use `exec resume`.
 
 See the [non-interactive examples](examples/non-interactive/README.md) for structured output.
 

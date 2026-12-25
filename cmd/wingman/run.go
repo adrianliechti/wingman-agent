@@ -3,8 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
 
+	"github.com/adrianliechti/go-cli"
+	"github.com/adrianliechti/wingman-agent/pkg/external"
 	"github.com/adrianliechti/wingman-agent/pkg/external/antigravity"
 	"github.com/adrianliechti/wingman-agent/pkg/external/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/external/claude-desktop"
@@ -17,45 +18,41 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/external/pi"
 )
 
-func runRun(ctx context.Context, args []string) {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "Error: missing or unknown run target")
-		fmt.Fprintln(os.Stderr)
-		printHelp(os.Stderr)
-		os.Exit(1)
+func runCommand() *cli.Command {
+	return &cli.Command{
+		Name:        "run",
+		Usage:       "Run an external agent through Wingman",
+		Description: "All arguments after the agent name go directly to its CLI, including --help.",
+		ArgsUsage:   "AGENT [ARG...]",
+		Commands: []*cli.Command{
+			runTarget("antigravity", antigravity.Run),
+			runTarget("claude", claude.Run),
+			runTarget("claude-desktop", claudedesktop.Run),
+			runTarget("codex", codex.Run),
+			runTarget("copilot", copilot.Run),
+			runTarget("gemini", gemini.Run),
+			runTarget("goose", goose.Run),
+			runTarget("junie", junie.Run),
+			runTarget("opencode", opencode.Run),
+			runTarget("pi", pi.Run),
+		},
+		Action: func(_ context.Context, cmd *cli.Command) error {
+			if cmd.NArg() == 0 {
+				return fmt.Errorf("missing run target (run 'wingman run --help' for usage)")
+			}
+			return fmt.Errorf("unknown run target %q (run 'wingman run --help' for usage)", cmd.Args().First())
+		},
 	}
+}
 
-	var err error
-
-	switch args[0] {
-	case "antigravity":
-		err = antigravity.Run(ctx, args[1:], nil)
-	case "claude":
-		err = claude.Run(ctx, args[1:], nil)
-	case "claude-desktop":
-		err = claudedesktop.Run(ctx, args[1:], nil)
-	case "codex":
-		err = codex.Run(ctx, args[1:], nil)
-	case "copilot":
-		err = copilot.Run(ctx, args[1:], nil)
-	case "gemini":
-		err = gemini.Run(ctx, args[1:], nil)
-	case "goose":
-		err = goose.Run(ctx, args[1:], nil)
-	case "junie":
-		err = junie.Run(ctx, args[1:], nil)
-	case "opencode":
-		err = opencode.Run(ctx, args[1:], nil)
-	case "pi":
-		err = pi.Run(ctx, args[1:], nil)
-	default:
-		fmt.Fprintln(os.Stderr, "Error: missing or unknown run target")
-		fmt.Fprintln(os.Stderr)
-		printHelp(os.Stderr)
-		os.Exit(1)
-	}
-
-	if err != nil {
-		fatal(err)
+func runTarget(name string, run func(context.Context, []string, *external.Options) error) *cli.Command {
+	return &cli.Command{
+		Name:            name,
+		ArgsUsage:       "[ARG...]",
+		SkipFlagParsing: true,
+		HideHelp:        true,
+		Action: func(ctx context.Context, cmd *cli.Command) error {
+			return run(ctx, cmd.Args(), nil)
+		},
 	}
 }

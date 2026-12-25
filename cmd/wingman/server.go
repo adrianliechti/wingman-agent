@@ -2,44 +2,44 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
+	"strconv"
 
+	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/server"
 )
 
-func runServer(ctx context.Context, args []string) {
-	var port int
-	var noBrowser bool
-	remoteURL := os.Getenv("WINGMAN_REMOTE_URL")
-	remoteToken := os.Getenv("WINGMAN_REMOTE_TOKEN")
-
-	fs := newFlags("wingman server")
-	fs.Int(&port, "--port N", fmt.Sprintf("port to listen on (default: %d, falls back to random if taken)", server.DefaultPort))
-	fs.Bool(&noBrowser, "--no-browser", "do not open browser on startup")
-	fs.String(&remoteURL, "--remote URL", "connect through a Wingman relay (or WINGMAN_REMOTE_URL)")
-	fs.String(&remoteToken, "--remote-token TOKEN", "relay registration token (or WINGMAN_REMOTE_TOKEN)")
-
-	if err := fs.Parse(args); err != nil {
-		fatal(err)
+func serverCommand() *cli.Command {
+	return &cli.Command{
+		Name:     "server",
+		Category: "Services",
+		Usage:    "Run the web UI server",
+		Flags: []cli.Flag{
+			cli.Option[portNumber]{Name: "port", Usage: "Listen on local port `N`. If the default is busy, use a free port", DefaultText: strconv.Itoa(server.DefaultPort)},
+			cli.BoolFlag{Name: "no-browser", Usage: "Skip opening a browser on startup"},
+			cli.StringFlag{Name: "remote", Usage: "Connect through the relay at `URL`", EnvVar: "WINGMAN_REMOTE_URL"},
+			cli.StringFlag{Name: "remote-token", Usage: "Register with the relay using `TOKEN`", EnvVar: "WINGMAN_REMOTE_TOKEN"},
+		},
+		ValidateArgs: cli.ExactArgs(0),
+		Action:       runServer,
 	}
+}
 
+func runServer(ctx context.Context, cmd *cli.Command) error {
 	wd, err := os.Getwd()
 	if err != nil {
-		fatal(err)
+		return err
 	}
 
 	srv, err := server.New(ctx, wd, &server.ServerOptions{
-		NoBrowser:   noBrowser,
-		RemoteURL:   remoteURL,
-		RemoteToken: remoteToken,
+		NoBrowser:   cmd.Bool("no-browser"),
+		RemoteURL:   cmd.String("remote"),
+		RemoteToken: cmd.String("remote-token"),
 	})
 	if err != nil {
-		fatal(err)
+		return err
 	}
 	defer srv.Close()
 
-	if err := srv.Run(ctx, port); err != nil {
-		fatal(err)
-	}
+	return srv.Run(ctx, cmd.Int("port"))
 }
