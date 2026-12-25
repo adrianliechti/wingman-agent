@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,11 +39,8 @@ type App struct {
 	renderers  sync.Map
 	lastWindow atomic.Uint64
 	// start starts the shared host with a first project; tests run it in process.
-	start func(dir string) (hostInfo, error)
-	// openWindow opens another window of this process, and startWindow
-	// another process of the app where a process has a single window.
-	openWindow  func(shell.WindowOptions) error
-	startWindow func() error
+	start      func(dir string) (hostInfo, error)
+	openWindow func(shell.WindowOptions) (*shell.Window, error)
 }
 
 func main() {
@@ -64,7 +60,7 @@ func main() {
 	// ~/.local/bin CLIs like codex and copilot.
 	ensureShellPath()
 
-	app := &App{start: spawnHost, openWindow: shell.OpenWindow, startWindow: startWindowProcess}
+	app := &App{start: spawnHost, openWindow: shell.NewWindow}
 	app.renderer = new(shell.Renderer)
 	app.launcher = app.newLauncher()
 
@@ -225,25 +221,18 @@ func (a *App) handleTemporaryChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"path": dir})
 }
 
-// handleNewWindow opens another window on the start page, with a renderer of
-// its own. Where a process has a single window, it starts another process of
-// the app, which shares the host all the same.
+// handleNewWindow opens the start page with its own renderer in this process.
 func (a *App) handleNewWindow(w http.ResponseWriter, r *http.Request) {
 	id := strconv.FormatUint(a.lastWindow.Add(1), 10)
 	renderer := new(shell.Renderer)
 	a.renderers.Store(id, renderer)
-	err := a.openWindow(shell.WindowOptions{
+	_, err := a.openWindow(shell.WindowOptions{
 		Params:   map[string]string{"window": id},
 		Renderer: renderer,
 		OnClose:  func() { a.renderers.Delete(id) },
 	})
 	if err != nil {
 		a.renderers.Delete(id)
-	}
-	if errors.Is(err, errors.ErrUnsupported) {
-		err = a.startWindow()
-	}
-	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -260,19 +249,6 @@ func (a *App) rendererOf(id string) *shell.Renderer {
 		return r.(*shell.Renderer)
 	}
 	return nil
-}
-
-// startWindowProcess starts another process of the app, with its own window.
-func startWindowProcess() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(exe)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	return cmd.Process.Release()
 }
 
 func (a *App) handleSelectFolder(w http.ResponseWriter, r *http.Request) {

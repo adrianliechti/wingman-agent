@@ -98,9 +98,10 @@ func (h *testHosts) start(dir string) (hostInfo, error) {
 
 func newTestApp(hosts *testHosts) *App {
 	app := &App{
-		start:       hosts.start,
-		openWindow:  func(shell.WindowOptions) error { return errors.New("no windows in tests") },
-		startWindow: func() error { return errors.New("no windows in tests") },
+		start: hosts.start,
+		openWindow: func(shell.WindowOptions) (*shell.Window, error) {
+			return nil, errors.New("no windows in tests")
+		},
 	}
 	app.launcher = app.newLauncher()
 	return app
@@ -589,27 +590,20 @@ func TestWindowStartsTheHostInTheBackground(t *testing.T) {
 	}
 }
 
-// New Window opens another window of the process on the start page; where a
-// process has a single window, it starts another process of the app.
 func TestNewWindowOpensTheStartPage(t *testing.T) {
 	var opened []shell.WindowOptions
-	started := 0
 	app := &App{
-		openWindow: func(opts shell.WindowOptions) error {
+		openWindow: func(opts shell.WindowOptions) (*shell.Window, error) {
 			opened = append(opened, opts)
-			return nil
-		},
-		startWindow: func() error {
-			started++
-			return nil
+			return new(shell.Window), nil
 		},
 	}
 	app.launcher = app.newLauncher()
 	if rec := serve(app, "POST", "/app/window", "{}"); rec.Code != http.StatusNoContent {
 		t.Fatalf("new window: %d %q", rec.Code, rec.Body.String())
 	}
-	if len(opened) != 1 || started != 0 {
-		t.Fatalf("opened %v, started %d processes", opened, started)
+	if len(opened) != 1 {
+		t.Fatalf("opened %v", opened)
 	}
 	id := opened[0].Params["window"]
 	if id == "" || app.rendererOf(id) == nil || app.rendererOf(id) != opened[0].Renderer || app.rendererOf(id) == app.renderer {
@@ -620,14 +614,15 @@ func TestNewWindowOpensTheStartPage(t *testing.T) {
 		t.Fatal("a closed window keeps its renderer")
 	}
 
-	app.openWindow = func(shell.WindowOptions) error { return fmt.Errorf("shell: %w", errors.ErrUnsupported) }
-	if rec := serve(app, "POST", "/app/window", "{}"); rec.Code != http.StatusNoContent || started != 1 {
-		t.Fatalf("new window without windows in the process: %d, started %d processes", rec.Code, started)
+	app.openWindow = func(opts shell.WindowOptions) (*shell.Window, error) {
+		id = opts.Params["window"]
+		return nil, errors.New("shutting down")
 	}
-
-	app.startWindow = func() error { return errors.New("no executable") }
 	if rec := serve(app, "POST", "/app/window", "{}"); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("a failed new window: %d", rec.Code)
+	}
+	if app.rendererOf(id) != nil {
+		t.Fatal("a failed window kept its renderer")
 	}
 }
 

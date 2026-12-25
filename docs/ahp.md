@@ -169,9 +169,9 @@ wait for the next start, as they do when the app is closed. Before it stops it
 removes its state under the same lock, so it never stops while a window
 connects. A window of another build stops an unused host and starts its own,
 and uses a host in use as it is. A window whose host died starts another, and
-its page reloads its project there. **New Window** opens another window of the same
-process on macOS (go-shell's `NewWindow`) and starts another process of the
-app on Windows. A window whose address names no `project` shows the start page.
+its page reloads its project there. **New Window** opens another window in the
+same process on macOS and Windows. Each window has its own renderer. A window
+whose address names no `project` shows the start page.
 
 In the server package, `Host` owns connections, ordered publication, saved
 session identities, and the project registry. `Project` owns the workspace,
