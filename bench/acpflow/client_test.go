@@ -6,11 +6,33 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
+
+func TestModelMetadataWarningDoesNotCountAsAResponse(t *testing.T) {
+	const warning = "Warning: Model metadata for `custom` not found. Defaulting to fallback metadata.\n\n"
+	c := &benchClient{start: time.Now(), messages: make(map[acp.MessageId]*strings.Builder)}
+	c.addMessage("a", warning, false)
+	c.addMessage("a", " ", false)
+	c.addMessage("a", "Warning: this operation deletes files.", false)
+	if len(c.events) != 2 || c.events[0].Kind != "client_warning" || c.events[1].Kind != "first_message" {
+		t.Fatalf("events = %+v", c.events)
+	}
+	if !strings.HasPrefix(c.messages["a"].String(), warning) {
+		t.Error("diagnostic lost from transcript")
+	}
+	old := benchResult{Events: []timedEvent{
+		{Kind: "first_message", AtMS: 13, Preview: warning},
+		{Kind: "tool_start", AtMS: 950},
+	}}
+	if ms, ok := old.firstAction(); !ok || ms != 950 {
+		t.Errorf("legacy first action = %d, %t", ms, ok)
+	}
+}
 
 func TestBenchmarkTracksACompleteV2Turn(t *testing.T) {
 	server, peer := net.Pipe()

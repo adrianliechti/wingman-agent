@@ -11,6 +11,7 @@ import (
 // otherwise inherit an older sibling's prompt or the family default without
 // any failure. Add new catalog models here with a deliberate choice.
 var catalogRouting = map[string]string{
+	"claude-sonnet-5-6": "claude-lean",
 	"claude-sonnet-5-5": "claude-lean",
 	"claude-haiku-5-5":  "claude-haiku-5-5",
 	"claude-opus-5-5":   "claude-lean",

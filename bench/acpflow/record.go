@@ -109,6 +109,9 @@ func (r *requestRecorder) writeJSONL(path string) error {
 	}
 	defer file.Close()
 	encoder := json.NewEncoder(file)
+	// Escaping <, > and & in the raw request inflates tool descriptions
+	// when measuring the saved JSONL again.
+	encoder.SetEscapeHTML(false)
 	for _, exchange := range r.snapshot() {
 		if err := encoder.Encode(exchange); err != nil {
 			return err

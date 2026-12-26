@@ -308,7 +308,8 @@ Comparison mode is `direct` or `merge-base`. Mutation bodies are bounded to
 1 MiB, reject unknown/unrelated fields, and have a two-minute deadline. Requests
 are not automatically retried. AI commit-message generation is removed; commits
 use the message entered by the user. The former `/api/git/*` routes are removed.
-Status has a workspace endpoint; stage, unstage, and discard operations use AHP.
+Git status has a workspace endpoint. Stage, unstage, and discard operations
+use AHP.
 
 Three shared AHP channels describe workspace changes:
 `ahp-changeset:/<namespace>/uncommitted`, `ahp-changeset:/<namespace>/staged`,
@@ -560,11 +561,11 @@ and delivery. Draft chats use the workspace catalogue until a session exists.
 
 ## Language servers
 
-The agent's `lsp` tool and edit diagnostics use the project's language
-servers. Wingman chooses a server by file extension from the
+Wingman uses the project's language servers for diagnostics after agent
+edits. It chooses a server by file extension from the
 [configured definitions](../README.md#language-servers) or a personal
-plugin's `.lsp.json`. Opening a file in the browser does not start a server.
-Native language servers use Content-Length framing on stdio.
+plugin's `.lsp.json`. The first agent edit to a file the server handles starts
+it. Native language servers use Content-Length framing on stdio.
 
 ## SDK provenance
 

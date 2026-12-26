@@ -198,12 +198,8 @@ embedded resources, stay blocked until visited directly. External
 agents can use their own tools but cannot drive this tab.
 
 Use the `browser` tool's `read` action to read the current tab as Markdown
-without reloading it. For independent reads, `fetch` opens the URL directly in
-a fresh Scout browser. Scout handles redirects, cookies and page scripts for
-that read. The page can only make same-origin GET and HEAD requests. Both
-tools support `find`, `offset` and `limit` for numbered excerpts. `fetch`
-also reads images, documents and plain text. Set `WINGMAN_DISABLE_WEBFETCH=1`
-to disable both agent tools.
+without reloading it. Use `find`, `offset` and `limit` for numbered excerpts.
+Set `WINGMAN_DISABLE_WEBFETCH=1` to disable agent access to the shared tab.
 
 The session list shows the sessions of every agent in the folder, with what
 needs you first. In the desktop app it holds the sessions of every project, and
@@ -219,10 +215,9 @@ directory, at `ws://localhost:9100/ahp`.
 
 ## Language servers
 
-The agent's `lsp` tool uses installed language servers for definitions,
-references, hover, symbols, implementations and call hierarchies. A server
-starts when the agent first queries or edits a file it handles,
-and only if its command is on your `PATH` or in a usual tool
+Wingman uses installed language servers to report diagnostics after agent
+edits. A server starts when the agent first edits a file it handles, and
+only if its command is on your `PATH` or in a usual tool
 directory such as `~/go/bin`, `~/.cargo/bin`, or Homebrew's. After an agent
 edit, the errors and warnings the server reports for the file within two
 seconds are added to the edit result.
@@ -440,9 +435,6 @@ browser for sign-in.
 To see which servers are connected and the tools each one offers, run `/mcp`
 in the terminal UI. A server that failed to start is listed with its error.
 Use `/plugins` and `/skills` to see installed plugins and available skills.
-
-The model can write a short Python script that calls its tools, MCP tools
-included, and get back only the result. See [code mode](docs/code-mode.md).
 
 See [configuration examples](examples/README.md) for ready-to-copy skills,
 plugins, custom agents, and MCP settings. Wingman stores its settings and sessions

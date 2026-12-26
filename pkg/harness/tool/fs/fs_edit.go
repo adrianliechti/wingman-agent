@@ -157,94 +157,87 @@ func applyEditOp(content string, op editOp, pathArg string) (string, error) {
 	return "", missingOldStringError(content, op.oldText, pathArg)
 }
 
-// applyMatchedEdit applies op using exact, quote-normalized and whitespace-fuzzy
-// matching. found is false (with a nil error) when old_string does not occur.
-func applyMatchedEdit(content string, op editOp, pathArg string) (result string, found bool, err error) {
-	actualOldText := findActualEditString(content, op.oldText)
-	quoteNormalized := actualOldText != op.oldText
-
-	matchResult := fuzzyFindText(content, actualOldText)
-
-	if !matchResult.found {
+// Use one matching rule for discovery, ambiguity checks and replacement.
+// An exact match takes precedence over any typographic alternatives.
+func applyMatchedEdit(content string, op editOp, pathArg string) (string, bool, error) {
+	match, first := findEditMatches(content, op.oldText)
+	if first < 0 {
 		return "", false, nil
 	}
-	matched := content[matchResult.index : matchResult.index+matchResult.matchLength]
-	actualNewText := preserveEditQuoteStyle(op.oldText, matched, op.newText)
-
-	occurrences := countEditMatches(content, actualOldText, op.replaceAll)
-	if matchResult.usedFuzzyMatch {
-		occurrences = countEditMatches(normalizeForFuzzyMatch(content), normalizeForFuzzyMatch(actualOldText), op.replaceAll)
-	} else if quoteNormalized {
-		occurrences = countEditMatches(normalizeEditQuotes(content), normalizeEditQuotes(op.oldText), op.replaceAll)
-	}
-
-	if occurrences > 1 && !op.replaceAll {
-		return "", true, fmt.Errorf("found %d occurrences of the text in %s. The text must be unique — provide more context to make it unique, or set replace_all=true to replace all occurrences", occurrences, pathArg)
-	}
-
-	var newContent string
-
-	if op.replaceAll {
-		if matchResult.usedFuzzyMatch || quoteNormalized {
-			newContent, err = replaceAllMatches(content, op, pathArg)
-			if err != nil {
-				return "", true, err
-			}
-			if newContent == content {
-				return "", true, fmt.Errorf("replace_all made no progress in %s. Use an exact old_string or a replacement that changes the matched text", pathArg)
-			}
-		} else {
-			if err := checkEditSize(pathArg, int64(len(content))+int64(occurrences)*int64(len(actualNewText)-len(actualOldText))); err != nil {
-				return "", true, err
-			}
-			newContent = strings.ReplaceAll(content, actualOldText, actualNewText)
+	var updated string
+	switch {
+	case !op.replaceAll:
+		// Advance by one byte to include overlapping matches.
+		if second := strings.Index(match.text[first+1:], match.needle); second >= 0 {
+			return "", true, ambiguousEditError(content, pathArg, match, first, first+1+second)
 		}
-	} else {
-		if err := checkEditSize(pathArg, int64(len(content)-matchResult.matchLength)+int64(len(actualNewText))); err != nil {
+		start, end := match.originalSpan(content, first)
+		replacement := preserveEditQuoteStyle(op.oldText, content[start:end], op.newText)
+		if err := checkEditSize(pathArg, int64(len(content)-(end-start))+int64(len(replacement))); err != nil {
 			return "", true, err
 		}
-		newContent = content[:matchResult.index] + actualNewText + content[matchResult.index+matchResult.matchLength:]
+		updated = content[:start] + replacement + content[end:]
+	case match.rule == exactText:
+		n := strings.Count(content, op.oldText)
+		if err := checkEditSize(pathArg, int64(len(content))+int64(n)*int64(len(op.newText)-len(op.oldText))); err != nil {
+			return "", true, err
+		}
+		updated = strings.ReplaceAll(content, op.oldText, op.newText)
+	default:
+		var err error
+		updated, err = match.replaceAll(content, first, op, pathArg)
+		if err != nil {
+			return "", true, err
+		}
 	}
-
-	if content == newContent {
+	if updated == content {
+		if op.replaceAll {
+			return "", true, fmt.Errorf("replace_all made no progress in %s. Use an exact old_string or a replacement that changes the matched text", pathArg)
+		}
 		return "", true, fmt.Errorf("no changes made to %s. The replacement produced identical content", pathArg)
 	}
-
-	return newContent, true, nil
+	return updated, true, nil
 }
 
-// replaceAllMatches replaces every quote-normalized or whitespace-fuzzy match in
-// a single left-to-right pass. Replaced text is never rescanned, so a replacement
-// that contains old_string cannot loop or be rejected.
-func replaceAllMatches(content string, op editOp, pathArg string) (string, error) {
-	normalized, offsets := normalizeForFuzzyMatchWithMap(content)
-	old := normalizeForFuzzyMatch(op.oldText)
+// Scan the original matches left to right without rescanning replacement text.
+func (m editMatch) replaceAll(content string, first int, op editOp, path string) (string, error) {
 	var b strings.Builder
-	pos, normalizedPos := 0, 0
-	for old != "" && normalizedPos < len(normalized) {
-		index := strings.Index(normalized[normalizedPos:], old)
-		if index < 0 {
-			break
-		}
-		index += normalizedPos
-		mr := originalFuzzyMatch(content, normalized, offsets, index, len(old))
-		end := mr.index + mr.matchLength
-		// The previous match may already have consumed trailing whitespace
-		// before this newline. The shared offset map still includes those bytes.
-		start := max(pos, mr.index)
+	b.Grow(len(content))
+	pos := 0
+	for index := first; ; {
+		start, end := m.originalSpan(content, index)
+		// Adjacent fuzzy matches can share whitespace before a newline.
+		start = max(pos, start)
 		replacement := preserveEditQuoteStyle(op.oldText, content[start:end], op.newText)
-		if err := checkEditSize(pathArg, int64(b.Len()+start-pos)+int64(len(replacement))); err != nil {
+		if err := checkEditSize(path, int64(b.Len()+start-pos)+int64(len(replacement))); err != nil {
 			return "", err
 		}
 		b.WriteString(content[pos:start])
 		b.WriteString(replacement)
-		pos, normalizedPos = end, index+len(old)
+		pos = end
+		index += len(m.needle)
+		next := strings.Index(m.text[index:], m.needle)
+		if next < 0 {
+			break
+		}
+		index += next
 	}
-	if err := checkEditSize(pathArg, int64(b.Len()+len(content)-pos)); err != nil {
+	if err := checkEditSize(path, int64(b.Len()+len(content)-pos)); err != nil {
 		return "", err
 	}
 	b.WriteString(content[pos:])
 	return b.String(), nil
+}
+
+func ambiguousEditError(content, path string, match editMatch, first, second int) error {
+	a, b := match.offset(first), match.offset(second)
+	line := strings.Count(content[:a], "\n") + 1
+	other := line + strings.Count(content[a:b], "\n")
+	count := "2"
+	if strings.Contains(match.text[second+1:], match.needle) {
+		count = "more than 2"
+	}
+	return fmt.Errorf("found %s occurrences of the text in %s (first matches on lines %d and %d). Use a unique old_string with surrounding context, or set replace_all=true to change all occurrences", count, path, line, other)
 }
 
 func checkEditSize(path string, size int64) error {
@@ -254,75 +247,6 @@ func checkEditSize(path string, size int64) error {
 	return nil
 }
 
-// A unique match must also exclude overlapping occurrences. replace_all uses
-// the usual left-to-right, non-overlapping replacement semantics.
-func countEditMatches(content, old string, replaceAll bool) int {
-	if replaceAll {
-		return strings.Count(content, old)
-	}
-	count := 0
-	for old != "" {
-		index := strings.Index(content, old)
-		if index < 0 {
-			break
-		}
-		count++
-		content = content[index+1:]
-	}
-	return count
-}
-
-func findActualEditString(content, oldText string) string {
-	if strings.Contains(content, oldText) {
-		return oldText
-	}
-
-	normContent, offsets := normalizeEditQuotesWithMap(content)
-	normOld := normalizeEditQuotes(oldText)
-
-	idx := strings.Index(normContent, normOld)
-	if idx == -1 {
-		return oldText
-	}
-
-	return content[offsets[idx]:offsets[idx+len(normOld)]]
-}
-
-var editQuoteReplacer = strings.NewReplacer(
-	"‘", "'", "’", "'",
-	"“", "\"", "”", "\"",
-)
-
-func normalizeEditQuotes(text string) string {
-	return editQuoteReplacer.Replace(text)
-}
-
-func normalizeEditQuotesWithMap(text string) (string, []int) {
-	var b strings.Builder
-	b.Grow(len(text))
-	offsets := make([]int, 0, len(text)+1)
-	offsets = append(offsets, 0)
-
-	for i := 0; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
-		switch r {
-		case '‘', '’':
-			b.WriteByte('\'')
-			offsets = append(offsets, i+size)
-		case '“', '”':
-			b.WriteByte('"')
-			offsets = append(offsets, i+size)
-		default:
-			b.WriteString(text[i : i+size])
-			for j := 1; j <= size; j++ {
-				offsets = append(offsets, i+j)
-			}
-		}
-		i += size
-	}
-	return b.String(), offsets
-}
-
 func preserveEditQuoteStyle(oldText, actualOldText, newText string) string {
 	if oldText == actualOldText {
 		return newText
@@ -330,71 +254,31 @@ func preserveEditQuoteStyle(oldText, actualOldText, newText string) string {
 
 	result := newText
 	if strings.ContainsAny(actualOldText, "“”") && !strings.ContainsAny(oldText, "“”") && !strings.Contains(actualOldText, "\"") {
-		result = applyCurlyDoubleQuotes(result)
+		result = applyCurlyQuotes(result, '"', '“', '”')
 	}
 	if strings.ContainsAny(actualOldText, "‘’") && !strings.ContainsAny(oldText, "‘’") && !strings.Contains(actualOldText, "'") {
-		result = applyCurlySingleQuotes(result)
+		result = applyCurlyQuotes(result, '\'', '‘', '’')
 	}
 	return result
 }
 
-func applyCurlyDoubleQuotes(text string) string {
+// Only ASCII delimiters introduce an opening quote. Looking back one byte
+// also handles apostrophes and text after a multibyte character.
+func applyCurlyQuotes(text string, quote, open, close rune) string {
+	n := strings.Count(text, string(quote))
+	if n == 0 {
+		return text
+	}
 	var b strings.Builder
+	b.Grow(len(text) + 2*n)
 	for i, r := range text {
-		if r != '"' {
-			b.WriteRune(r)
-			continue
+		if r == quote {
+			r = close
+			if i == 0 || strings.IndexByte(" \t\n\r([{", text[i-1]) >= 0 {
+				r = open
+			}
 		}
-		if isOpeningQuoteContext(text, i) {
-			b.WriteString("“")
-		} else {
-			b.WriteString("”")
-		}
+		b.WriteRune(r)
 	}
 	return b.String()
-}
-
-func applyCurlySingleQuotes(text string) string {
-	runes := []rune(text)
-	var b strings.Builder
-	for i, r := range runes {
-		if r != '\'' {
-			b.WriteRune(r)
-			continue
-		}
-
-		if i > 0 && i < len(runes)-1 && isLetter(runes[i-1]) && isLetter(runes[i+1]) {
-			b.WriteString("’")
-			continue
-		}
-
-		if isOpeningQuoteContextRunes(runes, i) {
-			b.WriteString("‘")
-		} else {
-			b.WriteString("’")
-		}
-	}
-	return b.String()
-}
-
-func isOpeningQuoteContext(text string, byteIndex int) bool {
-	preceding := []rune(text[:byteIndex])
-	return isOpeningQuoteContextRunes(preceding, len(preceding))
-}
-
-func isOpeningQuoteContextRunes(runes []rune, index int) bool {
-	if index == 0 {
-		return true
-	}
-	prev := runes[index-1]
-	switch prev {
-	case ' ', '\t', '\n', '\r', '(', '[', '{':
-		return true
-	default:
-		return false
-	}
-}
-
-func isLetter(r rune) bool {
-	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
 }

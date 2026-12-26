@@ -10,8 +10,6 @@ github.com/adrianliechti/go-cli v0.2.0 h1:kOvYSd45NAGPNk3kI7AChcjq8O5Xo25fq31HuJ
 github.com/adrianliechti/go-cli v0.2.0/go.mod h1:yUc+Nguq7Wsn+DbY+b2pxF9NbW95o7fvcsGHDxahECQ=
 github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d h1:gbLDqwohC0PwDo8Cjo35un3hTgbiavoFKALNZk5wyNM=
 github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d/go.mod h1:DgBGm0+OlEie7bQKx9V0/MHjGgeBhtlnbfgFlkJ94U4=
-github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393 h1:4ysV+vhXMYhezzSueGXZBMCm+Jxz48r0MNgcb0kWF2s=
-github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393/go.mod h1:PYWwD8FhhWYnxb6GgqcC/Gn75MD7U590kysL8TICTpE=
 github.com/adrianliechti/go-shell v0.1.13-0.20261226124954-e59a1d2e563c h1:fKditEyCCsZM7LxU3NI+4+AxEnzAvbUjVeQA5JQX5Cs=
 github.com/adrianliechti/go-shell v0.1.13-0.20261226124954-e59a1d2e563c/go.mod h1:S3kSSQpozLZJR+dsS8ceVEgr4vXWTLG1+5PXPrUz8YU=
 github.com/adrianliechti/scout v0.1.12 h1:zwHWh14300ObvuBFe+HJNteJ9hFEDPyBBtoe0Rmyn20=
@@ -141,8 +139,6 @@ github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+
 github.com/stretchr/testify v1.4.0/go.mod h1:j7eGeouHqKxXV5pUuKE4zz7dFj8WfuZ+81PSLYec5m4=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/tetratelabs/wazero v1.12.0 h1:DuWcpNu/FzgEXgGBDp8J1Spc+CWOvvtvVyjKlaZopYU=
-github.com/tetratelabs/wazero v1.12.0/go.mod h1:LvKtzl2RqO4gyF27BiXU+nKAjcV8f38U+kP/q2vgxh0=
 github.com/tidwall/gjson v1.22.1 h1:7Pb2Vb+GahAqKUJJL3BwwjteySe1tmxWFLx8gJswsfI=
 github.com/tidwall/gjson v1.22.1/go.mod h1:rbwGBUhZrD09+6ibCTG3tKjaCn0uvSI30rR5sv0sS/Y=
 github.com/tidwall/match v1.2.2 h1:/Di2ayzKfDZxY4yceoenMLEpBlWiA+8Rl1ExGGvthU0=

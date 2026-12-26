@@ -3,6 +3,7 @@ package shell
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -11,12 +12,50 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 )
 
+func TestExecAdvertisesSupportedParameters(t *testing.T) {
+	manager := NewExecManager(nil)
+	t.Cleanup(manager.CloseAndWait)
+	root := t.TempDir()
+	for _, disabled := range []bool{true, false} {
+		opts := &Options{DisableSandbox: disabled}
+		exec := ExecTools(manager, root, nil, opts)[0]
+		props := exec.Parameters["properties"].(map[string]any)
+		for name, want := range map[string]bool{
+			"tty":                 runtime.GOOS != "windows",
+			"sandbox_permissions": workspaceSandboxEnabled(opts),
+			"writable_roots":      workspaceSandboxEnabled(opts),
+			"network":             workspaceSandboxEnabled(opts),
+			"justification":       workspaceSandboxEnabled(opts),
+		} {
+			if _, ok := props[name]; ok != want {
+				t.Errorf("DisableSandbox=%t: %s advertised=%t, want %t", disabled, name, ok, want)
+			}
+		}
+	}
+}
+
 func TestExecutionContextPreservesInheritedSandbox(t *testing.T) {
 	t.Setenv(workspaceSandboxActiveEnv, "1")
 	for _, opts := range []*Options{nil, {DisableSandbox: true}} {
 		got := ExecutionContext(t.TempDir(), opts)
 		if !strings.Contains(got, "inherited") || strings.Contains(got, "disabled") {
 			t.Fatalf("context claims inherited sandbox can be disabled: %s", got)
+		}
+	}
+}
+
+func TestExecutionContextOnlyReusesMatchingFileRoots(t *testing.T) {
+	t.Setenv(workspaceSandboxActiveEnv, "")
+	dir, extra := canonicalPath(t.TempDir()), canonicalPath(t.TempDir())
+	opts := &Options{ExtraWritableRoots: []string{extra}}
+	const shared = "Shell writable roots: same as file tools."
+	if got := ExecutionContext(dir, opts, dir, extra); !strings.Contains(got, shared) || strings.Contains(got, extra) {
+		t.Fatalf("repeated matching roots: %s", got)
+	}
+	for _, roots := range [][]string{nil, {dir}, {dir, t.TempDir()}, {dir, extra, t.TempDir()}} {
+		got := ExecutionContext(dir, opts, roots...)
+		if strings.Contains(got, shared) || !strings.Contains(got, dir) || !strings.Contains(got, extra) {
+			t.Errorf("missing shell roots for file roots %v: %s", roots, got)
 		}
 	}
 }
@@ -131,6 +170,9 @@ func TestSandboxDenialNoticeNamesTheNextStep(t *testing.T) {
 	manager := NewExecManager(nil)
 	defer manager.Close()
 	properties := ExecTools(manager, t.TempDir(), nil, nil)[0].Parameters["properties"].(map[string]any)
+	if _, offered := properties["tty"]; offered != (runtime.GOOS != "windows") {
+		t.Errorf("tty offered=%v on %s", offered, runtime.GOOS)
+	}
 	modes := properties["sandbox_permissions"].(map[string]any)["enum"].([]string)
 	if !slices.Contains(modes, "require_permissions") || properties["network"] == nil || properties["writable_roots"] == nil {
 		t.Fatalf("exec schema lacks scoped permissions: %v", properties)

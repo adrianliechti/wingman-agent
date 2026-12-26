@@ -7,6 +7,24 @@ Compared repositories:
 
 ---
 
+## Prompt and tool input, December 26
+
+The [six-model comparison](bench/acpflow/tool-results.md) covers the current
+17-tool coding agent. Delegation and chat history are available immediately
+on every model. The hosted tool search experiment reduced first-request input
+but added work to discover tools during delegation. The [Terminal-Bench
+sample](bench/tbench/results-local.md) uses the same model across Wingman,
+Claude Code and Codex.
+
+The [three-model benchmark](bench/acpflow/input-results.md) compares
+Wingman at `eecd7705`, shorter prompts and tool definitions, and Codex
+CLI `0.180.0` through the same local Wingman gateway. With Sol the Codex
+client supplied two tool namespaces in the input. With Sonnet and Inkling
+it supplied top-level tools and namespaces. The gateway adapts specialized
+tools, so counting just the top-level definitions misses part of the cost.
+The benchmark compares gateway usage on matching models and separates
+the initial context from the entire task.
+
 ## Worktree recovery and efficiency, December 26
 
 This pass compares the Wingman changes based on `97483cbb` with the local
@@ -64,7 +82,7 @@ This review covers the local Codex checkout through its December 10 commit `05e2
 
 - **Commands.** Following `1c69d01451` and `cbf5b222bb`, a command that exits while a child still holds its output reports its real exit code, and what it left running in its process group is stopped. Stops send SIGTERM and kill the group a second later; closing a session still kills at once. Time spent waiting for an approval no longer counts against the tool deadline (`e3694f5cba`). [Exec implementation](pkg/harness/tool/shell/exec.go)
 - **MCP.** Stdio servers run in their own process group (a job object on Windows), and closing one ends what its launcher started (`142cc38efc`). An unanswered `server/discover` falls back to `initialize` after three seconds, and a server that breaks on it is started again with the 2025-11-25 handshake (`47a65c7457`). A session that ended or expired is replaced on the next call (`358e3dd088`), and connecting and listing tools retry briefly on overload. [Manager](pkg/mcp/manager.go) · [Stdio transport](pkg/mcp/stdio.go)
-- **Code Mode.** Schemas that combine `anyOf`, `oneOf` or `allOf` with their own constraints keep them (`4b674622b2`, in go-monty). The interpreter is released after a minute without scripts (`714bc44f0d`), and a script that raises shows the signatures of the tools it called. [Code Mode](pkg/harness/tool/codemode/codemode.go)
+- **Code Mode.** Schemas that combine `anyOf`, `oneOf` or `allOf` with their own constraints keep them (`4b674622b2`, in go-monty). The interpreter is released after a minute without scripts (`714bc44f0d`), and a script that raises shows the signatures of the tools it called. The implementation is on `feature/code-mode`.
 - **ACP.** A permission request attaches to the tool call it is for, as Codex attaches approvals to the command item (`30ffdd0619`); calls the client was never shown keep their own card. [Server](pkg/acp/server/server.go)
 - **Not adopted.** Codex now omits skill descriptions from the catalog by default (`30a9e69edd`); Wingman keeps them within its prompt budget. Its `--config` overrides are deprecated and limited to a frozen key list; every key `wingman run codex` passes is on it.
 

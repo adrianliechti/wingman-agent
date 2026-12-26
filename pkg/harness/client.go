@@ -357,7 +357,12 @@ func (c *Config) complete(ctx context.Context, r *request, yield func(Message, e
 	var final *responses.Response
 	incomplete := false
 
-	pendingCalls := map[int64]*pendingToolCall{}
+	// Only previews need the argument buffer. Completed calls come from
+	// output_item.done or the final response independently of these deltas.
+	var pendingCalls map[int64]*pendingToolCall
+	if ctx.Value(noToolPreviewsKey{}) == nil {
+		pendingCalls = make(map[int64]*pendingToolCall)
+	}
 	type outputPart struct {
 		itemID string
 		index  int64
@@ -484,7 +489,7 @@ func (c *Config) complete(ctx context.Context, r *request, yield func(Message, e
 		case responses.ResponseOutputItemAddedEvent:
 			switch item := e.Item.AsAny().(type) {
 			case responses.ResponseFunctionToolCall:
-				if item.CallID == "" {
+				if pendingCalls == nil || item.CallID == "" {
 					break
 				}
 				pending := &pendingToolCall{

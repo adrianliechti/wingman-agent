@@ -112,12 +112,12 @@ func (s *sessionState) chatTools() []tool.Tool {
 	return []tool.Tool{
 		{
 			Name:        "chat_list",
-			Description: "List the user's other chats about this project, latest first, or search them. Use it when the user refers to earlier work or another chat. Read one with chat_read.",
+			Description: "Find referenced project chats matching all words, newest first.",
 			Effect:      tool.StaticEffect(tool.EffectReadOnly),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"query": map[string]any{"type": "string", "description": "Words that must all occur in the chat."},
+					"query": map[string]any{"type": "string"},
 				},
 				"additionalProperties": false,
 			},
@@ -125,13 +125,13 @@ func (s *sessionState) chatTools() []tool.Tool {
 		},
 		{
 			Name:        "chat_read",
-			Description: "Read another chat of this project: its messages and what its tool calls were about, without their output. Returns the latest turns that fit.",
+			Description: "Read recent turns and tool summaries by chat_list ID. Excludes tool output.",
 			Effect:      tool.StaticEffect(tool.EffectReadOnly),
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"id":     map[string]any{"type": "string", "description": "Chat id from chat_list."},
-					"before": map[string]any{"type": "integer", "minimum": 2, "description": "Only turns before this number, to go further back."},
+					"id":     map[string]any{"type": "string"},
+					"before": map[string]any{"type": "integer", "minimum": 2, "description": "Exclusive turn number."},
 				},
 				"required":             []string{"id"},
 				"additionalProperties": false,

@@ -66,7 +66,43 @@ the complete dataset.
 Keep `AGENT_TIMEOUT_MULTIPLIER=1` for comparable results. Lower values reduce
 the agent's execution budget for exploratory runs.
 
-## Compare Wingman and Claude CLI
+## Compare the current checkout with Claude Code and Codex
+
+Run the [local comparison](compare-local.yaml) from the repository root with
+Go, Docker, Task, uv and a running Wingman gateway. This makes live model calls.
+
+```bash
+task -t bench/Taskfile.yml compare-local
+```
+
+This builds a Linux binary for the Docker daemon's architecture and uploads
+it to Harbor. The version in the results includes its SHA-256 prefix. Claude
+Code 2.1.358 and Codex 0.180.0 run against the same gateway. All three use
+Claude Sonnet 5.6 at medium effort, one trial per task, in sequence, with
+300 seconds of agent time. All three run without approval prompts inside
+their disposable task environments. The Go client enables unattended mode
+only for the benchmark's fresh ACP session. The three CPU tasks are `session-window-debug`,
+`bun-sourcemap-leak` and `wal-recovery-ordering`.
+
+Docker Desktop exposes the default gateway at `host.docker.internal:4242`.
+For other hosts set `WINGMAN_BENCH_URL` to the gateway root,
+`WINGMAN_BENCH_OPENAI_URL` to its Responses base URL including `/v1`,
+and `WINGMAN_BENCH_TOKEN` if authentication is required. Use a gateway that
+supports both Anthropic Messages and OpenAI Responses. Keep job directories
+private because the resolved configuration can include credentials.
+
+Harbor builds each task's Dockerfile locally, avoiding emulation for the
+agent process on Apple Silicon. The separate verifier uses the dataset
+image. The local run uploads a second Go binary that speaks ACP v2 and writes
+Harbor's event and usage files. The summary includes cache tokens in input
+and reasoning tokens in output. The original ACP counts remain in the event
+log. Harbor 0.25.0's bundled Python client speaks
+ACP v1. The release adapter pins its Python package to 0.12.1.
+Treat the [sample results](results-local.md)
+as a local integration and coding check. A full leaderboard run uses
+different budgets and a larger task set.
+
+## Compare a Wingman release and Claude CLI
 
 Run the same two CPU tasks with Wingman 0.19.2 and Claude CLI 2.1.310:
 

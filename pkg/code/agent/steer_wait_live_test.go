@@ -41,7 +41,6 @@ func TestLiveSteerDuringAgentWait(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg.DisableWebSearch = true
 			cfg.DisableWebFetch = true
 			a := New(ws, cfg, nil)
 			t.Cleanup(func() { _ = a.Close() })

@@ -123,26 +123,24 @@
       .stamp { margin-top: 28px; color: var(--quiet); font-size: 0.8rem; }
       .section-head { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin-bottom: 36px; }
       .section-head > div:first-child { max-width: 740px; }
-      .segmented {
-        display: inline-flex;
-        padding: 4px;
+      .chart-controls { display: flex; gap: 12px; flex-wrap: wrap; }
+      .chart-controls label { color: var(--muted); font-size: 0.78rem; max-width: 100%; }
+      .chart-controls select {
+        display: block;
+        max-width: 100%;
+        margin-top: 6px;
+        padding: 9px 12px;
+        color: var(--ink);
+        background: var(--bg);
         border: 1px solid var(--line);
-        border-radius: 999px;
-        background: rgba(3, 10, 8, 0.52);
+        border-radius: 8px;
+        font: inherit;
       }
-      .segmented button {
-        border: 0;
-        border-radius: 999px;
-        padding: 8px 13px;
-        color: var(--muted);
-        background: transparent;
-        cursor: pointer;
-      }
-      .segmented button[aria-selected="true"] { color: #07110f; background: var(--ink); font-weight: 700; }
       .bar-list { display: grid; gap: 18px; }
       .bar-row { display: grid; grid-template-columns: 215px minmax(0, 1fr) 92px; gap: 18px; align-items: center; }
+      .bar-label { overflow-wrap: anywhere; }
       .bar-label strong { display: block; font-size: 0.94rem; }
-      .bar-label small { color: var(--quiet); }
+      .bar-label small { display: block; margin-top: 4px; color: var(--muted); font-size: 0.78rem; }
       .bar-track { height: 38px; position: relative; border-radius: 7px; background: rgba(255, 255, 255, 0.035); overflow: hidden; }
       .bar-fill {
         height: 100%;
@@ -154,7 +152,6 @@
       }
       .bar-fill.failed { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--danger), transparent 30%) 0 8px, color-mix(in srgb, var(--danger), transparent 70%) 8px 16px); }
       .bar-value { text-align: right; font-size: 1.12rem; font-weight: 680; }
-      .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
       .chip { padding: 3px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 0.72rem; }
       .insight {
         margin-top: 36px;
@@ -267,7 +264,7 @@
       @media (max-width: 900px) {
         .hero-grid, .signal-grid, .recommendations { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .method-grid { grid-template-columns: 1fr; }
-        .bar-row { grid-template-columns: 145px minmax(0, 1fr) 72px; gap: 10px; }
+        .bar-row { grid-template-columns: 145px minmax(0, 1fr) max-content; gap: 10px; }
         .timeline-run { grid-template-columns: 1fr; gap: 2px; }
         .timeline-label { padding-bottom: 4px; }
         .deck-nav { display: none; }
@@ -277,8 +274,8 @@
         .hero-grid, .signal-grid, .recommendations { grid-template-columns: 1fr; }
         h1 { font-size: 3.4rem; }
         .section-head { display: block; }
-        .section-head .segmented { margin-top: 18px; }
-        .bar-row { grid-template-columns: 1fr 66px; }
+        .section-head .chart-controls { margin-top: 18px; }
+        .bar-row { grid-template-columns: minmax(0, 1fr) max-content; }
         .bar-track { grid-column: 1 / -1; grid-row: 2; }
         .bar-value { grid-column: 2; grid-row: 1; }
         .turns { display: grid; }
@@ -313,13 +310,16 @@
         <div class="frame">
           <div class="section-head">
             <div>
-              <div class="eyebrow">Wall-clock performance</div>
-              <h2>The loop, measured end to end.</h2>
-              <p class="muted">ACP prompt latency includes the model’s search, read, edit, and verification loop.</p>
+              <div class="eyebrow">Scenario comparison</div>
+              <h2>Time and model usage</h2>
+              <p class="muted">Compare the same model and effort across agents. Stripes mark failed runs.</p>
             </div>
-            <div class="segmented" id="scenario-tabs" role="tablist" aria-label="Scenario"></div>
+            <div class="chart-controls">
+              <label>Scenario<select id="scenario"></select></label>
+              <label>Metric<select id="metric"></select></label>
+            </div>
           </div>
-          <div class="bar-list" id="duration-chart"></div>
+          <div class="bar-list" id="comparison-chart"></div>
           <div class="insight" id="performance-insight"></div>
         </div>
         <span class="page-number">02 / 07</span>
@@ -469,40 +469,60 @@
           <div class="status ${run.success ? "" : "failed"}">${run.success ? "Completed" : "Did not complete"} · ${run.tool_calls} tools · ${run.model_requests} requests</div>
         </article>`).join("");
 
-      let selectedScenario = scenarios.includes("dashboard") ? "dashboard" : scenarios[0];
-      const tabs = document.getElementById("scenario-tabs");
-      tabs.innerHTML = scenarios.map((scenario) => `<button role="tab" data-scenario="${escapeHTML(scenario)}" aria-selected="${scenario === selectedScenario}">${escapeHTML(scenarioLabel[scenario] ?? scenario)}</button>`).join("");
-      tabs.addEventListener("click", (event) => {
-        const button = event.target.closest("button[data-scenario]");
-        if (!button) return;
-        selectedScenario = button.dataset.scenario;
-        tabs.querySelectorAll("button").forEach((item) => item.setAttribute("aria-selected", String(item === button)));
-        renderDurationChart();
-      });
-
-      function renderDurationChart() {
-        const runs = report.runs.filter((run) => run.scenario === selectedScenario).sort((a, b) => a.duration_ms - b.duration_ms);
-        const maximum = Math.max(...runs.map((run) => run.duration_ms), 1);
-        document.getElementById("duration-chart").innerHTML = runs.length ? runs.map((run) => `
-          <div class="bar-row">
-            <div class="bar-label"><strong>${escapeHTML(agentLabel(run))}</strong><small>${escapeHTML(run.model)}</small><div class="chips"><span class="chip">${run.tool_calls} tools</span><span class="chip">${run.model_requests} model requests</span>${run.cache_hit_ratio ? `<span class="chip">${Math.round(run.cache_hit_ratio * 100)}% cache hit</span>` : ""}</div></div>
-            <div class="bar-track"><div class="bar-fill ${run.success ? "" : "failed"}" style="--width:${Math.max(1.5, run.duration_ms / maximum * 100)}%;--agent-color:${color(run.agent)}"></div></div>
-            <div class="bar-value">${seconds(run.duration_ms)}</div>
-          </div>`).join("") : `<div class="empty">No runs for this scenario.</div>`;
-
-        const codex = runs.find((run) => run.agent === "codex");
-        const wingman = runs.find((run) => run.agent === "wingman" && run.model === codex?.model);
-        const fastest = runs.filter((run) => run.success)[0];
-        let insight = fastest ? `${agentLabel(fastest)} is the fastest completed run in this sample.` : "No run completed this scenario.";
-        if (wingman && codex) {
-          const delta = Math.round((1 - wingman.duration_ms / codex.duration_ms) * 100);
-          insight += ` The controlled harness comparison is Wingman versus Codex because both used ${wingman.model}; Wingman was ${Math.abs(delta)}% ${delta >= 0 ? "faster" : "slower"}.`;
-        } else {
-          insight += " Claude rows use a different model, so they compare the model and harness together.";
-        }
-        document.getElementById("performance-insight").textContent = insight;
+      const scenarioSelect = document.getElementById("scenario");
+      const metricSelect = document.getElementById("metric");
+      for (const scenario of scenarios) {
+        scenarioSelect.add(new Option(scenarioLabel[scenario] ?? scenario.replaceAll("_", " "), scenario));
       }
-      renderDurationChart();
+      if (scenarios.includes("dashboard")) scenarioSelect.value = "dashboard";
+
+      const metrics = {
+        duration_ms: ["Prompt duration", "Prompt time includes search, edits and verification."],
+        first_action_ms: ["Time to first action", "Time from the first prompt to the first message or tool start visible over ACP. Includes network and model time."],
+        first_input_tokens: ["First input tokens", "The first lead request includes tool declarations, instructions, workspace context and the task."],
+        input_tokens: ["Total input tokens", "Total input includes cache reads, follow-ups, helpers and workers."],
+        uncached: ["Uncached input tokens", "Uncached input is total input minus cache reads. Cache writes still count."],
+        output_tokens: ["Output tokens", "Output includes the lead, helper and worker requests."],
+        instructions_bytes: ["Instruction bytes", "Text in system and developer instructions on the first lead request. User messages are excluded."],
+        tool_schema_bytes: ["Tool definition bytes", "Tool declarations on the first lead request, including tools attached to input items."],
+      };
+      for (const [key, [label]] of Object.entries(metrics)) metricSelect.add(new Option(label, key));
+
+      function renderComparison() {
+        const metric = metricSelect.value;
+        const duration = metric.endsWith("_ms");
+        const value = (run) => metric === "uncached" && run.input_tokens != null
+          ? run.input_tokens - (run.cached_read_tokens ?? 0) : run[metric];
+        const runs = report.runs.filter((run) => run.scenario === scenarioSelect.value)
+          .sort((a, b) => (value(a) ?? Infinity) - (value(b) ?? Infinity));
+        const maximum = Math.max(...runs.map((run) => value(run) ?? 0), 1);
+        const format = (n) => n == null ? "—" : duration ? seconds(n) : n.toLocaleString("en-US");
+        document.getElementById("comparison-chart").innerHTML = runs.map((run) => `
+          <div class="bar-row">
+            <div class="bar-label">
+              <strong>${escapeHTML(agentLabel(run))}</strong>
+              <small>${run.tool_calls} tool call${run.tool_calls === 1 ? "" : "s"} · ${run.model_requests} request${run.model_requests === 1 ? "" : "s"}</small>
+              <small>${escapeHTML(run.effort)} effort${run.cache_hit_ratio ? ` · ${Math.round(run.cache_hit_ratio * 100)}% cached` : ""}${run.success ? "" : " · failed"}</small>
+            </div>
+            <div class="bar-track">${value(run) > 0 ? `<div class="bar-fill ${run.success ? "" : "failed"}" style="--width:${value(run) / maximum * 100}%;--agent-color:${color(run.agent)}"></div>` : ""}</div>
+            <div class="bar-value">${format(value(run))}</div>
+          </div>`).join("");
+
+        const comparisons = [];
+        for (const run of runs) {
+          if (run.agent !== "wingman" || !run.success || value(run) == null) continue;
+          const peer = runs.find((r) => r.agent === "codex" && r.model === run.model && r.effort === run.effort && r.success);
+          if (!peer || !value(peer)) continue;
+          const delta = Math.round((value(run) / value(peer) - 1) * 100);
+          const change = delta === 0 ? "within 1% of Codex" : `${Math.abs(delta)}% ${delta < 0 ? "lower" : "higher"} than Codex`;
+          comparisons.push(`On ${run.model}, Wingman was ${change}.`);
+        }
+        if (runs.some((r) => value(r) == null)) comparisons.push("A dash means the measurement was unavailable.");
+        document.getElementById("performance-insight").textContent = [metrics[metric][1], ...comparisons].join(" ");
+      }
+      metricSelect.addEventListener("change", renderComparison);
+      scenarioSelect.addEventListener("change", renderComparison);
+      renderComparison();
 
       const timelineRuns = dashboardRuns.length ? dashboardRuns : report.runs;
       document.getElementById("timeline-list").innerHTML = timelineRuns.map((run) => `

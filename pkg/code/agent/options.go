@@ -24,9 +24,11 @@ type Options struct {
 	// SandboxCredentials lets commands read credential stores and keep
 	// authentication variables; WINGMAN_SANDBOX_CREDENTIALS=off withholds both.
 	SandboxCredentials bool
-	DisableWebSearch   bool
-	DisableWebFetch    bool
-	DisableVoice       bool
+	// Deprecated: The agent no longer offers built-in web search.
+	DisableWebSearch bool
+	// DisableWebFetch prevents a host from sharing a browser tab with the agent.
+	DisableWebFetch bool
+	DisableVoice    bool
 
 	// Empty role models are selected automatically from available models.
 	ComplexModel    string
@@ -44,7 +46,6 @@ func optionsFromEnvironment() Options {
 		SandboxTemp:            environmentSwitch("WINGMAN_SANDBOX_TEMP") != "off",
 		DisableSandboxLoopback: environmentSwitch("WINGMAN_SANDBOX_LOOPBACK") == "off",
 		SandboxCredentials:     environmentSwitch("WINGMAN_SANDBOX_CREDENTIALS") != "off",
-		DisableWebSearch:       environmentEnabled("WINGMAN_DISABLE_WEBSEARCH"),
 		DisableWebFetch:        environmentEnabled("WINGMAN_DISABLE_WEBFETCH"),
 		DisableVoice:           environmentEnabled("WINGMAN_DISABLE_VOICE"),
 		ComplexModel:           harness.DefaultComplexModel(),

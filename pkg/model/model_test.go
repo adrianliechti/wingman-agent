@@ -39,6 +39,7 @@ func TestCurrentProviderModels(t *testing.T) {
 		{"qwen/qwen4-max", "Qwen 4 Max", ClassLarge, 1_000_000, 131_072},
 		{"Qwen/Qwen4-35B-A3B", "Qwen4 35B", ClassSmall, 1_000_000, 131_072},
 		{"qwen/qwen3.8-27b", "Qwen 3.8", ClassMedium, 262_144, 65_536},
+		{"claude-sonnet-5-6", "Claude Sonnet 5.6", ClassMedium, 1_000_000, 128_000},
 		{"claude-sonnet-5-5", "Claude Sonnet 5.5", ClassMedium, 1_000_000, 128_000},
 		{"claude-haiku-5-5", "Claude Haiku 5.5", ClassSmall, 1_000_000, 128_000},
 		{"claude-opus-5-5", "Claude Opus 5.5", ClassLarge, 1_000_000, 128_000},
@@ -167,7 +168,7 @@ func TestOpenRouterModelAvailability(t *testing.T) {
 
 func TestAlwaysThinkingClaudeEfforts(t *testing.T) {
 	want := []string{"low", "medium", "high", "xhigh", "max"}
-	for _, id := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"} {
+	for _, id := range []string{"claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"} {
 		t.Run(id, func(t *testing.T) {
 			got, ok := Find(id)
 			if !ok {
@@ -339,6 +340,7 @@ func TestCanonicalID(t *testing.T) {
 		"~google/gemini-helium-latest":       "gemini-helium",
 		"~deepseek/deepseek-flash-latest":    "deepseek-v4.1-flash",
 		"deepseek/deepseek-v4.1-flash-1214":  "deepseek-v4.1-flash",
+		"anthropic/claude-sonnet-5.6":        "claude-sonnet-5-6",
 		"anthropic/claude-sonnet-5.5":        "claude-sonnet-5-5",
 		"openai/gpt-5.6":                     "gpt-5.6-sol",
 		"~openai/GPT-6-ASTRA:latest":         "gpt-6-astra",
@@ -535,7 +537,7 @@ func TestDefaultEffortFollowsVendorAgent(t *testing.T) {
 		"gpt-6.1-terra": "low", "gpt-6-astra": "medium", "gpt-5.6-sol": "low",
 		"gpt-6-sol": "medium", "gpt-6-luna": "medium", "gpt-5.6-terra": "medium", "gpt-5.6-luna": "medium",
 
-		"claude-opus-5-5": "medium", "claude-sonnet-5-5": "medium", "claude-haiku-5-5": "medium", "claude-fable-5-2": "medium",
+		"claude-sonnet-5-6": "medium", "claude-opus-5-5": "medium", "claude-sonnet-5-5": "medium", "claude-haiku-5-5": "medium", "claude-fable-5-2": "medium",
 
 		"gemini-4-carbon": "medium", "gemini-4-neon": "medium", "gemini-4-hydrogen": "medium",
 

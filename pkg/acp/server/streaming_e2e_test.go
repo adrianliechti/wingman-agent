@@ -179,8 +179,80 @@ func TestACPInvisibleMetadataRetryE2E(t *testing.T) {
 	}
 }
 
+func TestACPInterruptedToolPreviewCanRetryE2E(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		completed int
+	}{
+		{"preview only", 0},
+		{"after completed tool", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int64
+			conn, id, client := streamingE2EConnection(t, func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Input []struct {
+						Type   string `json:"type"`
+						CallID string `json:"call_id"`
+					} `json:"input"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				switch requests.Add(1) {
+				case 1:
+					if tc.completed != 0 {
+						writeContractSSE(w, map[string]any{
+							"type": "response.output_item.done", "output_index": 0,
+							"item": map[string]any{"type": "function_call", "id": "fc1", "call_id": "kept", "name": "glob", "arguments": `{"pattern":"*"}`, "status": "completed"},
+						})
+					}
+					writeContractSSE(w, map[string]any{
+						"type": "response.output_item.added", "output_index": tc.completed,
+						"item": map[string]any{"type": "function_call", "id": "fc2", "call_id": "abandoned", "name": "edit", "arguments": ""},
+					})
+					writeContractSSE(w, map[string]any{"type": "response.function_call_arguments.delta", "output_index": tc.completed, "delta": `{"edits":[`})
+					writeContractSSE(w, map[string]any{"type": "response.failed", "response": map[string]any{"error": map[string]any{"code": "server_error", "message": "connection reset by peer"}}})
+				case 2:
+					var calls, results int
+					for _, item := range req.Input {
+						if item.CallID == "abandoned" {
+							t.Error("incomplete tool call retained on retry")
+						}
+						if item.CallID == "kept" {
+							switch item.Type {
+							case "function_call":
+								calls++
+							case "function_call_output":
+								results++
+							}
+						}
+					}
+					if calls != tc.completed || results != tc.completed {
+						t.Errorf("retry included %d calls and %d results, want %d of each", calls, results, tc.completed)
+					}
+					writeContractSSE(w, completedEvent(2, 1, 1, 0, 0, 0, []map[string]any{streamingTextItem("recovered")}))
+				default:
+					t.Error("unexpected request")
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			result, err := conn.Prompt(ctx, acp.PromptRequest{SessionId: id, Prompt: []acp.ContentBlock{acp.TextBlock("work")}}, nil)
+			if err != nil || result.StopReason != acp.StopReasonEndTurn || client.receivedText() != "recovered" || requests.Load() != 2 {
+				t.Fatalf("result=%+v error=%v received=%q requests=%d", result, err, client.receivedText(), requests.Load())
+			}
+			client.mu.Lock()
+			defer client.mu.Unlock()
+			if client.toolStarts != tc.completed || client.toolCompletes != tc.completed {
+				t.Fatalf("tool notifications: %v, %v", client.startIDs, client.completeIDs)
+			}
+		})
+	}
+}
+
 func TestACPDeliveredOutputStillPreventsRetryE2E(t *testing.T) {
-	for _, kind := range []string{"text", "reasoning", "tool"} {
+	for _, kind := range []string{"text", "reasoning", "text then tool preview"} {
 		t.Run(kind, func(t *testing.T) {
 			var requests atomic.Int64
 			conn, id, client := streamingE2EConnection(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -190,7 +262,8 @@ func TestACPDeliveredOutputStillPreventsRetryE2E(t *testing.T) {
 					writeContractSSE(w, map[string]any{"type": "response.output_text.delta", "item_id": "msg", "delta": "partial"})
 				case "reasoning":
 					writeContractSSE(w, map[string]any{"type": "response.reasoning_summary_text.delta", "item_id": "reason", "summary_index": 0, "delta": "partial thought"})
-				case "tool":
+				case "text then tool preview":
+					writeContractSSE(w, map[string]any{"type": "response.output_text.delta", "item_id": "msg", "delta": "partial"})
 					writeContractSSE(w, map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "function_call", "id": "fc", "call_id": "call", "name": "glob", "arguments": "{}"}})
 				}
 				writeContractSSE(w, map[string]any{"type": "response.failed", "response": map[string]any{"error": map[string]any{"code": "server_error", "message": "failed"}}})

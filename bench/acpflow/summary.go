@@ -63,12 +63,13 @@ func writeSummary(w io.Writer, directories []string) error {
 	})
 
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "SCENARIO\tMODEL/EFFORT\tAGENT\tRUNS\tPASS\tSECONDS\tREQUESTS\tLEAD\tINPUT TOK\tCACHED\tUNCACHED IN\tOUTPUT TOK\tWORKERS\tPEAK\tTOOL ERR\tSIGNALS")
+	fmt.Fprintln(table, "SCENARIO\tMODEL/EFFORT\tAGENT\tRUNS\tPASS\tSECONDS\tREQUESTS\tLEAD\tINPUT TOK\tCACHED\tUNCACHED IN\tOUTPUT TOK\tWORKERS\tPEAK\tTOOL ERR\tFIRST IN\tINSTR B\tTOOLS B\tACTION MS\tSIGNALS")
 	for _, k := range keys {
 		runs := groups[k]
 		passed := 0
 		var seconds, requests, lead, input, output, toolErrors []float64
 		var uncached, workers, peak []float64
+		var firstInput, instructions, schemas, firstAction []float64
 		var inputTotal, cachedTotal int64
 		signals := map[string]int{}
 		for _, run := range runs {
@@ -76,6 +77,9 @@ func writeSummary(w io.Writer, directories []string) error {
 				passed++
 			}
 			seconds = append(seconds, float64(run.TotalMS)/1000)
+			if ms, ok := run.firstAction(); ok {
+				firstAction = append(firstAction, float64(ms))
+			}
 			observed := run.Behavior
 			if observed == nil {
 				continue
@@ -83,6 +87,13 @@ func writeSummary(w io.Writer, directories []string) error {
 			requests = append(requests, float64(observed.ModelRequests))
 			lead = append(lead, float64(observed.LeadRequests))
 			input = append(input, float64(observed.InputTokens))
+			if tokens := observed.initialInput(); tokens > 0 {
+				firstInput = append(firstInput, float64(tokens))
+			}
+			if observed.LeadRequests > 0 {
+				instructions = append(instructions, float64(observed.InstructionsBytes))
+				schemas = append(schemas, float64(observed.ToolSchemaBytes))
+			}
 			uncached = append(uncached, float64(observed.InputTokens-observed.CachedReadTokens))
 			output = append(output, float64(observed.OutputTokens))
 			workers = append(workers, float64(observed.Signals["worker_conversations"]))
@@ -120,12 +131,50 @@ func writeSummary(w io.Writer, directories []string) error {
 		if k.effort != "" {
 			model += "/" + k.effort
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%d\t%d/%d\t%.1f\t%.1f\t%.1f\t%.0f\t%s\t%.0f\t%.0f\t%.1f\t%.1f\t%.1f\t%s\n",
+		fmt.Fprintf(table, "%s\t%s\t%s\t%d\t%d/%d\t%.1f\t%.1f\t%.1f\t%.0f\t%s\t%.0f\t%.0f\t%.1f\t%.1f\t%.1f\t%s\t%s\t%s\t%s\t%s\n",
 			k.scenario, model, k.agent+"@"+k.label, len(runs), passed, len(runs),
 			median(seconds), median(requests), median(lead), median(input), cached, median(uncached), median(output),
-			median(workers), median(peak), median(toolErrors), formatCounts(signals))
+			median(workers), median(peak), median(toolErrors),
+			medianOrDash(firstInput), medianOrDash(instructions), medianOrDash(schemas), medianOrDash(firstAction), formatCounts(signals))
 	}
 	return table.Flush()
+}
+
+// ACP timestamps restart each turn. Measure the first visible response to
+// the initial prompt, ignoring internal reasoning and later turns.
+func (r benchResult) firstAction() (int64, bool) {
+	events := r.Events
+	if len(r.Turns) > 0 {
+		events = r.Turns[0].Events
+	}
+	for _, e := range events {
+		// Older recordings included the client warning as the first message.
+		if e.Kind == "tool_start" || (e.Kind == "first_message" && !modelMetadataWarning(e.Preview)) {
+			return e.AtMS, true
+		}
+	}
+	return 0, false
+}
+
+// Older results lack first_input_tokens but may still have per-request usage.
+func (b *behavior) initialInput() int64 {
+	if b.FirstInputTokens > 0 {
+		return b.FirstInputTokens
+	}
+	var first requestSummary
+	for _, r := range b.Requests {
+		if r.Lead && (!first.Lead || r.AtMS < first.AtMS) {
+			first = r
+		}
+	}
+	return first.InputTokens
+}
+
+func medianOrDash(values []float64) string {
+	if len(values) == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%.0f", median(values))
 }
 
 func median(values []float64) float64 {
