@@ -55,14 +55,13 @@ export const terminalQueries = {
 			},
 		}),
 };
-export async function startTerminal(shell?: string): Promise<TerminalEntry> {
+export async function startTerminal(): Promise<TerminalEntry> {
 	const ahp = workspaceClient().ahp,
 		uri = `ahp-terminal:/${crypto.randomUUID()}`;
 	await ahp.request("createTerminal", {
 		channel: uri,
 		claim: ownTerminalClaim(),
 		...(ahp.directory ? { cwd: ahp.directory } : {}),
-		...(shell ? { _meta: { "wingman.shell": shell } } : {}),
 	});
 	return terminalEntry(uri, await ahp.read<TerminalState>(uri));
 }

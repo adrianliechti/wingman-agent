@@ -32,6 +32,7 @@ export interface FleetSession extends FleetChat {
 	/** `modifiedAt` as the list sorts by it: milliseconds, 0 for no date. */
 	modified: number;
 	project?: { uri: string; displayName: string };
+	sessionFolder?: boolean;
 	forks: FleetChat[];
 }
 
@@ -118,6 +119,7 @@ export const fleetSession = once((summary: SessionSummary): FleetSession => {
 		modifiedAt: summary.modifiedAt,
 		modified: new Date(summary.modifiedAt).getTime() || 0,
 		project: summary.project,
+		sessionFolder: summary._meta?.["wingman.sessionFolder"] === true,
 		changes: changesOf(summary.changes ?? own?.changes),
 		forks,
 	};
@@ -226,10 +228,18 @@ export interface FleetViewStorage {
 	write(view: string): void;
 }
 
-/** The session list's view, shared by every place that shows the list. The
- * list moves to each chat it opens, and the window to each project: the view
- * travels with it, through the reload that shows the project. */
+/** The session list's view travels with the window across projects. */
 export class FleetViewStore {
+	// A position is useful only in this live window. A full reload starts at
+	// the top, even when the window remembers its search and filters.
+	position = {
+		top: 0,
+		more: {} as Readonly<Record<string, number>>,
+		allProjects: false,
+	};
+	rememberPosition(patch: Partial<typeof this.position>) {
+		Object.assign(this.position, patch);
+	}
 	private view?: FleetView;
 	private listeners = new Set<() => void>();
 	private readonly storage: FleetViewStorage;
@@ -257,6 +267,13 @@ export class FleetViewStore {
 	 * to, where the project it leaves is listed open as it was shown. */
 	keep() {
 		this.storage.write(storeFleetView(this.getSnapshot(), this.project));
+	}
+	inherit(previous: FleetViewStore) {
+		this.view = restoreFleetView(
+			storeFleetView(previous.getSnapshot(), previous.project),
+		);
+		this.position = previous.position;
+		this.keep();
 	}
 }
 
@@ -390,6 +407,7 @@ function projectKey(
 	here: (session: FleetSession) => boolean,
 	own: string,
 ): string {
+	if (session.sessionFolder) return "session-folders";
 	return here(session) ? own : (session.project?.uri ?? "");
 }
 
@@ -404,19 +422,23 @@ function byProject(
 		const key = projectKey(session, here, own);
 		let group = groups.get(key);
 		if (!group) {
-			group = {
-				id: projectGroup(key),
-				label: session.project?.displayName ?? "Other",
-				sessions: [],
-				project: { uri: session.project?.uri ?? "", here: key === own },
-			};
+			// Session folders are distinct working directories, but they
+			// belong together in the list and have no shared project to open.
+			group = session.sessionFolder
+				? { id: key, label: "Sessions", sessions: [] }
+				: {
+						id: projectGroup(key),
+						label: session.project?.displayName ?? "Other",
+						sessions: [],
+						project: { uri: session.project?.uri ?? "", here: key === own },
+					};
 			groups.set(key, group);
 		}
 		group.sessions.push(session);
 	}
 	// The window's project comes first; a stable sort keeps the others' order.
 	return [...groups.values()].sort(
-		(a, b) => Number(b.project?.here) - Number(a.project?.here),
+		(a, b) => Number(!!b.project?.here) - Number(!!a.project?.here),
 	);
 }
 

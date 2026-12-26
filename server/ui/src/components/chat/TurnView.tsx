@@ -87,7 +87,7 @@ export const TurnView = memo(function TurnView({
 			{isActive && turn.working.length === 0 && turn.reply.length === 0 && (
 				<PhaseIndicator />
 			)}
-			<TurnReviewCard inputId={turn.user?.inputId} onOpenFile={onOpenFile} />
+			<TurnReviewCard inputId={turn.user?.inputId} />
 		</>
 	);
 }, areTurnPropsEqual);

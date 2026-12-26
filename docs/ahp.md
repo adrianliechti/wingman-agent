@@ -157,7 +157,7 @@ preferences belong to the server and apply to all windows. In the desktop app,
 there.
 
 Every launch of the desktop app is a process of its own, but all of them share
-one host. The first window that opens a folder starts the host in the
+one host. The first window starts the host in the
 background, from the same executable (`--background-host`), and the host
 announces its loopback address and a random token in
 `WINGMAN_HOME/app/host.json` (0600). A window forwards its page, API and
@@ -170,8 +170,12 @@ removes its state under the same lock, so it never stops while a window
 connects. A window of another build stops an unused host and starts its own,
 and uses a host in use as it is. A window whose host died starts another, and
 its page reloads its project there. **New Window** opens another window in the
-same process on macOS and Windows. Each window has its own renderer. A window
-whose address names no `project` shows the start page.
+same process on macOS and Windows. Each window has its own renderer. A new
+desktop window loads the embedded UI, requests its own session folder with
+`POST /app/workspaces/new` and puts that folder in the `project` parameter before
+connecting. Reloading the window keeps the same project. The workspace response
+marks managed folders with `sessionFolder`, and AHP lists their sessions with
+`_meta["wingman.sessionFolder"]` so clients can explain what deletion removes.
 
 In the server package, `Host` owns connections, ordered publication, saved
 session identities, and the project registry. `Project` owns the workspace,

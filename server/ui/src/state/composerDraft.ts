@@ -14,6 +14,19 @@ export type ComposerContent = {
 		attachments?: MessageAttachment[];
 	};
 };
+
+export const hasComposerContent = (content: ComposerContent) =>
+	!!(
+		content.text ||
+		content.files.length ||
+		content.images.length ||
+		content.attachments?.length ||
+		content.previousDraft?.text ||
+		content.previousDraft?.files.length ||
+		content.previousDraft?.images.length ||
+		content.previousDraft?.attachments?.length
+	);
+
 type ComposerSnapshot = ComposerContent & {
 	submitting: boolean;
 	error: string | null;

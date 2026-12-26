@@ -1,12 +1,11 @@
-import { gitStatusQuery } from "../api/git";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	ArrowDownToLine,
 	ArrowUpFromLine,
+	ChartColumn,
 	Check,
 	CheckCircle2,
 	ChevronDown,
-	ClipboardCopy,
 	Code2,
 	FileText,
 	GitBranch,
@@ -35,8 +34,10 @@ import {
 	Separator,
 	usePanelRef,
 } from "react-resizable-panels";
-import { listDiffs, revertDiff } from "../api/diffs";
+import { revertDiff } from "../api/diffs";
 import {
+	fetchGitComparison,
+	gitStatusQuery,
 	fetchGitBranches,
 	getGitBranches,
 	initializeGitRepository,
@@ -46,7 +47,7 @@ import {
 } from "../api/git";
 import { invalidateGitIndexQueries, queryKeys } from "../api/query";
 import type {
-	DiffEntry,
+	DiffSummary,
 	DiffLayer,
 	CompareMode,
 	GitBranch as GitBranchInfo,
@@ -58,11 +59,16 @@ import { PanelEmptyState } from "./ui/EmptyState";
 import { Dialog, dialogButtonClass } from "./ui/Feedback";
 import { FloatingMenu, FloatingSurface } from "./ui/Floating";
 import { GitHistoryPanel } from "./GitCompareControls";
-import { statusColor } from "../utils/diffStatus";
+import type { WorkspaceTab } from "../mainLayout";
+import { workspaceClient } from "../state/workspaceClient";
+import { ComparisonTitle } from "./ComparisonTitle";
+import { ChangeReview, type ReviewFile } from "./ChangeReview";
+import { ErrorPanel } from "./ErrorScreen";
 
 interface Props {
-	git?: boolean;
-	canInit?: boolean;
+	comparison?: WorkspaceTab;
+	listOnly?: boolean;
+	onInteract?: () => void;
 	onOpenDiff?: (
 		path: string,
 		layer?: DiffLayer,
@@ -77,12 +83,6 @@ interface Props {
 	onOpenInsights?: () => void;
 	onWorktrees?: () => void;
 	onOpenFile?: (path: string, disposition?: TabDisposition) => void;
-}
-
-interface MenuState {
-	x: number;
-	y: number;
-	diff: DiffEntry;
 }
 
 interface GitMenuState {
@@ -102,52 +102,26 @@ const EMPTY_GIT_STATUS: GitStatus = {
 };
 const EMPTY_BRANCHES: GitBranchInfo[] = [];
 
-export function DiffsPanel({
-	git = false,
-	canInit = false,
-	onOpenDiff,
-	onOpenCompare,
-	onOpenInsights,
-	onWorktrees,
-	onOpenFile,
-}: Props) {
+export function DiffsPanel(props: Props) {
 	const queryClient = useQueryClient();
-	const statusQuery = useQuery({ ...gitStatusQuery, enabled: git });
-	const diffsQuery = useQuery({
-		queryKey: queryKeys.diffs.list(),
-		enabled: !git && !canInit && !statusQuery.isPending,
-		queryFn: ({ signal }) => listDiffs({ signal }),
-	});
-	const changesQuery = git ? statusQuery : diffsQuery;
-	const diffs = git
-		? []
-		: ((changesQuery.data as DiffEntry[] | undefined) ?? []);
-	const gitStatus = git
-		? ((changesQuery.data as GitStatus | undefined) ?? EMPTY_GIT_STATUS)
-		: EMPTY_GIT_STATUS;
-	const loaded = (!git && canInit) || !changesQuery.isPending;
-	const [menu, setMenu] = useState<MenuState | null>(null);
+	const statusQuery = useQuery(gitStatusQuery);
 	const [busy, setBusy] = useState("");
 	const [message, setMessage] = useState("");
 	const [operationError, setError] = useState("");
-	const error =
-		operationError ||
-		(changesQuery.error instanceof Error
-			? changesQuery.error.message
-			: changesQuery.error
-				? String(changesQuery.error)
-				: "");
+	const error = operationError || statusQuery.error?.message || "";
 	const [notice, setNotice] = useState("");
-	const [revertTarget, setRevertTarget] = useState<DiffEntry | null>(null);
+	const [revertTarget, setRevertTarget] = useState<DiffSummary | null>(null);
 	const load = (action?: GitCommandType) => {
 		if (
-			git &&
-			(action === "stage" || action === "stage_all" || action === "unstage")
+			action === "stage" ||
+			action === "stage_all" ||
+			action === "unstage" ||
+			action === "unstage_all"
 		) {
 			return invalidateGitIndexQueries(queryClient);
 		}
 		return queryClient.invalidateQueries(
-			{ queryKey: git ? queryKeys.git.all : queryKeys.diffs.all },
+			{ queryKey: queryKeys.git.all },
 			{ cancelRefetch: false },
 		);
 	};
@@ -174,13 +148,6 @@ export function DiffsPanel({
 		return ok;
 	};
 
-	const requestRevert = (diff: DiffEntry) => {
-		setMenu(null);
-		setRevertTarget(diff);
-	};
-
-	const updateMessage = setMessage;
-
 	const confirmRevert = async () => {
 		const diff = revertTarget;
 		if (!diff) return;
@@ -195,104 +162,30 @@ export function DiffsPanel({
 		setBusy("");
 	};
 
-	if (!git && canInit) {
-		return <GitInitPrompt />;
-	}
-
-	if (git) {
-		return (
-			<>
-				<GitChanges
-					status={gitStatus}
-					loaded={loaded}
-					busy={busy}
-					message={message}
-					error={error}
-					notice={notice}
-					onMessage={updateMessage}
-					onRequest={request}
-					onOpenDiff={onOpenDiff}
-					onOpenCompare={onOpenCompare}
-					onOpenInsights={onOpenInsights}
-					onWorktrees={onWorktrees}
-					onOpenFile={onOpenFile}
-					onCommit={async () => {
-						if (await request({ type: "commit", message })) updateMessage("");
-					}}
-					onRevert={(file) => requestRevert(gitFileAsDiff(file))}
-				/>
-				<RevertDialog
-					diff={revertTarget}
-					git={git}
-					onClose={() => setRevertTarget(null)}
-					onConfirm={() => void confirmRevert()}
-				/>
-			</>
-		);
-	}
-
+	if (statusQuery.data === null) return <GitInitPrompt />;
+	if (statusQuery.isPending) return <EmptyChanges loading />;
 	return (
-		<div className="relative flex h-full flex-col overflow-hidden bg-transparent">
-			<div className="flex flex-1 flex-col overflow-y-auto py-2">
-				{diffs.length === 0 && !error && <EmptyChanges loaded={loaded} />}
-				{diffs.map((diff) => (
-					<ChangeRow
-						key={diff.path}
-						path={diff.path}
-						status={diffStatusLabel(diff)}
-						disabled={busy !== ""}
-						onClick={() => onOpenDiff?.(diff.path)}
-						onDoubleClick={() => onOpenDiff?.(diff.path, undefined, "keep")}
-						onContextMenu={(e) => {
-							e.preventDefault();
-							setMenu({ x: e.clientX, y: e.clientY, diff });
-						}}
-					/>
-				))}
-			</div>
-			{error && <InlineMessage kind="error" text={error} />}
-			{menu && (
-				<FloatingMenu
-					open
-					onOpenChange={(open) => !open && setMenu(null)}
-					reference={{ x: menu.x, y: menu.y }}
-					label={`Actions for ${menu.diff.path}`}
-					className="z-[100] min-w-[160px] bg-bg-elevated border border-border-subtle rounded-md shadow-2xl py-1 text-[12px]"
-				>
-					{menu.diff.status !== "deleted" && (
-						<DiffMenuItem
-							icon={<FileText size={12} />}
-							label="Open"
-							onClick={() => {
-								setMenu(null);
-								onOpenFile?.(menu.diff.path, "keep");
-							}}
-						/>
-					)}
-					<DiffMenuItem
-						icon={<ClipboardCopy size={12} />}
-						label="Copy"
-						onClick={() => {
-							setMenu(null);
-							void navigator.clipboard.writeText(menu.diff.patch);
-						}}
-					/>
-					<div className="my-1 border-t border-border-subtle" />
-					<DiffMenuItem
-						icon={<RotateCcw size={12} />}
-						label="Revert"
-						onClick={() => requestRevert(menu.diff)}
-						danger
-					/>
-				</FloatingMenu>
-			)}
+		<>
+			<GitChanges
+				{...props}
+				status={statusQuery.data ?? EMPTY_GIT_STATUS}
+				busy={busy}
+				message={message}
+				error={error}
+				notice={notice}
+				onMessage={setMessage}
+				onRequest={request}
+				onCommit={async () => {
+					if (await request({ type: "commit", message })) setMessage("");
+				}}
+				onRevert={(file) => setRevertTarget(gitFileAsDiff(file))}
+			/>
 			<RevertDialog
 				diff={revertTarget}
-				git={git}
 				onClose={() => setRevertTarget(null)}
 				onConfirm={() => void confirmRevert()}
 			/>
-		</div>
+		</>
 	);
 }
 
@@ -341,12 +234,10 @@ function GitInitPrompt() {
 
 function RevertDialog({
 	diff,
-	git,
 	onClose,
 	onConfirm,
 }: {
-	diff: DiffEntry | null;
-	git: boolean;
+	diff: DiffSummary | null;
 	onClose: () => void;
 	onConfirm: () => void;
 }) {
@@ -355,9 +246,7 @@ function RevertDialog({
 			? "Delete"
 			: diff.status === "deleted"
 				? "Restore"
-				: git
-					? "Discard changes"
-					: "Revert changes"
+				: "Discard changes"
 		: "Revert";
 	return (
 		<Dialog
@@ -384,9 +273,22 @@ function RevertDialog({
 	);
 }
 
+function useLayer(layer: DiffLayer, enabled: boolean) {
+	return useQuery({
+		queryKey: [...queryKeys.diffs.all, "summary", layer],
+		enabled,
+		queryFn: async () => {
+			const client = workspaceClient().changesets;
+			return client.summary(client.layer(layer));
+		},
+	}).data;
+}
+
 function GitChanges({
+	comparison,
+	listOnly,
+	onInteract,
 	status,
-	loaded,
 	busy,
 	message,
 	error,
@@ -400,29 +302,14 @@ function GitChanges({
 	onOpenFile,
 	onCommit,
 	onRevert,
-}: {
+}: Props & {
 	status: GitStatus;
-	loaded: boolean;
 	busy: string;
 	message: string;
 	error: string;
 	notice: string;
 	onMessage: (value: string) => void;
 	onRequest: (command: GitCommand) => Promise<boolean>;
-	onOpenDiff?: (
-		path: string,
-		layer?: DiffLayer,
-		disposition?: TabDisposition,
-	) => void;
-	onOpenCompare?: (
-		base: string,
-		head: string,
-		mode: CompareMode,
-		disposition?: TabDisposition,
-	) => void;
-	onOpenInsights?: () => void;
-	onWorktrees?: () => void;
-	onOpenFile?: (path: string, disposition?: TabDisposition) => void;
 	onCommit: () => Promise<void>;
 	onRevert: (file: GitFileStatus) => void;
 }) {
@@ -433,14 +320,56 @@ function GitChanges({
 	const commitBoxRef = useRef<HTMLDivElement>(null);
 	const commitMeasureRef = useRef<HTMLTextAreaElement>(null);
 	const commitButtonRef = useRef<HTMLButtonElement>(null);
-	const staged = status.files.filter((file) => file.staged);
-	const changed = status.files.filter((file) => file.changed);
-	const hasStaged = staged.length > 0;
+	const stagedCount = status.files.filter((file) => file.staged).length;
+	const hasStaged = stagedCount > 0 && !comparison;
+	const staged = useLayer("staged", hasStaged);
+	const changed = useLayer(
+		"unstaged",
+		!comparison && status.files.some((file) => file.changed),
+	);
+	const base = comparison?.compareBase ?? "",
+		head = comparison?.compareHead ?? "",
+		mode = comparison?.compareMode ?? "direct";
+	const compared = useQuery({
+		queryKey: queryKeys.git.compare(base, head, mode),
+		enabled: !!comparison,
+		staleTime: 0,
+		queryFn: ({ signal }) => fetchGitComparison(base, head, mode, signal),
+	});
+	const files = useMemo<ReviewFile[]>(() => {
+		if (comparison)
+			return (
+				compared.data?.files.map((file) => ({ ...file, key: file.path })) ?? []
+			);
+		const layerFiles = (layer: DiffLayer) => {
+			const isStaged = layer === "staged";
+			const byPath = new Map(
+				(isStaged ? staged : changed)?.map((file) => [file.path, file]),
+			);
+			return status.files
+				.filter((file) => (isStaged ? file.staged : file.changed))
+				.map((git): ReviewFile => {
+					const code = gitStatusLabel(git, isStaged);
+					return {
+						...byPath.get(git.path),
+						key: layer + ":" + git.path,
+						git,
+						layer,
+						path: git.path,
+						original_path:
+							git.original_path ?? byPath.get(git.path)?.original_path,
+						status:
+							code === "D"
+								? "deleted"
+								: code === "A" || code === "?"
+									? "added"
+									: "modified",
+					};
+				});
+		};
+		return [...layerFiles("staged"), ...layerFiles("unstaged")];
+	}, [comparison, compared.data, status.files, staged, changed]);
 	const disabled = busy !== "";
-	const paths = (files: GitFileStatus[]) => [
-		...new Set(files.flatMap(gitFilePaths)),
-	];
-
 	const openMenu = (
 		event: React.MouseEvent,
 		file: GitFileStatus,
@@ -497,289 +426,295 @@ function GitChanges({
 		return () => observer.disconnect();
 	}, [measureCommitLayout]);
 
+	const toolbar = comparison ? (
+		compared.data ? (
+			<ComparisonTitle comparison={compared.data} />
+		) : (
+			<span className="flex-1 truncate">{comparison.label}</span>
+		)
+	) : (
+		<>
+			<BranchPicker
+				status={status}
+				disabled={disabled}
+				onRequest={onRequest}
+				onCompare={onOpenCompare}
+			/>
+			<div className="flex-1" />
+			{onOpenInsights && (
+				<SyncButton
+					label="Open insights"
+					title="Insights"
+					icon={<ChartColumn size={14} />}
+					disabled={disabled}
+					loading={false}
+					onClick={onOpenInsights}
+				/>
+			)}
+			{onWorktrees && (
+				<SyncButton
+					label="Worktrees"
+					title="Worktrees"
+					icon={<GitFork size={13} />}
+					disabled={disabled}
+					loading={false}
+					onClick={onWorktrees}
+				/>
+			)}
+			<SyncButton
+				label={status.behind ? `Pull ${status.behind}` : "Pull"}
+				title={
+					status.upstream
+						? `Pull from ${status.upstream}`
+						: "No upstream branch"
+				}
+				icon={<ArrowDownToLine size={12} />}
+				disabled={disabled || !status.upstream}
+				loading={busy === "pull"}
+				onClick={() => void onRequest({ type: "pull" })}
+			/>
+			<SyncButton
+				label={status.ahead ? `Push ${status.ahead}` : "Push"}
+				title={
+					status.upstream ? `Push to ${status.upstream}` : "Publish branch"
+				}
+				icon={<ArrowUpFromLine size={12} />}
+				disabled={disabled || !status.has_remote}
+				loading={busy === "push"}
+				onClick={() => void onRequest({ type: "push" })}
+			/>
+		</>
+	);
+	const empty = comparison ? (
+		compared.error ? (
+			<ErrorPanel
+				title="This tab stopped rendering"
+				error={compared.error}
+				errorInfo={null}
+			/>
+		) : (
+			<div className="flex h-full items-center justify-center gap-2 p-4 text-xs text-fg-dim">
+				{compared.isPending
+					? "Comparing revisions…"
+					: "No file changes between these revisions"}
+			</div>
+		)
+	) : (
+		!error && <EmptyChanges />
+	);
 	return (
-		<Group
-			id="git-changes-layout"
-			orientation="vertical"
-			className="h-full overflow-hidden bg-transparent"
-		>
-			<Panel
-				id="git-current-changes"
-				minSize="80px"
-				className="min-h-0 overflow-hidden"
-			>
-				<div className="flex h-full min-h-0 flex-col overflow-hidden bg-transparent">
-					<div className="relative h-9 px-2 flex items-center gap-1 shrink-0">
-						<BranchPicker
-							status={status}
-							disabled={disabled}
-							onRequest={onRequest}
-							onCompare={onOpenCompare}
-						/>
-						<div className="flex-1" />
-						{onWorktrees && (
-							<SyncButton
-								label="Worktrees"
-								title="Worktrees"
-								icon={<GitFork size={13} />}
-								disabled={disabled}
-								loading={false}
-								onClick={onWorktrees}
-							/>
-						)}
-						<SyncButton
-							label={status.behind ? `Pull ${status.behind}` : "Pull"}
-							title={
-								status.upstream
-									? `Pull from ${status.upstream}`
-									: "No upstream branch"
+		<ChangeReview
+			files={files}
+			channel={compared.data?.channel}
+			toolbar={toolbar}
+			empty={empty}
+			disabled={disabled}
+			listOnly={listOnly}
+			onInteract={onInteract}
+			onOpenFile={(path) => onOpenFile?.(path, "keep")}
+			onOpenDiff={
+				comparison
+					? undefined
+					: (file) =>
+							onOpenDiff?.(
+								file.path,
+								file.git?.conflict ? undefined : file.layer,
+								"keep",
+							)
+			}
+			onStage={(isStaged, file) =>
+				void onRequest(
+					file
+						? {
+								type: isStaged ? "unstage" : "stage",
+								paths: gitFilePaths(file),
 							}
-							icon={<ArrowDownToLine size={12} />}
-							disabled={disabled || !status.upstream}
-							loading={busy === "pull"}
-							onClick={() => void onRequest({ type: "pull" })}
-						/>
-						<SyncButton
-							label={status.ahead ? `Push ${status.ahead}` : "Push"}
-							title={
-								status.upstream
-									? `Push to ${status.upstream}`
-									: "Publish branch"
-							}
-							icon={<ArrowUpFromLine size={12} />}
-							disabled={disabled || !status.has_remote}
-							loading={busy === "push"}
-							onClick={() => void onRequest({ type: "push" })}
-						/>
-					</div>
-
-					<div className="flex flex-1 flex-col overflow-y-auto py-1.5">
-						{hasStaged ? (
-							<>
-								<ChangeGroup
-									title="Staged Changes"
-									files={staged}
-									disabled={disabled}
-									action={<Minus size={11} />}
-									actionLabel="Unstage"
-									onAll={() =>
-										void onRequest({
-											type: "unstage",
-											paths: paths(staged),
-										})
-									}
-									onFile={(file) =>
-										void onRequest({
-											type: "unstage",
-											paths: gitFilePaths(file),
-										})
-									}
-									onOpenDiff={onOpenDiff}
-									onContextMenu={openMenu}
-									staged
-								/>
-								<ChangeGroup
-									title="Changes"
-									files={changed}
-									disabled={disabled}
-									action={<Plus size={11} />}
-									actionLabel="Stage"
-									onAll={() => void onRequest({ type: "stage_all" })}
-									onFile={(file) =>
-										void onRequest({
-											type: "stage",
-											paths: gitFilePaths(file),
-										})
-									}
-									onOpenDiff={onOpenDiff}
-									onContextMenu={openMenu}
-								/>
-							</>
-						) : changed.length > 0 ? (
-							<ChangeGroup
-								title="Changes"
-								files={changed}
-								disabled={disabled}
-								action={<Plus size={11} />}
-								actionLabel="Stage"
-								onAll={() => void onRequest({ type: "stage_all" })}
-								onFile={(file) =>
-									void onRequest({
-										type: "stage",
-										paths: gitFilePaths(file),
-									})
-								}
-								onOpenDiff={onOpenDiff}
-								onContextMenu={openMenu}
-							/>
-						) : null}
-						{status.files.length === 0 && !error && (
-							<EmptyChanges loaded={loaded} />
-						)}
-					</div>
-
-					{error && <InlineMessage kind="error" text={error} />}
-					{notice && !error && <InlineMessage kind="notice" text={notice} />}
-					{hasStaged && (
-						<form
-							onSubmit={(e) => {
-								e.preventDefault();
-								if (!disabled && message.trim()) void onCommit();
-							}}
-							className="px-2 py-2 border-t border-border-subtle bg-bg-surface/25 shrink-0"
-						>
-							<div className="mb-1.5 px-0.5 flex items-center text-[10px] text-fg-dim">
-								<span>
-									Commit {staged.length} staged{" "}
-									{staged.length === 1 ? "file" : "files"}
-								</span>
-							</div>
-							<div
-								ref={commitBoxRef}
-								className={`relative min-h-8 rounded-md border border-border-subtle bg-bg transition-colors focus-within:border-border ${
-									stackCommitAction
-										? "flex flex-col items-stretch"
-										: "flex items-end"
-								}`}
-							>
-								<textarea
-									ref={commitMeasureRef}
-									value={message}
-									readOnly
-									aria-hidden="true"
-									tabIndex={-1}
-									rows={1}
-									className="pointer-events-none fixed left-0 top-0 -z-10 h-0 resize-none overflow-hidden px-2 py-1.5 text-[11.5px] leading-4 opacity-0"
-								/>
-								<textarea
-									value={message}
-									onChange={(e) => onMessage(e.target.value)}
-									placeholder="Commit message…"
-									aria-label="Commit message"
-									rows={1}
-									className={`field-sizing-content min-h-7 max-h-24 min-w-0 resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[11.5px] leading-4 text-fg placeholder:text-fg-dim outline-none ${
-										stackCommitAction ? "w-full flex-none" : "flex-1"
-									}`}
-								/>
-								{message.trim() && (
-									<button
-										ref={commitButtonRef}
-										type="submit"
-										disabled={disabled}
-										title="Commit staged changes"
-										className={`mb-0.5 mr-0.5 flex h-7 shrink-0 items-center gap-1 rounded px-2 text-[10.5px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-25 ${
-											stackCommitAction ? "self-end" : ""
-										}`}
-									>
-										{busy === "commit" ? (
-											<Loader2 size={11} className="animate-spin" />
-										) : (
-											<GitCommitHorizontal size={11} />
-										)}
-										Commit
-									</button>
-								)}
-							</div>
-						</form>
-					)}
-					{menu && (
-						<FloatingMenu
-							open
-							onOpenChange={(open) => !open && setMenu(null)}
-							reference={{ x: menu.x, y: menu.y }}
-							label={`Actions for ${menu.file.path}`}
-							className="z-[100] min-w-[170px] rounded-md border border-border-subtle bg-bg-elevated py-1 text-[12px] shadow-2xl"
-						>
-							<DiffMenuItem
-								icon={<FileText size={12} />}
-								label="Open Changes"
-								onClick={() => {
-									setMenu(null);
-									onOpenDiff?.(
-										menu.file.path,
-										menu.file.conflict
-											? undefined
-											: menu.staged
-												? "staged"
-												: "unstaged",
-										"keep",
-									);
-								}}
-							/>
-							{gitStatusLabel(menu.file, menu.staged) !== "D" && (
-								<DiffMenuItem
-									icon={<Code2 size={12} />}
-									label="Open File"
-									onClick={() => {
-										setMenu(null);
-										onOpenFile?.(menu.file.path, "keep");
-									}}
-								/>
-							)}
-							<DiffMenuItem
-								icon={menu.staged ? <Minus size={11} /> : <Plus size={11} />}
-								label={menu.staged ? "Unstage Changes" : "Stage Changes"}
-								onClick={() => {
-									const paths = gitFilePaths(menu.file);
-									setMenu(null);
-									void onRequest(
-										menu.staged
-											? { type: "unstage", paths }
-											: { type: "stage", paths },
-									);
-								}}
-							/>
-							{!menu.staged && (
-								<>
-									<div className="my-1 border-t border-border-subtle" />
-									<DiffMenuItem
-										icon={<RotateCcw size={12} />}
-										label="Discard Changes"
-										danger
-										onClick={() => {
-											const file = menu.file;
-											setMenu(null);
-											onRevert(file);
-										}}
-									/>
-								</>
-							)}
-						</FloatingMenu>
-					)}
-				</div>
-			</Panel>
-			{onOpenCompare && (
-				<>
-					<Separator
-						aria-label="Resize Git history"
-						disabled={!historyOpen}
-						className={`relative z-20 -my-1.5 h-3 shrink-0 bg-transparent outline-none ${
-							historyOpen ? "cursor-row-resize" : "pointer-events-none"
-						}`}
-					/>
+						: { type: isStaged ? "unstage_all" : "stage_all" },
+				)
+			}
+			onContextMenu={(event, file) => {
+				if (file.git) openMenu(event, file.git, file.layer === "staged");
+			}}
+			wrapList={(list) => (
+				<Group
+					id="git-changes-layout"
+					orientation="vertical"
+					className="h-full overflow-hidden bg-transparent"
+				>
 					<Panel
-						id="git-history"
-						panelRef={historyPanelRef}
-						defaultSize="32px"
-						minSize="120px"
-						maxSize="75%"
-						collapsedSize="32px"
-						collapsible
-						groupResizeBehavior="preserve-pixel-size"
-						onResize={handleHistoryResize}
+						id="git-current-changes"
+						minSize="80px"
 						className="min-h-0 overflow-hidden"
 					>
-						<GitHistoryPanel
-							open={historyOpen}
-							disabled={disabled}
-							onCompare={onOpenCompare}
-							onOpenInsights={onOpenInsights}
-							onToggle={toggleHistory}
-						/>
+						<div className="flex h-full min-h-0 flex-col overflow-hidden bg-transparent">
+							{list}
+							{error && <InlineMessage kind="error" text={error} />}
+							{notice && !error && (
+								<InlineMessage kind="notice" text={notice} />
+							)}
+							{hasStaged && (
+								<form
+									onSubmit={(e) => {
+										e.preventDefault();
+										if (!disabled && message.trim()) void onCommit();
+									}}
+									className="px-2 py-2 border-t border-border-subtle bg-bg-surface/25 shrink-0"
+								>
+									<div className="mb-1.5 px-0.5 flex items-center text-[10px] text-fg-dim">
+										<span>
+											Commit {stagedCount} staged{" "}
+											{stagedCount === 1 ? "file" : "files"}
+										</span>
+									</div>
+									<div
+										ref={commitBoxRef}
+										className={`relative min-h-8 rounded-md border border-border-subtle bg-bg transition-colors focus-within:border-border ${
+											stackCommitAction
+												? "flex flex-col items-stretch"
+												: "flex items-end"
+										}`}
+									>
+										<textarea
+											ref={commitMeasureRef}
+											value={message}
+											readOnly
+											aria-hidden="true"
+											tabIndex={-1}
+											rows={1}
+											className="pointer-events-none fixed left-0 top-0 -z-10 h-0 resize-none overflow-hidden px-2 py-1.5 text-[11.5px] leading-4 opacity-0"
+										/>
+										<textarea
+											value={message}
+											onChange={(e) => onMessage(e.target.value)}
+											placeholder="Commit message…"
+											aria-label="Commit message"
+											rows={1}
+											className={`field-sizing-content min-h-7 max-h-24 min-w-0 resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[11.5px] leading-4 text-fg placeholder:text-fg-dim outline-none ${
+												stackCommitAction ? "w-full flex-none" : "flex-1"
+											}`}
+										/>
+										{message.trim() && (
+											<button
+												ref={commitButtonRef}
+												type="submit"
+												disabled={disabled}
+												title="Commit staged changes"
+												className={`mb-0.5 mr-0.5 flex h-7 shrink-0 items-center gap-1 rounded px-2 text-[10.5px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-25 ${
+													stackCommitAction ? "self-end" : ""
+												}`}
+											>
+												{busy === "commit" ? (
+													<Loader2 size={11} className="animate-spin" />
+												) : (
+													<GitCommitHorizontal size={11} />
+												)}
+												Commit
+											</button>
+										)}
+									</div>
+								</form>
+							)}
+							{menu && (
+								<FloatingMenu
+									open
+									onOpenChange={(open) => !open && setMenu(null)}
+									reference={{ x: menu.x, y: menu.y }}
+									label={`Actions for ${menu.file.path}`}
+									className="z-[100] min-w-[170px] rounded-md border border-border-subtle bg-bg-elevated py-1 text-[12px] shadow-2xl"
+								>
+									<DiffMenuItem
+										icon={<FileText size={12} />}
+										label="Open Changes"
+										onClick={() => {
+											setMenu(null);
+											onOpenDiff?.(
+												menu.file.path,
+												menu.file.conflict
+													? undefined
+													: menu.staged
+														? "staged"
+														: "unstaged",
+												"keep",
+											);
+										}}
+									/>
+									{gitStatusLabel(menu.file, menu.staged) !== "D" && (
+										<DiffMenuItem
+											icon={<Code2 size={12} />}
+											label="Open File"
+											onClick={() => {
+												setMenu(null);
+												onOpenFile?.(menu.file.path, "keep");
+											}}
+										/>
+									)}
+									<DiffMenuItem
+										icon={
+											menu.staged ? <Minus size={11} /> : <Plus size={11} />
+										}
+										label={menu.staged ? "Unstage Changes" : "Stage Changes"}
+										onClick={() => {
+											const paths = gitFilePaths(menu.file);
+											setMenu(null);
+											void onRequest(
+												menu.staged
+													? { type: "unstage", paths }
+													: { type: "stage", paths },
+											);
+										}}
+									/>
+									{!menu.staged && (
+										<>
+											<div className="my-1 border-t border-border-subtle" />
+											<DiffMenuItem
+												icon={<RotateCcw size={12} />}
+												label="Discard Changes"
+												danger
+												onClick={() => {
+													const file = menu.file;
+													setMenu(null);
+													onRevert(file);
+												}}
+											/>
+										</>
+									)}
+								</FloatingMenu>
+							)}
+						</div>
 					</Panel>
-				</>
+					{onOpenCompare && (
+						<>
+							<Separator
+								aria-label="Resize Git history"
+								disabled={!historyOpen}
+								className={`relative z-20 -my-1.5 h-3 shrink-0 bg-transparent outline-none ${
+									historyOpen ? "cursor-row-resize" : "pointer-events-none"
+								}`}
+							/>
+							<Panel
+								id="git-history"
+								panelRef={historyPanelRef}
+								defaultSize="32px"
+								minSize="120px"
+								maxSize="75%"
+								collapsedSize="32px"
+								collapsible
+								groupResizeBehavior="preserve-pixel-size"
+								onResize={handleHistoryResize}
+								className="min-h-0 overflow-hidden"
+							>
+								<GitHistoryPanel
+									open={historyOpen}
+									disabled={disabled}
+									onCompare={onOpenCompare}
+									onToggle={toggleHistory}
+								/>
+							</Panel>
+						</>
+					)}
+				</Group>
 			)}
-		</Group>
+		/>
 	);
 }
 
@@ -1087,214 +1022,6 @@ function BranchSection({
 	);
 }
 
-function ChangeGroup({
-	title,
-	files,
-	disabled,
-	action,
-	actionLabel,
-	onAll,
-	onFile,
-	onOpenDiff,
-	onContextMenu,
-	staged = false,
-}: {
-	title: string;
-	files: GitFileStatus[];
-	disabled: boolean;
-	action: React.ReactNode;
-	actionLabel: string;
-	onAll: () => void;
-	onFile: (file: GitFileStatus) => void;
-	onOpenDiff?: (
-		path: string,
-		layer?: DiffLayer,
-		disposition?: TabDisposition,
-	) => void;
-	onContextMenu?: (
-		event: React.MouseEvent,
-		file: GitFileStatus,
-		staged: boolean,
-	) => void;
-	staged?: boolean;
-}) {
-	if (files.length === 0) return null;
-	return (
-		<div className="shrink-0 pb-1">
-			<div className="sticky top-0 z-10 h-7 px-3 flex items-center bg-bg-surface/80 text-[10.5px] font-medium text-fg-dim backdrop-blur-md">
-				<span>{title}</span>
-				<span className="ml-1.5 min-w-4 h-4 px-1 rounded-full bg-bg-active text-[9px] leading-4 text-center tabular-nums">
-					{files.length}
-				</span>
-				<div className="flex-1" />
-				<button
-					type="button"
-					disabled={disabled}
-					onClick={onAll}
-					title={`${actionLabel} all`}
-					aria-label={`${actionLabel} all`}
-					className="p-1 rounded hover:bg-bg-hover hover:text-fg disabled:opacity-30"
-				>
-					{action}
-				</button>
-			</div>
-			<ChangeList
-				files={files}
-				disabled={disabled}
-				action={action}
-				actionLabel={actionLabel}
-				onFile={onFile}
-				onOpenDiff={onOpenDiff}
-				onContextMenu={onContextMenu}
-				staged={staged}
-			/>
-		</div>
-	);
-}
-
-function ChangeList({
-	files,
-	disabled,
-	action,
-	actionLabel,
-	onFile,
-	onOpenDiff,
-	onContextMenu,
-	staged = false,
-}: {
-	files: GitFileStatus[];
-	disabled: boolean;
-	action: React.ReactNode;
-	actionLabel: string;
-	onFile: (file: GitFileStatus) => void;
-	onOpenDiff?: (
-		path: string,
-		layer?: DiffLayer,
-		disposition?: TabDisposition,
-	) => void;
-	onContextMenu?: (
-		event: React.MouseEvent,
-		file: GitFileStatus,
-		staged: boolean,
-	) => void;
-	staged?: boolean;
-}) {
-	return files.map((file) => (
-		<ChangeRow
-			key={`${staged ? "staged" : "changed"}:${file.path}`}
-			path={file.path}
-			status={gitStatusLabel(file, staged)}
-			conflict={file.conflict}
-			disabled={disabled}
-			onClick={() =>
-				onOpenDiff?.(
-					file.path,
-					file.conflict ? undefined : staged ? "staged" : "unstaged",
-				)
-			}
-			onDoubleClick={() =>
-				onOpenDiff?.(
-					file.path,
-					file.conflict ? undefined : staged ? "staged" : "unstaged",
-					"keep",
-				)
-			}
-			action={action}
-			actionLabel={actionLabel}
-			onAction={() => onFile(file)}
-			onContextMenu={(e) => {
-				onContextMenu?.(e, file, staged);
-			}}
-		/>
-	));
-}
-
-function ChangeRow({
-	path,
-	status,
-	conflict,
-	disabled,
-	onClick,
-	onDoubleClick,
-	onContextMenu,
-	action,
-	actionLabel,
-	onAction,
-}: {
-	path: string;
-	status: string;
-	conflict?: boolean;
-	disabled: boolean;
-	onClick: () => void;
-	onDoubleClick?: () => void;
-	onContextMenu?: (e: React.MouseEvent) => void;
-	action?: React.ReactNode;
-	actionLabel?: string;
-	onAction?: () => void;
-}) {
-	const fileName = path.split("/").pop() || path;
-	const dir = path.slice(0, path.length - fileName.length).replace(/\/$/, "");
-	return (
-		<div
-			data-change-row={path}
-			className={`group relative flex h-8 items-stretch text-[12px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg ${disabled ? "pointer-events-none opacity-50" : ""}`}
-			onContextMenu={onContextMenu}
-		>
-			{action ? (
-				<button
-					type="button"
-					disabled={disabled}
-					onClick={() => onAction?.()}
-					title={`${actionLabel} ${path}`}
-					aria-label={`${actionLabel} ${path}`}
-					className="group/action ml-2 flex w-5 shrink-0 items-center justify-center text-fg-dim transition-colors hover:text-fg focus-visible:text-fg"
-				>
-					<span
-						data-change-status
-						aria-hidden="true"
-						className={`text-center text-[11px] font-bold group-hover:hidden group-focus/action:hidden ${statusColor(status, conflict)}`}
-					>
-						{status}
-					</span>
-					<span
-						data-change-action
-						aria-hidden="true"
-						className="hidden items-center justify-center group-hover:flex group-focus/action:flex"
-					>
-						{action}
-					</span>
-				</button>
-			) : (
-				<span
-					data-change-status
-					className={`ml-3 flex w-3 shrink-0 items-center justify-center text-center text-[11px] font-bold ${statusColor(status, conflict)}`}
-				>
-					{status}
-				</span>
-			)}
-			<button
-				type="button"
-				disabled={disabled}
-				onClick={onClick}
-				onDoubleClick={onDoubleClick}
-				title={path}
-				data-change-content
-				className={`flex min-w-0 flex-1 items-center gap-2 pr-3 text-left ${action ? "pl-1" : "pl-2"}`}
-			>
-				<span className="truncate font-mono text-[12px]">{fileName}</span>
-				{dir && (
-					<span
-						data-change-directory
-						className="ml-auto truncate font-mono text-[11px] text-fg-dim"
-					>
-						{dir}
-					</span>
-				)}
-			</button>
-		</div>
-	);
-}
-
 function SyncButton({
 	label,
 	title,
@@ -1324,8 +1051,8 @@ function SyncButton({
 	);
 }
 
-function EmptyChanges({ loaded }: { loaded: boolean }) {
-	if (!loaded) {
+function EmptyChanges({ loading }: { loading?: boolean }) {
+	if (loading) {
 		return (
 			<PanelEmptyState
 				icon={Loader2}
@@ -1366,7 +1093,7 @@ function gitFilePaths(file: GitFileStatus) {
 		: [file.path];
 }
 
-function gitFileAsDiff(file: GitFileStatus): DiffEntry {
+function gitFileAsDiff(file: GitFileStatus): DiffSummary {
 	return {
 		path: file.path,
 		status:
@@ -1375,7 +1102,6 @@ function gitFileAsDiff(file: GitFileStatus): DiffEntry {
 				: file.worktree_status === "D"
 					? "deleted"
 					: "modified",
-		patch: "",
 	};
 }
 
@@ -1383,10 +1109,6 @@ function gitStatusLabel(file: GitFileStatus, staged: boolean) {
 	if (file.conflict) return "!";
 	const value = staged ? file.index_status : file.worktree_status;
 	return value && value !== "." ? value : "M";
-}
-
-function diffStatusLabel(diff: DiffEntry) {
-	return diff.status === "added" ? "A" : diff.status === "deleted" ? "D" : "M";
 }
 
 function DiffMenuItem({

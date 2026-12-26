@@ -2,6 +2,7 @@ import { EditorConnection } from "./editorConnection.ts";
 
 /** Read-only documents outside the workspace that a language server reported. */
 export const lspSourceScheme = "wingman-source";
+export type LSPDocumentEvent = "open" | "change" | "save" | "close";
 
 /** One language connection multiplexes the workspace's language services. */
 export class LSPClient {
@@ -96,11 +97,7 @@ export class LSPClient {
 			},
 		});
 	}
-	async sync(
-		event: "open" | "change" | "save" | "close",
-		path: string,
-		text = "",
-	) {
+	async sync(event: LSPDocumentEvent, path: string, text = "") {
 		await this.connection.ready();
 		const uri = this.documentURI(path),
 			previous = this.documents.get(path);

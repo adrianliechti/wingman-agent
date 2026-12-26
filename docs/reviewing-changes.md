@@ -1,12 +1,29 @@
 # Reviewing changes
 
-Use `/diff` in the terminal UI or the browser's changes view to inspect working
-tree changes. In the browser, expand **Review changes** below a built-in agent
-turn to see its tracked edits and validation commands.
+Use `/diff` in the terminal UI or **Changes** in the browser workspace to
+inspect the working tree. In a Git repository, the **Changes** toolbar also
+opens **Worktrees** and **Insights**. Choose **Back to changes** to return
+from Insights to your file list and draft commit message.
+
+Files open expanded in one scrolling diff. The file list follows as you
+scroll. Select a file to jump to it, or select an unchanged line count to
+see the surrounding code. Use **Show change list** to open the list in a
+narrow workspace. **History** lets you inspect a commit in the same view.
+
+If a file has both staged and unstaged edits, it appears twice. **Staged
+Changes** shows what the next commit will include. **Changes** shows the
+edits still in your working tree.
+
+After a built-in agent turn edits files, the conversation shows the number of
+files changed and the lines added and removed. Select the summary to open
+that turn in **Changes**, or select a file to open its diff directly. **Show
+more** expands the list. The diff uses the versions recorded during the turn,
+so later edits do not change it. Choose **All changes** to return to the
+working tree.
 
 ## Check the result
 
-The turn review shows file diffs, recorded validation commands, and their exit
+Expand the validation result below a turn to see commands and their exit
 codes. Checks that ran before the latest edits are marked outdated. Run the
 relevant checks again after changing the code.
 
@@ -18,7 +35,7 @@ the commit box to draft a commit message. Review the message before committing.
 
 ## Undo tracked edits
 
-Choose **Undo tracked edits** on a turn to restore files to their pre-turn
+Choose **Undo** on the change summary to restore files to their pre-turn
 contents, including uncommitted changes that existed before the turn.
 
 Undo checks all affected files first. If a file has changed again or the edit

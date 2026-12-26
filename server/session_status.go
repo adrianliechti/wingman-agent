@@ -297,7 +297,7 @@ func (h *Host) flagUnopened(p types.DispatchActionParams, origin types.ActionOri
 	h.projectMu.Lock()
 	defer h.projectMu.Unlock()
 	h.mu.Lock()
-	// One deleted meanwhile, as a temporary chat's are as it closes, stays deleted.
+	// A session deleted meanwhile stays deleted.
 	if _, ok := h.aliases[resource]; saved && !ok {
 		h.mu.Unlock()
 		return false

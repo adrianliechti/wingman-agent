@@ -7,7 +7,7 @@ import {
 } from "../src/api/chatCommands.ts";
 import { ComposerDraft } from "../src/state/composerDraft.ts";
 import { ComposerDrafts } from "../src/state/composerDrafts.ts";
-import { draftChatTab } from "../src/mainLayout.ts";
+import { draftSession } from "../src/mainLayout.ts";
 
 const attachment = {
 	type: "simple" as any,
@@ -75,7 +75,7 @@ test("completion metadata survives saved drafts, queue editing and retry, then c
 			stored = [structuredClone(value)];
 		},
 	};
-	const tab = draftChatTab("wingman", "skills");
+	const tab = draftSession("wingman", "skills");
 	const drafts = new ComposerDrafts(storage);
 	const draft = drafts.get(tab);
 	draft.update({ text: "/reports:shared topic", attachments: [attachment] });
@@ -111,7 +111,7 @@ test("a draft holding only a chat attachment is saved and restored", async () =>
 			stored = [structuredClone(value)];
 		},
 	};
-	const tab = draftChatTab("wingman", "chat");
+	const tab = draftSession("wingman", "chat");
 	const drafts = new ComposerDrafts(storage);
 	const chat = {
 		type: "chat" as any,
@@ -120,12 +120,12 @@ test("a draft holding only a chat attachment is saved and restored", async () =>
 	};
 	drafts.get(tab).update({ attachments: [chat] });
 	await drafts.flush();
-	drafts.syncTabs([]);
+	drafts.select();
 	await drafts.flush();
 	const reloaded = new ComposerDrafts(storage);
 	await reloaded.load();
 	assert.deepEqual(
-		reloaded.closedTabs().map((closed) => closed.tab.id),
+		reloaded.inactiveDrafts().map((closed) => closed.tab.id),
 		[tab.id],
 	);
 	assert.deepEqual(reloaded.get(tab).getSnapshot().attachments, [chat]);

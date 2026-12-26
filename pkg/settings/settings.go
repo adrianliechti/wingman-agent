@@ -14,17 +14,6 @@ import (
 
 const MaxWorkspaces = 3
 
-type WindowTerminalPosition string
-
-const (
-	WindowTerminalPositionTab    WindowTerminalPosition = "tab"
-	WindowTerminalPositionBottom WindowTerminalPosition = "bottom"
-)
-
-func (position WindowTerminalPosition) Valid() bool {
-	return position == WindowTerminalPositionTab || position == WindowTerminalPositionBottom
-}
-
 type WindowSidebarPosition string
 
 const (
@@ -37,10 +26,9 @@ func (position WindowSidebarPosition) Valid() bool {
 }
 
 type Settings struct {
-	TUIDiffPanelHidden     bool                   `json:"tui.diffPanel.hidden,omitempty"`
-	WindowTerminalPosition WindowTerminalPosition `json:"window.terminal.position"`
-	WindowSidebarPosition  WindowSidebarPosition  `json:"window.sidebar.position"`
-	Workspaces             []string               `json:"workspaces,omitempty"`
+	TUIDiffPanelHidden    bool                  `json:"tui.diffPanel.hidden,omitempty"`
+	WindowSidebarPosition WindowSidebarPosition `json:"window.sidebar.position"`
+	Workspaces            []string              `json:"workspaces,omitempty"`
 
 	// ReviewExtraPolicy adds the user's own rules, such as trusted destinations,
 	// to the automatic approval reviewer's policy.
@@ -105,8 +93,7 @@ func Update(update func(*Settings)) (Settings, error) {
 
 func load() (Settings, error) {
 	value := Settings{
-		WindowTerminalPosition: WindowTerminalPositionTab,
-		WindowSidebarPosition:  WindowSidebarPositionRight,
+		WindowSidebarPosition: WindowSidebarPositionRight,
 	}
 	path, err := path()
 	if err != nil {
@@ -121,9 +108,6 @@ func load() (Settings, error) {
 	}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return Settings{}, err
-	}
-	if !value.WindowTerminalPosition.Valid() {
-		value.WindowTerminalPosition = WindowTerminalPositionTab
 	}
 	if !value.WindowSidebarPosition.Valid() {
 		value.WindowSidebarPosition = WindowSidebarPositionRight

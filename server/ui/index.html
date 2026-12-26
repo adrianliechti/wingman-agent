@@ -2,6 +2,17 @@
 <html lang="en">
 	<head>
 		<meta charset="UTF-8" />
+		<meta name="color-scheme" content="light dark" />
+		<style>
+			html {
+				background-color: #191919;
+			}
+			@media (prefers-color-scheme: light) {
+				html {
+					background-color: #ffffff;
+				}
+			}
+		</style>
 		<meta
 			name="viewport"
 			content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
@@ -24,15 +35,6 @@
 					theme === "dark" ? "/icon_dark.svg" : "/icon_light.svg";
 			})();
 		</script>
-		<style>
-			html {
-				color-scheme: light dark;
-				background-color: #0a0a0a;
-			}
-			html[data-theme="light"] {
-				background-color: #ffffff;
-			}
-		</style>
 		<title>Wingman</title>
 	</head>
 	<body>

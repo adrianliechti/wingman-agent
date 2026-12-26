@@ -95,12 +95,11 @@ func NewHost(ctx context.Context, opts *HostOptions) (*Host, error) {
 		}
 		return h.newProject(dir)
 	}
-	sweepTemporary()
 	h.loadSavedSessions()
 
 	idle := cmp.Or(opts.Idle, 15*time.Minute)
 	h.background.Go(func() {
-		ticker := time.NewTicker(min(idle, temporaryGrace/2))
+		ticker := time.NewTicker(idle)
 		defer ticker.Stop()
 		for {
 			select {

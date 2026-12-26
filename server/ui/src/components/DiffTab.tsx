@@ -1,10 +1,8 @@
-import { DiffEditor } from "@monaco-editor/react";
+import { ReadOnlyDiff } from "./ReadOnlyDiff";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { listDiffs } from "../api/diffs";
 import { queryKeys } from "../api/query";
-import { useColorScheme } from "../hooks/useColorScheme";
-import { defineWingmanThemes, wingmanThemeName } from "../monacoThemes";
 import type { DiffLayer } from "../types/protocol";
 
 interface Props {
@@ -14,7 +12,6 @@ interface Props {
 }
 
 export function DiffTab({ path, layer, onDeleted }: Props) {
-	const scheme = useColorScheme();
 	const query = useQuery({
 		queryKey: queryKeys.diffs.list(layer, path),
 		queryFn: ({ signal }) => listDiffs({ layer, path, signal }),
@@ -65,24 +62,19 @@ export function DiffTab({ path, layer, onDeleted }: Props) {
 	if (original !== "" || modified !== "") {
 		const inline = diff.status === "added" || diff.status === "deleted";
 		return (
-			<DiffEditor
-				height="100%"
+			<ReadOnlyDiff
+				path={path}
 				language={diff.language || undefined}
 				original={original}
 				modified={modified}
-				theme={wingmanThemeName(scheme)}
-				beforeMount={defineWingmanThemes}
 				options={{
-					readOnly: true,
 					find: { addExtraSpaceOnTop: false },
 					renderSideBySide: !inline,
 					renderOverviewRuler: false,
 					overviewRulerLanes: 0,
 					overviewRulerBorder: false,
-					minimap: { enabled: false },
 					fontSize: 12,
 					lineNumbers: "on",
-					scrollBeyondLastLine: false,
 					renderWhitespace: "none",
 					padding: { top: 8 },
 					hideUnchangedRegions: { enabled: !inline },

@@ -16,9 +16,11 @@ import {
 } from "./sessionStore.ts";
 import { patchDraftSettings, settingsForDraft } from "./sessionSettings.ts";
 import { workspaceClient } from "./workspaceClient.ts";
+import type { ComposerDrafts } from "./composerDrafts.ts";
 
 export type { SettingsPatch } from "./sessionStore.ts";
 type Navigation = {
+	composerDrafts: ComposerDrafts;
 	backend: string;
 	selectBackend: (id: string) => void;
 	drafts: Record<string, SettingsPatch>;

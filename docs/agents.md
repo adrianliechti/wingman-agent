@@ -43,7 +43,7 @@ front matter.
 ### Recover agent changes
 
 Open **Worktrees** from **Changes**, or choose **Manage worktrees** in the
-command palette. On a phone, open **Worktrees** from the sessions menu.
+command palette.
 A finished agent with saved edits also has a **Review worktree changes**
 button in its task tab.
 
@@ -95,8 +95,8 @@ already held elsewhere. Otherwise Wingman prints where your work is and how
 to continue it. Sessions of all worktrees of a
 repository share one list, so you can resume them from any of them.
 
-In the web and desktop apps choose **New → Worktree**, give it a name and
-choose **Create and open**. Use **Original workspace** to go back. Named
+In the web and desktop apps, choose **Changes → Worktrees** in the workspace.
+Give it a name and choose **Create and open**. Use **Original workspace** to go back. Named
 worktrees stay available until you remove them. Choose **Review** from the
 destination workspace to copy selected changes since the common ancestor,
 including commits and work in progress. The source files and branch stay

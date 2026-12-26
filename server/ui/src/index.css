@@ -2,31 +2,31 @@
 @import "@xterm/xterm/css/xterm.css";
 
 @theme {
-	--color-bg: #0a0a0a;
-	--color-bg-surface: #141414;
-	--color-bg-elevated: #1c1c1c;
-	--color-bg-hover: #1f1f1f;
-	--color-bg-active: #2a2a2a;
-	--color-bg-input: #181818;
+	--color-bg: #191919;
+	--color-bg-surface: #242424;
+	--color-bg-elevated: #2b2b2b;
+	--color-bg-hover: #303030;
+	--color-bg-active: #414141;
+	--color-bg-input: #2f2f2f;
 
-	--color-fg: #e6e6e6;
-	--color-fg-muted: #b3b3b3;
-	--color-fg-dim: #8b8b8b;
+	--color-fg: #eeeeec;
+	--color-fg-muted: #cececb;
+	--color-fg-dim: #aeaeab;
 
-	--color-border: #2a2a2a;
-	--color-border-subtle: #1f1f1f;
-	--color-border-strong: #404040;
+	--color-border: #353535;
+	--color-border-subtle: #303030;
+	--color-border-strong: #494949;
 
-	--color-accent: #a3a3a3;
-	--color-accent-hover: #d4d4d4;
-	--color-accent-muted: #404040;
+	--color-accent: #c2c2be;
+	--color-accent-hover: #e4e4df;
+	--color-accent-muted: #494949;
 
 	--color-success: #34d399;
-	--color-danger: #f87171;
+	--color-danger: #ff8d87;
 	--color-warning: #fbbf24;
-	--color-info: #60a5fa;
+	--color-info: #78b3ff;
 	--color-orange: #fb923c;
-	--color-purple: #a78bfa;
+	--color-purple: #bda1fe;
 	--color-focus: #a3a3a3;
 
 	--color-button-primary: #050505;
@@ -67,30 +67,30 @@
 :root[data-theme="light"] {
 	color-scheme: light;
 	--color-bg: #ffffff;
-	--color-bg-surface: #f5f5f5;
-	--color-bg-elevated: #ececec;
-	--color-bg-hover: #e8e8e8;
-	--color-bg-active: #dcdcdc;
-	--color-bg-input: #fafafa;
+	--color-bg-surface: #f6f6f5;
+	--color-bg-elevated: #ffffff;
+	--color-bg-hover: #ededeb;
+	--color-bg-active: #e3e3e0;
+	--color-bg-input: #f6f6f5;
 
 	--color-fg: #171717;
 	--color-fg-muted: #4f4f4f;
-	--color-fg-dim: #666666;
+	--color-fg-dim: #626262;
 
-	--color-border: #d4d4d4;
+	--color-border: #e1e1df;
 	--color-border-subtle: #e5e5e5;
-	--color-border-strong: #a3a3a3;
+	--color-border-strong: #cacac6;
 
 	--color-accent: #525252;
 	--color-accent-hover: #171717;
 	--color-accent-muted: #c4c4c4;
 
-	--color-success: #059669;
-	--color-danger: #dc2626;
-	--color-warning: #d97706;
-	--color-info: #2563eb;
-	--color-orange: #ea580c;
-	--color-purple: #7c3aed;
+	--color-success: #04704d;
+	--color-danger: #bd2525;
+	--color-warning: #915301;
+	--color-info: #2056c9;
+	--color-orange: #a2490a;
+	--color-purple: #7030d8;
 	--color-focus: #525252;
 
 	--color-button-primary: #171717;
@@ -172,36 +172,112 @@ select,
 	background-color: var(--color-bg-active);
 }
 
-/* The entire rounded composer is the input affordance. Its textarea remains
-   visually transparent while focus is shown on the outer surface only. */
-[data-chat-composer] {
-	container: chat-composer / inline-size;
-	background: var(--color-bg-input);
-	border: 1px solid var(--color-border-subtle);
-	transition:
-		background-color 120ms ease,
-		border-color 120ms ease;
+.chat-panel {
+	container: session / size;
 }
-[data-chat-composer]:hover {
-	border-color: var(--color-border);
+.chat-column {
+	max-width: 858px;
+	padding-inline: clamp(16px, 5cqw, 32px);
 }
-[data-chat-composer]:focus-within {
-	border-color: var(--color-border-strong);
+.chat-transcript {
+	padding: 32px clamp(20px, 7cqw, 48px) 8px;
 }
-
-/* History and split panes reduce the composer independently of the viewport.
-   Keep the model longer than the mode, reserving room for message actions. */
-@container chat-composer (width < 420px) {
-	[data-composer-mode] {
+.chat-dock {
+	max-height: 75%;
+	padding-bottom: 10px;
+}
+[data-session-start] .chat-dock {
+	display: flex;
+	flex: 1;
+	max-height: 100%;
+	padding-block: 20px clamp(20px, 8cqh, 72px);
+}
+[data-session-start] .chat-column {
+	max-width: 790px;
+	margin-block: auto;
+}
+.session-greeting {
+	padding-bottom: 58px;
+}
+.session-greeting h1 {
+	font:
+		400 clamp(26px, 6.5cqw, 38px) / 1.15 Georgia,
+		"Times New Roman",
+		serif;
+	letter-spacing: -0.035em;
+	text-wrap: balance;
+}
+@container session (width < 380px) {
+	.turn-file-directory {
+		display: none;
+	}
+	[data-turn-review] button {
+		padding-inline: 10px;
+	}
+}
+@container session (height < 350px) {
+	.session-greeting {
+		padding-bottom: 20px;
+	}
+	.session-greeting img {
 		display: none;
 	}
 }
-@container chat-composer (width < 260px) {
+
+[data-chat-composer] {
+	container: chat-composer / inline-size;
+}
+[data-composer-surface] {
+	background: var(--color-bg-input);
+	border: 1px solid var(--color-border);
+	border-radius: 16px;
+	transition: border-color 120ms ease;
+}
+[data-composer-surface]:hover,
+[data-composer-surface]:focus-within {
+	border-color: var(--color-border-strong);
+}
+.composer-entry {
+	display: grid;
+	grid-template-areas: "context prompt actions";
+	grid-template-columns: auto minmax(0, 1fr) auto;
+	align-items: end;
+	column-gap: 6px;
+	padding: 7px 9px 7px 6px;
+}
+.chat-composer-textarea {
+	grid-area: prompt;
+	padding: 5px 2px;
+}
+.composer-context {
+	grid-area: context;
+}
+.composer-actions {
+	grid-area: actions;
+	min-height: 32px;
+}
+[data-session-start] .composer-entry {
+	grid-template-areas:
+		"prompt prompt"
+		"context actions";
+	grid-template-columns: minmax(0, 1fr) auto;
+	padding: 12px 12px 9px 9px;
+}
+[data-session-start] .chat-composer-textarea {
+	min-height: 54px;
+	padding: 1px 7px 8px;
+}
+
+@container chat-composer (width < 320px) {
+	.composer-project > span {
+		display: none;
+	}
+}
+@container chat-composer (width < 225px) {
 	[data-composer-model] {
 		display: none;
 	}
 }
-
 .chat-composer-textarea,
 .chat-composer-textarea:hover,
 .chat-composer-textarea:focus,
@@ -270,8 +346,8 @@ select,
 		calc(var(--window-controls-inset-end) - var(--window-controls-cushion))
 	);
 	--window-menu-inset: 0px;
-	height: var(--shell-titlebar-height, 40px);
-	min-height: var(--shell-titlebar-height, 40px);
+	height: var(--shell-titlebar-height, 48px);
+	min-height: var(--shell-titlebar-height, 48px);
 	--shell-window-drag: drag;
 	app-region: drag;
 	-webkit-app-region: drag;
@@ -308,12 +384,57 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 	-webkit-app-region: no-drag;
 }
 
-/* Keep titlebar icon controls visually flat. Their icon color is enough hover
-   feedback; a 32px rounded fill looks oversized inside the slim chrome. */
-.window-titlebar button:not([role="tab"]):hover {
-	background-color: transparent;
+/* Session and workspace headers use the same controls in a browser and in
+   the desktop window, which supplies its own titlebar height and insets. */
+.toolbar-button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	flex-shrink: 0;
+	width: 32px;
+	height: 32px;
+	color: var(--color-fg-muted);
+	border-radius: 7px;
+	transition:
+		background-color 120ms ease,
+		color 120ms ease;
+}
+.toolbar-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+.toolbar-button:hover:not(:disabled),
+.toolbar-button[aria-expanded="true"] {
+	background-color: var(--color-bg-hover);
+	color: var(--color-fg);
+}
+[data-titlebar-workspace] .tab-strip {
+	flex: 0 1 auto;
 }
 
+/* Keep both panes mounted through every layout change. The resizable group
+   retains the user's split while the visible pane occupies the entire row. */
+.pane-group > [data-pane-visible="false"],
+.pane-group[data-split="false"] > [role="separator"] {
+	display: none !important;
+}
+.pane-group[data-split="false"] > [data-pane-visible="true"] {
+	flex: 1 1 100% !important;
+}
+.pane-divider::before,
+[aria-label="Resize workspace"]::before,
+[aria-label="Resize Session List"]::before {
+	content: "";
+	position: absolute;
+	inset: 0 auto 0 50%;
+	width: 2px;
+	transition: background-color 120ms ease;
+}
+.pane-divider:hover::before,
+[aria-label="Resize workspace"]:hover::before,
+[aria-label="Resize Session List"]:hover::before {
+	background: var(--color-fg-dim);
+}
 ::selection {
 	background: var(--color-selection);
 }
@@ -614,19 +735,30 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 	padding-top: env(safe-area-inset-top);
 	padding-bottom: env(safe-area-inset-bottom);
 }
-[data-mobile-layout] [data-window-titlebar],
-[data-mobile-layout] [data-panel-frame],
-[data-mobile-layout] [data-layout-panel="side"],
-[data-mobile-layout] #wingman-layout > [role="separator"] {
-	display: none !important;
+[data-mobile-layout] [data-titlebar-workspace] {
+	height: 44px;
+	padding-inline: 0;
 }
-[data-mobile-layout] #pane-split > [role="separator"],
-[data-mobile-layout] #pane-split > [data-mobile-active="false"] {
-	display: none !important;
+[data-mobile-layout] [data-titlebar-workspace] .toolbar-button {
+	width: 44px;
+	height: 44px;
 }
-[data-mobile-layout] #pane-split > [data-mobile-active="true"],
-[data-mobile-layout] [data-layout-panel="center"] {
-	flex: 1 1 100% !important;
+[data-mobile-layout] [data-center-tab] {
+	height: 40px;
+}
+[data-mobile-layout] [data-tab-close] {
+	width: 30px;
+	height: 34px;
+}
+@media (pointer: coarse) {
+	.workspace-choice kbd {
+		display: none;
+	}
+	.workspace-choice,
+	[data-turn-review] button,
+	[data-turn-review] summary {
+		min-height: 44px;
+	}
 }
 @media (pointer: coarse) and (max-width: 1024px) {
 	.chat-composer-textarea {
@@ -635,6 +767,9 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 	[data-chat-composer] button {
 		min-height: 44px;
 		min-width: 36px;
+	}
+	[data-composer-surface] button.rounded-full {
+		min-width: 44px;
 	}
 	[data-chat-composer] [aria-haspopup="dialog"] {
 		max-width: 40vw;

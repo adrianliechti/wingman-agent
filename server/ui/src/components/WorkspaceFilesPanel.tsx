@@ -1,4 +1,3 @@
-import { Search, X } from "lucide-react";
 import type { ServerMessage } from "../types/protocol";
 import type { TabDisposition } from "../types/tabs";
 import type { WorkspaceEditEnvelope } from "../workspaceEdit";
@@ -6,10 +5,9 @@ import { FileTree } from "./FileTree";
 import { SearchPanel } from "./SearchPanel";
 
 interface Props {
-	workspaceName: string;
+	currentPath?: string;
 	searching: boolean;
 	searchFocusKey: number;
-	onSearch: () => void;
 	onCloseSearch: () => void;
 	onFileSelect: (path: string, disposition?: TabDisposition) => void;
 	onFileMove: (from: string, to: string) => void;
@@ -28,10 +26,9 @@ interface Props {
 }
 
 export function WorkspaceFilesPanel({
-	workspaceName,
+	currentPath,
 	searching,
 	searchFocusKey,
-	onSearch,
 	onCloseSearch,
 	onFileSelect,
 	onFileMove,
@@ -42,31 +39,9 @@ export function WorkspaceFilesPanel({
 }: Props) {
 	return (
 		<div className="flex h-full min-h-0 flex-col overflow-hidden">
-			<div className="flex h-9 shrink-0 items-center gap-2 px-3">
-				{searching ? (
-					<span className="min-w-0 flex-1 truncate text-[10px] font-medium uppercase tracking-wider text-fg-dim">
-						Search
-					</span>
-				) : (
-					<span
-						className="min-w-0 flex-1 truncate text-[10px] font-medium uppercase tracking-wider text-fg-dim"
-						title={workspaceName}
-					>
-						{workspaceName || "Files"}
-					</span>
-				)}
-				<button
-					type="button"
-					onClick={searching ? onCloseSearch : onSearch}
-					title={searching ? "Close workspace search" : "Search workspace"}
-					aria-label={searching ? "Close workspace search" : "Search workspace"}
-					className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-fg-dim hover:bg-bg-hover hover:text-fg"
-				>
-					{searching ? <X size={12} /> : <Search size={12} />}
-				</button>
-			</div>
 			<div className={searching ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
 				<FileTree
+					currentPath={currentPath}
 					onFileSelect={onFileSelect}
 					onFileMove={onFileMove}
 					platform={platform}

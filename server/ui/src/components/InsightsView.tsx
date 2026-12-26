@@ -105,7 +105,9 @@ export function InsightsView({
 	return (
 		<div className="@container h-full overflow-y-auto p-3">
 			<div className="mb-3 text-[11px] text-fg-muted">
-				{insights.commits.toLocaleString()} commits · {insights.total_authors}{" "}
+				{insights.commits.toLocaleString()}{" "}
+				{insights.commits === 1 ? "commit" : "commits"} ·{" "}
+				{insights.total_authors}{" "}
 				{insights.total_authors === 1 ? "contributor" : "contributors"}
 				{insights.commits > 0 && insights.since
 					? ` · since ${new Date(insights.since).toLocaleDateString()}`
@@ -182,7 +184,7 @@ export function InsightsView({
 						<BarRow
 							key={author.name}
 							label={author.name}
-							detail={`${author.commits} ${author.commits === 1 ? "commit" : "commits"} · ${author.files} files · ${relativeDay(author.last)}`}
+							detail={`${author.commits} ${author.commits === 1 ? "commit" : "commits"} · ${author.files} ${author.files === 1 ? "file" : "files"} · ${relativeDay(author.last)}`}
 							share={author.commits / maxAuthor}
 						/>
 					))}
@@ -223,7 +225,8 @@ export function InsightsView({
 								<span
 									title={entry.recent_authors
 										.map(
-											(author) => `${author.name}: ${author.commits} commits`,
+											(author) =>
+												`${author.name}: ${author.commits} ${author.commits === 1 ? "commit" : "commits"}`,
 										)
 										.join("\n")}
 									className="max-w-52 shrink truncate text-[10px] text-fg-muted"

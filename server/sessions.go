@@ -586,7 +586,7 @@ func (h *Host) savedSummaryLocked(alias sessionAlias) types.SessionSummary {
 	modified := cmp.Or(alias.Modified, alias.Created).UTC().Format(time.RFC3339Nano)
 	title := cmp.Or(alias.Title, "Session")
 	chat := ahp.ChatURI(alias.Resource)
-	return types.SessionSummary{Resource: alias.Resource, Provider: alias.Backend, Title: title, Status: types.SessionStatusIdle | alias.flags(), CreatedAt: created, ModifiedAt: modified, Project: projectInfo(alias.Project), WorkingDirectories: []string{fileuri.FromPath(alias.Project)}, DefaultChat: &chat, Chats: h.chatSummariesLocked(alias.Resource, chat), Changes: alias.Changes}
+	return types.SessionSummary{Meta: sessionFolderMeta(IsSessionFolder(alias.Project)), Resource: alias.Resource, Provider: alias.Backend, Title: title, Status: types.SessionStatusIdle | alias.flags(), CreatedAt: created, ModifiedAt: modified, Project: projectInfo(alias.Project), WorkingDirectories: []string{fileuri.FromPath(alias.Project)}, DefaultChat: &chat, Chats: h.chatSummariesLocked(alias.Resource, chat), Changes: alias.Changes}
 }
 
 // chatSummariesLocked lists a session's default chat and its saved forks.
@@ -680,7 +680,7 @@ func (h *Host) listedSummaryLocked(native listedNative, saved map[nativeKey]sess
 		project, directory = p.info(), p.directoryURI()
 	}
 	// No client has followed a session the host never saved, so it holds nothing new.
-	return types.SessionSummary{Resource: resource, Provider: backend, Title: session.Title, Status: types.SessionStatusIdle | types.SessionStatusIsRead, CreatedAt: stamp, ModifiedAt: stamp, Project: project, WorkingDirectories: []string{directory}, DefaultChat: &chat, Chats: h.chatSummariesLocked(resource, chat)}, true
+	return types.SessionSummary{Meta: sessionFolderMeta(IsSessionFolder(dir)), Resource: resource, Provider: backend, Title: session.Title, Status: types.SessionStatusIdle | types.SessionStatusIsRead, CreatedAt: stamp, ModifiedAt: stamp, Project: project, WorkingDirectories: []string{directory}, DefaultChat: &chat, Chats: h.chatSummariesLocked(resource, chat)}, true
 }
 
 func (a *Chat) command(command Command) error {

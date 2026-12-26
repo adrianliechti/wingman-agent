@@ -51,6 +51,11 @@ export function closeDocumentModel(path: string) {
 	entry.closed = true;
 	if (!entry.users) entry.model?.dispose();
 }
+// Model keys are relative to the current workspace. A file with the same
+// path in the next workspace must start with its own contents and undo stack.
+export function closeDocumentModels() {
+	for (const path of models.keys()) closeDocumentModel(path);
+}
 export function moveDocumentModels(from: string, to: string) {
 	if (from === to) return;
 	for (const [path, entry] of [...models]) {

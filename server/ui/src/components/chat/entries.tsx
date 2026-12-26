@@ -56,9 +56,9 @@ export const EntryView = memo(function EntryView({
 		return (
 			<div
 				data-entry-id={entry.id}
-				className="mb-5 flex justify-end select-text"
+				className="mb-7 flex justify-end select-text"
 			>
-				<div className="min-w-0 max-w-[85%] rounded-lg border border-border-subtle bg-bg-surface px-3 py-2 text-[13px] leading-relaxed break-words text-fg">
+				<div className="min-w-0 max-w-[min(80%,32rem)] rounded-[14px] bg-bg-surface px-4 py-3 text-[14px] leading-[1.55] break-words text-fg">
 					{entry.content && (
 						<div className="whitespace-pre-wrap">{entry.content}</div>
 					)}
@@ -92,7 +92,7 @@ export const EntryView = memo(function EntryView({
 	return (
 		<div
 			data-entry-id={entry.id}
-			className="mb-4 min-w-0 select-text text-[13px] leading-[1.65] break-words"
+			className="mb-5 min-w-0 select-text text-[14px] leading-[1.6] break-words"
 		>
 			<MarkdownContent text={entry.content} streaming={isStreaming} />
 			<EntryImages entry={entry} spaced={!!entry.content} />

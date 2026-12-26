@@ -133,20 +133,38 @@ in Bash or `source <(wingman completion zsh)` in Zsh after `compinit`.
 wingman server
 ```
 
-Opens the web UI at `http://localhost:9000`, or another available port. Use
-`--port 9001` to choose a port. The UI includes chat, an agent picker, a file
-editor, changes, and terminals. Select code to chat about it or preview an AI
-edit.
+This opens the web UI at `http://localhost:9000` or another available port.
+Use `--port 9001` to choose a port.
 
-Select **New → Browser** or **New Browser** in the command palette to open
+**Session** shows one conversation at a time. Start a new session or switch
+between conversations in the list on the left. Unsent messages and attachments
+stay with their session.
+
+Select **+** in the session header to open the **Workspace** alongside your
+conversation. Choose **Files**, **Changes**, **Terminal**, **Browser** or
+**Background tasks**. The **+** beside the tabs opens another view. Each
+terminal opens in its own tab.
+
+Drag the divider to resize the split, or choose **Enter fullscreen** to hide
+the conversation. **Hide workspace** keeps the tabs open. On phones, use
+**Back to session** to return to the conversation.
+
+In **Files**, choose **Search in files** to find text across the project.
+You can also use `Ctrl+Shift+F` (`⇧⌘F` on macOS).
+
+After a turn edits files, select the [change summary](docs/reviewing-changes.md)
+to inspect that turn in **Changes**. Select a file to jump to its diff.
+
+Choose **Browser** in the workspace or **New Browser** in the command palette to open
 [Scout](https://github.com/adrianliechti/scout) for the current chat. Enter an
 HTTP or HTTPS address, including a local development server such as
 `localhost:3000`. Scout runs in the desktop window or on the Wingman server
 when using the web UI. File URLs are disabled in both.
 The **Shared** button returns to the chat that can read and control this tab.
 The built-in agent gets the `browser` tool on its next turn and can inspect the
-page, take screenshots, navigate, scroll, click and fill forms. Closing the tab
-or disconnecting ends access and discards the browser session.
+page, take screenshots, navigate, scroll, click and fill forms. Hiding the workspace
+keeps the browser connected. Closing the tab or disconnecting ends access
+and discards the browser session.
 
 The desktop app uses native file and folder pickers, a Save dialog for
 downloads, and the system clipboard for copy, cut and paste. The first
@@ -268,8 +286,8 @@ See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 [reviewing changes](docs/reviewing-changes.md) for validation and undo.
 
 Start a session in a Git worktree of its own with `wingman --worktree NAME`.
-In the web or desktop app, use **New → Worktree** or **Manage worktrees**
-in the command palette to open a branch or review saved agent changes.
+In the web or desktop app, choose **Changes → Worktrees** or
+**Manage worktrees** in the command palette to open a branch or review saved agent changes.
 [Agents, worktrees and monitoring](docs/agents.md) explains this, parallel
 agents, and how to have Wingman watch a command.
 
@@ -405,10 +423,8 @@ servers are stored in `~/.wingman/mcp.json`. Servers that require OAuth open a
 browser for sign-in.
 
 To see which servers are connected and the tools each one offers, run `/mcp`
-in the terminal UI or choose **Show connections** from the browser's command
-palette. A server that failed to start is listed with its error. The browser
-page also lists the installed plugins and the available skills; in the
-terminal UI, `/plugins` and `/skills` show them.
+in the terminal UI. A server that failed to start is listed with its error.
+Use `/plugins` and `/skills` to see installed plugins and available skills.
 
 The model can write a short Python script that calls its tools, MCP tools
 included, and get back only the result. See [code mode](docs/code-mode.md).

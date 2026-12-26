@@ -445,6 +445,12 @@ export function FileTab({
 							setContextMenu(null);
 							editorRef.current = editor;
 							monacoRef.current = monaco;
+							// Load Monaco's deferred iOS keyboard control before labeling it.
+							editor.getContribution("editor.contrib.iPadShowKeyboard");
+							editor
+								.getDomNode()
+								?.querySelector(".iPadShowKeyboard")
+								?.setAttribute("aria-label", "Show editor keyboard");
 							const model = editor.getModel();
 							if (model) {
 								const retained = retainDocumentModel(document.path, model);

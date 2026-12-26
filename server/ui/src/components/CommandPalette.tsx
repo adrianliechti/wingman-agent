@@ -13,6 +13,7 @@ import { ModelProviderIcon } from "./ModelProviderIcon";
 import { useToast } from "./ui/Feedback";
 
 export interface PaletteAction {
+	alias?: string;
 	id: string;
 	label: string;
 	hint?: string;
@@ -90,7 +91,7 @@ export function CommandPalette({
 			!q || parts.some((p) => p?.toLowerCase().includes(q));
 		const out: Item[] = [];
 		for (const a of actions) {
-			if (!match(a.label)) continue;
+			if (!match(a.label, a.alias)) continue;
 			out.push({
 				key: `action:${a.id}`,
 				group: "Actions",

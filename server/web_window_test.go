@@ -23,7 +23,6 @@ type windowResponse struct {
 	Host        string `json:"host"`
 	Directory   string `json:"directory"`
 	Path        string `json:"path"`
-	Terminal    string `json:"window.terminal.position"`
 }
 
 func windowRequest(t *testing.T, s *Server, method, target, instance, body string) *httptest.ResponseRecorder {
@@ -86,10 +85,10 @@ func TestServerShowsOtherProjectsInWindowsOfOneHost(t *testing.T) {
 	}
 
 	// Browser preferences are the host's, whichever window changes them.
-	if recorder := windowRequest(t, s, http.MethodPost, "/api/settings/window.terminal.position", window.InstanceID, `{"window.terminal.position":"bottom"}`); recorder.Code != http.StatusOK {
+	if recorder := windowRequest(t, s, http.MethodPost, "/api/settings/window.sidebar.position", window.InstanceID, `{"window.sidebar.position":"left"}`); recorder.Code != http.StatusOK {
 		t.Fatalf("a window's preference: %d %s", recorder.Code, recorder.Body.String())
 	}
-	if s.windowTerminalPosition() != settings.WindowTerminalPositionBottom {
+	if s.windowSidebarPosition() != settings.WindowSidebarPositionLeft {
 		t.Fatal("the start folder's window kept the old preference")
 	}
 

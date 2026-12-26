@@ -1,25 +1,32 @@
 import type { MessageAttachment } from "@microsoft/agent-host-protocol";
 import { gitStatusQuery } from "./api/git";
-import { useMainLayout } from "./hooks/useMainLayout.ts";
 import { useMobileLayout } from "./hooks/useMobileLayout.ts";
 import { useAgents } from "./hooks/useAgents.ts";
+import { useNarrowPanel } from "./hooks/useNarrowPanel";
+import { WorkspaceBody, type NavigatorView } from "./components/WorkspaceBody";
+import {
+	WorkspaceControls,
+	WorkspaceLauncher,
+	type WorkspaceAction,
+} from "./components/WorkspaceViews";
 import { MobileNavigation } from "./components/MobileNavigation";
 import {
 	useWorkspace,
 	useSessionSettings,
 	draftSettingsKey,
 } from "./state/workspaceContext.ts";
-import { composerDrafts as getComposerDrafts } from "./state/composerDrafts.ts";
+import { useSessionNavigation } from "./hooks/useSessionNavigation";
+import { hasComposerContent } from "./state/composerDraft.ts";
 import { canonicalChatURI, draftKey, isDraft } from "./state/sessionStore.ts";
 import {
-	openProject,
-	projectHref,
+	type ChangeProject,
 	workspaceClient,
 } from "./state/workspaceClient.ts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AppWindow,
 	Bot,
+	ArrowLeft,
 	ChartColumn,
 	Compass,
 	Code2,
@@ -28,7 +35,6 @@ import {
 	FilePlus,
 	FoldVertical,
 	FolderOpen,
-	FolderTree,
 	GitCompare,
 	GitCompareArrows,
 	GitFork,
@@ -36,16 +42,15 @@ import {
 	History,
 	Inbox,
 	Loader2,
-	type LucideIcon,
+	SquarePen,
+	Maximize2,
+	Minimize2,
 	MessageSquare,
 	MessageSquarePlus,
 	Menu as MenuIcon,
-	PanelBottom,
 	PanelLeftClose,
 	PanelLeftOpen,
 	PanelRightOpen,
-	PanelTop,
-	Plug,
 	Plus,
 	Search,
 	Save,
@@ -59,6 +64,7 @@ import {
 	type ErrorInfo,
 	type ReactNode,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -76,10 +82,7 @@ import {
 import { createWorkspaceFile } from "./api/files";
 import { queryKeys } from "./api/query";
 import { deleteSession, forkSession } from "./api/sessions";
-import {
-	setWindowSidebarPosition,
-	setWindowTerminalPosition,
-} from "./api/settings";
+import { setWindowSidebarPosition } from "./api/settings";
 import { listSchedules, listTasks } from "./api/tasks";
 import {
 	deleteTerminal,
@@ -89,26 +92,18 @@ import {
 } from "./api/terminals";
 import { errorText } from "./utils/errorText.ts";
 import { readStored, writeStored } from "./utils/storage.ts";
-import {
-	chooseWorkspaceFolder,
-	openNewWindow,
-	openWorkspace,
-} from "./api/workspaces";
+import { openNewWindow } from "./api/workspaces";
+import { TurnChanges } from "./components/chat/TurnChanges";
 import { SessionChatPanel } from "./components/SessionChatPanel";
+import { TabStrip } from "./components/TabStrip";
 import {
-	PaneDropZones,
-	type PaneZone,
-	TabStrip,
-	type TabStripItem,
-} from "./components/TabStrip";
-import {
-	type CenterTab,
-	chatTabId,
-	draftChatTab,
+	tabSession,
+	type WorkspaceTab,
+	type WorkspaceMode,
+	type SessionTarget,
+	draftSession,
 	moveTab,
-	paneOf,
-	type PaneSide,
-	placeCenterTab,
+	placeWorkspaceTab,
 } from "./mainLayout";
 import { formatAgentName } from "./utils/agents";
 import {
@@ -125,7 +120,6 @@ import type {
 	FileTabHandle,
 } from "./components/FileTab";
 import { InsightsView } from "./components/InsightsView";
-import { ConnectionsView } from "./components/ConnectionsView";
 import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
 import { WorktreesDialog } from "./components/WorktreesDialog";
@@ -147,6 +141,7 @@ import {
 	useHere,
 	useMarkShownRead,
 	useNeedsInputCount,
+	useSessionTitle,
 	useTitleCount,
 } from "./hooks/useFleet.ts";
 import { nextAttention } from "./state/fleet.ts";
@@ -160,7 +155,6 @@ import { useCanCompact } from "./hooks/useChatCommands";
 import type {
 	CompareMode,
 	DiffLayer,
-	ShellEntry,
 	TaskEntry,
 	TerminalEntry,
 	TurnInputIntent,
@@ -189,12 +183,7 @@ const DiffTab = lazy(async () => {
 	await import("./monacoRuntime");
 	return { default: (await import("./components/DiffTab")).DiffTab };
 });
-const CompareTab = lazy(async () => {
-	await import("./monacoRuntime");
-	return { default: (await import("./components/CompareTab")).CompareTab };
-});
-type WorkspaceTab = "changes" | "files";
-type CloseRequest = { kind: "file" | "terminal"; tab: CenterTab } | null;
+type CloseRequest = { kind: "file" | "terminal"; tab: WorkspaceTab } | null;
 type SaveConflictRequest = { path: string; closeTabId?: string } | null;
 type WorkspaceEditRequest = {
 	envelope: WorkspaceEditEnvelope;
@@ -204,15 +193,6 @@ type WorkspaceEditRequest = {
 	applying: boolean;
 } | null;
 type SessionDeleteRequest = { id: string; title: string } | null;
-/** A move away from the page, which the user confirms as it discards unsaved files. */
-type DiscardRequest = {
-	title: string;
-	/** What else to know, after the count of files that are discarded. */
-	description?: string;
-	/** The label of the button that discards them. */
-	confirm: string;
-	run: () => void;
-} | null;
 type FilePathRequest = {
 	path: string;
 	sourcePath: string;
@@ -223,15 +203,14 @@ type FilePathRequest = {
 	submitting: boolean;
 	error?: string;
 };
-const SIDE_PANEL_MIN_SIZE = 240;
-const SIDE_PANEL_DEFAULT_SIZE = SIDE_PANEL_MIN_SIZE;
-const SIDE_PANEL_MAX_SIZE = 480;
+const WORKSPACE_SPLIT_KEY = "wingman.workspace.width";
+function readWorkspaceWidth() {
+	const width = Number(readStored("local", WORKSPACE_SPLIT_KEY));
+	return width >= 15 && width <= 85 ? width : 58;
+}
 const CENTER_PANEL_MIN_SIZE = 320;
-const TERMINAL_PANEL_DEFAULT_SIZE = 240;
-const TERMINAL_PANEL_MIN_SIZE = 120;
-const RIGHT_PANEL_WIDTH = "min(240px, 50%)";
 const SESSIONS_PANEL_MIN_SIZE = 200;
-const SESSIONS_PANEL_DEFAULT_SIZE = 240;
+const SESSIONS_PANEL_DEFAULT_SIZE = 256;
 const SESSIONS_PANEL_MAX_SIZE = 420;
 const SESSIONS_LAYOUT_KEY = "wingman.sessions";
 type SessionsLayout = { open: boolean; width: number };
@@ -252,16 +231,6 @@ function readSessionsLayout(): SessionsLayout {
 		return { open: false, width: SESSIONS_PANEL_DEFAULT_SIZE };
 	}
 }
-// Width per workspace tab below which the label is replaced by its icon.
-const WORKSPACE_TAB_LABEL_MIN_WIDTH = 58;
-
-const EMPTY_SHELLS: ShellEntry[] = [];
-const EMPTY_CENTER_TAB = {
-	id: "",
-	type: "empty" as const,
-	label: "",
-	pane: undefined,
-};
 const EMPTY_USAGE = {
 	inputTokens: 0,
 	cachedTokens: 0,
@@ -294,19 +263,6 @@ function markdownFenceFor(text: string): string {
 	return backticks.length <= tildes.length ? backticks : tildes;
 }
 
-function terminalShellName(name: string): string {
-	const knownNames: Record<string, string> = {
-		bash: "Bash",
-		cmd: "Command Prompt",
-		fish: "Fish",
-		nu: "Nushell",
-		powershell: "PowerShell",
-		pwsh: "PowerShell",
-		zsh: "Zsh",
-	};
-	return knownNames[name.toLowerCase()] ?? name;
-}
-
 function moveWorkspacePath(path: string, from: string, to: string): string {
 	return path === from || path.startsWith(`${from}/`)
 		? `${to}${path.slice(from.length)}`
@@ -320,7 +276,11 @@ function shortRevision(revision: string): string {
 	return /^[0-9a-f]{12,}$/i.test(last) ? last.slice(0, 7) : last;
 }
 
-function moveWorkspaceTab(tab: CenterTab, from: string, to: string): CenterTab {
+function moveWorkspaceTab(
+	tab: WorkspaceTab,
+	from: string,
+	to: string,
+): WorkspaceTab {
 	if (!tab.path) return tab;
 	const path = moveWorkspacePath(tab.path, from, to);
 	if (path === tab.path) return tab;
@@ -350,19 +310,26 @@ async function terminalCloseState(terminalId: string) {
 	return "busy";
 }
 
-export default function App() {
+export default function App({
+	changeProject,
+}: {
+	changeProject: ChangeProject;
+}) {
 	useAutoHidingScrollbars();
 	const mobile = useMobileLayout();
-	const { backend: agentId, selectBackend, drafts } = useWorkspace();
+	const {
+		backend: agentId,
+		selectBackend,
+		drafts,
+		composerDrafts,
+	} = useWorkspace();
 	const [client] = useState(workspaceClient);
 	const agents = useAgents();
-	const [composerDrafts] = useState(getComposerDrafts);
 	const draftStorageError = useSyncExternalStore(
 		composerDrafts.subscribe,
 		composerDrafts.getError,
 	);
-	const [recoveredTabs] = useState(() => composerDrafts.openTabs());
-	const [initialTab] = useState<CenterTab>(() => {
+	const [session, setSession] = useState<SessionTarget>(() => {
 		const sid = decodeURIComponent(
 			location.pathname.split("/").filter(Boolean)[1] ?? "",
 		);
@@ -371,26 +338,13 @@ export default function App() {
 			const key = sid.startsWith("ahp-chat:")
 				? sid
 				: canonicalChatURI(agentId, sid);
-			return {
-				id: chatTabId(key),
-				type: "chat",
-				backendId: agentId,
-				sessionId: key,
-				label: "Session",
-			};
+			return composerDrafts.forSession(key, agentId);
 		}
-		return recoveredTabs[0] ?? draftChatTab(agentId);
+		return composerDrafts.openDrafts()[0] ?? draftSession(agentId);
 	});
 
-	const {
-		connected,
-		sessions,
-		sendChat,
-		act,
-		dismissError,
-		subscribe,
-		observe,
-	} = useSessions();
+	const { connected, sessions, sendChat, act, dismissError, subscribe } =
+		useSessions();
 	useServerQueryInvalidation(subscribe, connected);
 	const queryClient = useQueryClient();
 	const toast = useToast();
@@ -407,28 +361,16 @@ export default function App() {
 		closeDocument,
 		moveDocuments,
 		applyWorkspaceEdit,
-	} = useOpenDocuments(subscribe);
+	} = useOpenDocuments(client);
 	const workspace = useWorkspaceInfo();
-	const gitState = useQuery(gitStatusQuery);
-	const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("files");
-	const terminalDocked = workspace?.["window.terminal.position"] === "bottom";
-	const [activeDockedTerminalId, setActiveDockedTerminalId] = useState("");
-	const lastCenterActiveIdRef = useRef(initialTab.id);
 	const [workspaceSearching, setWorkspaceSearching] = useState(false);
 	const [searchFocusKey, setSearchFocusKey] = useState(0);
-	const [sidePanelCollapsed, setSidePanelCollapsed] = useState(false);
-	const preferredSidebarPosition =
-		workspace?.["window.sidebar.position"] ?? "right";
-	const [sidebarLayout, setSidebarLayout] = useState({
-		position: preferredSidebarPosition,
-		defaultSize: `${SIDE_PANEL_DEFAULT_SIZE}px`,
-		revision: 0,
-	});
-	const sidebarPosition = sidebarLayout.position;
+	const [fileToolbar, setFileToolbar] = useState<HTMLDivElement | null>(null);
+	const sidebarPosition = workspace?.["window.sidebar.position"] ?? "right";
 	const sidebarOnRight = sidebarPosition === "right";
-	const SidePanelOpenIcon = sidebarOnRight ? PanelRightOpen : PanelLeftOpen;
-	// The chat tab beside which the agents show: one at a time.
-	const [agentsTab, setAgentsTab] = useState<string | null>(null);
+	const [splitRef, narrowCenter] = useNarrowPanel(660);
+	const [initialWidth] = useState(readWorkspaceWidth);
+	const compact = mobile || narrowCenter;
 	// The session list belongs to the window, not to a tab: it stays at the
 	// left whatever the center shows. Phones have their own navigation.
 	const [savedSessions] = useState(readSessionsLayout);
@@ -436,77 +378,40 @@ export default function App() {
 	const sessionsDocked = sessionsOpen && !mobile;
 	const sessionsPanelRef = usePanelRef();
 	const sessionsLayoutRef = useRef(savedSessions);
-	const workspaceTabsRef = useRef<HTMLDivElement>(null);
-	// The workspace tablist shares the title bar with the native window
-	// controls, so its width is whatever the panel leaves over. Once a tab is too
-	// narrow to spell its label out the text is swapped for the icon, which stays
-	// recognisable where a truncated word does not.
-	const [workspaceTabsCompact, setWorkspaceTabsCompact] = useState(false);
-	useEffect(() => {
-		const element = workspaceTabsRef.current;
-		if (!element) return;
-		const updateCompactMode = () => {
-			const tabs = element.childElementCount;
-			if (tabs === 0) return;
-			setWorkspaceTabsCompact(
-				element.clientWidth / tabs < WORKSPACE_TAB_LABEL_MIN_WIDTH,
-			);
-		};
-		const observer = new ResizeObserver(updateCompactMode);
-		observer.observe(element);
-		return () => observer.disconnect();
-	}, [sidePanelCollapsed, sidebarPosition, sessionsDocked]);
 	const appRef = useRef<HTMLDivElement>(null);
-	const sidePanelWidthRef = useRef(SIDE_PANEL_DEFAULT_SIZE);
-	const sidePanelRef = usePanelRef();
-	// Capture the size before moving the DOM. A fresh panel ID makes the resize
-	// group recalculate its order without restoring a cached size or remounting.
-	useEffect(() => {
-		if (sidebarLayout.position === preferredSidebarPosition) return;
-		setSidebarLayout({
-			position: preferredSidebarPosition,
-			defaultSize: sidePanelRef.current?.isCollapsed()
-				? "0px"
-				: `${sidePanelWidthRef.current}px`,
-			revision: sidebarLayout.revision + 1,
-		});
-	}, [preferredSidebarPosition, sidebarLayout, sidePanelRef]);
-	const terminalShells = workspace?.shells ?? EMPTY_SHELLS;
 	const terminalsQuery = useQuery({
 		...terminalQueries.list(),
 	});
 	const terminalCreatingRef = useRef(false);
 
-	const {
-		tabs,
-		activeTabId,
-		leftActiveId,
-		rightActiveId,
-		currentSessionId,
-		setTabs,
-		setActiveTabId,
-		mapTabs,
-	} = useMainLayout({
-		tabs: [
-			initialTab,
-			...recoveredTabs.filter(
-				(tab) =>
-					tab.id !== initialTab.id &&
-					(!tab.sessionId || tab.sessionId !== initialTab.sessionId),
-			),
-		],
-		activeTabId: initialTab.id,
-		leftActiveId: initialTab.id,
-		rightActiveId: "",
-		currentSessionId: initialTab.sessionId ?? "",
-	});
+	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
+	const [selectedId, setSelectedId] = useState("");
+	const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("closed");
+	const activeTab = tabs.find((tab) => tab.id === selectedId) ?? tabs[0];
+	const activeTabId = activeTab?.id ?? "";
+	const activateTabId = (id: string) => {
+		setSelectedId(id);
+		setWorkspaceMode((current) => (current === "closed" ? "split" : current));
+	};
+	const activateTab = (tab: WorkspaceTab) => activateTabId(tab.id);
 
 	const fileTabHandlesRef = useRef(new Map<string, FileTabHandle>());
 	const [dragTabId, setDragTabId] = useState<string | null>(null);
-	const activePaneRef = useRef<"right" | undefined>(undefined);
+	const workspaceOpen = workspaceMode !== "closed";
+	const fullscreen = workspaceMode === "fullscreen";
+	const split = workspaceOpen && !fullscreen && !compact;
+	const sessionVisible = !workspaceOpen || split;
+	const showWorkspace = () => setWorkspaceMode("split");
+	const hideWorkspace = () => setWorkspaceMode("closed");
+	const toggleFullscreen = () =>
+		setWorkspaceMode(fullscreen ? "split" : "fullscreen");
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
 	const [worktrees, setWorktrees] = useState<string | null>(null);
 	const [paletteOpen, setPaletteOpen] = useState(false);
+	const gitState = useQuery({
+		...gitStatusQuery,
+		enabled: paletteOpen || worktrees !== null || activeTab?.type === "task",
+	});
 	const [paletteEditorActions, setPaletteEditorActions] =
 		useState<FileTabHandle | null>(null);
 	const [composerSeed, setComposerSeed] = useState<{
@@ -530,14 +435,18 @@ export default function App() {
 		useState<SessionDeleteRequest>(null);
 	const [filePathRequest, setFilePathRequest] =
 		useState<FilePathRequest | null>(null);
-	const [discardRequest, setDiscardRequest] = useState<DiscardRequest>(null);
-	const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
-	/** The move to another project that is still opening it. */
-	const projectSwitch = useRef<AbortController | null>(null);
+	const {
+		opening,
+		workspaceSwitching,
+		discardRequest,
+		cancelNavigation,
+		requestFolderChange,
+		switchProject,
+		switchChat,
+	} = useSessionNavigation(changeProject, dirtyPaths.size > 0);
 
 	const openWorkspaceEditFiles = (paths: readonly string[]) => {
 		if (paths.length === 0) return;
-		const pane = activePaneRef.current;
 		const activeFile = tabs.find(
 			(tab) => tab.id === activeTabId && tab.type === "file",
 		);
@@ -562,14 +471,13 @@ export default function App() {
 					type: "file",
 					label: path.split("/").pop() || path,
 					path,
-					pane,
 				});
 			}
 			return next;
 		});
 		// Keep the initiating editor focused. In particular, promoting a preview
 		// tab must not create and activate a second editor for the same file.
-		if (!keepActive) setActiveTabId(firstExisting?.id ?? `file:${paths[0]}`);
+		if (!keepActive) activateTabId(firstExisting?.id ?? `file:${paths[0]}`);
 	};
 
 	const runWorkspaceEdit = async (
@@ -635,12 +543,12 @@ export default function App() {
 		);
 	};
 
-	const createTerminal = async (shell?: string) => {
+	const createTerminal = async () => {
 		if (terminalCreatingRef.current) return;
 		terminalCreatingRef.current = true;
 		let entry: TerminalEntry;
 		try {
-			entry = await startTerminal(shell);
+			entry = await startTerminal();
 		} catch (error) {
 			toast({
 				title: "Could not create terminal",
@@ -658,18 +566,16 @@ export default function App() {
 					? current
 					: [...current, entry],
 		);
-		const tab: CenterTab = {
+		const tab: WorkspaceTab = {
 			id: `terminal:${entry.id}`,
 			type: "terminal",
 			label: entry.title,
 			terminalId: entry.id,
-			pane: activePaneRef.current,
 		};
 		setTabs((prev) =>
 			prev.some((item) => item.id === tab.id) ? prev : [...prev, tab],
 		);
-		if (terminalDocked) setActiveDockedTerminalId(tab.id);
-		else setActiveTabId(tab.id);
+		activateTabId(tab.id);
 	};
 
 	useEffect(() => {
@@ -706,7 +612,9 @@ export default function App() {
 				setPaletteOpen(false);
 				setPaletteEditorActions(null);
 			} else {
-				const editorActions = fileTabHandlesRef.current.get(activeTabId);
+				const editorActions = workspaceOpen
+					? fileTabHandlesRef.current.get(activeTabId)
+					: undefined;
 				setPaletteEditorActions(
 					editorActions?.hasSelection() ? editorActions : null,
 				);
@@ -724,9 +632,19 @@ export default function App() {
 			e.preventDefault();
 			void createTerminal();
 		}
-		if (e.ctrlKey && e.altKey && !e.metaKey && e.code === "KeyN") {
-			e.preventDefault();
-			goToNextAttention();
+		if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey) {
+			const action = new Map<string, () => void>([
+				["KeyN", goToNextAttention],
+				["KeyB", () => void openBrowser()],
+				["KeyD", () => showNavigator("changes")],
+				["KeyF", () => showNavigator("files")],
+				["KeyW", workspaceOpen ? hideWorkspace : showWorkspace],
+			]).get(e.code);
+			if (action) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) action();
+			}
 		}
 	});
 	useEffect(() => {
@@ -737,21 +655,8 @@ export default function App() {
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, []);
 
-	const terminalTabs = tabs.filter((tab) => tab.type === "terminal");
-	const centerTabs = terminalDocked
-		? tabs.filter((tab) => tab.type !== "terminal")
-		: tabs;
-	const activeTab =
-		centerTabs.find((tab) => tab.id === activeTabId) ??
-		centerTabs[0] ??
-		EMPTY_CENTER_TAB;
-	const activePane = activeTab.pane;
-	const activeTaskSessionId =
-		activeTab.type === "chat" &&
-		activeTab.sessionId &&
-		!isDraft(activeTab.sessionId)
-			? activeTab.sessionId
-			: "";
+	const sessionId = session.sessionId || draftKey(session.backendId ?? agentId);
+	const activeTaskSessionId = session.sessionId ?? "";
 	const activeTaskPhase = activeTaskSessionId
 		? sessions[activeTaskSessionId]?.phase
 		: undefined;
@@ -786,47 +691,19 @@ export default function App() {
 			queryKey: queryKeys.tasks.session(activeTaskSessionId),
 		});
 	}, [activeTaskPhase, activeTaskSessionId, queryClient]);
-	const activeDockedTerminal =
-		terminalTabs.find((tab) => tab.id === activeDockedTerminalId) ??
-		terminalTabs[0];
-	const activeDockedTerminalTabId = activeDockedTerminal?.id ?? "";
-	useEffect(() => {
-		const selected = tabs.find((tab) => tab.id === activeTabId);
-		if (selected && selected.type !== "terminal") {
-			lastCenterActiveIdRef.current = activeTab.id;
-		}
-	}, [activeTab.id, activeTabId, tabs]);
-	const leftTabs = centerTabs.filter((tab) => paneOf(tab) === "left");
-	const rightTabs = leftTabs.length
-		? centerTabs.filter((tab) => paneOf(tab) === "right")
-		: [];
-	const rightTab =
-		(activeTab.pane === "right"
-			? rightTabs.find((tab) => tab.id === activeTab.id)
-			: undefined) ??
-		rightTabs.find((tab) => tab.id === rightActiveId) ??
-		rightTabs[0];
-	const leftPool = leftTabs.length ? leftTabs : centerTabs;
-	const leftTab =
-		(activeTab.pane !== "right"
-			? leftPool.find((tab) => tab.id === activeTab.id)
-			: undefined) ??
-		leftPool.find((tab) => tab.id === leftActiveId) ??
-		leftPool[0] ??
-		(activeTab.id ? activeTab : undefined);
 	// The app renders for the count alone; `FleetWatch` follows every session.
 	const needsInput = useNeedsInputCount();
 	const here = useHere();
 	useTitleCount(needsInput, workspace?.name);
-	const shownChats = [leftTab, mobile ? undefined : rightTab].flatMap((tab) =>
-		tab?.type === "chat" && tab.sessionId ? [tab.sessionId] : [],
-	);
+	const shownChats =
+		sessionVisible && session.sessionId ? [session.sessionId] : [];
 	const activeDocument =
-		activeTab.type === "file" && activeTab.path
+		workspaceOpen && activeTab?.type === "file" && activeTab.path
 			? documents[activeTab.path]
 			: undefined;
 	const canSaveFile = !!(
-		activeTab.type === "file" &&
+		workspaceOpen &&
+		activeTab?.type === "file" &&
 		activeTab.path &&
 		activeDocument?.file &&
 		!activeDocument.external &&
@@ -842,9 +719,9 @@ export default function App() {
 		saveConflict && documents[saveConflict.path]?.saving
 	);
 	const activePreviewKind =
-		activeTab.type === "file" ? textPreviewKind(activeTab.path ?? "") : null;
+		activeTab?.type === "file" ? textPreviewKind(activeTab.path ?? "") : null;
 	const activeFileView =
-		fileViews[activeTab.id] ?? defaultFileView(activeTab.path ?? "");
+		fileViews[activeTab?.id ?? ""] ?? defaultFileView(activeTab?.path ?? "");
 	const previewToggleLabel =
 		activeFileView === "preview"
 			? "Show code editor"
@@ -859,11 +736,6 @@ export default function App() {
 							: activePreviewKind === "csv" || activePreviewKind === "tsv"
 								? "Show table preview"
 								: "Show data preview";
-	const sessionId =
-		activeTab.type === "chat"
-			? activeTab.sessionId || draftKey(activeTab.backendId ?? agentId)
-			: currentSessionId || draftKey(agentId);
-
 	const activeSession = sessionId ? sessions[sessionId] : undefined;
 
 	const phase = activeSession?.phase ?? "idle";
@@ -878,25 +750,11 @@ export default function App() {
 			window.history.replaceState(null, "", path + location.search);
 		// The provider of a restored chat is known once it loads.
 	}, [client, agentId, sessionId, activeSession?.status]);
-	const observedKeys = JSON.stringify(
-		tabs
-			.filter((tab) => tab.type === "chat" && tab.sessionId)
-			.map((tab) => tab.sessionId!),
+	useLayoutEffect(
+		() => (session.sessionId ? client.watch(session.sessionId) : undefined),
+		[client, session.sessionId],
 	);
-	useEffect(() => observe(JSON.parse(observedKeys)), [observe, observedKeys]);
 
-	const activateTab = (tab: CenterTab) => {
-		setActiveTabId(tab.id);
-		if (tab.type === "chat") {
-			selectBackend(
-				tab.backendId ??
-					(tab.sessionId ? client.backendOf(tab.sessionId) : agentId),
-			);
-		}
-	};
-	const toggleAgents = (tabId: string) => {
-		setAgentsTab((current) => (current === tabId ? null : tabId));
-	};
 	const keepTab = (id: string) => {
 		setTabs((current) =>
 			current.map((tab) =>
@@ -904,10 +762,13 @@ export default function App() {
 			),
 		);
 	};
-	const showCenterTab = (candidate: CenterTab, disposition: TabDisposition) => {
-		const placement = placeCenterTab(
+	const showWorkspaceTab = (
+		candidate: WorkspaceTab,
+		disposition: TabDisposition,
+	) => {
+		const placement = placeWorkspaceTab(
 			tabs,
-			{ ...candidate, pane: activePane },
+			candidate,
 			disposition,
 			dirtyPaths,
 		);
@@ -924,26 +785,6 @@ export default function App() {
 		}
 		setTabs(placement.tabs);
 		activateTab(candidate);
-	};
-
-	const openChatTab = (sid: string, disposition: TabDisposition = "keep") => {
-		const existing = tabs.find((t) => t.type === "chat" && t.sessionId === sid);
-		if (existing) {
-			showCenterTab(existing, disposition);
-			return;
-		}
-
-		const recovered = composerDrafts
-			.closedTabs()
-			.find(({ tab }) => tab.sessionId === sid)?.tab;
-		const tab: CenterTab = {
-			id: recovered?.id ?? chatTabId(sid),
-			type: "chat",
-			backendId: client.backendOf(sid),
-			label: "Session",
-			sessionId: sid,
-		};
-		showCenterTab(tab, disposition);
 	};
 
 	const openFile = (
@@ -980,7 +821,7 @@ export default function App() {
 			return;
 		}
 		const label = path.split("/").pop() || path;
-		const tab: CenterTab = {
+		const tab: WorkspaceTab = {
 			id: `file:${path}`,
 			type: "file",
 			label,
@@ -990,7 +831,7 @@ export default function App() {
 			navigationKey: line ? 1 : undefined,
 			external: external || undefined,
 		};
-		showCenterTab(tab, disposition);
+		showWorkspaceTab(tab, disposition);
 	};
 
 	const openUntitledFile = () => {
@@ -1003,7 +844,7 @@ export default function App() {
 		}
 		const path = `untitled:${crypto.randomUUID()}`;
 		openUntitledDocument(path);
-		showCenterTab({ id: `file:${path}`, type: "file", label, path }, "keep");
+		showWorkspaceTab({ id: `file:${path}`, type: "file", label, path }, "keep");
 	};
 
 	const handleFileMove = (from: string, to: string) => {
@@ -1011,7 +852,8 @@ export default function App() {
 		const movedTabs = new Map(
 			tabs.map((tab) => [tab.id, moveWorkspaceTab(tab, from, to)]),
 		);
-		mapTabs((tab) => moveWorkspaceTab(tab, from, to));
+		setTabs((current) => current.map((tab) => moveWorkspaceTab(tab, from, to)));
+		setSelectedId((current) => movedTabs.get(current)?.id ?? current);
 		setFileViews((current) => {
 			let changed = false;
 			const next = { ...current };
@@ -1028,7 +870,6 @@ export default function App() {
 	const openTask = (task: TaskEntry) => {
 		if (!sessionId) return;
 		const id = `task:${sessionId}:${task.id}`;
-		const pane = activePaneRef.current;
 		setTabs((prev) =>
 			prev.some((t) => t.id === id)
 				? prev
@@ -1040,11 +881,10 @@ export default function App() {
 							label: task.description,
 							sessionId,
 							taskId: task.id,
-							pane,
 						},
 					],
 		);
-		setActiveTabId(id);
+		activateTabId(id);
 	};
 
 	const openDiff = (
@@ -1062,14 +902,14 @@ export default function App() {
 		}
 		const fileName = path.split("/").pop() || path;
 		const label = layer ? `${fileName} · ${layer}` : fileName;
-		const tab: CenterTab = {
+		const tab: WorkspaceTab = {
 			id: `diff:${layer ?? "combined"}:${path}`,
 			type: "diff",
 			label,
 			path,
 			diffLayer: layer,
 		};
-		showCenterTab(tab, disposition);
+		showWorkspaceTab(tab, disposition);
 	};
 
 	const openCompare = (
@@ -1080,7 +920,7 @@ export default function App() {
 	) => {
 		const id = `compare:${mode}:${base}:${head}`;
 		const label = `${shortRevision(base)} → ${shortRevision(head)}`;
-		showCenterTab(
+		showWorkspaceTab(
 			{
 				id,
 				type: "compare",
@@ -1093,25 +933,12 @@ export default function App() {
 		);
 	};
 
-	const openInsights = () => {
-		showCenterTab(
-			{ id: "insights", type: "insights", label: "Insights" },
-			"keep",
-		);
-	};
-	const openConnections = () => {
-		showCenterTab(
-			{ id: "connections", type: "connections", label: "Connections" },
-			"keep",
-		);
-	};
 	const closeTabNow = (id: string) => {
 		const idx = tabs.findIndex((t) => t.id === id);
 		if (idx < 0) return;
 		const closing = tabs[idx];
 		if (closing.type === "file" && closing.path) closeDocument(closing.path);
 		setTabs((prev) => prev.filter((tab) => tab.id !== id));
-		setAgentsTab((current) => (current === id ? null : current));
 		setFileViews((prev) => {
 			if (!(id in prev)) return prev;
 			const next = { ...prev };
@@ -1119,29 +946,12 @@ export default function App() {
 			return next;
 		});
 		if (activeTabId === id) {
-			const remaining = tabs.filter((t) => t.id !== id);
-			const navigable = terminalDocked
-				? remaining.filter((tab) => tab.type !== "terminal")
-				: remaining;
-			const paneIdx = tabs
-				.filter(
-					(tab) =>
-						(!terminalDocked || tab.type !== "terminal") &&
-						paneOf(tab) === paneOf(closing),
-				)
-				.findIndex((t) => t.id === id);
-			const paneTabs = navigable.filter(
-				(tab) => paneOf(tab) === paneOf(closing),
-			);
-			const fallback =
-				paneTabs[Math.min(paneIdx, paneTabs.length - 1)] ??
-				navigable[Math.min(idx, navigable.length - 1)];
-			if (fallback) activateTab(fallback);
-			else setActiveTabId("");
+			const index = tabs.indexOf(closing);
+			setSelectedId(tabs[index + 1]?.id ?? tabs[index - 1]?.id ?? "");
 		}
 	};
 
-	const closeTerminal = async (tab: CenterTab) => {
+	const closeTerminal = async (tab: WorkspaceTab) => {
 		if (!tab.terminalId) return false;
 		try {
 			await deleteTerminal(tab.terminalId);
@@ -1189,7 +999,7 @@ export default function App() {
 	};
 
 	const requestSaveAs = (
-		tab: CenterTab,
+		tab: WorkspaceTab,
 		document: OpenDocument,
 		closeAfterSave = false,
 	) => {
@@ -1259,17 +1069,19 @@ export default function App() {
 		openCreatedDocument(created);
 		const nextId = `file:${created.path}`;
 		closeDocument(request.sourcePath);
-		mapTabs((tab) =>
-			tab.id === request.sourceTabId
-				? {
-						...tab,
-						id: nextId,
-						label: created.path.split("/").pop() || created.path,
-						path: created.path,
-						external: undefined,
-						preview: undefined,
-					}
-				: tab,
+		setTabs((current) =>
+			current.map((tab) =>
+				tab.id === request.sourceTabId
+					? {
+							...tab,
+							id: nextId,
+							label: created.path.split("/").pop() || created.path,
+							path: created.path,
+							external: undefined,
+							preview: undefined,
+						}
+					: tab,
+			),
 		);
 		setFileViews((current) => {
 			if (!(request.sourceTabId in current)) return current;
@@ -1277,31 +1089,8 @@ export default function App() {
 			delete next[request.sourceTabId];
 			return next;
 		});
-		setActiveTabId(nextId);
+		activateTabId(nextId);
 		setFilePathRequest(null);
-	};
-
-	const openFolder = async () => {
-		if (workspaceSwitching) return;
-		setWorkspaceSwitching(true);
-		try {
-			const path = await chooseWorkspaceFolder();
-			if (!path) {
-				setWorkspaceSwitching(false);
-				return;
-			}
-
-			// The host opens the folder beside the others, whose agents keep running.
-			await openWorkspace(path);
-			window.location.assign(projectHref(path));
-		} catch (error) {
-			setWorkspaceSwitching(false);
-			toast({
-				title: "Could not open folder",
-				description: errorText(error),
-				tone: "error",
-			});
-		}
 	};
 
 	useEffect(() => {
@@ -1326,13 +1115,7 @@ export default function App() {
 				openUntitledFile();
 				break;
 			case "open-folder":
-				if (dirtyPaths.size > 0)
-					setDiscardRequest({
-						title: "Open another folder?",
-						confirm: "Discard and Open",
-						run: () => void openFolder(),
-					});
-				else void openFolder();
+				requestFolderChange();
 				break;
 			case "new-window":
 				openNewWindow().catch((error: unknown) =>
@@ -1344,7 +1127,7 @@ export default function App() {
 				);
 				break;
 			case "save":
-				if (canSaveFile && activeTab.path && activeDocument) {
+				if (canSaveFile && activeTab?.path && activeDocument) {
 					if (activeDocument.untitled) {
 						requestSaveAs(activeTab, activeDocument);
 					} else {
@@ -1353,7 +1136,7 @@ export default function App() {
 				}
 				break;
 			case "save-as":
-				if (canSaveFile && activeTab.path && activeDocument) {
+				if (canSaveFile && activeTab?.path && activeDocument) {
 					requestSaveAs(activeTab, activeDocument);
 				}
 				break;
@@ -1393,14 +1176,6 @@ export default function App() {
 			setCloseRequest({ kind: "terminal", tab });
 			return true;
 		}
-		if (tab.type === "chat" && !(await composerDrafts.flush())) {
-			toast({
-				title: "Draft could not be saved",
-				description: composerDrafts.getError() ?? undefined,
-				tone: "error",
-			});
-			return false;
-		}
 		closeTabNow(id);
 		return true;
 	};
@@ -1410,62 +1185,10 @@ export default function App() {
 		y: number;
 		tabId?: string;
 	} | null>(null);
-
-	const openTabMenu = (x: number, y: number, tabId: string | undefined) => {
-		const tab = tabs.find((item) => item.id === tabId);
-		setTabMenu({
-			x,
-			y,
-			tabId: tab?.id,
-		});
-	};
-
-	const moveTabToPane = (tabId: string, side: PaneSide, index?: number) => {
-		const tab = tabs.find((item) => item.id === tabId);
-		if (!tab || paneOf(tab) === side) return;
-		if (side === "right" && leftTabs.length < 2) return;
-		setTabs((prev) =>
-			moveTab(
-				prev.map((item) =>
-					item.id === tabId
-						? {
-								...item,
-								pane: side === "right" ? "right" : undefined,
-								preview: undefined,
-							}
-						: item,
-				),
-				tabId,
-				index ?? prev.length,
-			),
-		);
-		activateTab(tab);
-	};
-
-	// Each strip shows only its pane's tabs; drop positions are translated
-	// back to tabs-array positions, and cross-strip drops switch the pane.
-	const handleStripDrop = (side: PaneSide, stripIndex: number) => {
+	const menuTab = tabs.find((tab) => tab.id === tabMenu?.tabId);
+	const handleStripDrop = (position: number) => {
 		if (!dragTabId) return;
-		setDragTabId(null);
-		const dragged = tabs.find((tab) => tab.id === dragTabId);
-		if (!dragged) return;
-		const group = tabs.filter((tab) => paneOf(tab) === side);
-		const position = Math.min(stripIndex, group.length);
-		const index =
-			position < group.length
-				? tabs.findIndex((tab) => tab.id === group[position].id)
-				: tabs.length;
-		if (paneOf(dragged) === side) {
-			setTabs((prev) => moveTab(prev, dragTabId, index));
-		} else {
-			moveTabToPane(dragTabId, side, index);
-		}
-	};
-
-	const handleZoneDrop = (zone: PaneZone) => {
-		if (!dragTabId) return;
-		moveTabToPane(dragTabId, zone);
-		setDragTabId(null);
+		setTabs((current) => moveTab(current, dragTabId, position));
 	};
 
 	const closeTabs = (ids: string[]) => setPendingTabCloses(ids);
@@ -1491,7 +1214,12 @@ export default function App() {
 	}, [pendingTabCloses, closeRequest, saveConflict, filePathRequest]);
 
 	const handleCloseTabKey = useEffectEvent((event: KeyboardEvent) => {
-		if (event.metaKey && !event.ctrlKey && event.key.toLowerCase() === "w") {
+		if (
+			workspaceOpen &&
+			event.metaKey &&
+			!event.ctrlKey &&
+			event.key.toLowerCase() === "w"
+		) {
 			event.preventDefault();
 			void requestCloseTab(activeTabId);
 		}
@@ -1595,81 +1323,61 @@ export default function App() {
 		);
 	};
 
-	useEffect(() => {
-		activePaneRef.current = activeTab.pane;
-	}, [activeTab.pane]);
-
-	const openDraft = (backend: string) => {
-		const tab =
-			tabs.find(
-				(tab) =>
-					tab.type === "chat" && !tab.sessionId && tab.backendId === backend,
-			) ?? draftChatTab(backend);
-		setTabs((current) =>
-			current.some((item) => item.id === tab.id) ? current : [...current, tab],
+	const showSession = () => {
+		if (compact) hideWorkspace();
+		else if (fullscreen) showWorkspace();
+	};
+	const selectSession = (target: SessionTarget) => {
+		cancelNavigation();
+		selectBackend(
+			target.sessionId
+				? client.backendOf(target.sessionId)
+				: (target.backendId ?? agentId),
 		);
-		activateTab(tab);
+		setSession(target);
+		showSession();
 	};
 	const handleNewSession = (requestedBackend?: string) => {
-		const backend =
-			requestedBackend ??
-			(activeTab.type === "chat"
-				? (activeTab.backendId ??
-					(activeTab.sessionId
-						? client.backendOf(activeTab.sessionId)
-						: agentId))
-				: currentSessionId
-					? client.backendOf(currentSessionId)
-					: agentId);
-		const tab = draftChatTab(backend);
-		selectBackend(backend);
-		setTabs((current) => [...current, tab]);
-		activateTab(tab);
-	};
-	const handleBackendSelect = (backend: string, source = activeTab) => {
-		const currentBackend = source.sessionId
-			? client.backendOf(source.sessionId)
-			: (source.backendId ?? agentId);
-		if (backend === currentBackend) return;
-		const session = client.store.getSnapshot()[source.sessionId ?? ""];
-		const empty =
-			!source.sessionId ||
-			(session?.synchronized &&
-				session.status === "ready" &&
-				session.phase === "idle" &&
-				session.entries.length === 0 &&
-				session.pendingInputs.length === 0 &&
-				session.prompts.length === 0);
-		if (
-			source.type === "chat" &&
-			composerDrafts.get(source).getSnapshot().submitting
-		)
-			return;
-		if (source.type === "chat" && empty) {
-			// ACP allocates a session before the first message. Keep its composer
-			// when switching, and allow a previously visited harness to initialize again.
-			draftInitializationAttempts.current.delete(
-				JSON.stringify([backend, source.id]),
-			);
-			const next = { ...source, backendId: backend, sessionId: "" };
-			setTabs((current) =>
-				current.map((tab) => (tab.id === source.id ? next : tab)),
-			);
-			activateTab(next);
+		const backend = requestedBackend ?? client.backendOf(sessionId);
+		if (window.shell && workspace?.sessionFolder) {
+			requestFolderChange(null, backend);
 			return;
 		}
-		openDraft(backend);
+		selectSession(draftSession(backend));
 	};
-
-	const handleSessionDeleted = (id: string) => {
-		const tab = tabs.find((t) => t.type === "chat" && t.sessionId === id);
-		if (tab) closeTabNow(tab.id);
+	const handleBackendSelect = (backend: string) => {
+		if (backend === client.backendOf(sessionId)) return;
+		if (composerDrafts.get(session).getSnapshot().submitting) return;
+		const view = client.store.getSnapshot()[sessionId];
+		if (
+			!session.sessionId ||
+			(view?.synchronized &&
+				view.status === "ready" &&
+				view.phase === "idle" &&
+				view.entries.length === 0 &&
+				view.pendingInputs.length === 0 &&
+				view.prompts.length === 0)
+		) {
+			// An ACP backend can allocate a session before the first message.
+			// Keep that composer's contents when the user changes agents.
+			draftInitializationAttempts.current.delete(
+				JSON.stringify([backend, session.id]),
+			);
+			selectSession({ ...session, backendId: backend, sessionId: "" });
+			return;
+		}
+		handleNewSession(backend);
 	};
 
 	// Deleting can take a moment: an agent such as Codex resumes a thread first.
 	const [sessionDeleting, setSessionDeleting] = useState(false);
 	const confirmSessionDelete = async () => {
 		if (!sessionDelete || sessionDeleting) return;
+		const entry = listedSession(sessionDelete.id);
+		const deletingFork = entry && entry.id !== sessionDelete.id;
+		const deletingCurrent =
+			sessionDelete.id === sessionId ||
+			(!deletingFork && entry?.forks.some((fork) => fork.id === sessionId));
 		setSessionDeleting(true);
 		try {
 			await deleteSession(sessionDelete.id);
@@ -1685,56 +1393,19 @@ export default function App() {
 		}
 		const id = sessionDelete.id;
 		setSessionDelete(null);
-		handleSessionDeleted(id);
+		if (deletingCurrent && window.shell && workspace?.sessionFolder) {
+			// A fork shares the original folder. Disposing the whole session
+			// removes that folder, so the next draft needs a new one.
+			if (deletingFork) openSession(entry.id, entry);
+			else window.location.replace("/");
+			return;
+		}
+		setSession((current) =>
+			current.sessionId === id ? draftSession(agentId) : current,
+		);
+		setTabs((current) => current.filter((tab) => tabSession(tab) !== id));
 	};
 
-	const handleSessionSelect = (
-		id: string,
-		disposition: TabDisposition = "keep",
-	) => {
-		selectBackend(client.backendOf(id));
-		openChatTab(id, disposition);
-	};
-	/** Shows another project in this window; its agents and these keep running.
-	 * The host opens the project first, so the window finds it ready, and one
-	 * that cannot open, such as a folder that is gone, leaves the window here. */
-	const switchProject = async (
-		project: string,
-		name: string,
-		chat?: { backend: string; id: string },
-	) => {
-		// A newer choice takes the place of one that is still opening: a project
-		// that is slow to open must not leave the list deaf to the next click.
-		projectSwitch.current?.abort();
-		const attempt = new AbortController();
-		projectSwitch.current = attempt;
-		// A project that takes a moment to open says so.
-		const slow = setTimeout(() => toast({ title: `Opening ${name}…` }), 400);
-		try {
-			await openProject(project, attempt.signal);
-		} catch (error) {
-			if (!attempt.signal.aborted)
-				toast({
-					title: `Could not open ${name}`,
-					description: errorText(error),
-					tone: "error",
-				});
-			return;
-		} finally {
-			clearTimeout(slow);
-		}
-		if (attempt.signal.aborted) return;
-		client.fleetView.keep();
-		const href = projectHref(project, chat);
-		if (dirtyPaths.size > 0) {
-			setDiscardRequest({
-				title: `Switch to ${name}?`,
-				description: "Agents keep running in both projects.",
-				confirm: "Discard and Switch",
-				run: () => window.location.assign(href),
-			});
-		} else window.location.assign(href);
-	};
 	/** The listed session that holds a chat, as its default chat or a fork. */
 	const listedSession = (id: string) =>
 		currentFleet().find(
@@ -1744,24 +1415,25 @@ export default function App() {
 	/** Opens a chat here, or moves the window to the project the chat belongs to.
 	 * The chat's session, when given, names the project of a chat the list does
 	 * not show yet. */
-	const openSession = (
-		id: string,
-		disposition: TabDisposition = "keep",
-		session = listedSession(id),
-	) => {
-		if (session?.project && !here(session)) {
-			void switchProject(session.project.uri, session.project.displayName, {
-				backend: session.provider,
+	const openSession = (id: string, entry = listedSession(id)) => {
+		if (entry?.project && !here(entry)) {
+			void switchProject(entry.project.uri, entry.project.displayName, {
+				backend: entry.provider,
 				id,
 			});
 			return;
 		}
-		handleSessionSelect(id, disposition);
+		if (session.sessionId === id) {
+			cancelNavigation();
+			showSession();
+			return;
+		}
+		void switchChat(id, selectSession);
 	};
 	/** Opens the next session that waits for the user or finished unseen. */
 	const goToNextAttention = () => {
 		const next = nextAttention(currentFleet(), sessionId);
-		if (next) openSession(next, "keep");
+		if (next) openSession(next);
 		else toast({ title: "No session needs you right now" });
 	};
 
@@ -1779,30 +1451,18 @@ export default function App() {
 			});
 			return;
 		}
-		openSession(forked, "keep", session);
+		openSession(forked, session);
 	};
 	const draftCreations = useRef(new Map<string, Promise<string>>());
-	useEffect(() => composerDrafts.syncTabs(tabs), [composerDrafts, tabs]);
+	useEffect(() => composerDrafts.select(session), [composerDrafts, session]);
 	const [draftErrors, setDraftErrors] = useState<
 		Record<string, string | undefined>
 	>({});
-	const createSessionForDraft = (
-		key: string,
-		draftTabId?: string,
-	): Promise<string> => {
-		const owner = client.backendOf(key);
-		const draft = draftTabId
-			? tabs.find(
-					(tab) =>
-						tab.id === draftTabId && tab.type === "chat" && !tab.sessionId,
-				)
-			: tabs.find(
-					(tab) =>
-						tab.type === "chat" &&
-						!tab.sessionId &&
-						(tab.backendId ?? agentId) === owner,
-				);
-		const draftID = draft?.id ?? key;
+	const createSessionForDraft = (): Promise<string> => {
+		if (session.sessionId) return Promise.resolve(session.sessionId);
+		const owner = session.backendId ?? agentId;
+		const key = draftKey(owner);
+		const draftID = session.id;
 		const creationKey = JSON.stringify([owner, draftID]);
 		const previous = draftCreations.current.get(creationKey);
 		if (previous) return previous;
@@ -1815,19 +1475,15 @@ export default function App() {
 				const settings = drafts[draftSettingsKey(key, draftID)];
 				if (settings && Object.keys(settings).length)
 					await client.configure(id, settings);
-				if (draft) {
-					// Keep the composer mounted and preserve current navigation. The
-					// draft may have moved, closed, or changed backend during startup.
-					setTabs((current) =>
-						current.map((tab) =>
-							tab.id === draftID &&
-							!tab.sessionId &&
-							(tab.backendId ?? agentId) === owner
-								? { ...tab, sessionId: id }
-								: tab,
-						),
-					);
-				} else openChatTab(id);
+				// A late response must not take the user away from a newer session.
+				composerDrafts.attach(session, id);
+				setSession((current) =>
+					current.id === draftID &&
+					!current.sessionId &&
+					current.backendId === session.backendId
+						? { ...current, sessionId: id }
+						: current,
+				);
 				return id;
 			})
 			.catch((error) => {
@@ -1847,117 +1503,74 @@ export default function App() {
 	const draftInitializationAttempts = useRef(new Set<string>());
 	const initializeDraftSession = useEffectEvent(createSessionForDraft);
 	useEffect(() => {
-		if (!connected) return;
-		// ACP exposes model and mode settings on session/new, not initialize.
-		// Allocate when a chat opens, sharing the request with an early send.
-		for (const tab of tabs) {
-			const backend = tab.backendId ?? agentId;
-			if (tab.type !== "chat" || tab.sessionId || backend === "wingman")
-				continue;
-			const creationKey = JSON.stringify([backend, tab.id]);
-			if (draftInitializationAttempts.current.has(creationKey)) continue;
-			draftInitializationAttempts.current.add(creationKey);
-			void initializeDraftSession(draftKey(backend), tab.id).catch(() => {
-				/* The draft shows the error; sending retries the request. */
-			});
+		const backend = session.backendId ?? agentId;
+		if (!connected || session.sessionId || backend === "wingman") return;
+		// ACP exposes model and mode settings on session/new. Share this
+		// request with an early send or a new browser view.
+		const creationKey = JSON.stringify([backend, session.id]);
+		if (draftInitializationAttempts.current.has(creationKey)) return;
+		draftInitializationAttempts.current.add(creationKey);
+		void initializeDraftSession().catch(() => {
+			/* The draft shows the error; sending retries the request. */
+		});
+	}, [session, agentId, connected]);
+	const noticeGone = useEffectEvent(() => {
+		if (sessionDeleting) return;
+		if (window.shell && workspace?.sessionFolder) {
+			window.location.replace("/");
+			return;
 		}
-	}, [tabs, agentId, connected]);
-	// Tabs whose session went away close; one gone while open says why.
-	const goneNoticed = useRef(new Set<string>());
-	const noticeGone = useEffectEvent((gone: readonly CenterTab[]) => {
-		const unnoticed = gone.filter(
-			(tab) => !goneNoticed.current.has(tab.sessionId!),
-		);
-		for (const tab of unnoticed) goneNoticed.current.add(tab.sessionId!);
-		if (!unnoticed.length) return;
 		toast({
-			title:
-				unnoticed.length === 1
-					? `“${chatTabLabel(unnoticed[0])}” is no longer available`
-					: `${unnoticed.length} sessions are no longer available`,
+			title: "This session is no longer available",
 			description: "It was deleted, or its agent no longer has it.",
 		});
+		setSession(draftSession(agentId));
 	});
 	useEffect(() => {
-		const deleted = new Set(
-			Object.values(sessions)
-				.filter((session) => session.status === "deleted")
-				.map((session) => session.id),
-		);
-		const gone = tabs.filter(
-			(tab) => tab.sessionId && deleted.has(tab.sessionId),
-		);
-		if (!gone.length) return;
-		setTabs((current) =>
-			current.filter((tab) => !tab.sessionId || !deleted.has(tab.sessionId)),
-		);
-		noticeGone(gone);
-	}, [sessions, tabs, setTabs]);
-	// The tab keeps its id so its composer draft stays attached.
-	const redirectTabs = useEffectEvent((from: string, to: string) =>
-		mapTabs((tab) =>
-			tab.type === "chat" && tab.sessionId === from
-				? { ...tab, sessionId: to }
-				: tab,
-		),
-	);
+		if (activeSession?.status === "deleted") noticeGone();
+		if (
+			tabs.some((tab) => sessions[tabSession(tab) ?? ""]?.status === "deleted")
+		) {
+			setTabs((current) =>
+				current.filter(
+					(tab) => sessions[tabSession(tab) ?? ""]?.status !== "deleted",
+				),
+			);
+		}
+	}, [activeSession?.status, sessions, tabs]);
 	useEffect(
-		() => client.onRedirect((from, to) => redirectTabs(from, to)),
+		() =>
+			client.onRedirect((from, to) => {
+				setSession((current) =>
+					current.sessionId === from ? { ...current, sessionId: to } : current,
+				);
+			}),
 		[client],
 	);
 
-	const sendForSession = async (
-		key: string,
+	const handleSend = async (
 		text: string,
 		files?: string[],
 		images?: string[],
 		intent: TurnInputIntent = "follow_up",
-		draftTabId?: string,
 		attachments?: MessageAttachment[],
 	): Promise<boolean> => {
-		let sid = key;
 		try {
-			if (isDraft(key)) sid = await createSessionForDraft(key, draftTabId);
-			return sendChat(sid, text, files, images, intent, attachments);
+			const id = session.sessionId || (await createSessionForDraft());
+			return sendChat(id, text, files, images, intent, attachments);
 		} catch {
 			return false;
 		}
 	};
 
-	const handleSend = (
-		text: string,
-		files?: string[],
-		images?: string[],
-		intent: TurnInputIntent = "follow_up",
-		attachments?: MessageAttachment[],
-	): Promise<boolean> =>
-		sendForSession(
-			sessionId,
-			text,
-			files,
-			images,
-			intent,
-			undefined,
-			attachments,
-		);
-
 	const openBrowser = async () => {
 		try {
-			const id = isDraft(sessionId)
-				? await createSessionForDraft(
-						sessionId,
-						activeTab.type === "chat" ? activeTab.id : undefined,
-					)
-				: sessionId;
-			const tab: CenterTab = {
+			const id = await createSessionForDraft();
+			const tab: WorkspaceTab = {
 				id: `browser:${id}`,
 				type: "browser",
 				label: "Browser",
 				sessionId: id,
-				pane:
-					!mobile && !rightTab && activeTab.type === "chat"
-						? "right"
-						: activePane,
 			};
 			setTabs((current) =>
 				current.some((item) => item.id === tab.id)
@@ -1973,15 +1586,8 @@ export default function App() {
 			});
 		}
 	};
-	const focusChat = () => {
-		const tab =
-			tabs.find((t) => t.type === "chat" && t.sessionId === currentSessionId) ??
-			tabs.find((t) => t.type === "chat");
-		if (tab) activateTab(tab);
-	};
-
 	const askAboutEditorSelection = (selection: EditorSelectionContext) => {
-		focusChat();
+		showSession();
 		const fence = markdownFenceFor(selection.text);
 		const language = /^[a-z0-9_+.-]+$/i.test(selection.language)
 			? selection.language
@@ -2002,7 +1608,7 @@ export default function App() {
 	};
 
 	const runSkill = (skill: PaletteSkill) => {
-		focusChat();
+		showSession();
 		if (skill.input_hint) {
 			setComposerSeed({
 				text: `/${skill.name} `,
@@ -2020,17 +1626,8 @@ export default function App() {
 		);
 	};
 
-	const settingsTabId =
-		activeTab.type === "chat"
-			? activeTab.id
-			: tabs.find(
-					(tab) =>
-						tab.type === "chat" &&
-						!tab.sessionId &&
-						(tab.backendId ?? agentId) === client.backendOf(sessionId),
-				)?.id;
 	const { settings: activeSettings, setSettings: setActiveSettings } =
-		useSessionSettings(sessionId, settingsTabId);
+		useSessionSettings(sessionId, session.id);
 	const canCompact = useCanCompact(sessionId);
 	const { modes, mode } = activeSettings;
 	const selectMode = (mode: string) =>
@@ -2042,25 +1639,10 @@ export default function App() {
 			});
 		});
 
-	const handleSidePanelResize = ({ inPixels }: PanelSize) => {
-		const collapsed = inPixels < 1;
-		setSidePanelCollapsed(collapsed);
-		if (collapsed) return;
-		const width = Math.round(inPixels);
-		sidePanelWidthRef.current = width;
-		appRef.current?.style.setProperty("--side-panel-width", `${width}px`);
-	};
 	const handleRightPaneResize = ({ inPixels }: PanelSize) => {
 		if (inPixels <= 0) return;
 		appRef.current?.style.setProperty(
 			"--right-pane-width",
-			`${Math.round(inPixels)}px`,
-		);
-	};
-	const handleTerminalDockResize = ({ inPixels }: PanelSize) => {
-		if (inPixels <= 0) return;
-		appRef.current?.style.setProperty(
-			"--terminal-panel-height",
 			`${Math.round(inPixels)}px`,
 		);
 	};
@@ -2092,16 +1674,6 @@ export default function App() {
 		// A resize has reported the width the panel took.
 		saveSessionsLayout({ open, width: sessionsLayoutRef.current.width });
 	};
-	const toggleSidePanel = () => {
-		const panel = sidePanelRef.current;
-		if (panel?.isCollapsed()) {
-			panel.resize(`${sidePanelWidthRef.current}px`);
-			setSidePanelCollapsed(false);
-		} else {
-			panel?.collapse();
-			setSidePanelCollapsed(true);
-		}
-	};
 	const toggleSidebarPlacement = async () => {
 		const position = sidebarOnRight ? "left" : "right";
 		try {
@@ -2111,60 +1683,89 @@ export default function App() {
 			});
 		} catch (error) {
 			toast({
-				title: "Could not change Sidebar Position",
+				title: "Could not move the file or change list",
 				description: String(error),
 				tone: "error",
 			});
 		}
 	};
-	const toggleTerminalPlacement = async () => {
-		const dockAtBottom = !terminalDocked;
-		const position = dockAtBottom ? "bottom" : "tab";
-		try {
-			await setWindowTerminalPosition(position);
-		} catch (error) {
-			toast({
-				title: "Could not change Terminal Position",
-				description: String(error),
-				tone: "error",
-			});
-			return;
-		}
-		if (dockAtBottom) {
-			const selected = tabs.find((tab) => tab.id === activeTabId);
-			if (selected?.type === "terminal") {
-				setActiveDockedTerminalId(selected.id);
-				const fallback =
-					tabs.find((tab) => tab.id === lastCenterActiveIdRef.current) ??
-					tabs.find((tab) => tab.type !== "terminal");
-				if (fallback) setActiveTabId(fallback.id);
-			}
-		} else if (activeDockedTerminalTabId) {
-			setActiveTabId(activeDockedTerminalTabId);
-		}
-		void queryClient.invalidateQueries({
-			queryKey: queryKeys.workspace,
-		});
+	// One Changes tab holds the working tree, insights, or a turn's recorded edits.
+	const showNavigator = (
+		type: NavigatorView,
+		changes?: WorkspaceTab["changes"],
+	) => {
+		if (type === "files") setWorkspaceSearching(false);
+		const tab: WorkspaceTab = {
+			id: type,
+			type,
+			label: type === "files" ? "Files" : "Changes",
+			changes,
+		};
+		setTabs((current) =>
+			current.some((item) => item.id === type)
+				? current.map((item) => (item.id === type ? tab : item))
+				: [...current, tab],
+		);
+		activateTab(tab);
 	};
-	const showSidePanel = (tab: WorkspaceTab) => {
-		setWorkspaceTab(tab);
-		if (sidePanelRef.current?.isCollapsed()) {
-			sidePanelRef.current.resize(`${sidePanelWidthRef.current}px`);
-			setSidePanelCollapsed(false);
-		}
-	};
-	const showWorkspaceSearch = () => {
-		showSidePanel("files");
+	const openInsights = () => showNavigator("changes", "insights");
+	const focusFileSearch = () => {
 		setWorkspaceSearching(true);
 		setSearchFocusKey((value) => value + 1);
 	};
-	// react-resizable-panels only reports collapse through onResize, which does
-	// not fire for the initial layout. Sync the panel from its real state
-	// once mounted so titlebar controls (like the reopen button) render before
-	// the first manual resize.
-	useEffect(() => {
-		setSidePanelCollapsed(sidePanelRef.current?.isCollapsed() ?? false);
-	}, [sidePanelRef]);
+	const showWorkspaceSearch = () => {
+		if (
+			!appRef.current
+				?.querySelector('[data-workspace-list="files"]')
+				?.getClientRects().length
+		)
+			showNavigator("files");
+		focusFileSearch();
+	};
+	const showTasks = () =>
+		showWorkspaceTab(
+			{ id: "tasks", type: "tasks", label: "Background tasks" },
+			"keep",
+		);
+	const agentsShown = workspaceOpen && activeTab?.type === "tasks";
+	const shortcut = (key: string) => (IS_MAC ? "⌃⌥" + key : "Ctrl+Alt+" + key);
+	const workspaceActions: WorkspaceAction[] = [
+		{
+			label: "Changes",
+			icon: GitCompareArrows,
+			shortcut: shortcut("D"),
+			run: () => showNavigator("changes"),
+		},
+		{
+			label: "Browser",
+			icon: Globe2,
+			shortcut: shortcut("B"),
+			run: () => void openBrowser(),
+		},
+		{
+			label: "Files",
+			icon: FolderOpen,
+			shortcut: shortcut("F"),
+			run: () => showNavigator("files"),
+		},
+		{
+			label: "Terminal",
+			icon: SquareTerminal,
+			shortcut: TERMINAL_SHORTCUT,
+			run: () => void createTerminal(),
+		},
+		{ label: "Background tasks", icon: Bot, run: showTasks },
+		...(!workspaceSwitching
+			? [
+					{
+						label: "Text file",
+						icon: FilePlus,
+						secondary: true,
+						run: openUntitledFile,
+					},
+				]
+			: []),
+	];
 	const handleSearchKey = useEffectEvent((event: KeyboardEvent) => {
 		if (
 			!(event.metaKey || event.ctrlKey) ||
@@ -2182,13 +1783,13 @@ export default function App() {
 	}, []);
 
 	// The drafts store is not reactive; read it each time the palette opens.
-	const closedDrafts = paletteOpen ? composerDrafts.closedTabs() : [];
+	const closedDrafts = paletteOpen ? composerDrafts.inactiveDrafts() : [];
 	const paletteActions: PaletteAction[] = [
 		...closedDrafts.map(({ tab, preview }) => ({
 			id: `recover-draft:${tab.id}`,
 			label: `Recover draft: ${preview}`,
 			icon: <History size={12} />,
-			run: () => showCenterTab(tab, "keep"),
+			run: () => selectSession(tab),
 		})),
 		...(paletteEditorActions
 			? [
@@ -2202,11 +1803,12 @@ export default function App() {
 				]
 			: []),
 		...agents.map((backend) => ({
+			alias: "New chat",
 			id: `new-session:${backend.id}`,
 			label:
 				agents.length > 1
-					? `New Chat (${formatAgentName(backend.id, backend.name)})`
-					: "New Chat",
+					? `New session (${formatAgentName(backend.id, backend.name)})`
+					: "New session",
 			icon: <MessageSquarePlus size={12} className="text-fg-dim shrink-0" />,
 			run: () => void handleNewSession(backend.id),
 		})),
@@ -2241,10 +1843,7 @@ export default function App() {
 			icon: <Inbox size={12} className="text-fg-dim shrink-0" />,
 			run: goToNextAttention,
 		},
-		...(canCompact &&
-		activeTab.type === "chat" &&
-		!isDraft(sessionId) &&
-		phase === "idle"
+		...(canCompact && !isDraft(sessionId) && phase === "idle"
 			? [
 					{
 						id: "compact-context",
@@ -2256,14 +1855,37 @@ export default function App() {
 				]
 			: []),
 		{
-			id: "toggle-side-panel",
-			label: sidePanelCollapsed ? "Show Side Panel" : "Hide Side Panel",
-			icon: <SidePanelOpenIcon size={12} className="text-fg-dim shrink-0" />,
-			run: toggleSidePanel,
+			id: "workspace",
+			label: workspaceOpen ? "Hide workspace" : "Open workspace",
+			icon: <PanelRightOpen size={12} />,
+			hint: shortcut("W"),
+			run: workspaceOpen ? hideWorkspace : showWorkspace,
+		},
+		...(workspaceOpen && !compact
+			? [
+					{
+						id: "fullscreen",
+						label: fullscreen ? "Exit fullscreen" : "Enter fullscreen",
+						icon: fullscreen ? (
+							<Minimize2 size={12} />
+						) : (
+							<Maximize2 size={12} />
+						),
+						run: toggleFullscreen,
+					},
+				]
+			: []),
+		{
+			id: "background-tasks",
+			label: "Show background tasks",
+			icon: <Bot size={12} />,
+			run: showTasks,
 		},
 		{
 			id: "window.sidebar.position",
-			label: sidebarOnRight ? "Move Side Panel Left" : "Move Side Panel Right",
+			label: sidebarOnRight
+				? "Move file and change lists left"
+				: "Move file and change lists right",
 			icon: sidebarOnRight ? (
 				<PanelLeftOpen size={12} className="text-fg-dim shrink-0" />
 			) : (
@@ -2275,7 +1897,7 @@ export default function App() {
 			id: "show-changes",
 			label: "Show changes",
 			icon: <GitCompare size={12} className="text-fg-dim shrink-0" />,
-			run: () => showSidePanel("changes"),
+			run: () => showNavigator("changes"),
 		},
 		...(gitState.data
 			? [
@@ -2295,50 +1917,23 @@ export default function App() {
 				]
 			: []),
 		{
-			id: "connections",
-			label: "Show connections",
-			hint: "MCP servers, plugins, skills",
-			icon: <Plug size={12} className="text-fg-dim shrink-0" />,
-			run: openConnections,
-		},
-		{
 			id: "new-browser",
 			label: "New Browser",
 			icon: <Globe2 size={12} className="text-fg-dim shrink-0" />,
 			run: () => void openBrowser(),
 		},
-		...(terminalShells.length === 0
-			? [
-					{
-						id: "new-terminal",
-						label: "New Terminal",
-						hint: TERMINAL_SHORTCUT,
-						icon: <SquareTerminal size={12} className="text-fg-dim shrink-0" />,
-						run: () => void createTerminal(),
-					},
-				]
-			: terminalShells.map((shell, index) => ({
-					id: `new-terminal-${index}`,
-					label: `New Terminal (${terminalShellName(shell.name)})`,
-					hint: index === 0 ? TERMINAL_SHORTCUT : undefined,
-					icon: <SquareTerminal size={12} className="text-fg-dim shrink-0" />,
-					run: () => void createTerminal(shell.id),
-				}))),
 		{
-			id: "terminal-placement",
-			label: terminalDocked
-				? "Show Terminal in Tab"
-				: "Show Terminal at Bottom",
-			icon: terminalDocked ? (
-				<PanelTop size={12} className="text-fg-dim shrink-0" />
-			) : (
-				<PanelBottom size={12} className="text-fg-dim shrink-0" />
-			),
-			run: () => void toggleTerminalPlacement(),
+			id: "new-terminal",
+			label: "New Terminal",
+			alias: "New shell",
+			hint: TERMINAL_SHORTCUT,
+			icon: <SquareTerminal size={12} className="text-fg-dim shrink-0" />,
+			run: () => void createTerminal(),
 		},
 		{
 			id: "find-in-files",
-			label: "Find in files",
+			label: "Search in files",
+			alias: "Find in files",
 			hint: IS_MAC ? "⇧⌘F" : "Ctrl+Shift+F",
 			icon: <Search size={12} className="text-fg-dim shrink-0" />,
 			run: showWorkspaceSearch,
@@ -2347,7 +1942,7 @@ export default function App() {
 			id: "show-files",
 			label: "Show files",
 			icon: <FileText size={12} className="text-fg-dim shrink-0" />,
-			run: () => showSidePanel("files"),
+			run: () => showNavigator("files"),
 		},
 		...modes
 			.filter((candidate) => candidate.id !== mode)
@@ -2363,124 +1958,144 @@ export default function App() {
 			}),
 	];
 
-	const runningSessionIds = new Set(
-		Object.values(sessions)
-			.filter((s) => s.phase !== "idle")
-			.map((s) => s.id),
+	const backend = session.sessionId
+		? client.backendOf(session.sessionId)
+		: (session.backendId ?? agentId);
+	const agent = agents.find((candidate) => candidate.id === backend);
+	const listedTitle = useSessionTitle(session.sessionId)?.trim();
+	const sessionTitle =
+		listedTitle &&
+		listedTitle !== "New session" &&
+		listedTitle !== "Untitled session"
+			? listedTitle
+			: activeSession?.firstUser.trim().replace(/\s+/g, " ");
+	const composer = composerDrafts.get(session);
+	const hasDraft = useSyncExternalStore(composer.subscribe, () =>
+		hasComposerContent(composer.getSnapshot()),
+	);
+	const deleteEntry = sessionDelete
+		? listedSession(sessionDelete.id)
+		: undefined;
+	const deletesFiles =
+		sessionDelete &&
+		(deleteEntry
+			? deleteEntry.id === sessionDelete.id && deleteEntry.sessionFolder
+			: sessionDelete.id === sessionId && workspace?.sessionFolder);
+	const showNewSession =
+		hasDraft || activeSession?.hasConversation || phase !== "idle";
+	const draftError = !session.sessionId
+		? draftErrors[JSON.stringify([backend, session.id])]
+		: undefined;
+	const sessionContent = (
+		<ErrorBoundary
+			key={session.id}
+			fallback={(error, _reset, errorInfo) => (
+				<TabCrashed error={error} errorInfo={errorInfo} />
+			)}
+		>
+			<SessionChatPanel
+				draftId={session.id}
+				draft={composer}
+				sessionId={sessionId}
+				available={
+					connected && (isDraft(sessionId) || !!activeSession?.synchronized)
+				}
+				placeholder={`Message ${formatAgentName(backend, agent?.name)}…`}
+				onSelectBackend={handleBackendSelect}
+				onConversationSession={createSessionForDraft}
+				onBrowseFiles={() => showNavigator("files")}
+				onChangeFolder={window.shell ? requestFolderChange : undefined}
+				switchingFolder={workspaceSwitching}
+				onOpenChanges={(id, path) =>
+					showNavigator("changes", { sessionId, id, path })
+				}
+				onSend={handleSend}
+				onAct={act}
+				loading={
+					isDraft(sessionId)
+						? backend !== "wingman" && !draftError
+						: !activeSession || activeSession.status === "loading"
+				}
+				loadError={
+					draftError ??
+					(activeSession?.status === "error" ? activeSession.error : null)
+				}
+				error={activeSession?.error ?? null}
+				onDismissError={() => dismissError(sessionId)}
+				onOpenFile={openFile}
+				seed={composerSeed}
+				onSeedConsumed={consumeComposerSeed}
+			/>
+		</ErrorBoundary>
 	);
 
-	const chatTabLabel = (tab: CenterTab): string => {
-		if (!tab.sessionId) {
-			const backend = tab.backendId ?? agentId;
-			if (backend === "wingman") return tab.label;
-			const definition = agents.find((item) => item.id === backend);
-			return formatAgentName(backend, definition?.name);
-		}
-		const sess = sessions[tab.sessionId];
-		const firstUser = sess?.firstUser;
-		if (!firstUser) return "Session";
-		const text = firstUser.trim().replace(/\s+/g, " ");
-		return text.length > 24 ? `${text.slice(0, 24)}…` : text;
-	};
-
-	const [seenCompletions, setSeenCompletions] = useState<
-		Record<string, string>
-	>({});
-	const activeCompletion = sessions[sessionId]?.completed ?? "";
-	if (
-		activeTab.type === "chat" &&
-		activeCompletion &&
-		seenCompletions[sessionId] !== activeCompletion
-	)
-		setSeenCompletions({ ...seenCompletions, [sessionId]: activeCompletion });
-	const stripItem = (tab: CenterTab): TabStripItem => ({
-		tab,
-		label: tab.type === "chat" ? chatTabLabel(tab) : tab.label,
-		dirty: tab.type === "file" && !!tab.path && dirtyPaths.has(tab.path),
-		running:
-			tab.type === "chat" && tab.sessionId
-				? (sessions[tab.sessionId]?.phase ?? "idle") !== "idle"
-				: false,
-		status:
-			tab.type === "browser"
-				? undefined
-				: tab.sessionId && sessions[tab.sessionId]?.needsInput
-					? "Needs input"
-					: tab.sessionId &&
-						  sessions[tab.sessionId]?.completed &&
-						  seenCompletions[tab.sessionId] !==
-								sessions[tab.sessionId]?.completed
-						? "Completed"
-						: undefined,
-		closable: true,
-	});
-	const leftStripItems: TabStripItem[] = leftPool.map(stripItem);
-	const rightStripItems: TabStripItem[] = rightTabs.map(stripItem);
-
-	const renderTabContent = (tab: CenterTab): ReactNode => {
-		if (tab.type === "chat") {
-			const key = tab.sessionId || draftKey(tab.backendId ?? agentId);
-			const backendId = isDraft(key)
-				? (tab.backendId ?? agentId)
-				: client.backendOf(key);
-			const backend = agents.find((candidate) => candidate.id === backendId);
-			const sess = key ? sessions[key] : undefined;
-			const composerDraft = composerDrafts.get(tab);
-			const draftError = !tab.sessionId
-				? draftErrors[JSON.stringify([backendId, tab.id])]
-				: undefined;
+	const renderTabContent = (tab: WorkspaceTab): ReactNode => {
+		if (tab.type === "changes" && tab.changes) {
+			if (tab.changes === "insights") {
+				return (
+					<section aria-label="Insights" className="flex h-full flex-col">
+						<div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-2 text-[13px]">
+							<button
+								type="button"
+								className="toolbar-button"
+								title="Back to changes"
+								aria-label="Back to changes"
+								onClick={() => showNavigator("changes")}
+							>
+								<ArrowLeft size={16} />
+							</button>
+							Insights
+						</div>
+						<div className="min-h-0 flex-1">
+							<InsightsView onOpenFile={openFile} />
+						</div>
+					</section>
+				);
+			}
+			const turn = tab.changes;
 			return (
-				<ChatTabLayout
-					agents={agentsTab === tab.id}
-					sessionId={key}
-					running={runningSessionIds.has(key)}
-					onOpenTask={openTask}
-				>
-					<SessionChatPanel
-						key={tab.id}
-						onConversationSession={() =>
-							isDraft(key)
-								? createSessionForDraft(key, tab.id)
-								: Promise.resolve(key)
-						}
-						draftId={tab.id}
-						draft={composerDraft}
-						available={connected && (isDraft(key) || !!sess?.synchronized)}
-						sessionId={key}
-						onSelectBackend={(id) => handleBackendSelect(id, tab)}
-						placeholder={`Message ${formatAgentName(backendId, backend?.name)}…`}
-						onSend={(text, files, images, intent, attachments) =>
-							sendForSession(
-								key,
-								text,
-								files,
-								images,
-								intent,
-								tab.id,
-								attachments,
-							)
-						}
-						onAct={act}
-						loading={
-							isDraft(key)
-								? backendId !== "wingman" && !draftError
-								: !sess || sess.status === "loading"
-						}
-						loadError={
-							draftError ?? (sess?.status === "error" ? sess.error : null)
-						}
-						error={sess?.error ?? null}
-						onDismissError={() => {
-							if (key) dismissError(key);
-						}}
-						onOpenFile={openFile}
-						seed={tab.id === activeTabId ? composerSeed : null}
-						onSeedConsumed={consumeComposerSeed}
-					/>
-				</ChatTabLayout>
+				<TurnChanges
+					turn={turn}
+					onAllChanges={() => showNavigator("changes")}
+					onOpenFile={openFile}
+				/>
 			);
 		}
-		if (tab.type === "terminal" || tab.type === "browser") return null;
+		if (tab.type === "tasks") {
+			return (
+				<aside
+					aria-label="Agents"
+					data-view="agents"
+					className="h-full overflow-hidden"
+				>
+					<TasksPanel
+						key={activeTaskSessionId}
+						sessionRunning={!!activeTaskPhase && activeTaskPhase !== "idle"}
+						sessionId={activeTaskSessionId}
+						onOpenTask={openTask}
+					/>
+				</aside>
+			);
+		}
+		if (tab.type === "terminal" && tab.terminalId) {
+			return (
+				<TerminalView
+					id={tab.terminalId}
+					placement={
+						workspaceOpen && tab === activeTab
+							? split
+								? "split"
+								: "fullscreen"
+							: undefined
+					}
+					onExit={() => closeTabNow(tab.id)}
+					onTitle={setTerminalTitle}
+				/>
+			);
+		}
+		if (tab.type === "browser" && tab.sessionId) {
+			return <BrowserView sessionId={tab.sessionId} />;
+		}
 		if (tab.type === "task" && tab.taskId) {
 			return (
 				<TaskTab
@@ -2488,30 +2103,6 @@ export default function App() {
 					sessionId={tab.sessionId ?? ""}
 					taskId={tab.taskId}
 					onReviewWorktree={gitState.data ? setWorktrees : undefined}
-				/>
-			);
-		}
-		if (tab.type === "insights") {
-			return (
-				<InsightsView
-					key={tab.id}
-					onOpenFile={(path, line) => openFile(path, line)}
-				/>
-			);
-		}
-		if (tab.type === "connections") return <ConnectionsView key={tab.id} />;
-		if (
-			tab.type === "compare" &&
-			tab.compareBase &&
-			tab.compareHead &&
-			tab.compareMode
-		) {
-			return (
-				<CompareTab
-					key={tab.id}
-					base={tab.compareBase}
-					head={tab.compareHead}
-					mode={tab.compareMode}
 				/>
 			);
 		}
@@ -2552,9 +2143,9 @@ export default function App() {
 		return null;
 	};
 
-	const renderTabBoundary = (tab: CenterTab | undefined): ReactNode => (
+	const renderTabBoundary = (tab: WorkspaceTab): ReactNode => (
 		<ErrorBoundary
-			key={tab?.id ?? "empty"}
+			key={tab.id}
 			fallback={(error, _reset, errorInfo) => (
 				<TabCrashed error={error} errorInfo={errorInfo} />
 			)}
@@ -2566,129 +2157,172 @@ export default function App() {
 					</div>
 				}
 			>
-				{tab ? renderTabContent(tab) : <EmptyWorkspace />}
+				{renderTabContent(tab)}
 			</Suspense>
 		</ErrorBoundary>
 	);
 
-	const renderPane = (
-		tab: CenterTab | undefined,
-		pool: CenterTab[],
-	): ReactNode => (
+	const staysConnected = (tab: WorkspaceTab) =>
+		tab.type === "browser" || tab.type === "terminal";
+	const workspaceContent = (
 		<div
 			className="relative h-full min-h-0 min-w-0 overflow-hidden bg-bg"
-			onPointerDownCapture={(event) => {
-				if (!tab) return;
-				if ((event.target as Element).closest("[data-chat-auxiliary-panel]"))
-					return;
-				if (tab.id !== activeTabId) activateTab(tab);
-				if (tab.preview) keepTab(tab.id);
+			onPointerDownCapture={() => {
+				if (activeTab?.preview) keepTab(activeTab.id);
 			}}
 			onKeyDownCapture={() => {
-				if (tab?.preview) keepTab(tab.id);
+				if (activeTab?.preview) keepTab(activeTab.id);
 			}}
 		>
-			{/* Chat tabs stay mounted so switching keeps scroll, composer and loaded reviews. */}
-			{pool
-				.filter((candidate) => candidate.type === "chat")
-				.map((chat) => (
-					<Activity
-						key={chat.id}
-						mode={chat.id === tab?.id ? "visible" : "hidden"}
-					>
-						{renderTabBoundary(chat)}
-					</Activity>
-				))}
-			{tab?.type !== "chat" && renderTabBoundary(tab)}
-		</div>
-	);
-
-	const dragTab = dragTabId
-		? tabs.find((tab) => tab.id === dragTabId)
-		: undefined;
-	const renderCenterContent = (): ReactNode => (
-		<div className="relative h-full min-h-0 min-w-0 overflow-hidden">
-			{rightTab ? (
-				<Group
-					id="pane-split"
-					orientation="horizontal"
-					className="h-full min-h-0 min-w-0 overflow-hidden"
+			{!activeTab && <WorkspaceLauncher actions={workspaceActions} />}
+			{activeTab && !staysConnected(activeTab) && renderTabBoundary(activeTab)}
+			{/* Keep live sessions connected when switching views or hiding the workspace. */}
+			{tabs.filter(staysConnected).map((tab) => (
+				<div
+					key={tab.id}
+					className={tab === activeTab ? "h-full overflow-hidden" : "hidden"}
 				>
-					<Panel
-						id="pane-left"
-						data-mobile-active={activeTab.pane !== "right"}
-						minSize="160px"
-						className="min-h-0 min-w-0 overflow-hidden"
-					>
-						{renderPane(leftTab, leftPool)}
-					</Panel>
-					<ResizeHandle label="Resize right pane" hidden={false} />
-					<Panel
-						id="pane-right"
-						data-mobile-active={activeTab.pane === "right"}
-						minSize="160px"
-						defaultSize="35%"
-						onResize={handleRightPaneResize}
-						className="min-h-0 min-w-0 overflow-hidden border-l border-border-subtle"
-					>
-						{renderPane(rightTab, rightTabs)}
-					</Panel>
-				</Group>
-			) : (
-				renderPane(leftTab, leftPool)
-			)}
-			{/* Keep the connection alive across tab switches and pane moves. */}
-			{centerTabs
-				.filter((tab) => tab.type === "browser")
-				.map((tab) => {
-					const visible = mobile
-						? activeTab.id === tab.id
-						: leftTab?.id === tab.id || rightTab?.id === tab.id;
-					return (
-						<div
-							key={tab.id}
-							className={
-								visible
-									? "absolute inset-y-0 z-10 overflow-hidden bg-bg"
-									: "hidden"
-							}
-							style={
-								!rightTab || mobile
-									? { left: 0, right: 0 }
-									: tab.pane === "right"
-										? { right: 0, width: "var(--right-pane-width)" }
-										: { left: 0, right: "calc(var(--right-pane-width) + 4px)" }
-							}
-							onPointerDownCapture={() => activateTab(tab)}
-						>
-							<BrowserView sessionId={tab.sessionId!} />
-						</div>
-					);
-				})}
-			{dragTab && (
-				<PaneDropZones
-					allowLeft={paneOf(dragTab) === "right"}
-					allowRight={paneOf(dragTab) === "left" && leftTabs.length > 1}
-					onDrop={handleZoneDrop}
-				/>
-			)}
+					{renderTabBoundary(tab)}
+				</div>
+			))}
 		</div>
 	);
 
-	const sidePanelDocked = !sidePanelCollapsed;
-	const sidePanelTransitionClass = `transition-[transform,opacity] duration-200 ease-[cubic-bezier(0.2,0,0,1)] ${
-		sidePanelCollapsed
-			? `opacity-0 ${sidebarOnRight ? "translate-x-full" : "-translate-x-full"}`
-			: "translate-x-0 opacity-100"
-	}`;
-	const collapsedSideTitlebarWidth = 40;
+	const documentActions = activeTab?.type === "file" && activePreviewKind && (
+		<button
+			type="button"
+			className="toolbar-button"
+			onClick={() => {
+				keepTab(activeTab.id);
+				setFileViews((previous) => ({
+					...previous,
+					[activeTab.id]: activeFileView === "preview" ? "code" : "preview",
+				}));
+			}}
+			title={previewToggleLabel}
+			aria-label={previewToggleLabel}
+		>
+			{activeFileView === "preview" ? (
+				<Code2 size={16} />
+			) : activePreviewKind === "html" ? (
+				<Globe2 size={16} />
+			) : (
+				<Eye size={16} />
+			)}
+		</button>
+	);
+	const filesPanel = tabs.some(
+		(tab) => tab.type === "file" || tab.type === "files",
+	) && (
+		<WorkspaceFilesPanel
+			currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
+			searching={workspaceSearching}
+			searchFocusKey={searchFocusKey}
+			onCloseSearch={() => setWorkspaceSearching(false)}
+			onFileSelect={(path, disposition) =>
+				openFile(path, undefined, undefined, undefined, disposition)
+			}
+			onFileMove={handleFileMove}
+			onOpenSearchResult={(path, line, column, disposition) =>
+				openFile(path, line, column, undefined, disposition)
+			}
+			onApplyWorkspaceEdit={requestWorkspaceEdit}
+			platform={workspace?.platform}
+			subscribe={subscribe}
+		/>
+	);
+	const changesPanel = tabs.some(
+		(tab) =>
+			tab.type === "changes" || tab.type === "diff" || tab.type === "compare",
+	) && (
+		<DiffsPanel
+			comparison={activeTab?.type === "compare" ? activeTab : undefined}
+			listOnly={activeTab?.type === "diff"}
+			onInteract={activeTab?.preview ? () => keepTab(activeTab.id) : undefined}
+			onOpenDiff={openDiff}
+			onOpenCompare={openCompare}
+			onOpenInsights={openInsights}
+			onWorktrees={() => setWorktrees("")}
+			onOpenFile={(path, disposition) =>
+				openFile(path, undefined, undefined, undefined, disposition)
+			}
+		/>
+	);
+
+	const centerMain = (
+		<main className="relative h-full min-w-0 overflow-hidden bg-bg">
+			<Group
+				id="pane-split"
+				elementRef={splitRef}
+				orientation="horizontal"
+				className="pane-group h-full min-w-0 overflow-hidden"
+				data-split={split}
+				disabled={!split}
+				onLayoutChanged={(layout, meta) => {
+					if (!meta.isUserInteraction || !split) return;
+					writeStored(
+						"local",
+						WORKSPACE_SPLIT_KEY,
+						String(layout["pane-right"]),
+					);
+				}}
+			>
+				<Panel
+					id="pane-left"
+					data-pane-visible={sessionVisible}
+					minSize="300px"
+					className="min-w-0 overflow-hidden"
+				>
+					<section className="h-full" aria-label="Session">
+						<Activity mode={sessionVisible ? "visible" : "hidden"}>
+							{sessionContent}
+						</Activity>
+					</section>
+				</Panel>
+				<ResizeHandle label="Resize workspace" hidden={!split} />
+				<Panel
+					id="pane-right"
+					data-pane-visible={workspaceOpen}
+					defaultSize={String(initialWidth) + "%"}
+					minSize="320px"
+					onResize={handleRightPaneResize}
+					className="min-w-0 overflow-hidden"
+				>
+					<section
+						id="workspace"
+						aria-label="Workspace"
+						className={split ? "h-full border-l border-border" : "h-full"}
+					>
+						<WorkspaceBody
+							tab={activeTab}
+							position={sidebarPosition}
+							files={filesPanel}
+							changes={changesPanel}
+							fileToolbar={fileToolbar}
+							documentActions={documentActions}
+							searching={workspaceSearching}
+							onSearch={(open) => {
+								if (open) focusFileSearch();
+								else setWorkspaceSearching(false);
+							}}
+							onBrowse={showNavigator}
+						>
+							{workspaceContent}
+						</WorkspaceBody>
+					</section>
+				</Panel>
+			</Group>
+		</main>
+	);
+
 	const sessionsToggle = (
 		<button
 			type="button"
 			data-window-interactive
-			className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-dim transition-colors hover:!bg-bg-hover hover:text-fg"
+			className="toolbar-button relative"
 			onClick={toggleSessions}
 			aria-pressed={sessionsDocked}
+			aria-busy={(!!opening && !sessionsDocked) || undefined}
 			title={
 				sessionsDocked
 					? "Hide sessions"
@@ -2699,9 +2333,11 @@ export default function App() {
 			aria-label={sessionsDocked ? "Hide sessions" : "Show sessions"}
 		>
 			{sessionsDocked ? (
-				<PanelLeftClose size={13} />
+				<PanelLeftClose size={17} />
+			) : opening ? (
+				<Loader2 size={16} className="animate-spin" />
 			) : (
-				<PanelLeftOpen size={13} />
+				<PanelLeftOpen size={17} />
 			)}
 			{!sessionsDocked && needsInput > 0 && (
 				<span
@@ -2722,7 +2358,7 @@ export default function App() {
 			style={{
 				width: sessionsDocked
 					? "calc(var(--sessions-panel-width) - var(--window-controls-inset) - var(--window-menu-inset))"
-					: `${collapsedSideTitlebarWidth}px`,
+					: "44px",
 			}}
 		>
 			{sessionsToggle}
@@ -2734,224 +2370,117 @@ export default function App() {
 			)}
 		</div>
 	);
-	const agentsShown = activeTab.type === "chat" && agentsTab === activeTab.id;
-	const titlebarActions = (
+	const sessionToolbar = (
 		<div
-			data-window-interactive
-			data-titlebar-actions
-			className="flex shrink-0 items-center pr-2"
+			data-titlebar-session
+			className="flex min-w-0 flex-1 items-center gap-1 px-2"
 		>
-			{activeTab.type === "chat" &&
-				(usage.inputTokens > 0 || usage.outputTokens > 0) && (
-					<UsageIndicator
-						inputTokens={usage.inputTokens}
-						cachedTokens={usage.cachedTokens}
-						outputTokens={usage.outputTokens}
-						lastInputTokens={usage.lastInputTokens}
-						contextWindow={usage.contextWindow}
-					/>
-				)}
-			{activeTab.type === "chat" && (
-				<>
-					{activeTaskActivity.available && (
-						<button
-							type="button"
-							className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:text-fg-muted ${agentsShown ? "bg-bg-active text-fg" : "text-fg-muted hover:bg-bg-hover"}`}
-							onClick={() => toggleAgents(activeTab.id)}
-							aria-pressed={agentsShown}
-							title={agentsShown ? "Hide agents" : "Show agents"}
-							aria-label={agentsShown ? "Hide agents" : "Show agents"}
-						>
-							<Bot
-								size={13}
-								className={
-									activeTaskActivity.working
-										? "animate-pulse text-accent"
-										: undefined
-								}
-							/>
-						</button>
-					)}
-				</>
-			)}
-			{activePreviewKind && (
-				<button
-					type="button"
-					className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-bg-hover ${
-						activeFileView === "preview"
-							? "text-fg-muted"
-							: "text-fg-dim hover:text-fg-muted"
-					}`}
-					onClick={() => {
-						keepTab(activeTab.id);
-						setFileViews((prev) => ({
-							...prev,
-							[activeTab.id]: activeFileView === "preview" ? "code" : "preview",
-						}));
-					}}
-					title={previewToggleLabel}
-					aria-label={previewToggleLabel}
+			{sessionTitle ? (
+				<h1
+					data-session-title
+					className="min-w-0 flex-1 truncate px-2 text-sm font-medium text-fg"
 				>
-					{activeFileView === "preview" ? (
-						<Code2 size={13} />
-					) : activePreviewKind === "html" ? (
-						<Globe2 size={13} />
-					) : (
-						<Eye size={13} />
-					)}
-				</button>
+					{sessionTitle}
+				</h1>
+			) : (
+				<div className="flex-1" />
 			)}
-			<NewItemLauncher
-				onNewChat={() => void handleNewSession()}
-				onNewTerminal={() => void createTerminal()}
-				onNewBrowser={() => void openBrowser()}
-				onNewTextFile={workspaceSwitching ? undefined : openUntitledFile}
-				onNewWorktree={gitState.data ? () => setWorktrees("") : undefined}
+			<div
+				data-window-interactive
+				data-titlebar-actions
+				className="flex shrink-0 items-center gap-0.5"
+			>
+				{(usage.inputTokens > 0 || usage.outputTokens > 0) && (
+					<UsageIndicator {...usage} />
+				)}
+				{activeTaskActivity.available && (
+					<button
+						type="button"
+						className="toolbar-button"
+						onClick={agentsShown ? hideWorkspace : showTasks}
+						aria-pressed={agentsShown}
+						title={agentsShown ? "Hide agents" : "Show agents"}
+						aria-label={agentsShown ? "Hide agents" : "Show agents"}
+					>
+						<Bot
+							size={16}
+							className={
+								activeTaskActivity.working
+									? "animate-pulse text-accent"
+									: undefined
+							}
+						/>
+					</button>
+				)}
+				{showNewSession && (
+					<button
+						type="button"
+						className="toolbar-button"
+						title="New session"
+						aria-label="New session"
+						onClick={() => handleNewSession()}
+					>
+						<SquarePen size={16} />
+					</button>
+				)}
+				{!workspaceOpen && (
+					<button
+						type="button"
+						aria-controls="workspace"
+						aria-expanded={false}
+						className="toolbar-button"
+						title={"Open workspace · " + shortcut("W")}
+						aria-label="Open workspace"
+						onClick={showWorkspace}
+					>
+						<Plus size={18} />
+					</button>
+				)}
+			</div>
+		</div>
+	);
+	const workspaceToolbar = workspaceOpen && (
+		<div
+			data-titlebar-workspace
+			className={
+				split
+					? "flex shrink-0 items-center gap-1 overflow-hidden border-l border-border px-2"
+					: "flex min-w-0 flex-1 items-center gap-1 overflow-hidden px-2"
+			}
+			style={
+				split
+					? {
+							width:
+								"calc(var(--right-pane-width) - var(--window-controls-reserve-end))",
+						}
+					: undefined
+			}
+		>
+			{tabs.length > 0 && (
+				<TabStrip
+					tabs={tabs}
+					dirtyPaths={dirtyPaths}
+					activeTabId={activeTabId}
+					dragTabId={dragTabId}
+					onActivate={activateTab}
+					onClose={(tab) => void requestCloseTab(tab.id)}
+					onKeepOpen={keepTab}
+					onContextMenu={(x, y, tabId) => setTabMenu({ x, y, tabId })}
+					onDragStart={setDragTabId}
+					onDragEnd={() => setDragTabId(null)}
+					onDropTab={handleStripDrop}
+				/>
+			)}
+			<WorkspaceControls
+				actions={workspaceActions}
+				fileToolbarRef={setFileToolbar}
+				fullscreen={fullscreen}
+				onFullscreen={compact ? undefined : toggleFullscreen}
+				onHide={mobile ? undefined : hideWorkspace}
 			/>
 		</div>
 	);
 
-	const sidePanelTabs: {
-		id: WorkspaceTab;
-		icon: LucideIcon;
-		label: string;
-	}[] = [
-		{ id: "files", icon: FolderTree, label: "Files" },
-		{ id: "changes", icon: GitCompareArrows, label: "Changes" },
-	];
-	const workspaceTabs = (
-		<div
-			ref={workspaceTabsRef}
-			className="flex h-10 w-full min-w-0 shrink-0 items-stretch overflow-hidden"
-			role="tablist"
-			aria-label="Side panel views"
-		>
-			{sidePanelTabs.map((tab) => (
-				<WorkspaceTabButton
-					key={tab.id}
-					active={workspaceTab === tab.id}
-					icon={tab.icon}
-					label={tab.label}
-					iconOnly={workspaceTabsCompact}
-					onClick={() => setWorkspaceTab(tab.id)}
-				/>
-			))}
-		</div>
-	);
-	const sidePanelContent = (
-		<aside
-			className="flex h-full flex-col bg-transparent"
-			aria-label="Side panel"
-		>
-			<div
-				className="relative min-h-0 flex-1 overflow-hidden pt-0.5"
-				role="tabpanel"
-			>
-				{workspaceTab === "changes" ? (
-					<DiffsPanel
-						git={!!gitState.data || gitState.isError}
-						canInit={gitState.data === null}
-						onOpenDiff={openDiff}
-						onOpenCompare={openCompare}
-						onOpenInsights={openInsights}
-						onWorktrees={() => setWorktrees("")}
-						onOpenFile={(path, disposition) =>
-							openFile(path, undefined, undefined, undefined, disposition)
-						}
-					/>
-				) : (
-					<WorkspaceFilesPanel
-						workspaceName={workspace?.name ?? "Files"}
-						searching={workspaceSearching}
-						searchFocusKey={searchFocusKey}
-						onSearch={showWorkspaceSearch}
-						onCloseSearch={() => setWorkspaceSearching(false)}
-						onFileSelect={(path, disposition) =>
-							openFile(path, undefined, undefined, undefined, disposition)
-						}
-						onFileMove={handleFileMove}
-						onOpenSearchResult={(path, line, column, disposition) =>
-							openFile(path, line, column, undefined, disposition)
-						}
-						onApplyWorkspaceEdit={requestWorkspaceEdit}
-						platform={workspace?.platform}
-						subscribe={subscribe}
-					/>
-				)}
-			</div>
-		</aside>
-	);
-	const renderSidePanelTitlebar = () => {
-		return (
-			<div
-				data-window-interactive
-				data-titlebar-side-panel={sidebarPosition}
-				className={`relative z-20 flex shrink-0 items-center overflow-hidden ${sidePanelDocked ? (sidebarOnRight ? "pr-2" : "pl-2") : "gap-1 px-1"}`}
-				style={{
-					width: sidePanelDocked
-						? sidebarOnRight
-							? "calc(var(--side-panel-width) - var(--window-controls-reserve-end))"
-							: sessionsDocked
-								? "var(--side-panel-width)"
-								: "calc(var(--side-panel-width) - var(--window-controls-inset) - var(--window-menu-inset))"
-						: `${collapsedSideTitlebarWidth}px`,
-				}}
-			>
-				{sidePanelCollapsed ? (
-					<button
-						type="button"
-						data-window-panel-toggle={sidebarPosition}
-						className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-fg-dim transition-colors hover:!bg-bg-hover hover:text-fg"
-						onClick={toggleSidePanel}
-						title="Show Side Panel"
-						aria-label="Show Side Panel"
-					>
-						<SidePanelOpenIcon size={13} />
-					</button>
-				) : (
-					<div
-						data-titlebar-workspace-tabs
-						className="min-w-0 flex-1 self-stretch"
-					>
-						{workspaceTabs}
-					</div>
-				)}
-			</div>
-		);
-	};
-	const sidePanelElement = (
-		<Panel
-			key="side-panel"
-			id={`side-panel-${sidebarLayout.revision}`}
-			panelRef={sidePanelRef}
-			defaultSize={sidebarLayout.defaultSize}
-			minSize={`${SIDE_PANEL_MIN_SIZE}px`}
-			maxSize={`${SIDE_PANEL_MAX_SIZE}px`}
-			collapsedSize="0px"
-			collapsible
-			groupResizeBehavior="preserve-pixel-size"
-			onResize={mobile ? undefined : handleSidePanelResize}
-			data-layout-panel="side"
-			data-panel-side={sidebarPosition}
-			inert={sidePanelCollapsed}
-			className="h-full overflow-hidden"
-		>
-			<div
-				data-panel-content="side"
-				className={`${sidebarOnRight ? "ml-auto" : "mr-auto"} h-full overflow-hidden ${sidePanelTransitionClass} ${sidePanelCollapsed ? "pointer-events-none" : ""}`}
-				style={{ width: "var(--side-panel-width)" }}
-			>
-				{sidePanelContent}
-			</div>
-		</Panel>
-	);
-	const sidePanelResizeHandle = (
-		<ResizeHandle
-			key="side-panel-resize"
-			label="Resize Side Panel"
-			hidden={sidePanelCollapsed}
-		/>
-	);
 	const sessionsPanelElement = (
 		<Panel
 			key="sessions-panel"
@@ -2972,15 +2501,19 @@ export default function App() {
 				<aside
 					data-sessions-panel
 					aria-label="Session list"
-					className="h-full overflow-hidden"
+					className="flex h-full flex-col overflow-hidden border-r border-border bg-bg-surface"
 				>
-					<SessionsPanel
-						currentSessionId={sessionId}
-						onSessionSelect={(id, disposition) => openSession(id, disposition)}
-						onSessionDelete={(id, title) => setSessionDelete({ id, title })}
-						onSessionFork={(id) => void handleSessionFork(id)}
-						onOpenProject={(uri, name) => void switchProject(uri, name)}
-					/>
+					<div className="min-h-0 flex-1">
+						<SessionsPanel
+							currentSessionId={sessionId}
+							opening={opening}
+							onSessionSelect={openSession}
+							onResumeDraft={selectSession}
+							onSessionDelete={(id, title) => setSessionDelete({ id, title })}
+							onSessionFork={(id) => void handleSessionFork(id)}
+							onOpenProject={(uri, name) => void switchProject(uri, name)}
+						/>
+					</div>
 				</aside>
 			)}
 		</Panel>
@@ -2992,37 +2525,6 @@ export default function App() {
 			hidden={!sessionsDocked}
 		/>
 	);
-	const terminalDockVisible = terminalDocked && !!activeDockedTerminal;
-	const visibleTerminalId = terminalDockVisible
-		? activeDockedTerminal?.id
-		: activeTab.type === "terminal"
-			? activeTab.id
-			: undefined;
-	const terminalSurfaceStyle = (tab: CenterTab): CSSProperties => {
-		if (terminalDockVisible)
-			return {
-				left: 0,
-				right: RIGHT_PANEL_WIDTH,
-				bottom: 0,
-				height: "var(--terminal-panel-height)",
-			};
-		if (!rightTab) return { inset: 0 };
-		return paneOf(tab) === "right"
-			? {
-					top: 0,
-					right: 0,
-					bottom: 0,
-					left: "calc(100% - var(--right-pane-width))",
-				}
-			: { top: 0, right: "var(--right-pane-width)", bottom: 0, left: 0 };
-	};
-	const centerMain = (
-		<main className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-bg">
-			<div className="min-h-0 flex-1 overflow-hidden">
-				{renderCenterContent()}
-			</div>
-		</main>
-	);
 	const centerPanelElement = (
 		<Panel
 			key="center"
@@ -3031,82 +2533,7 @@ export default function App() {
 			data-layout-panel="center"
 			className="relative flex h-full min-w-0 flex-col overflow-hidden bg-bg"
 		>
-			<Group
-				id="center-terminal-layout"
-				orientation="vertical"
-				className="h-full min-h-0 overflow-hidden"
-			>
-				<Panel
-					id="center-content"
-					minSize="200px"
-					className="flex min-h-0 flex-col overflow-hidden"
-				>
-					{centerMain}
-				</Panel>
-				{terminalDockVisible && (
-					<ResizeHandle
-						label="Resize Terminal Dock"
-						hidden={false}
-						orientation="vertical"
-					/>
-				)}
-				{terminalDockVisible && (
-					<Panel
-						id="terminal-dock"
-						defaultSize={`${TERMINAL_PANEL_DEFAULT_SIZE}px`}
-						minSize={`${TERMINAL_PANEL_MIN_SIZE}px`}
-						maxSize="60%"
-						onResize={handleTerminalDockResize}
-						data-layout-panel="terminal"
-						className="min-h-0 overflow-hidden border-t border-border-subtle"
-					>
-						<div className="flex h-full min-h-0" aria-label="Terminal dock">
-							<div
-								className="min-w-0 flex-1 overflow-hidden"
-								role="tabpanel"
-								aria-label={activeDockedTerminal.label}
-							/>
-							<div
-								data-terminal-tabs-separator
-								aria-hidden="true"
-								className="w-px shrink-0 bg-border"
-							/>
-							<TerminalDockTabs
-								tabs={terminalTabs}
-								activeTabId={activeDockedTerminal.id}
-								onActivate={setActiveDockedTerminalId}
-								onClose={(id) => void requestCloseTab(id)}
-								onCloseMany={(ids) => void closeTabs(ids)}
-								onNew={() => void createTerminal()}
-							/>
-						</div>
-					</Panel>
-				)}
-			</Group>
-			{terminalTabs.map((tab) => {
-				const visible = tab.id === visibleTerminalId;
-				return (
-					<div
-						key={tab.id}
-						data-terminal-surface={tab.id}
-						className={visible ? "absolute z-10 overflow-hidden" : "hidden"}
-						style={visible ? terminalSurfaceStyle(tab) : undefined}
-					>
-						<ErrorBoundary
-							fallback={(error, _reset, errorInfo) => (
-								<TabCrashed error={error} errorInfo={errorInfo} />
-							)}
-						>
-							<TerminalView
-								id={tab.terminalId!}
-								active={visible}
-								onExit={() => closeTabNow(tab.id)}
-								onTitle={setTerminalTitle}
-							/>
-						</ErrorBoundary>
-					</div>
-				);
-			})}
+			{centerMain}
 		</Panel>
 	);
 
@@ -3114,174 +2541,91 @@ export default function App() {
 		<div
 			ref={appRef}
 			data-mobile-layout={mobile || undefined}
+			data-workspace-mode={workspaceMode}
 			className="relative flex h-dvh flex-col bg-bg text-fg"
 			style={
 				{
-					"--side-panel-width": `${SIDE_PANEL_DEFAULT_SIZE}px`,
 					"--sessions-panel-width": `${savedSessions.width}px`,
-					"--right-pane-width": "0px",
-					"--terminal-panel-height": `${TERMINAL_PANEL_DEFAULT_SIZE}px`,
+					"--right-pane-width": String(initialWidth) + "%",
 				} as CSSProperties
 			}
 		>
-			<FleetWatch shown={shownChats} onOpen={(id) => openSession(id, "keep")} />
+			<FleetWatch shown={shownChats} onOpen={(id) => openSession(id)} />
 			{mobile && (
 				<MobileNavigation
-					title={
-						activeTab.type === "chat"
-							? chatTabLabel(activeTab)
-							: activeTab.label
-					}
+					opening={opening}
+					title={sessionTitle}
+					onResumeDraft={selectSession}
 					connected={connected}
 					running={phase !== "idle"}
 					currentSessionId={sessionId}
 					needsInput={needsInput}
 					onSelectBackend={handleBackendSelect}
-					onSelectSession={(id) => openSession(id, "keep")}
+					onSelectSession={(id) => openSession(id)}
 					onDeleteSession={(id, title) => setSessionDelete({ id, title })}
 					onForkSession={(id) => void handleSessionFork(id)}
 					onOpenProject={(uri, name) => void switchProject(uri, name)}
-					onNewSession={() => void handleNewSession()}
-					onWorktrees={gitState.data ? () => setWorktrees("") : undefined}
-					onBackToChat={activeTab.type === "chat" ? undefined : focusChat}
+					onNewSession={showNewSession ? () => handleNewSession() : undefined}
+					onOpenWorkspace={showWorkspace}
+					workspaceToolbar={workspaceToolbar}
+					onBackToSession={hideWorkspace}
 				/>
 			)}
-			{sessionsDocked && (
-				<div
-					data-panel-frame="sessions"
-					aria-hidden="true"
-					className="pointer-events-none absolute inset-y-0 left-0 z-0 rounded-[10px] bg-bg-surface/40"
-					style={{ width: "var(--sessions-panel-width)" }}
-				/>
-			)}
-			<div
-				data-panel-frame="side"
-				data-panel-side={sidebarPosition}
-				aria-hidden="true"
-				className={`pointer-events-none absolute inset-y-0 ${sidebarOnRight ? "right-0" : "left-0"} z-0 rounded-[10px] bg-bg-surface/40 ${sidePanelTransitionClass}`}
-				style={{
-					width: "var(--side-panel-width)",
-					...(sidebarOnRight
-						? {}
-						: { left: sessionsDocked ? "var(--sessions-panel-width)" : "0px" }),
-				}}
-			/>
-			<header
-				data-window-titlebar
-				className="window-titlebar relative z-10 flex shrink-0 items-stretch overflow-hidden bg-transparent"
-				aria-label="Window toolbar"
-			>
-				<div
-					data-titlebar-separator
-					aria-hidden="true"
-					className="pointer-events-none absolute bottom-0 h-px bg-border-subtle"
-					style={{
-						left:
-							sidePanelDocked && !sidebarOnRight
-								? sessionsDocked
-									? "calc(var(--sessions-panel-width) + var(--side-panel-width))"
-									: "var(--side-panel-width)"
-								: sessionsDocked
-									? "var(--sessions-panel-width)"
-									: "0px",
-						right:
-							sidePanelDocked && sidebarOnRight
-								? "var(--side-panel-width)"
-								: "0px",
-					}}
-				/>
-				<div
-					className="window-titlebar-controls-spacer shrink-0"
-					aria-hidden="true"
-				/>
-				<AppMenu
-					canCreateFile={!workspaceSwitching}
-					canOpenFolder={!workspaceSwitching}
-					canSave={canSaveFile}
-				/>
-				{sessionsDocked && sessionsTitlebar}
-				{!sidebarOnRight && renderSidePanelTitlebar()}
-				{!sessionsDocked && sessionsTitlebar}
-
-				<TabStrip
-					items={leftStripItems}
-					activeTabId={leftTab?.id ?? ""}
-					dragTabId={dragTabId}
-					onActivate={activateTab}
-					onClose={(tab) => void requestCloseTab(tab.id)}
-					onKeepOpen={keepTab}
-					onContextMenu={openTabMenu}
-					onDragStart={setDragTabId}
-					onDragEnd={() => setDragTabId(null)}
-					onDropTab={(index) => handleStripDrop("left", index)}
-				/>
-				{tabMenu && (
-					<TabContextMenu
-						x={tabMenu.x}
-						y={tabMenu.y}
-						tabId={tabMenu.tabId}
-						tabCount={centerTabs.length}
-						preview={!!tabs.find((tab) => tab.id === tabMenu.tabId)?.preview}
-						pane={paneOf(
-							tabs.find((tab) => tab.id === tabMenu.tabId) ??
-								leftTab ??
-								EMPTY_CENTER_TAB,
-						)}
-						canMoveRight={leftTabs.length > 1}
-						onMove={moveTabToPane}
-						onClose={() => setTabMenu(null)}
-						onKeepOpen={keepTab}
-						onCloseTab={(id) => void closeTabs([id])}
-						onCloseOthers={(id) =>
-							void closeTabs(
-								centerTabs.filter((tab) => tab.id !== id).map((tab) => tab.id),
-							)
-						}
-						onCloseAll={() => void closeTabs(centerTabs.map((tab) => tab.id))}
-					/>
-				)}
-
-				{activeTab.pane !== "right" && titlebarActions}
-				{rightTab && (
-					<div
-						className="flex shrink-0 items-stretch overflow-hidden"
-						style={{
-							width: "var(--right-pane-width)",
-						}}
-					>
-						<TabStrip
-							items={rightStripItems}
-							activeTabId={rightTab.id}
-							dragTabId={dragTabId}
-							ariaLabel="Right pane tabs"
-							onActivate={activateTab}
-							onClose={(tab) => void requestCloseTab(tab.id)}
-							onKeepOpen={keepTab}
-							onContextMenu={openTabMenu}
-							onDragStart={setDragTabId}
-							onDragEnd={() => setDragTabId(null)}
-							onDropTab={(index) => handleStripDrop("right", index)}
+			{!mobile && (
+				<header
+					data-window-titlebar
+					className="window-titlebar relative z-10 flex shrink-0 items-stretch overflow-hidden border-b border-border bg-bg"
+					aria-label="Window toolbar"
+				>
+					{sessionsDocked && (
+						<div
+							aria-hidden
+							className="pointer-events-none absolute inset-y-0 left-0 border-r border-border bg-bg-surface"
+							style={{ width: "var(--sessions-panel-width)" }}
 						/>
-						{activeTab.pane === "right" && titlebarActions}
-					</div>
-				)}
-				{sidebarOnRight && renderSidePanelTitlebar()}
-				<div
-					className="window-titlebar-controls-spacer-end shrink-0"
-					aria-hidden="true"
+					)}
+					<div
+						className="window-titlebar-controls-spacer shrink-0"
+						aria-hidden="true"
+					/>
+					<AppMenu
+						canCreateFile={!workspaceSwitching}
+						canOpenFolder={!workspaceSwitching}
+						canSave={canSaveFile}
+					/>
+					{sessionsTitlebar}
+					{sessionVisible && sessionToolbar}
+					{workspaceToolbar}
+					<div
+						className="window-titlebar-controls-spacer-end shrink-0"
+						aria-hidden="true"
+					/>
+				</header>
+			)}
+			{tabMenu && (
+				<TabContextMenu
+					x={tabMenu.x}
+					y={tabMenu.y}
+					tabId={tabMenu.tabId}
+					tabCount={tabs.length}
+					preview={!!menuTab?.preview}
+					onClose={() => setTabMenu(null)}
+					onKeepOpen={keepTab}
+					onCloseTab={(id) => closeTabs([id])}
+					onCloseOthers={(id) =>
+						closeTabs(tabs.filter((tab) => tab.id !== id).map((tab) => tab.id))
+					}
+					onCloseAll={() => closeTabs(tabs.map((tab) => tab.id))}
 				/>
-			</header>
+			)}
 			<Group
 				id="wingman-layout"
 				orientation="horizontal"
-				className="relative z-10 flex-1 overflow-hidden"
+				className="relative z-10 min-h-0 flex-1 overflow-hidden"
 			>
-				{[
-					...(mobile ? [] : [sessionsPanelElement, sessionsResizeHandle]),
-					...(sidebarOnRight
-						? [centerPanelElement, sidePanelResizeHandle, sidePanelElement]
-						: [sidePanelElement, sidePanelResizeHandle, centerPanelElement]),
-				]}
+				{!mobile && sessionsPanelElement}
+				{!mobile && sessionsResizeHandle}
+				{centerPanelElement}
 			</Group>
 
 			{worktrees !== null && (
@@ -3307,7 +2651,7 @@ export default function App() {
 					}}
 					actions={paletteActions}
 					onRunSkill={runSkill}
-					onSelectSession={(id) => openSession(id, "keep")}
+					onSelectSession={(id) => openSession(id)}
 					onOpenFile={openFile}
 				/>
 			)}
@@ -3384,25 +2728,22 @@ export default function App() {
 			<Dialog
 				open={!!discardRequest}
 				title={discardRequest?.title ?? ""}
-				description={`${dirtyPaths.size} unsaved ${dirtyPaths.size === 1 ? "file" : "files"} will be discarded.${discardRequest?.description ? ` ${discardRequest.description}` : ""}`}
-				onClose={() => setDiscardRequest(null)}
+				description={`${dirtyPaths.size} unsaved ${dirtyPaths.size === 1 ? "file" : "files"} will be discarded. Agents keep running in both projects.`}
+				onClose={() => discardRequest?.answer(false)}
 			>
 				<button
 					type="button"
 					className={dialogButtonClass}
-					onClick={() => setDiscardRequest(null)}
+					onClick={() => discardRequest?.answer(false)}
 				>
 					Cancel
 				</button>
 				<button
 					type="button"
 					className={`${dialogButtonClass} border-danger/40 text-danger hover:bg-danger/10`}
-					onClick={() => {
-						setDiscardRequest(null);
-						discardRequest?.run();
-					}}
+					onClick={() => discardRequest?.answer(true)}
 				>
-					{discardRequest?.confirm}
+					Discard and Switch
 				</button>
 			</Dialog>
 
@@ -3564,7 +2905,9 @@ export default function App() {
 				title="Delete session?"
 				description={
 					sessionDelete
-						? `“${sessionDelete.title}” and its saved history will be permanently deleted.`
+						? deletesFiles
+							? `“${sessionDelete.title}”, its saved history and its session files will be permanently deleted.`
+							: `“${sessionDelete.title}” and its saved history will be permanently deleted.`
 						: undefined
 				}
 				onClose={() => setSessionDelete(null)}
@@ -3617,28 +2960,6 @@ export default function App() {
 	);
 }
 
-function EmptyWorkspace() {
-	return (
-		<div
-			data-empty-workspace
-			className="flex h-full items-center justify-center bg-bg"
-		>
-			<picture className="opacity-20">
-				<source
-					media="(prefers-color-scheme: light)"
-					srcSet="/icon_light.svg"
-				/>
-				<img
-					src="/icon_dark.svg"
-					alt=""
-					aria-hidden="true"
-					className="h-16 w-16"
-				/>
-			</picture>
-		</div>
-	);
-}
-
 /** Follows every session for the window, so that the app renders for its own
  * chats only: it marks the chats on screen read and tells the user of the
  * sessions that want them. */
@@ -3655,251 +2976,16 @@ function FleetWatch({
 	return null;
 }
 
-function ChatTabLayout({
-	children,
-	agents,
-	sessionId,
-	running,
-	onOpenTask,
-}: {
-	children: ReactNode;
-	/** Whether the chat's agents show beside it. */
-	agents: boolean;
-	sessionId: string;
-	running: boolean;
-	onOpenTask: (task: TaskEntry) => void;
-}) {
-	return (
-		<div className="flex h-full min-h-0 min-w-0 overflow-hidden">
-			<div className="min-h-0 min-w-0 flex-1">{children}</div>
-			<aside
-				data-chat-auxiliary-panel
-				data-view={agents ? "agents" : "closed"}
-				aria-label={agents ? "Agents" : "Chat details"}
-				inert={!agents}
-				className={`h-full shrink-0 overflow-hidden transition-[width] duration-150 ${agents ? "border-l border-border-subtle" : ""}`}
-				style={{ width: agents ? RIGHT_PANEL_WIDTH : "0px" }}
-			>
-				<div className="h-full w-full bg-bg">
-					<div className={agents ? "h-full" : "hidden"}>
-						<TasksPanel
-							sessionRunning={running}
-							sessionId={isDraft(sessionId) ? "" : sessionId}
-							onOpenTask={onOpenTask}
-						/>
-					</div>
-				</div>
-			</aside>
-		</div>
-	);
-}
-
-function TerminalDockTabs({
-	tabs,
-	activeTabId,
-	onActivate,
-	onClose,
-	onCloseMany,
-	onNew,
-}: {
-	tabs: CenterTab[];
-	activeTabId: string;
-	onActivate: (id: string) => void;
-	onClose: (id: string) => void;
-	onCloseMany: (ids: string[]) => void;
-	onNew: () => void;
-}) {
-	const [menu, setMenu] = useState<{ x: number; y: number; tabId: string }>();
-	const openMenu = (tabId: string, x: number, y: number) => {
-		onActivate(tabId);
-		setMenu({ x, y, tabId });
-	};
-
-	return (
-		<aside
-			className="flex shrink-0 flex-col bg-bg"
-			style={{ width: `calc(${RIGHT_PANEL_WIDTH} - 1px)` }}
-		>
-			<div className="flex h-8 shrink-0 items-center gap-1 px-2">
-				<span className="min-w-0 flex-1 truncate text-[10px] font-medium uppercase tracking-wide text-fg-dim">
-					Terminals
-				</span>
-				<button
-					type="button"
-					className="flex h-6 w-6 items-center justify-center rounded text-fg-dim hover:bg-bg-hover hover:text-fg"
-					onClick={onNew}
-					title="New terminal"
-					aria-label="New terminal"
-				>
-					<Plus size={11} />
-				</button>
-			</div>
-			<div
-				className="min-h-0 flex-1 overflow-y-auto py-1"
-				role="tablist"
-				aria-label="Terminal tabs"
-				aria-orientation="vertical"
-			>
-				{tabs.map((tab, index) => {
-					const active = tab.id === activeTabId;
-					return (
-						<button
-							key={tab.id}
-							type="button"
-							role="tab"
-							aria-selected={active}
-							tabIndex={active ? 0 : -1}
-							className={`flex w-full min-w-0 items-center gap-2 border-l-2 px-2 py-1.5 text-left text-[11px] transition-colors ${
-								active
-									? "border-accent bg-bg-active text-fg"
-									: "border-transparent text-fg-dim hover:bg-bg-hover hover:text-fg-muted"
-							}`}
-							onClick={() => onActivate(tab.id)}
-							onContextMenu={(event) => {
-								event.preventDefault();
-								openMenu(tab.id, event.clientX, event.clientY);
-							}}
-							onKeyDown={(event) => {
-								if (event.key === "Delete") {
-									event.preventDefault();
-									onClose(tab.id);
-									return;
-								}
-								if (
-									event.key === "ContextMenu" ||
-									(event.shiftKey && event.key === "F10")
-								) {
-									event.preventDefault();
-									const bounds = event.currentTarget.getBoundingClientRect();
-									openMenu(tab.id, bounds.left + 12, bounds.bottom);
-									return;
-								}
-								if (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-									return;
-								const offset = event.key === "ArrowUp" ? -1 : 1;
-								const next = tabs[(index + offset + tabs.length) % tabs.length];
-								event.preventDefault();
-								if (!next) return;
-								const tablist = event.currentTarget.parentElement;
-								onActivate(next.id);
-								requestAnimationFrame(() => {
-									tablist
-										?.querySelector<HTMLButtonElement>(
-											`[role="tab"][aria-selected="true"]`,
-										)
-										?.focus();
-								});
-							}}
-							title={tab.label}
-						>
-							<SquareTerminal size={12} className="shrink-0" />
-							<span className="truncate">{tab.label}</span>
-						</button>
-					);
-				})}
-			</div>
-			{menu && (
-				<TerminalTabContextMenu
-					x={menu.x}
-					y={menu.y}
-					tabId={menu.tabId}
-					tabs={tabs}
-					onClose={() => setMenu(undefined)}
-					onCloseTab={onClose}
-					onCloseMany={onCloseMany}
-				/>
-			)}
-		</aside>
-	);
-}
-
-function TerminalTabContextMenu({
-	x,
-	y,
-	tabId,
-	tabs,
-	onClose,
-	onCloseTab,
-	onCloseMany,
-}: {
-	x: number;
-	y: number;
-	tabId: string;
-	tabs: CenterTab[];
-	onClose: () => void;
-	onCloseTab: (id: string) => void;
-	onCloseMany: (ids: string[]) => void;
-}) {
-	const actions = [
-		{ label: "Close", disabled: false, run: () => onCloseTab(tabId) },
-		{
-			label: "Close Others",
-			disabled: tabs.length < 2,
-			run: () =>
-				onCloseMany(
-					tabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id),
-				),
-		},
-		{
-			label: "Close All",
-			disabled: tabs.length === 0,
-			run: () => onCloseMany(tabs.map((tab) => tab.id)),
-		},
-	];
-	return (
-		<FloatingMenu
-			open
-			onOpenChange={(open) => !open && onClose()}
-			reference={{ x, y }}
-			label="Terminal actions"
-			className="z-[140] min-w-[150px] rounded-md border border-border bg-bg-elevated/95 py-1 shadow-xl backdrop-blur-sm"
-		>
-			{actions.map((action) => (
-				<button
-					key={action.label}
-					type="button"
-					role="menuitem"
-					disabled={action.disabled}
-					onClick={() => {
-						onClose();
-						action.run();
-					}}
-					className="flex w-full px-3 py-1.5 text-left text-[11.5px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg disabled:cursor-default disabled:opacity-40"
-				>
-					{action.label}
-				</button>
-			))}
-		</FloatingMenu>
-	);
-}
-
-function ResizeHandle({
-	label,
-	hidden,
-	orientation = "horizontal",
-}: {
-	label: string;
-	hidden: boolean;
-	orientation?: "horizontal" | "vertical";
-}) {
+function ResizeHandle({ label, hidden }: { label: string; hidden: boolean }) {
 	return (
 		<Separator
 			aria-label={label}
 			disabled={hidden}
-			className={`relative z-20 shrink-0 bg-transparent outline-none ${
-				orientation === "vertical"
-					? "-my-1.5 h-3 w-full cursor-row-resize"
-					: "-mx-1.5 w-3 cursor-col-resize"
-			} ${hidden ? "pointer-events-none" : ""}`}
-		>
-			{orientation === "vertical" && (
-				<span
-					data-terminal-dock-separator
-					aria-hidden="true"
-					className="pointer-events-none absolute inset-x-0 top-1/2 h-px bg-border-strong"
-				/>
-			)}
-		</Separator>
+			className={
+				"relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize bg-transparent outline-none " +
+				(hidden ? "pointer-events-none" : "")
+			}
+		/>
 	);
 }
 
@@ -3925,9 +3011,6 @@ function TabContextMenu({
 	tabId,
 	tabCount,
 	preview,
-	pane,
-	canMoveRight,
-	onMove,
 	onClose,
 	onKeepOpen,
 	onCloseTab,
@@ -3939,9 +3022,6 @@ function TabContextMenu({
 	tabId?: string;
 	tabCount: number;
 	preview: boolean;
-	pane: PaneSide;
-	canMoveRight: boolean;
-	onMove: (id: string, side: PaneSide) => void;
 	onClose: () => void;
 	onKeepOpen: (id: string) => void;
 	onCloseTab: (id: string) => void;
@@ -3952,11 +3032,6 @@ function TabContextMenu({
 	if (tabId) {
 		if (preview) {
 			items.push({ label: "Keep Open", run: () => onKeepOpen(tabId) });
-		}
-		if (pane === "right") {
-			items.push({ label: "Move Left", run: () => onMove(tabId, "left") });
-		} else if (canMoveRight) {
-			items.push({ label: "Move Right", run: () => onMove(tabId, "right") });
 		}
 		items.push({ label: "Close", run: () => onCloseTab(tabId) });
 		items.push({
@@ -4100,161 +3175,6 @@ function AppMenuItem({
 			</span>
 			<span className="min-w-0 flex-1">{label}</span>
 			<span className="ml-4 text-[10px] text-fg-dim">{shortcut}</span>
-		</button>
-	);
-}
-
-function WorkspaceTabButton({
-	active,
-	icon: Icon,
-	label,
-	iconOnly,
-	onClick,
-}: {
-	active: boolean;
-	icon: LucideIcon;
-	label: string;
-	iconOnly: boolean;
-	onClick: () => void;
-}) {
-	return (
-		<button
-			type="button"
-			role="tab"
-			aria-selected={active}
-			aria-label={label}
-			tabIndex={active ? 0 : -1}
-			title={iconOnly ? label : undefined}
-			className={`relative flex min-w-0 flex-1 cursor-pointer items-center justify-center overflow-hidden px-1.5 text-[11px] font-medium transition-colors ${
-				active ? "text-fg" : "text-fg-dim hover:text-fg-muted"
-			}`}
-			onClick={onClick}
-			onKeyDown={(event) => {
-				if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-				const tabs = Array.from(
-					event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
-						'[role="tab"]',
-					) ?? [],
-				);
-				const index = tabs.indexOf(event.currentTarget);
-				const offset = event.key === "ArrowLeft" ? -1 : 1;
-				const next = tabs[(index + offset + tabs.length) % tabs.length];
-				event.preventDefault();
-				next?.focus();
-				next?.click();
-			}}
-		>
-			{iconOnly ? (
-				<Icon size={13} className="shrink-0" aria-hidden="true" />
-			) : (
-				<span className="truncate">{label}</span>
-			)}
-			{active && (
-				<span className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-accent" />
-			)}
-		</button>
-	);
-}
-
-function NewItemLauncher({
-	onNewChat,
-	onNewBrowser,
-	onNewTerminal,
-	onNewTextFile,
-	onNewWorktree,
-}: {
-	onNewChat: () => void;
-	onNewBrowser: () => void;
-	onNewTerminal?: () => void;
-	onNewTextFile?: () => void;
-	onNewWorktree?: () => void;
-}) {
-	const [open, setOpen] = useState(false);
-	const [launcher, setLauncher] = useState<HTMLDivElement | null>(null);
-	const run = (action: () => void) => {
-		setOpen(false);
-		action();
-	};
-
-	return (
-		<div
-			ref={setLauncher}
-			className="relative self-center flex h-8 w-8 shrink-0"
-		>
-			<button
-				type="button"
-				className="flex h-8 w-8 items-center justify-center rounded-md text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg-muted"
-				onClick={() => setOpen((value) => !value)}
-				title="New…"
-				aria-label="New"
-				aria-haspopup="menu"
-				aria-expanded={open}
-			>
-				<Plus size={14} />
-			</button>
-			<FloatingMenu
-				open={open}
-				onOpenChange={setOpen}
-				reference={launcher}
-				placement="bottom-end"
-				label="New"
-				maxHeight={220}
-				className="z-[100] min-w-[160px] overflow-y-auto rounded-md border border-border bg-bg-elevated/95 py-1 text-[11.5px] shadow-xl backdrop-blur-sm"
-			>
-				<NewItemMenuButton
-					icon={<MessageSquarePlus size={12} />}
-					label="Chat"
-					onClick={() => run(onNewChat)}
-				/>
-				<NewItemMenuButton
-					icon={<Globe2 size={12} />}
-					label="Browser"
-					onClick={() => run(onNewBrowser)}
-				/>
-				{onNewTerminal && (
-					<NewItemMenuButton
-						icon={<SquareTerminal size={12} />}
-						label="Terminal"
-						onClick={() => run(onNewTerminal)}
-					/>
-				)}
-				{onNewWorktree && (
-					<NewItemMenuButton
-						icon={<GitFork size={12} />}
-						label="Worktree"
-						onClick={() => run(onNewWorktree)}
-					/>
-				)}
-				{onNewTextFile && (
-					<NewItemMenuButton
-						icon={<FilePlus size={12} />}
-						label="Text File"
-						onClick={() => run(onNewTextFile)}
-					/>
-				)}
-			</FloatingMenu>
-		</div>
-	);
-}
-
-function NewItemMenuButton({
-	icon,
-	label,
-	onClick,
-}: {
-	icon: ReactNode;
-	label: string;
-	onClick: () => void;
-}) {
-	return (
-		<button
-			type="button"
-			role="menuitem"
-			onClick={onClick}
-			className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg"
-		>
-			<span className="text-fg-dim">{icon}</span>
-			<span>{label}</span>
 		</button>
 	);
 }

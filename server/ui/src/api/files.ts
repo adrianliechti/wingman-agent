@@ -3,7 +3,7 @@ import { queryOptions } from "@tanstack/react-query";
 import type { FileContent } from "../types/protocol";
 import { queryKeys } from "./query.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
-import { resourceErrorCode } from "../state/fileClient.ts";
+import { resourceErrorCode, type FileClient } from "../state/fileClient.ts";
 
 export interface FileHit {
 	path: string;
@@ -85,10 +85,11 @@ export function createWorkspaceFile(
 	return workspaceClient().files.create(path, options);
 }
 export async function writeWorkspaceFile(
+	files: FileClient,
 	input: WriteFileInput,
 ): Promise<WriteFileResult> {
 	try {
-		return { ok: true, ...(await workspaceClient().files.write(input)) };
+		return { ok: true, ...(await files.write(input)) };
 	} catch (error) {
 		if (resourceErrorCode(error) === -32011)
 			return {

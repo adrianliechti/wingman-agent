@@ -8,6 +8,22 @@ import (
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 )
 
+func TestChangesetCountsHeaderLikeContentOnlyInsideHunks(t *testing.T) {
+	p := reviewWorkspaceChangesetHost(t, t.TempDir())
+	state, err := p.buildChangeset([]changes.FileDiff{{
+		Path: "a.txt", Status: changes.StatusModified,
+		Original: "--old\n", Modified: "++new\n",
+		Patch: "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n---old\n+++new\n",
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats := state.state.Files[0].Edit.Diff
+	if *stats.Added != 1 || *stats.Removed != 1 {
+		t.Fatalf("got +%d -%d, expected +1 -1", *stats.Added, *stats.Removed)
+	}
+}
+
 func TestAHPChangesetActivityUsesReleasedStatusFlags(t *testing.T) {
 	h := reviewWorkspaceChangesetHost(t, t.TempDir())
 	diffs := []changes.FileDiff{{Path: "a.txt", Status: changes.StatusModified, Original: "old\n", Modified: "new\n"}}

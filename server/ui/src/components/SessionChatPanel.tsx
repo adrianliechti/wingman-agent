@@ -11,6 +11,7 @@ const EMPTY: never[] = [];
 // observes summaries, so tokens in another session do not rerender its panes.
 export function SessionChatPanel({
 	onAct,
+	onOpenChanges,
 	...props
 }: Omit<
 	ChatPanelProps,
@@ -27,6 +28,7 @@ export function SessionChatPanel({
 	| "onClearQueue"
 	| "onPromptReply"
 > & {
+	onOpenChanges: (turnId: string, path?: string) => void;
 	onAct: (
 		operation: (client: WorkspaceClient) => Promise<unknown>,
 	) => Promise<boolean>;
@@ -48,6 +50,7 @@ export function SessionChatPanel({
 			void client.invalidateQueries({ queryKey: turnReviewKey(session) });
 	}, [client, session, view?.phase, view?.revision]);
 	const context = {
+		onOpenChanges,
 		session,
 		reviews: new Map(
 			(query.data ?? []).map((review) => [review.inputId, review]),

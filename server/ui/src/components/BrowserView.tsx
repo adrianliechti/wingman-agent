@@ -16,7 +16,6 @@ interface LocationInfo {
 	back: boolean;
 	forward: boolean;
 	loading: boolean;
-	shared: boolean;
 	native?: boolean;
 	error?: string;
 	failedUrl?: string;
@@ -415,10 +414,8 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 							"Connecting…"
 						) : page.loading ? (
 							"Loading…"
-						) : page.shared ? (
-							"Enter a URL or ask Wingman to open a page."
 						) : (
-							"Enter a URL to browse. Agent control is unavailable in this chat."
+							"Enter a URL to browse."
 						)}
 					</div>
 				)}

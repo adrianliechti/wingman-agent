@@ -8,6 +8,10 @@ export function summarizeSession(view: SessionView) {
 		error: view.error,
 		synchronized: view.synchronized,
 		usage: view.usage,
+		hasConversation:
+			view.entries.length > 0 ||
+			view.pendingInputs.length > 0 ||
+			view.prompts.length > 0,
 		firstUser:
 			view.entries.find((e) => e.type === "user" && e.content.trim())
 				?.content ?? "",

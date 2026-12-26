@@ -13,12 +13,12 @@ import { useColorScheme } from "../hooks/useColorScheme";
 
 interface Props {
 	id: string;
-	active: boolean;
+	placement?: "split" | "fullscreen";
 	onExit: (id: string) => void;
 	onTitle: (id: string, title: string) => void;
 }
 
-export function TerminalView({ id, active, onExit, onTitle }: Props) {
+export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 	const hostRef = useRef<HTMLDivElement>(null);
 	const termRef = useRef<Terminal | null>(null);
 	const fitRef = useRef<FitAddon | null>(null);
@@ -34,7 +34,7 @@ export function TerminalView({ id, active, onExit, onTitle }: Props) {
 
 		const term = new Terminal({
 			fontFamily: cssVar("--font-mono", "monospace"),
-			fontSize: 12,
+			fontSize: 13,
 			lineHeight: 1.25,
 			cursorBlink: true,
 			scrollback: 10000,
@@ -181,17 +181,17 @@ export function TerminalView({ id, active, onExit, onTitle }: Props) {
 	}, [scheme]);
 
 	useEffect(() => {
-		if (!active) return;
+		if (!placement) return;
 		const handle = window.setTimeout(() => {
 			if (fitRef.current) safeFit(fitRef.current);
 			termRef.current?.focus();
 		}, 0);
 		return () => window.clearTimeout(handle);
-	}, [active]);
+	}, [placement]);
 
 	return (
 		<div className="relative h-full w-full bg-bg">
-			<div ref={hostRef} className="h-full w-full px-2 py-1" />
+			<div ref={hostRef} className="h-full w-full px-3 py-2" />
 			{status && (
 				<div
 					role="status"
@@ -258,8 +258,8 @@ const LIGHT_ANSI: ITheme = {
 
 function terminalTheme(scheme: "light" | "dark"): ITheme {
 	const light = scheme === "light";
-	const background = cssVar("--color-bg", light ? "#ffffff" : "#0a0a0a");
-	const foreground = cssVar("--color-fg", light ? "#171717" : "#e6e6e6");
+	const background = cssVar("--color-bg", light ? "#ffffff" : "#191919");
+	const foreground = cssVar("--color-fg", light ? "#171717" : "#eeeeec");
 	return {
 		...(light ? LIGHT_ANSI : DARK_ANSI),
 		background,

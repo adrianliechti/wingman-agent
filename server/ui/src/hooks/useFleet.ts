@@ -48,6 +48,19 @@ export function currentFleet(): readonly FleetSession[] {
 	return fleetSessions(workspaceClient().catalog.getSnapshot().sessions);
 }
 
+/** Keep the title in sync with the list even when the list is collapsed. */
+export function useSessionTitle(id?: string) {
+	const catalog = workspaceClient().catalog;
+	return useSyncExternalStore(catalog.subscribe, () => {
+		if (!id) return;
+		for (const session of currentFleet()) {
+			if (session.id === id) return session.title;
+			const fork = session.forks.find((chat) => chat.id === id);
+			if (fork) return fork.title;
+		}
+	});
+}
+
 /** How many sessions wait for the user. Its caller renders again when the
  * number changes, not with every session that does. */
 export function useNeedsInputCount(): number {
@@ -165,20 +178,13 @@ export function useMarkShownRead(
 	}, [client, onScreen, pending]);
 }
 
-/** The page title names the window's project, since tabs may show several,
- * and counts the sessions that wait for the user. */
+const appTitle = typeof document === "undefined" ? "" : document.title;
+/** The page title names the window's project and counts the sessions that wait for the user. */
 export function useTitleCount(count: number, project?: string) {
-	const base = useRef(document.title);
 	useEffect(() => {
-		const title = project ? `${project} – ${base.current}` : base.current;
+		const title = project ? `${project} – ${appTitle}` : appTitle;
 		document.title = count > 0 ? `(${count}) ${title}` : title;
 	}, [count, project]);
-	useEffect(() => {
-		const title = base.current;
-		return () => {
-			document.title = title;
-		};
-	}, []);
 }
 
 const NOTIFICATIONS = "wingman.notifications";

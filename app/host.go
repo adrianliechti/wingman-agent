@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -438,6 +439,9 @@ func (a *App) attach(dir string) error {
 		return err
 	}
 	a.host.Store(client)
+	if !slices.Contains(a.projects, dir) {
+		a.projects = append(a.projects, dir)
+	}
 	return nil
 }
 

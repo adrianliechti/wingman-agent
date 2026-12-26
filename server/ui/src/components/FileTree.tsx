@@ -35,6 +35,7 @@ import { Dialog, dialogButtonClass, useToast } from "./ui/Feedback";
 import { FloatingMenu } from "./ui/Floating";
 
 interface Props {
+	currentPath?: string;
 	onFileSelect: (path: string, disposition?: TabDisposition) => void;
 	onFileMove?: (from: string, to: string) => void;
 	platform?: string;
@@ -92,7 +93,12 @@ async function pasteClipboard(
 	return destination;
 }
 
-export function FileTree({ onFileSelect, onFileMove, platform }: Props) {
+export function FileTree({
+	currentPath,
+	onFileSelect,
+	onFileMove,
+	platform,
+}: Props) {
 	const toast = useToast();
 	const queryClient = useQueryClient();
 	const [nodes, setNodes] = useState<TreeNode[]>([]);
@@ -574,7 +580,7 @@ export function FileTree({ onFileSelect, onFileMove, platform }: Props) {
 			return (
 				<div key={node.path}>
 					<div
-						className={`flex items-center gap-1 py-[3px] pr-2 cursor-pointer text-fg-muted whitespace-nowrap text-[12px] leading-snug select-none hover:bg-bg-hover hover:text-fg transition-colors ${fileClipboard?.operation === "cut" && fileClipboard.path === node.path ? "opacity-50" : ""}`}
+						className={`flex items-center gap-1 rounded-md py-[5px] pr-2 cursor-pointer text-fg-muted whitespace-nowrap text-[13px] leading-snug select-none hover:bg-bg-hover hover:text-fg aria-selected:bg-bg-active aria-selected:text-fg transition-colors ${fileClipboard?.operation === "cut" && fileClipboard.path === node.path ? "opacity-50" : ""}`}
 						style={{ paddingLeft: 8 + depth * 12 }}
 						draggable={!node.is_dir && !isRenaming}
 						onDragStart={(e) => {
@@ -603,6 +609,7 @@ export function FileTree({ onFileSelect, onFileMove, platform }: Props) {
 						title={node.name}
 						role="treeitem"
 						aria-level={depth + 1}
+						aria-selected={node.path === currentPath}
 						aria-expanded={node.is_dir ? !!node.expanded : undefined}
 						tabIndex={
 							focusedPath === node.path ||
@@ -636,7 +643,12 @@ export function FileTree({ onFileSelect, onFileMove, platform }: Props) {
 								(() => {
 									const cls = getDeviconClass(node.name);
 									if (cls) {
-										return <i className={`${cls} text-[14px] leading-none`} />;
+										return (
+											<i
+												aria-hidden="true"
+												className={`${cls} text-[14px] leading-none`}
+											/>
+										);
 									}
 									return <File size={13} />;
 								})()
@@ -686,7 +698,7 @@ export function FileTree({ onFileSelect, onFileMove, platform }: Props) {
 
 	return (
 		<div
-			className="relative flex-1 overflow-y-auto bg-transparent py-2"
+			className="relative flex-1 overflow-y-auto bg-transparent p-1.5"
 			role="tree"
 			aria-label="Workspace files"
 			onContextMenu={(event) => {

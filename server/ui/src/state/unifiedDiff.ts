@@ -143,6 +143,7 @@ export function unifiedDiff(
 	after: DiffSide | undefined,
 	{ binary = false, context = 3 }: { binary?: boolean; context?: number } = {},
 ): string {
+	if (!before && !after) return "";
 	const oldPath = before?.path ?? after!.path,
 		newPath = after?.path ?? before!.path;
 	const header = [`diff --git a/${oldPath} b/${newPath}`];

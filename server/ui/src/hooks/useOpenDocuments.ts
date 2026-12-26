@@ -3,10 +3,14 @@ import {
 	moveDocumentModels,
 } from "../state/documentModels";
 import { useEffect, useRef, useState, useCallback } from "react";
-import { readWorkspaceFile, writeWorkspaceFile } from "../api/files";
+import { writeWorkspaceFile } from "../api/files";
 import { runEditorSaveParticipants } from "../editorSaveParticipants";
-import { syncLSPDocument, type LSPDocumentEvent } from "../api/lsp";
-import type { FileContent, ServerMessage } from "../types/protocol";
+import {
+	workspaceClient,
+	type WorkspaceClient,
+} from "../state/workspaceClient";
+import type { LSPDocumentEvent } from "../state/lspClient";
+import type { FileContent } from "../types/protocol";
 import {
 	applyTextEdits,
 	contentRevision,
@@ -40,8 +44,6 @@ export interface ApplyWorkspaceEditResult extends SaveResult {
 	paths?: string[];
 }
 
-type Subscribe = (handler: (message: ServerMessage) => void) => () => void;
-
 type PreparedEdit = {
 	path: string;
 	content: string;
@@ -51,6 +53,7 @@ type PreparedEdit = {
 };
 
 async function prepareWorkspaceEdit(
+	client: WorkspaceClient,
 	envelope: WorkspaceEditEnvelope,
 	documentsRef: { current: Record<string, OpenDocument> },
 ): Promise<PreparedEdit[]> {
@@ -89,7 +92,7 @@ async function prepareWorkspaceEdit(
 			file = open.file;
 			content = open.draft;
 		} else {
-			const current = await readWorkspaceFile(expected.path);
+			const current = await client.files.read(expected.path);
 			if (current.binary || current.revision !== expected.revision) {
 				throw new Error(
 					`“${expected.path}” changed before the edit was applied.`,
@@ -122,7 +125,8 @@ async function prepareWorkspaceEdit(
 	return prepared;
 }
 
-export function useOpenDocuments(subscribe?: Subscribe) {
+export function useOpenDocuments(client: WorkspaceClient) {
+	const { subscribe, files, lsp } = client;
 	const [documents, setDocuments] = useState<Record<string, OpenDocument>>({});
 	const documentsRef = useRef(documents);
 	const requestRef = useRef<Record<string, number>>({});
@@ -140,7 +144,10 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 		(event: LSPDocumentEvent, path: string, content = "") => {
 			const previous = lspQueuesRef.current.get(path) ?? Promise.resolve();
 			const next = previous
-				.then(() => syncLSPDocument(event, path, content))
+				.then(() => {
+					if (client === workspaceClient())
+						return lsp.sync(event, path, content);
+				})
 				.catch(() => {
 					// Feature requests still synchronize their current buffer, so a
 					// transient lifecycle failure is recoverable and should not block editing.
@@ -152,7 +159,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 				}
 			});
 		},
-		[],
+		[client, lsp],
 	);
 	const cancelPendingLSPChange = (path: string) => {
 		const pending = lspChangeTimersRef.current.get(path);
@@ -203,7 +210,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 		}));
 		let file: FileContent;
 		try {
-			file = await readWorkspaceFile(path, external);
+			file = await files.read(path, external);
 		} catch (error) {
 			if (requestRef.current[path] !== request) return;
 			const message = error instanceof Error ? error.message : String(error);
@@ -343,7 +350,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 		const attempt = async (): Promise<SaveResult> => {
 			await runEditorSaveParticipants(path);
 			const document = documentsRef.current[path];
-			if (!document || document.file !== file) {
+			if (client !== workspaceClient() || !document || document.file !== file) {
 				return {
 					ok: false,
 					error: "The file was closed, moved, or reloaded while saving.",
@@ -362,7 +369,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 					error: "This file changed on disk after it was opened.",
 				};
 			}
-			const result = await writeWorkspaceFile({
+			const result = await writeWorkspaceFile(files, {
 				path,
 				content: document.draft,
 				revision: document.file?.revision,
@@ -493,7 +500,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 	): Promise<ApplyWorkspaceEditResult> => {
 		let prepared: PreparedEdit[];
 		try {
-			prepared = await prepareWorkspaceEdit(envelope, documentsRef);
+			prepared = await prepareWorkspaceEdit(client, envelope, documentsRef);
 		} catch (error) {
 			return {
 				ok: false,
@@ -541,6 +548,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 	};
 
 	const closeDocument = (path: string) => {
+		if (client !== workspaceClient()) return;
 		closeDocumentModel(path);
 		const document = documentsRef.current[path];
 		cancelPendingLSPChange(path);
@@ -562,6 +570,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 	};
 
 	const moveDocuments = (from: string, to: string) => {
+		if (client !== workspaceClient()) return;
 		moveDocumentModels(from, to);
 		for (const [path, document] of Object.entries(documentsRef.current)) {
 			if (path !== from && !path.startsWith(`${from}/`)) continue;
@@ -623,7 +632,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 				requestRef.current[document.path] = request;
 				let file: FileContent;
 				try {
-					file = await readWorkspaceFile(document.path);
+					file = await files.read(document.path);
 				} catch {
 					return;
 				}
@@ -669,7 +678,7 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 				if (synchronize) queueLSPEvent("save", document.path, content);
 			}),
 		);
-	}, [queueLSPEvent, updateDocuments]);
+	}, [files, queueLSPEvent, updateDocuments]);
 
 	useEffect(() => {
 		const pendingChanges = lspChangeTimersRef.current;
@@ -682,7 +691,6 @@ export function useOpenDocuments(subscribe?: Subscribe) {
 	}, []);
 
 	useEffect(() => {
-		if (!subscribe) return;
 		return subscribe((message) => {
 			if (message.type === "files_changed") void refreshOpenDocuments();
 		});

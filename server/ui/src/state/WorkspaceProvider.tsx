@@ -1,4 +1,10 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+	useEffect,
+	useState,
+	useSyncExternalStore,
+	type ReactNode,
+} from "react";
+import { protectComposerDrafts, type ComposerDrafts } from "./composerDrafts";
 import { WorkspaceContext, type SettingsPatch } from "./workspaceContext.ts";
 import {
 	projectHref,
@@ -7,7 +13,14 @@ import {
 } from "./workspaceClient.ts";
 import { useRootAgents } from "../hooks/useAgents.ts";
 
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
+export function WorkspaceProvider({
+	children,
+	composerDrafts,
+}: {
+	children: ReactNode;
+	composerDrafts: ComposerDrafts;
+}) {
+	useEffect(() => protectComposerDrafts(composerDrafts), [composerDrafts]);
 	const client = workspaceClient();
 	const replaced = useSyncExternalStore(
 		client.subscribeConnection,
@@ -30,9 +43,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 			...current,
 			[key]: { ...current[key], ...patch },
 		}));
-	// initializeWorkspace owns the connection. Stopping it on unmount would let
-	// StrictMode's remount fail in-flight reads.
-	const value = { backend, selectBackend, drafts, setDraft };
+	const value = { backend, selectBackend, drafts, setDraft, composerDrafts };
 	return (
 		<WorkspaceContext value={value}>
 			{children}

@@ -1,5 +1,4 @@
 import type { Bootstrap } from "../state/workspaceClient.ts";
-import type { ShellEntry } from "../types/protocol.ts";
 import { queryOptions } from "@tanstack/react-query";
 import { fetchJSON } from "./http.ts";
 import { queryKeys } from "./query.ts";
@@ -7,12 +6,10 @@ import { queryKeys } from "./query.ts";
 export interface WorkspaceInfo extends Bootstrap {
 	name: string;
 	path: string;
-	shells: ShellEntry[];
-	"window.terminal.position": "tab" | "bottom";
 	"window.sidebar.position": "left" | "right";
 	platform: string;
-	/** A temporary chat's, which the host removes once no window shows it. */
-	temporary?: boolean;
+	/** A private working directory that is saved and deleted with its session. */
+	sessionFolder?: boolean;
 }
 
 export const workspaceQuery = queryOptions({

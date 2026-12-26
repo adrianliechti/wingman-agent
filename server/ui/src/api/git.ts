@@ -17,15 +17,19 @@ export type GitCommand =
 	| { type: "commit"; message: string }
 	| { type: "pull" }
 	| { type: "push" }
-	| { type: "stage"; paths: string[] }
-	| { type: "stage_all" }
-	| { type: "unstage"; paths: string[] };
+	| { type: "stage" | "unstage"; paths: string[] }
+	| { type: "stage_all" | "unstage_all" };
 export type GitCommandType = GitCommand["type"];
 
 export const gitStatusQuery = queryOptions({
 	queryKey: queryKeys.git.status,
-	queryFn: ({ signal }) =>
-		fetchJSON<GitStatus | null>("/api/workspace/git", { signal }),
+	queryFn: ({ signal }) => {
+		// The host builds a diff for this subscription and keeps checking it.
+		// Start listening for Git invalidations only once we actually need Git.
+		const { changesets, http } = workspaceClient();
+		changesets.watch(changesets.layer());
+		return http.fetchJSON<GitStatus | null>("/api/workspace/git", { signal });
+	},
 });
 
 export function getGitHistory(signal?: AbortSignal): Promise<GitCommit[]> {
@@ -51,10 +55,11 @@ export async function runGitCommand(
 			);
 			return;
 		case "unstage":
+		case "unstage_all":
 			await client.changesets.operate(
 				client.changesets.layer("staged"),
 				"unstage",
-				command.paths,
+				command.type === "unstage" ? command.paths : undefined,
 			);
 			return;
 	}
@@ -95,17 +100,14 @@ export async function fetchGitComparison(
 	].join("\n");
 	try {
 		const client = workspaceClient();
-		const result = await fetchJSON<
-			Omit<GitCompare, "files"> & { channel: string }
-		>(`/api/workspace/git/diff?${new URLSearchParams({ base, head, mode })}`, {
-			signal,
-		});
-		const files = await client.changesets.files(
-			result.channel,
-			undefined,
-			false,
-			signal,
+		const result = await fetchJSON<Omit<GitCompare, "files">>(
+			`/api/workspace/git/diff?${new URLSearchParams({ base, head, mode })}`,
+			{
+				signal,
+			},
 		);
+		const files = await client.changesets.summary(result.channel);
+		signal?.throwIfAborted();
 		return { ...result, files };
 	} catch (value) {
 		if (signal?.aborted) throw value;

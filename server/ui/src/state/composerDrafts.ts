@@ -1,9 +1,13 @@
-import { ComposerDraft, type ComposerContent } from "./composerDraft.ts";
-import { chatTabId, type CenterTab } from "../mainLayout.ts";
+import {
+	ComposerDraft,
+	type ComposerContent,
+	hasComposerContent,
+} from "./composerDraft.ts";
+import { sessionDraftId, type SessionTarget } from "../mainLayout.ts";
 import { migrateSessionKey } from "./sessionStore.ts";
 
 export type SavedDraft = {
-	tab: CenterTab;
+	tab: SessionTarget;
 	content: ComposerContent;
 	open: boolean;
 	updated: number;
@@ -15,17 +19,6 @@ export interface DraftStorage {
 	protect?(pending: SavedDraft[]): void;
 	clearRecovery?(): void;
 }
-const hasContent = (c: ComposerContent) =>
-	!!(
-		c.text ||
-		c.files.length ||
-		c.images.length ||
-		c.attachments?.length ||
-		c.previousDraft?.text ||
-		c.previousDraft?.files.length ||
-		c.previousDraft?.images.length ||
-		c.previousDraft?.attachments?.length
-	);
 const contentOf = (draft: ComposerDraft): ComposerContent => {
 	const { text, files, images, attachments, editingQueueId, previousDraft } =
 		draft.getSnapshot();
@@ -82,17 +75,20 @@ function isSavedDraft(value: unknown): value is SavedDraft {
 }
 
 /** Tabs saved before chat URIs keyed sessions as `["backend","id"]`. */
-export function migrateTab(tab: CenterTab): CenterTab {
+export function migrateTab(tab: SessionTarget): SessionTarget {
 	const sessionId = migrateSessionKey(tab.sessionId ?? "");
 	if (sessionId === (tab.sessionId ?? "")) return tab;
 	return {
 		...tab,
-		id: tab.id === chatTabId(tab.sessionId!) ? chatTabId(sessionId) : tab.id,
+		id:
+			tab.id === sessionDraftId(tab.sessionId!)
+				? sessionDraftId(sessionId)
+				: tab.id,
 		sessionId,
 	};
 }
 
-// Draft ownership outlives mounted panels and closed tabs. IndexedDB retains
+// Draft ownership outlives the visible session. IndexedDB retains
 // attachments as well as text, without a synchronous multi-megabyte write on
 // every keystroke. One ordered writer prevents late saves resurrecting sends.
 export class ComposerDrafts {
@@ -101,6 +97,11 @@ export class ComposerDrafts {
 	private writes = new Map<string, SavedDraft>();
 	private writer: Promise<void> | null = null;
 	private listeners = new Set<() => void>();
+	private inactive?: { tab: SessionTarget; preview: string }[];
+	private notifyInactive() {
+		this.inactive = undefined;
+		for (const listener of this.listeners) listener();
+	}
 	private error: string | null = null;
 	private storage: DraftStorage;
 	constructor(storage: DraftStorage) {
@@ -142,7 +143,7 @@ export class ComposerDrafts {
 		this.error = error;
 		for (const listener of this.listeners) listener();
 	}
-	get(tab: CenterTab): ComposerDraft {
+	get(tab: SessionTarget): ComposerDraft {
 		const existing = this.drafts.get(tab.id);
 		if (existing) return existing;
 		let record = this.records.get(tab.id);
@@ -153,7 +154,7 @@ export class ComposerDrafts {
 					(r) =>
 						r.tab.sessionId === tab.sessionId &&
 						!r.open &&
-						hasContent(r.content),
+						hasComposerContent(r.content),
 				)
 				.sort((a, b) => b.updated - a.updated)[0];
 			if (previous) {
@@ -177,6 +178,7 @@ export class ComposerDrafts {
 		}
 		const draft = new ComposerDraft(record?.content);
 		this.drafts.set(tab.id, draft);
+		this.inactive = undefined;
 		this.records.set(tab.id, {
 			tab,
 			open: true,
@@ -209,44 +211,81 @@ export class ComposerDrafts {
 			};
 			this.records.set(tab.id, next);
 			this.enqueue(next);
+			if (!next.open) this.notifyInactive();
 		});
 		return draft;
 	}
 
-	syncTabs(tabs: CenterTab[]) {
-		for (const tab of tabs) if (tab.type === "chat") this.get(tab);
+	// Only one session owns the visible composer. Inactive drafts can be
+	// resumed from the session list even before a server session exists.
+	select(target?: SessionTarget) {
+		if (target) this.get(target);
 		for (const [id, record] of this.records) {
-			const tab = tabs.find((t) => t.id === id);
-			const open = !!tab;
-			if (
-				record.open === open &&
-				(!tab || JSON.stringify(tab) === JSON.stringify(record.tab))
-			)
-				continue;
+			const open = target?.id === id;
+			if (record.open === open && (!open || record.tab === target)) continue;
 			const next = {
 				...record,
-				tab: tab ?? record.tab,
+				tab: open ? target : record.tab,
 				open,
 				updated: nextRevision(record),
 			};
 			this.records.set(id, next);
-			if (hasContent(record.content)) this.enqueue(next);
+			if (hasComposerContent(record.content)) this.enqueue(next);
 		}
+		this.notifyInactive();
 	}
-	openTabs() {
+	// A session can finish starting after its owner has navigated elsewhere.
+	// Bind the result to that composer only, without changing the selection.
+	attach(target: SessionTarget, sessionId: string) {
+		const record = this.records.get(target.id);
+		if (
+			!record ||
+			record.tab.backendId !== target.backendId ||
+			record.tab.sessionId
+		)
+			return;
+		const next = {
+			...record,
+			tab: { ...record.tab, sessionId },
+			updated: nextRevision(record),
+		};
+		this.records.set(target.id, next);
+		if (hasComposerContent(record.content)) this.enqueue(next);
+		if (!record.open) this.notifyInactive();
+	}
+	forSession(sessionId: string, backendId: string): SessionTarget {
+		const previous = [...this.records.values()]
+			.filter(
+				(record) =>
+					record.tab.sessionId === sessionId &&
+					hasComposerContent(record.content),
+			)
+			.sort((a, b) => b.updated - a.updated)[0];
+		return (
+			previous?.tab ?? {
+				id: sessionDraftId(sessionId),
+				type: "chat",
+				label: "Session",
+				sessionId,
+				backendId,
+			}
+		);
+	}
+	openDrafts() {
 		return [...this.records.values()]
-			.filter((r) => r.open && hasContent(r.content))
+			.filter((r) => r.open && hasComposerContent(r.content))
+			.sort((a, b) => b.updated - a.updated)
 			.map((r) => r.tab);
 	}
-	closedTabs() {
-		return [...this.records.values()]
-			.filter((r) => !r.open && hasContent(r.content))
+	readonly inactiveDrafts = () => {
+		return (this.inactive ??= [...this.records.values()]
+			.filter((r) => !r.open && hasComposerContent(r.content))
 			.sort((a, b) => b.updated - a.updated)
 			.map((r) => ({
 				tab: r.tab,
 				preview: r.content.text.slice(0, 60) || "Attachments",
-			}));
-	}
+			})));
+	};
 	private enqueue(record: SavedDraft) {
 		this.writes.set(record.tab.id, record);
 		void this.flush();
@@ -300,22 +339,32 @@ export class ComposerDrafts {
 	}
 }
 
-let registry: ComposerDrafts;
-export const composerDrafts = () => registry;
-export async function initializeComposerDrafts(workspace: string) {
-	let database: IDBDatabase;
-	const recoveryPrefix = `wingman-pending-drafts:${workspace}:`;
-	const recoveryKey = recoveryPrefix + crypto.randomUUID();
-	const recoveredJournals = new Map<string, string>();
-	const ready = new Promise<IDBDatabase>((resolve, reject) => {
+let database: Promise<IDBDatabase> | undefined;
+function draftDatabase() {
+	return (database ??= new Promise<IDBDatabase>((resolve, reject) => {
 		const request = indexedDB.open("wingman-drafts", 1);
 		request.onupgradeneeded = () =>
 			request.result.createObjectStore("drafts", { keyPath: "key" });
-		request.onsuccess = () => resolve(request.result);
+		request.onsuccess = () => {
+			request.result.onversionchange = () => {
+				request.result.close();
+				database = undefined;
+			};
+			resolve(request.result);
+		};
 		request.onerror = () => reject(request.error);
 		request.onblocked = () => reject(new Error("Draft storage is busy"));
-	});
-	registry = new ComposerDrafts({
+	}).catch((error) => {
+		database = undefined;
+		throw error;
+	}));
+}
+
+export async function loadComposerDrafts(workspace: string) {
+	const recoveryPrefix = `wingman-pending-drafts:${workspace}:`;
+	const recoveryKey = recoveryPrefix + crypto.randomUUID();
+	const recoveredJournals = new Map<string, string>();
+	const registry = new ComposerDrafts({
 		recover() {
 			const records: SavedDraft[] = [];
 			for (let index = 0; index < localStorage.length; index++) {
@@ -346,25 +395,23 @@ export async function initializeComposerDrafts(workspace: string) {
 			recoveredJournals.clear();
 		},
 		async read() {
-			database = await ready;
+			const db = await draftDatabase();
+			// Keys are [workspace, draft id] encoded as JSON. Don't deserialize
+			// attachments belonging to every other chat folder on each switch.
+			const prefix = JSON.stringify([workspace]).slice(0, -1) + ",";
 			return new Promise((resolve, reject) => {
-				const request = database
+				const request = db
 					.transaction("drafts")
 					.objectStore("drafts")
-					.getAll();
-				request.onsuccess = () =>
-					resolve(
-						request.result
-							.filter((r) => r.workspace === workspace)
-							.map((r) => r.value),
-					);
+					.getAll(IDBKeyRange.bound(prefix, prefix + "\uffff"));
+				request.onsuccess = () => resolve(request.result.map((r) => r.value));
 				request.onerror = () => reject(request.error);
 			});
 		},
 		async write(value) {
-			database = await ready;
+			const db = await draftDatabase();
 			return new Promise<void>((resolve, reject) => {
-				const tx = database.transaction("drafts", "readwrite");
+				const tx = db.transaction("drafts", "readwrite");
 				tx.objectStore("drafts").put({
 					key: JSON.stringify([workspace, value.tab.id]),
 					workspace,
@@ -376,13 +423,23 @@ export async function initializeComposerDrafts(workspace: string) {
 		},
 	});
 	await registry.load();
-	window.addEventListener("pagehide", () => {
+	return registry;
+}
+
+export function protectComposerDrafts(registry: ComposerDrafts) {
+	const hide = () => {
 		if (registry.needsProtection()) registry.protectPending();
-	});
-	window.addEventListener("beforeunload", (event) => {
+	};
+	const unload = (event: BeforeUnloadEvent) => {
 		if (registry.needsProtection() && !registry.protectPending()) {
 			event.preventDefault();
 			event.returnValue = "";
 		}
-	});
+	};
+	window.addEventListener("pagehide", hide);
+	window.addEventListener("beforeunload", unload);
+	return () => {
+		window.removeEventListener("pagehide", hide);
+		window.removeEventListener("beforeunload", unload);
+	};
 }

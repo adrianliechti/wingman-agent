@@ -62,7 +62,7 @@ import { FilePicker } from "./FilePicker";
 import type { ChatHit } from "../state/fleet";
 import { AgentPicker } from "./AgentPicker";
 import { ModelPicker } from "./ModelPicker";
-import { ModePicker } from "./ModePicker";
+import { ComposerFolderPicker } from "./ComposerFolderPicker";
 import { CommandPicker } from "./CommandPicker";
 import { TurnQueue } from "./TurnQueue";
 import { IncompleteTurnNotice } from "./chat/IncompleteTurnNotice";
@@ -73,6 +73,9 @@ export interface ChatPanelProps {
 	draftId: string;
 	sessionId?: string;
 	onSelectBackend: (id: string) => void;
+	onBrowseFiles: () => void;
+	onChangeFolder?: (folder?: string | null) => void;
+	switchingFolder: boolean;
 	placeholder?: string;
 	entries: ChatEntry[];
 	phase: Phase;
@@ -168,6 +171,9 @@ export function ChatPanel({
 	draftId,
 	sessionId,
 	onSelectBackend,
+	onBrowseFiles,
+	onChangeFolder,
+	switchingFolder,
 	placeholder = "Message Wingman…",
 	entries,
 	phase,
@@ -192,7 +198,7 @@ export function ChatPanel({
 	onSeedConsumed,
 }: ChatPanelProps) {
 	const scheme = useColorScheme();
-	const temporary = useWorkspaceInfo()?.temporary ?? false;
+	const workspace = useWorkspaceInfo();
 	const toast = useToast();
 	const { settings, setSettings, retryModels } = useSessionSettings(
 		sessionId,
@@ -226,8 +232,6 @@ export function ChatPanel({
 	}, [queueSettling]);
 	const showQueue =
 		pendingInputs.length > 0 && (!queueSettling || revealSettling);
-	const historyPadding =
-		entries.length === 0 ? "" : showQueue ? "pb-56" : "pb-24";
 	const containerRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
 	const spacerRef = useRef<HTMLDivElement>(null);
@@ -683,8 +687,21 @@ export function ChatPanel({
 		setAwayFromLatest(away);
 		if (!away) setSeenOutput(latestOutput);
 	});
+	// A new agent can allocate its chat before the first message. Keep the
+	// composer centered through both creation and the first subscription.
+	const [startupSettings, setStartupSettings] = useState(() =>
+		isDraft(sessionId ?? "") ? settings : null,
+	);
+	const agentLoading =
+		loading &&
+		entries.length === 0 &&
+		(startupSettings !== null || isDraft(sessionId ?? ""));
+	// Keep the previous labels in place until the new agent reports its own
+	// configuration. Only the live settings can be edited or sent.
+	const pickerSettings =
+		agentLoading && startupSettings ? startupSettings : settings;
 	const transcriptView =
-		loading && entries.length === 0
+		loading && !agentLoading && entries.length === 0
 			? "loading"
 			: loadError
 				? "error"
@@ -696,6 +713,7 @@ export function ChatPanel({
 		if (transcriptView !== "entries" || !content) return;
 		const observer = new ResizeObserver(() => handleTranscriptResize());
 		observer.observe(content);
+		if (containerRef.current) observer.observe(containerRef.current);
 		return () => observer.disconnect();
 	}, [transcriptView]);
 
@@ -1020,9 +1038,12 @@ export function ChatPanel({
 		void addImageFiles(pasted);
 	};
 
+	const starting =
+		transcriptView === "empty" && !showQueue && !prompts.length && !incomplete;
 	return (
 		<div
-			className="h-full relative overflow-hidden bg-bg"
+			data-session-start={starting || undefined}
+			className="chat-panel relative flex h-full flex-col overflow-hidden bg-bg"
 			onDragEnter={handleDragEnter}
 			onDragOver={handleDragOver}
 			onDragLeave={handleDragLeave}
@@ -1044,7 +1065,11 @@ export function ChatPanel({
 			)}
 			<div
 				data-chat-history
-				className={`h-full overflow-y-auto [overflow-anchor:none] ${historyPadding}`}
+				className={
+					starting
+						? "hidden"
+						: "min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+				}
 				ref={containerRef}
 			>
 				{transcriptView === "loading" ? (
@@ -1057,23 +1082,11 @@ export function ChatPanel({
 							{loadError}
 						</div>
 					</div>
-				) : transcriptView === "empty" ? (
-					<div className="flex h-full items-center justify-center px-4">
-						<div className="flex max-w-sm flex-col items-center text-center">
-							<img
-								src={scheme === "light" ? "/icon_light.svg" : "/icon_dark.svg"}
-								alt="Wingman"
-								className="w-20 h-20 mb-4 opacity-80"
-							/>
-							<div className="text-[13px] text-fg-dim leading-relaxed">
-								{temporary
-									? "Temporary chat. Its files and conversation are removed once no window shows it."
-									: "Ask me to write code, fix bugs, explore files, or run commands."}
-							</div>
-						</div>
-					</div>
-				) : (
-					<div className="mx-auto w-full max-w-4xl px-4 py-4" ref={contentRef}>
+				) : transcriptView === "empty" ? null : (
+					<div
+						className="chat-column chat-transcript mx-auto w-full"
+						ref={contentRef}
+					>
 						{turns.length > 80 ? (
 							<VirtualTurns
 								turns={turns}
@@ -1103,9 +1116,18 @@ export function ChatPanel({
 				<div ref={spacerRef} aria-hidden style={{ height: 0 }} />
 			</div>
 
-			<div className="absolute bottom-0 left-0 right-0 z-20">
-				<div className="h-6 bg-gradient-to-t from-bg to-transparent pointer-events-none" />
-				<div className="mx-auto w-full max-w-4xl bg-bg px-4 pb-3">
+			<div className="chat-dock z-20 shrink-0 overflow-y-auto">
+				<div className="chat-column mx-auto w-full">
+					{starting && (
+						<div className="session-greeting relative text-center">
+							<h1>What are we building?</h1>
+							<img
+								src={scheme === "light" ? "/icon_light.svg" : "/icon_dark.svg"}
+								alt="Wingman"
+								className="absolute -bottom-1 right-6 size-14"
+							/>
+						</div>
+					)}
 					{activity && (
 						<div
 							role="status"
@@ -1203,339 +1225,364 @@ export function ChatPanel({
 									conversation.stop();
 								}
 							}}
-							className="relative rounded-xl"
+							className="relative"
 						>
-							{editingQueueId && (
-								<div className="flex items-center justify-between px-2.5 pt-2 text-[10px] text-warning font-mono">
-									<span>Editing queued message</span>
-									<button
-										type="button"
-										className="text-fg-dim hover:text-fg"
-										onClick={() => draft.cancelQueueEdit()}
-									>
-										Cancel
-									</button>
-								</div>
-							)}
-							{showSkills && (
-								<CommandPicker
-									anchor={composer}
-									skills={skillMatches}
-									active={activeSkill}
-									onSelect={selectSkill}
-									onHover={setSkillActive}
-									onClose={() => setDismissedToken(tokenKey)}
-								/>
-							)}
-							{files.length + shownAttachments.length > 0 && (
-								<div className="flex flex-wrap gap-1 px-2.5 pt-2">
-									{files.map((p) => {
-										const name = p.split("/").pop() || p;
-										return (
-											<span
-												key={p}
-												className="group flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-active text-[11px] text-fg-muted font-mono"
-												title={p}
+							<div data-composer-surface>
+								{editingQueueId && (
+									<div className="flex items-center justify-between px-2.5 pt-2 text-[10px] text-warning font-mono">
+										<span>Editing queued message</span>
+										<button
+											type="button"
+											className="text-fg-dim hover:text-fg"
+											onClick={() => draft.cancelQueueEdit()}
+										>
+											Cancel
+										</button>
+									</div>
+								)}
+								{showSkills && (
+									<CommandPicker
+										anchor={composer}
+										skills={skillMatches}
+										active={activeSkill}
+										onSelect={selectSkill}
+										onHover={setSkillActive}
+										onClose={() => setDismissedToken(tokenKey)}
+									/>
+								)}
+								{files.length + shownAttachments.length > 0 && (
+									<div className="flex flex-wrap gap-1 px-2.5 pt-2">
+										{files.map((p) => {
+											const name = p.split("/").pop() || p;
+											return (
+												<span
+													key={p}
+													className="group flex items-center gap-1 px-1.5 py-0.5 rounded bg-bg-active text-[11px] text-fg-muted font-mono"
+													title={p}
+												>
+													<span className="truncate max-w-[180px]">{name}</span>
+													<button
+														type="button"
+														className="text-fg-dim hover:text-fg cursor-pointer"
+														onClick={() => removeFile(p)}
+														aria-label="Remove file"
+													>
+														<X size={10} />
+													</button>
+												</span>
+											);
+										})}
+										{shownAttachments.map((attachment, i) => (
+											<AttachmentChip
+												key={`attachment-${i}`}
+												attachment={attachment}
 											>
-												<span className="truncate max-w-[180px]">{name}</span>
 												<button
 													type="button"
 													className="text-fg-dim hover:text-fg cursor-pointer"
-													onClick={() => removeFile(p)}
-													aria-label="Remove file"
+													onClick={() => removeAttachment(attachment)}
+													aria-label="Remove attachment"
+												>
+													<X size={10} />
+												</button>
+											</AttachmentChip>
+										))}
+									</div>
+								)}
+
+								{images.length > 0 && (
+									<div className="flex flex-wrap gap-1.5 px-2.5 pt-2">
+										{images.map((img) => (
+											<span
+												key={img.id}
+												className="group relative inline-flex items-center rounded overflow-hidden bg-bg-active"
+												title={img.name || "image"}
+											>
+												<img
+													src={img.dataUrl}
+													alt={img.name || "image"}
+													className="block w-12 h-12 object-cover"
+												/>
+												<button
+													type="button"
+													className="absolute top-0.5 right-0.5 w-4 h-4 flex items-center justify-center rounded-full bg-bg/80 text-fg-dim hover:text-fg cursor-pointer"
+													onClick={() => removeImage(img.id)}
+													aria-label="Remove image"
 												>
 													<X size={10} />
 												</button>
 											</span>
-										);
-									})}
-									{shownAttachments.map((attachment, i) => (
-										<AttachmentChip
-											key={`attachment-${i}`}
-											attachment={attachment}
-										>
-											<button
-												type="button"
-												className="text-fg-dim hover:text-fg cursor-pointer"
-												onClick={() => removeAttachment(attachment)}
-												aria-label="Remove attachment"
-											>
-												<X size={10} />
-											</button>
-										</AttachmentChip>
-									))}
-								</div>
-							)}
-
-							{images.length > 0 && (
-								<div className="flex flex-wrap gap-1.5 px-2.5 pt-2">
-									{images.map((img) => (
-										<span
-											key={img.id}
-											className="group relative inline-flex items-center rounded overflow-hidden bg-bg-active"
-											title={img.name || "image"}
-										>
-											<img
-												src={img.dataUrl}
-												alt={img.name || "image"}
-												className="block w-12 h-12 object-cover"
-											/>
-											<button
-												type="button"
-												className="absolute top-0.5 right-0.5 w-4 h-4 flex items-center justify-center rounded-full bg-bg/80 text-fg-dim hover:text-fg cursor-pointer"
-												onClick={() => removeImage(img.id)}
-												aria-label="Remove image"
-											>
-												<X size={10} />
-											</button>
-										</span>
-									))}
-								</div>
-							)}
-
-							<div className="px-3 pt-2">
-								<textarea
-									ref={textareaRef}
-									autoFocus
-									className="chat-composer-textarea field-sizing-content w-full appearance-none bg-transparent text-fg text-[13px] resize-none leading-relaxed placeholder:text-fg-dim max-h-[40vh] overflow-y-auto"
-									value={input}
-									onChange={(e) => {
-										historyIdxRef.current = null;
-										draft.update({ text: e.target.value });
-										setCaret(e.target.selectionStart);
-									}}
-									onSelect={(e) =>
-										setCaret((e.target as HTMLTextAreaElement).selectionStart)
-									}
-									onKeyDown={handleKeyDown}
-									onKeyUp={(e) => {
-										if (e.key === " ") endSpaceHold(true);
-									}}
-									onBlur={() => endSpaceHold(true)}
-									onPaste={handlePaste}
-									data-dictation={voiceAvailable ? voice.phase : undefined}
-									placeholder={placeholder}
-									rows={1}
-								/>
-							</div>
-
-							<div className="flex flex-wrap items-center justify-between px-1.5 pb-1.5 pt-1 gap-1">
-								<div className="flex flex-1 items-center gap-0 min-w-7">
-									<div className="relative flex shrink-0 items-center">
-										<button
-											ref={setFilePickerButton}
-											type="button"
-											className="w-7 h-7 flex items-center justify-center rounded text-fg-dim hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors"
-											onClick={() => setShowPicker((s) => !s)}
-											title="Add context"
-										>
-											<Plus size={14} />
-										</button>
-										{showPicker && (
-											<FilePicker
-												anchor={filePickerButton}
-												chat={sessionId}
-												onSelect={addFile}
-												onSelectChat={addChat}
-												onClose={() => setShowPicker(false)}
-												onUpload={() => {
-													setShowPicker(false);
-													imageInputRef.current?.click();
-												}}
-											/>
-										)}
+										))}
 									</div>
-									<input
-										ref={imageInputRef}
-										type="file"
-										accept="image/*"
-										multiple
-										className="hidden"
+								)}
+
+								<div className="composer-entry">
+									<textarea
+										ref={textareaRef}
+										autoFocus
+										className="chat-composer-textarea field-sizing-content w-full min-w-0 appearance-none bg-transparent text-fg text-sm resize-none leading-[1.55] placeholder:text-fg-dim max-h-[40vh] overflow-y-auto"
+										value={input}
 										onChange={(e) => {
-											if (e.target.files) void addImageFiles(e.target.files);
-											e.target.value = "";
+											historyIdxRef.current = null;
+											draft.update({ text: e.target.value });
+											setCaret(e.target.selectionStart);
 										}}
+										onSelect={(e) =>
+											setCaret((e.target as HTMLTextAreaElement).selectionStart)
+										}
+										onKeyDown={handleKeyDown}
+										onKeyUp={(e) => {
+											if (e.key === " ") endSpaceHold(true);
+										}}
+										onBlur={() => endSpaceHold(true)}
+										onPaste={handlePaste}
+										data-dictation={voiceAvailable ? voice.phase : undefined}
+										placeholder={placeholder}
+										rows={1}
 									/>
-									<AgentPicker
-										currentId={
-											sessionId
-												? workspaceClient().backendOf(sessionId)
+									<div className="composer-context flex items-center">
+										<div className="relative flex shrink-0 items-center">
+											<button
+												ref={setFilePickerButton}
+												type="button"
+												className="toolbar-button cursor-pointer"
+												onClick={() => setShowPicker((s) => !s)}
+												title="Add context"
+											>
+												<Plus size={18} />
+											</button>
+											{showPicker && (
+												<FilePicker
+													anchor={filePickerButton}
+													chat={sessionId}
+													onSelect={addFile}
+													onSelectChat={addChat}
+													onClose={() => setShowPicker(false)}
+													onUpload={() => {
+														setShowPicker(false);
+														imageInputRef.current?.click();
+													}}
+												/>
+											)}
+										</div>
+										<input
+											ref={imageInputRef}
+											type="file"
+											accept="image/*"
+											multiple
+											className="hidden"
+											onChange={(e) => {
+												if (e.target.files) void addImageFiles(e.target.files);
+												e.target.value = "";
+											}}
+										/>
+									</div>
+
+									{/* Send stays right-most; run-only controls appear to its left so nothing visible moves. */}
+									<div className="composer-actions flex shrink-0 items-center gap-1">
+										{isActive && !editingQueueId && hasDraft && (
+											<button
+												type="button"
+												className={composerIconButton}
+												disabled={blocked}
+												onClick={() => void handleSubmit("follow_up")}
+												title="Queue after current turn (Alt+Enter)"
+												aria-label="Queue after current turn (Alt+Enter)"
+											>
+												<ListEnd size={14} />
+											</button>
+										)}
+										{isActive && (
+											<button
+												type="button"
+												className={composerIconButton}
+												title="Stop (Esc)"
+												aria-label="Stop (Esc)"
+												disabled={!available}
+												onClick={() => onCancel()}
+											>
+												<Square size={11} fill="currentColor" />
+											</button>
+										)}
+										{conversationActive && (
+											// Read out for screen readers; the meter and icons show it.
+											<span role="status" className="sr-only">
+												{conversation.phase === "connecting"
+													? "Connecting…"
+													: conversation.muted
+														? "Muted"
+														: conversation.phase === "speaking"
+															? "Speaking…"
+															: "Listening…"}
+											</span>
+										)}
+										{conversation.phase === "connecting" && (
+											<span className="flex h-7 w-7 items-center justify-center text-fg-muted">
+												<Loader2 size={14} className="animate-spin" />
+											</span>
+										)}
+										{conversationActive &&
+											conversation.phase !== "connecting" && (
+												// The level meter is the mute button; hovering shows what a click does.
+												<button
+													type="button"
+													className={`group ${composerIconButton}`}
+													onClick={conversation.toggleMuted}
+													aria-label={
+														conversation.muted
+															? "Unmute microphone"
+															: "Mute microphone"
+													}
+													title={
+														conversation.muted
+															? "Unmute microphone"
+															: "Mute microphone"
+													}
+												>
+													{!conversation.muted && (
+														<span className="group-hover:hidden group-focus-visible:hidden">
+															<VoiceMeter level={conversation.level} />
+														</span>
+													)}
+													<MicOff
+														size={14}
+														className={
+															conversation.muted
+																? undefined
+																: "hidden group-hover:block group-focus-visible:block"
+														}
+													/>
+												</button>
+											)}
+										{conversationActive && (
+											<button
+												type="button"
+												className={composerIconButton}
+												onMouseDown={(e) => e.preventDefault()}
+												onClick={conversation.stop}
+												aria-label="End voice conversation"
+												title="End voice conversation · Esc"
+											>
+												<PhoneOff size={14} />
+											</button>
+										)}
+										{voice.phase !== "idle" && (
+											<span
+												role="status"
+												className="flex h-7 w-7 items-center justify-center text-fg-muted"
+											>
+												<span className="sr-only">
+													{voice.phase === "recording"
+														? "Listening…"
+														: "Transcribing…"}
+												</span>
+												{voice.phase === "recording" ? (
+													<VoiceMeter level={voice.level} />
+												) : (
+													<Loader2 size={14} className="animate-spin" />
+												)}
+											</span>
+										)}
+										<button
+											type="button"
+											className="flex h-7 w-7 items-center justify-center rounded-full bg-fg text-bg transition-colors hover:bg-fg-muted disabled:bg-bg-active disabled:text-fg-dim"
+											// Starting voice keeps focus in the composer so Esc can end it.
+											onMouseDown={
+												startsVoice ? (e) => e.preventDefault() : undefined
+											}
+											onClick={() => {
+												if (!startsVoice) return void handleSubmit();
+												endSpaceHold(false);
+												voice.cancel();
+												void conversation.start();
+											}}
+											disabled={startsVoice ? !available : blocked || !hasDraft}
+											title={
+												startsVoice
+													? "Start voice conversation"
+													: editingQueueId
+														? "Update queued message (Enter)"
+														: isActive
+															? "Steer current turn (Enter) · Queue with Alt+Enter"
+															: "Send (Enter)"
+											}
+										>
+											{startsVoice ? (
+												<Headphones size={16} />
+											) : (
+												<ArrowUp size={16} />
+											)}
+										</button>
+									</div>
+								</div>
+							</div>
+							<div
+								data-composer-settings
+								className="mt-1 flex min-w-0 items-center"
+							>
+								<AgentPicker
+									loading={agentLoading}
+									currentId={
+										sessionId
+											? workspaceClient().backendOf(sessionId)
+											: undefined
+									}
+									onSelect={(id) => {
+										if (!entries.length) setStartupSettings(pickerSettings);
+										onSelectBackend(id);
+									}}
+									newChat={
+										entries.length > 0 ||
+										phase !== "idle" ||
+										pendingInputs.length > 0
+									}
+									disabled={submitting}
+									modes={pickerSettings.modes}
+									mode={pickerSettings.mode}
+									unattended={pickerSettings.unattended}
+									onUnattendedChange={(unattended) =>
+										void setSettings({ unattended }).catch((error) =>
+											toast({
+												title: "Could not change unattended setting",
+												description: String(error),
+												tone: "error",
+											}),
+										)
+									}
+									onSelectMode={(mode) =>
+										void setSettings({ mode }).catch((error) =>
+											toast({
+												title: "Could not change mode",
+												description: String(error),
+												tone: "error",
+											}),
+										)
+									}
+								/>
+								{workspace?.name && (
+									<ComposerFolderPicker
+										workspace={workspace}
+										onChangeFolder={
+											(available || agentLoading) &&
+											entries.length === 0 &&
+											phase === "idle" &&
+											pendingInputs.length === 0 &&
+											prompts.length === 0 &&
+											!conversationActive &&
+											!submitting
+												? onChangeFolder
 												: undefined
 										}
-										onSelect={onSelectBackend}
-										newChat={
-											entries.length > 0 ||
-											phase !== "idle" ||
-											pendingInputs.length > 0
-										}
-										disabled={submitting}
+										onBrowseFiles={onBrowseFiles}
+										switching={switchingFolder}
 									/>
-									<ModePicker
-										modes={settings.modes}
-										current={settings.mode}
-										unattended={settings.unattended}
-										onUnattendedChange={(unattended) =>
-											void setSettings({ unattended }).catch((error) =>
-												toast({
-													title: "Could not change unattended setting",
-													description: String(error),
-													tone: "error",
-												}),
-											)
-										}
-										onSelect={(mode) =>
-											void setSettings({ mode }).catch((error) =>
-												toast({
-													title: "Could not change mode",
-													description: String(error),
-													tone: "error",
-												}),
-											)
-										}
-									/>
-									<ModelPicker
-										settings={settings}
-										setSettings={setSettings}
-										retryModels={retryModels}
-									/>
-								</div>
-
-								{/* Send stays right-most; run-only controls appear to its left so nothing visible moves. */}
-								<div className="flex shrink-0 items-center gap-1">
-									{isActive && !editingQueueId && hasDraft && (
-										<button
-											type="button"
-											className={composerIconButton}
-											disabled={blocked}
-											onClick={() => void handleSubmit("follow_up")}
-											title="Queue after current turn (Alt+Enter)"
-											aria-label="Queue after current turn (Alt+Enter)"
-										>
-											<ListEnd size={14} />
-										</button>
-									)}
-									{isActive && (
-										<button
-											type="button"
-											className={composerIconButton}
-											title="Stop (Esc)"
-											aria-label="Stop (Esc)"
-											disabled={!available}
-											onClick={() => onCancel()}
-										>
-											<Square size={11} fill="currentColor" />
-										</button>
-									)}
-									{conversationActive && (
-										// Read out for screen readers; the meter and icons show it.
-										<span role="status" className="sr-only">
-											{conversation.phase === "connecting"
-												? "Connecting…"
-												: conversation.muted
-													? "Muted"
-													: conversation.phase === "speaking"
-														? "Speaking…"
-														: "Listening…"}
-										</span>
-									)}
-									{conversation.phase === "connecting" && (
-										<span className="flex h-7 w-7 items-center justify-center text-fg-muted">
-											<Loader2 size={14} className="animate-spin" />
-										</span>
-									)}
-									{conversationActive &&
-										conversation.phase !== "connecting" && (
-											// The level meter is the mute button; hovering shows what a click does.
-											<button
-												type="button"
-												className={`group ${composerIconButton}`}
-												onClick={conversation.toggleMuted}
-												aria-label={
-													conversation.muted
-														? "Unmute microphone"
-														: "Mute microphone"
-												}
-												title={
-													conversation.muted
-														? "Unmute microphone"
-														: "Mute microphone"
-												}
-											>
-												{!conversation.muted && (
-													<span className="group-hover:hidden group-focus-visible:hidden">
-														<VoiceMeter level={conversation.level} />
-													</span>
-												)}
-												<MicOff
-													size={14}
-													className={
-														conversation.muted
-															? undefined
-															: "hidden group-hover:block group-focus-visible:block"
-													}
-												/>
-											</button>
-										)}
-									{conversationActive && (
-										<button
-											type="button"
-											className={composerIconButton}
-											onMouseDown={(e) => e.preventDefault()}
-											onClick={conversation.stop}
-											aria-label="End voice conversation"
-											title="End voice conversation · Esc"
-										>
-											<PhoneOff size={14} />
-										</button>
-									)}
-									{voice.phase !== "idle" && (
-										<span
-											role="status"
-											className="flex h-7 w-7 items-center justify-center text-fg-muted"
-										>
-											<span className="sr-only">
-												{voice.phase === "recording"
-													? "Listening…"
-													: "Transcribing…"}
-											</span>
-											{voice.phase === "recording" ? (
-												<VoiceMeter level={voice.level} />
-											) : (
-												<Loader2 size={14} className="animate-spin" />
-											)}
-										</span>
-									)}
-									<button
-										type="button"
-										className="flex h-7 w-7 items-center justify-center rounded-full bg-fg text-bg transition-colors hover:bg-fg-muted disabled:bg-bg-active disabled:text-fg-dim"
-										// Starting voice keeps focus in the composer so Esc can end it.
-										onMouseDown={
-											startsVoice ? (e) => e.preventDefault() : undefined
-										}
-										onClick={() => {
-											if (!startsVoice) return void handleSubmit();
-											endSpaceHold(false);
-											voice.cancel();
-											void conversation.start();
-										}}
-										disabled={startsVoice ? !available : blocked || !hasDraft}
-										title={
-											startsVoice
-												? "Start voice conversation"
-												: editingQueueId
-													? "Update queued message (Enter)"
-													: isActive
-														? "Steer current turn (Enter) · Queue with Alt+Enter"
-														: "Send (Enter)"
-										}
-									>
-										{startsVoice ? (
-											<Headphones size={14} />
-										) : (
-											<ArrowUp size={14} />
-										)}
-									</button>
-								</div>
+								)}
+								<ModelPicker
+									settings={pickerSettings}
+									disabled={agentLoading}
+									setSettings={setSettings}
+									retryModels={retryModels}
+								/>
 							</div>
 						</div>
 					}

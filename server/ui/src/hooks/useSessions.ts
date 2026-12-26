@@ -34,10 +34,6 @@ export function useSessions() {
 		sessions,
 		act,
 		subscribe: client.subscribe,
-		observe: (keys: string[]) => {
-			const releases = keys.map((key) => client.watch(key));
-			return () => releases.forEach((release) => release());
-		},
 		sendChat: async (
 			key: string,
 			text: string,

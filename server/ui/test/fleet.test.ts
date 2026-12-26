@@ -556,3 +556,33 @@ test("context offers the other chats, newest first, and archived ones on search"
 		"ahp-chat:/Login redesign",
 	);
 });
+
+test("private session folders share one sidebar group but open their own directory", () => {
+	const privateChat = (id: string) =>
+		fleetSession(
+			summary(id, IDLE, undefined, {
+				project: { uri: "file:///chats/" + id, displayName: "Session files" },
+				_meta: { "wingman.sessionFolder": true },
+			}),
+		);
+	const entries = [privateChat("one"), privateChat("two")];
+	const query = { filter: "all" as const, here: () => false, now };
+	const grouped = groupFleet(entries, query);
+	assert.deepEqual(
+		grouped.map((g) => g.label),
+		["Today"],
+	);
+	const project = fleetSession(
+		summary("other", IDLE, undefined, {
+			project: { uri: "file:///other", displayName: "Project" },
+		}),
+	);
+	const mixed = groupFleet([...entries, project], query);
+	assert.equal(mixed.length, 2);
+	const sessions = mixed.find((g) => g.id === "session-folders")!;
+	assert.ok(!sessions.project);
+	assert.deepEqual(sessions.sessions.map((s) => s.project?.uri).sort(), [
+		"file:///chats/one",
+		"file:///chats/two",
+	]);
+});

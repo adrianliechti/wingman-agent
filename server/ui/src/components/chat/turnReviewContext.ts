@@ -5,4 +5,5 @@ export const TurnReviewsContext = createContext<{
 	reviews: Map<string, TurnReview>;
 	available: boolean;
 	active: boolean;
+	onOpenChanges?: (turnId: string, path?: string) => void;
 }>({ session: "", reviews: new Map(), available: false, active: false });

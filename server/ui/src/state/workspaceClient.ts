@@ -57,11 +57,15 @@ export type Bootstrap = WorkspaceScope & {
 export function windowProject(): string | null {
 	return new URLSearchParams(location.search).get("project");
 }
-/** The address of a project's window, opening a chat there when one is given. */
-export function projectHref(
+export type ProjectChat = { backend: string; id: string };
+export type ChangeProject = (
 	project: string,
-	chat?: { backend: string; id: string },
-): string {
+	chat: ProjectChat | undefined,
+	signal: AbortSignal,
+	confirm: () => Promise<boolean>,
+) => Promise<void>;
+/** The address of a project's window, opening a chat there when one is given. */
+export function projectHref(project: string, chat?: ProjectChat): string {
 	const path = chat
 		? `/${encodeURIComponent(chat.backend)}/${encodeURIComponent(chat.id)}`
 		: "/";
@@ -88,16 +92,11 @@ async function requestWorkspace(
 		response.status,
 	);
 }
-/** Opens a project on the host before a window moves there: one that cannot
- * open, such as a folder that is gone, leaves the window where it is. */
-export async function openProject(
-	project: string,
+export async function fetchWorkspace(
+	project = windowProject(),
 	signal?: AbortSignal,
-): Promise<void> {
-	await requestWorkspace(project, signal);
-}
-export async function fetchWorkspace(): Promise<WorkspaceInfo & Bootstrap> {
-	const response = await requestWorkspace(windowProject());
+): Promise<WorkspaceInfo> {
+	const response = await requestWorkspace(project, signal);
 	const scope = (await response.json()) as WorkspaceInfo;
 	if (
 		scope.protocol !== 2 ||
@@ -199,8 +198,6 @@ export class WorkspaceClient {
 	};
 	start() {
 		this.ahp.start();
-		// Changeset actions are the client's only signal that workspace changes moved.
-		this.changesets.watch(this.changesets.layer());
 	}
 	stop() {
 		this.changesets.close();
@@ -252,6 +249,54 @@ export class WorkspaceClient {
 	}
 	private announce(from: string, to: string) {
 		for (const listener of this.redirectListeners) listener(from, to);
+	}
+	/** Hold the destination subscription until the new view takes over. The
+	 * current chat stays mounted and read receipts follow only the visible one. */
+	async openChat(
+		key: string,
+		signal: AbortSignal,
+		show: (id: string) => void | Promise<void>,
+	): Promise<void> {
+		signal.throwIfAborted();
+		const release = this.watch(key);
+		try {
+			const target = await new Promise<string>((resolve, reject) => {
+				const check = () => {
+					const view = this.store.getSnapshot()[key];
+					const alias = this.redirects.get(key);
+					if (alias) resolve(alias);
+					else if (view?.status === "ready") resolve(key);
+					else if (view?.status === "deleted")
+						reject(new Error("This session is no longer available."));
+					else if (view?.status === "error")
+						reject(new Error(view.error || "Could not load the session."));
+					else if (!this.getConnected())
+						reject(new Error("The workspace is disconnected."));
+					else return;
+					finish();
+				};
+				const abort = () => {
+					finish();
+					reject(signal.reason);
+				};
+				const unsubscribe = this.store.subscribe(check);
+				const offRedirect = this.onRedirect(check);
+				const offConnection = this.subscribeConnection(check);
+				const finish = () => {
+					unsubscribe();
+					offRedirect();
+					offConnection();
+					signal.removeEventListener("abort", abort);
+				};
+				signal.addEventListener("abort", abort);
+				check();
+			});
+			signal.throwIfAborted();
+			if (target !== key) return this.openChat(target, signal, show);
+			await show(key);
+		} finally {
+			release();
+		}
 	}
 	watch(key: string): () => void {
 		if (isDraft(key)) return () => {};
@@ -737,12 +782,13 @@ export class WorkspaceClient {
 }
 
 let client: WorkspaceClient;
-export function initializeWorkspace(scope: Bootstrap) {
-	client?.stop();
-	client = new WorkspaceClient(scope);
+export function setWorkspaceClient(
+	next: WorkspaceClient,
+): WorkspaceClient | undefined {
+	const previous = client;
+	client = next;
 	setWorkspaceHTTP(client.http);
-	client.start();
-	return client;
+	return previous;
 }
 export function workspaceClient(): WorkspaceClient {
 	return client;

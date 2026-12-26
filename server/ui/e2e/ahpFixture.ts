@@ -23,6 +23,7 @@ export type FixtureSession = Saved & {
 	listed?: {
 		status?: number;
 		activity?: string;
+		sessionFolder?: boolean;
 		changes?: { additions: number; deletions: number; files: number };
 		project?: { uri: string; displayName: string };
 	};
@@ -70,6 +71,7 @@ export class AHPFixture {
 	sequence = 0;
 	directory = "";
 	onLoad = (_session: FixtureSession) => {};
+	beforeChat?: (session: FixtureSession) => Promise<void>;
 	/** Whether the host lists a session, as an agent that has not started lists none. */
 	listable = (_session: FixtureSession) => true;
 	onCreate?: (params: any) => Promise<FixtureSession>;
@@ -115,6 +117,9 @@ export class AHPFixture {
 				: {}),
 			...(session.listed?.changes ? { changes: session.listed.changes } : {}),
 			...(session.listed?.project ? { project: session.listed.project } : {}),
+			...(session.listed?.sessionFolder
+				? { _meta: { "wingman.sessionFolder": true } }
+				: {}),
 			createdAt: session.updated_at,
 			modifiedAt: session.updated_at,
 			defaultChat: chatURI(session.resource),
@@ -603,6 +608,8 @@ export class AHPFixture {
 					}
 					if (session && request.method === "subscribe") {
 						this.onLoad(session);
+						if (p.channel !== session.resource && this.beforeChat)
+							await this.beforeChat(session);
 						const peers = this.subscriptions.get(p.channel) ?? new Set();
 						peers.add(socket);
 						this.subscriptions.set(p.channel, peers);
