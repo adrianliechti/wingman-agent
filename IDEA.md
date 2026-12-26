@@ -12,10 +12,10 @@ for the editor. Last refreshed 2026-12-26.
 4. **Worktree follow-ups** — start a session in a worktree from the web UI and the desktop app; list and apply an agent's pending changes there ([docs](docs/agents.md#worktrees) cover what the CLI and the agent do today).
 5. **`/goal`** — persisted objective, independent evaluator decides "done", token/time budget (CC, Codex, AG).
 6. **Session ergonomics** — edit-earlier-message-and-fork, rename + content search (CC, Codex, AG); `/btw` gets read-only tools and follow-up questions, and reaches the web UI (AG, Codex); fork a session whose folder is gone into the current one (Pi).
-7. **MCP context cost** — tool search / deferred schemas (CC, Codex, Pi); exposure per server: direct, deferred or code mode only (Pi); a call to a tool not loaded yet returns its schema (CC). Code mode ([docs](docs/code-mode.md)) keeps intermediate results out of context; next, drop MCP schemas from the tool list and let scripts look signatures up, as Pi's `searchTools()` and `describeNamespace()` do.
+7. **MCP context cost** — tool search / deferred schemas (CC, Codex, Pi); exposure per server: direct, deferred or code mode only (Pi); a call to a tool not loaded yet returns its schema (CC). Code mode (on `feature/code-mode`) keeps intermediate results out of context; next, drop MCP schemas from the tool list and let scripts look signatures up, as Pi's `searchTools()` and `describeNamespace()` do.
 8. **Commentable artifacts** — inline comments on plans, diffs, screenshots → "Proceed" or send all as one review (AG).
 9. **Browser agent** — screenshots, console, DOM, recordings (CC, Codex, AG); downloads wait for approval, and cross-site frames load signed out and stay out of the agent's view (AG).
-10. **Workflows** — code mode scripts that fan out to subagents and combine their results (AG `run_workflow`, also Python; CC workflows); a script can already call `agent`, not yet measured. AG `/swarm` instead coordinates workers over a shared message board.
+10. **Workflows** — code mode scripts that fan out to subagents and combine their results (AG `run_workflow`, also Python; CC workflows); on `feature/code-mode` a script can call `agent`, not yet measured. AG `/swarm` instead coordinates workers over a shared message board.
 
 ## Agent & CLI
 

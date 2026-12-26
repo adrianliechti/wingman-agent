@@ -11,9 +11,10 @@ come from skills. See [customization](../../../README.md#customize-your-workflow
   `models/<variant>/mode_agent.txt`. Only Claude and GPT models have
   variants; every other model uses the fallback, `mode_agent.txt`. Plan and
   unattended mode have shared templates.
-- **Routing** uses the longest normalized model-name prefix, and
-  `variantRoutes` in `prompt.go` maps models with the same adapted
-  instructions to one directory. Prefix routing gives a new minor version an
+- **Routing** uses the longest normalized model-name prefix. The
+  [model catalog](../../model/model.go) can set `AgentPrompt` to share a
+  template across models. A matching directory takes precedence. Prefix
+  routing gives a new minor version an
   older sibling's prompt without any error, so `routing_test.go` lists the
   directory every Claude and GPT catalog model must use; a new catalog model
   fails that test until its routing is decided.
@@ -22,18 +23,21 @@ come from skills. See [customization](../../../README.md#customize-your-workflow
   preservation, authorization, evidence, file tools and shell behavior.
   Delegation, code intelligence and web research have their own sections.
 - **Tool guidance** follows the configured tools in `SectionData.ToolNames`.
-  Web search, web fetch, and the shell can be turned off separately using
-  `DisableWebSearch`, `DisableWebFetch`, `DisableShell`, or the matching
-  `WINGMAN_DISABLE_*` variables. The lead
-  agent keeps its base instructions and tool schemas stable across mode
-  switches. The harness enforces the active restrictions at execution time.
+  Built-in tools cover local coding, delegation, chat history, questions
+  and scheduling. Shared browser tabs and MCP tools come from the host
+  or workspace. `DisableShell` disables shell commands and `DisableWebFetch`
+  disables tab sharing. The lead agent keeps its base instructions
+  and tool schemas stable across mode switches. The harness enforces the
+  active restrictions at execution time.
 - **File scope.** The session passes the same `fileReadRoots` to the file
   tools and to the prompt. With the default empty list, `read`, `grep`, and
   `glob` reach ordinary files outside the workspace and refuse credential
   stores; a host can confine them to the workspace and its own roots.
   File-tool writes stay in the workspace and the writable roots listed in the
   environment. A session with a shell is told to use it for a change outside
-  them.
+  them. List the roots once when the shell has the same writable directories.
+  A shell-only role or a linked checkout with extra Git directories gets
+  its own explicit list.
 - **`edit` and `delete`** have separate argument schemas and share one
   transaction for validation, undo metadata, and rollback. The lead agent's
   `edit` also takes `delete` entries and a `check` command that runs after
@@ -158,7 +162,7 @@ message history, and separately delivered session context are not counted.
 | Fable 5.2 | 20,102 | 9,551 | Short, with finishing and memory guidance |
 | Haiku 5.5 | 18,152 | 7,601 | Short, with guidance on finishing work and asking questions |
 
-- **Templates.** Sonnet 5.5 and Opus 5.5 share `models/claude-lean`. Fable
+- **Templates.** Sonnet 5.5, Sonnet 5.6 and Opus 5.5 share `models/claude-lean`. Fable
   5.2 is the lean prompt plus its own sections, and Mythos 5.2 has its own
   variant. Haiku 5.5 keeps its own longer structure, and every other Claude
   model uses the general `claude` template. The templates for Opus 5, Opus
@@ -221,7 +225,7 @@ destructive-target checks; personality, writing style, and update cadence
 stay GPT-specific. Formatting habits such as GLM 4.x's capitalized MUST rules
 were not kept.
 
-Its rules on acting, asking, and stopping use the wording of the captured
+Its rules on acting, asking, and stopping condense guidance from the captured
 prompts. Before 2026-11-22 it told the model to answer requests to "diagnose"
 without changing files and to "investigate read-only" while a goal was
 unclear, and Gemini 4 Carbon answered a reported test failure plus "can you
@@ -587,6 +591,28 @@ Small to 58 requests on each build and Mini to 67 → 63 with its extra
 `mode_switch` runs. Small also had one shell search blocked in Plan mode on
 each build. The initial context shrank consistently. The sample is too
 small to predict savings over a full task.
+
+## Measured on 2026-12-26
+
+The [three-model pilot](../../../bench/acpflow/input-results.md) uses
+GPT-6.2 Sol, Claude Sonnet 5.6 and Inkling 2 Small. The first uses the shorter
+GPT-6.2 template, Sonnet 5.6 uses the same route as Sonnet 5.5, and Inkling
+uses the shorter shared fallback. Every model has the same set of enabled
+functions for a given host, platform and role.
+
+Keep shared file boundaries in the environment, mode restrictions in
+the active mode and argument rules next to their parameters. Retain
+guidance that prevents expensive retries, especially exact paths, empty
+strings for deletion, and the fields needed to request shell permissions.
+In the pilot macOS ACP project with 21 tools, the definitions shrank from 27,569
+to 16,447 bytes. Removing description strings from both sets yields the same
+7,470 bytes of names and schemas.
+
+The [six-model follow-up](../../../bench/acpflow/tool-results.md) keeps 17
+direct tools in a coding session with a Git workspace. Delegation, chat
+history and scheduling remain available without a search step. The built-in
+agent omits web search, fetch, LSP calls and code mode. The editor and
+post-edit diagnostics still use language servers.
 
 ## Check a change
 

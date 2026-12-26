@@ -828,15 +828,6 @@ func (w *Workspace) GitHistory(ctx context.Context) ([]changes.GitCommit, error)
 	return w.Changes.History(ctx)
 }
 
-func (w *Workspace) GitInsights(ctx context.Context) (changes.GitInsightsResult, error) {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	if w.Changes == nil {
-		return changes.GitInsightsResult{}, changes.ErrNotGitRepository
-	}
-	return w.Changes.Insights(ctx)
-}
-
 func (w *Workspace) GitHistoryLimit(ctx context.Context, limit int) ([]changes.GitCommit, error) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()

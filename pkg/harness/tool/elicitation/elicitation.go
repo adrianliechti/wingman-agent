@@ -20,7 +20,7 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 		return nil
 	}
 
-	description := "Ask the user and wait only for a decision you cannot resolve. For cheap, reversible choices, proceed. The harness handles execution approvals."
+	description := "Ask only for necessary decisions. Execution approvals are separate."
 
 	return []tool.Tool{{
 		Name:        "elicit",
@@ -39,25 +39,25 @@ func Tools(elicit *tool.Elicitation) []tool.Tool {
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"question": map[string]any{"type": "string", "description": "Full question."},
-							"header":   map[string]any{"type": "string", "description": "Short label for multiple questions only."},
+							"question": map[string]any{"type": "string"},
+							"header":   map[string]any{"type": "string", "description": "Only for multiple questions."},
 							"options": map[string]any{
 								"type":        "array",
 								"minItems":    minOptions,
 								"maxItems":    maxOptions,
-								"description": "Omit for free text. Label the first choice (Recommended). Never add Other, the UI supplies it.",
+								"description": "Omit for free text. Mark first (Recommended). UI adds Other.",
 								"items": map[string]any{
 									"type": "object",
 									"properties": map[string]any{
-										"label":       map[string]any{"type": "string", "description": "Concise display text (1-5 words); returned verbatim when chosen."},
-										"description": map[string]any{"type": "string", "description": "What choosing this means; its tradeoff."},
-										"preview":     map[string]any{"type": "string", "description": "Code or mockup for single-select questions only."},
+										"label":       map[string]any{"type": "string", "description": "1-5 words, returned verbatim."},
+										"description": map[string]any{"type": "string"},
+										"preview":     map[string]any{"type": "string", "description": "Code or mockup, single-select only."},
 									},
 									"required":             []string{"label", "description"},
 									"additionalProperties": false,
 								},
 							},
-							"multi_select": map[string]any{"type": "boolean", "description": "Return multiple choices as a list.", "default": false},
+							"multi_select": map[string]any{"type": "boolean", "default": false},
 						},
 						"required":             []string{"question"},
 						"additionalProperties": false,

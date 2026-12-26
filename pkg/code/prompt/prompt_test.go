@@ -86,7 +86,10 @@ func TestVariantFor(t *testing.T) {
 			t.Errorf("%s should share the GPT-5.6 prompt", id)
 		}
 	}
-	for _, id := range []string{"claude-opus-5-5", "~anthropic/CLAUDE-OPUS-5.5:latest"} {
+	for _, id := range []string{
+		"claude-opus-5-5", "~anthropic/CLAUDE-OPUS-5.5:latest",
+		"claude-sonnet-5-6", "anthropic/claude-sonnet-5.6:latest",
+	} {
 		if VariantFor(id) != VariantFor("claude-sonnet-5-5") {
 			t.Errorf("%s should use the lean Claude prompt", id)
 		}
@@ -117,8 +120,10 @@ func TestVariantFor(t *testing.T) {
 			t.Errorf("VariantFor(%s) should resolve to Claude Sonnet 5.5", id)
 		}
 	}
-	if VariantFor("claude-sonnet-5-5ish") != VariantFor("claude") {
-		t.Error("Claude Sonnet 5.5 prompt should not match a partial model name")
+	for _, id := range []string{"claude-sonnet-5-5ish", "claude-sonnet-5-6ish"} {
+		if VariantFor(id) != VariantFor("claude") {
+			t.Errorf("Sonnet prompt should not match a partial model name %q", id)
+		}
 	}
 
 	fable52 := VariantFor("claude-fable-5-2")

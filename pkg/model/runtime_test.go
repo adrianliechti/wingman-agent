@@ -14,6 +14,7 @@ func TestModelRuntimeFields(t *testing.T) {
 		window  int
 		efforts []string
 	}{
+		{"claude-sonnet-5-6", 1_000_000, []string{"low", "medium", "high", "xhigh", "max"}},
 		{"claude-sonnet-5-5", 1_000_000, []string{"low", "medium", "high", "xhigh", "max"}},
 		{"claude-haiku-5-5", 1_000_000, []string{"none", "low", "medium", "high", "xhigh", "max"}},
 		{"claude-opus-5-5", 1_000_000, []string{"low", "medium", "high", "xhigh", "max"}},

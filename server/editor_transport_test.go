@@ -253,6 +253,7 @@ func TestLegacyProtocolRoutesAreRemoved(t *testing.T) {
 		"GET /api/git/commits", "POST /api/git/commits", "GET /api/git/branches", "POST /api/git/branches", "GET /api/git/diff",
 		"POST /api/git/init", "POST /api/git/checkout", "POST /api/git/fetch", "POST /api/git/pull", "POST /api/git/push",
 		"GET /api/git/status", "GET /api/git/history", "GET /api/git/insights", "GET /api/git/compare",
+		"GET /api/workspace/insights",
 		"POST /api/git/stage", "POST /api/git/unstage", "POST /api/git/commit", "POST /api/git/commit-message",
 		"GET /api/diffs", "POST /api/diffs/revert",
 		"POST /api/editor/tab", "POST /api/editor/transform",

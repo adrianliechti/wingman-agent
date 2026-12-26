@@ -553,52 +553,54 @@ func (s *execSession) exitNotice() string {
 func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, opts *Options) []tool.Tool {
 	watchable := manager.onOutput != nil && (opts == nil || !opts.NoOutputWatch)
 	commandLines := []string{
-		"Run shell code in a fresh shell. Prefer file tools for file content. Merged stdout/stderr retains the latest 1 MiB between reads.",
-		fmt.Sprintf("A session_id means still running after wait or %.0fs of silence following output. Silence does not prove readiness. Cancelling the wait leaves it running. Use exec_session to collect status or stop it.", execIdleGrace.Seconds()),
+		"Fresh shell. Prefer file tools for file contents. Retains latest 1 MiB of combined output.",
+		fmt.Sprintf("session_id means still running after wait or %.0fs quiet after output. Verify readiness. Cancelling wait leaves it running.", execIdleGrace.Seconds()),
 	}
 	if runtime.GOOS != "windows" {
-		commandLines = append(commandLines, "Run servers as separate calls. Children started with & are stopped on shell exit.")
+		commandLines = append(commandLines, "Run servers separately. Shell exit stops & jobs.")
 	}
 	if manager.onExit != nil {
-		commandLines = append(commandLines, "Background exits notify you automatically. Collect validation status promptly with exec_session before the completed session expires.")
-	}
-	if watchable {
-		commandLines = append(commandLines, "To monitor something, run a command that prints a line per event, such as a log follower, a CI watcher or a polling loop with sleep, and set notify_on. It keeps running and wakes you, so end your turn instead of polling.")
+		commandLines = append(commandLines, "Background exits notify you. Collect validation status before sessions expire.")
 	}
 	commandLines = append(commandLines, safetyGuardLine(elicit))
 	properties := map[string]any{
 		"command":     map[string]any{"type": "string", "description": "Shell source. Expand variables here only."},
-		"validation":  map[string]any{"type": "boolean", "description": "Set true for tests, builds, lint and other checks to record exit status."},
+		"validation":  map[string]any{"type": "boolean", "description": "Record check exit status."},
 		"description": map[string]any{"type": "string", "description": "Short UI label."},
-		"workdir":     map[string]any{"type": "string", "description": "Existing literal directory, absolute or workspace-relative. Defaults to workspace. In a sandbox stay within granted writable roots."},
-		"tty":         map[string]any{"type": "boolean", "description": "Unix pseudo-terminal for interactive programs. Echoes input."},
-		"wait":        map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to wait before backgrounding (default %d, capped at %d; 0 backgrounds immediately).", defaultExecWait, maxExecWait)},
-		"timeout":     map[string]any{"type": "integer", "minimum": 0, "maximum": maxExecTimeout, "description": "Kill after this many seconds. Set for possible hangs. Omit or use 0 for servers."},
+		"workdir":     map[string]any{"type": "string", "description": "Existing literal directory (default workspace)."},
+		"wait":        map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to background (default %d, cap %d). Omit for checks.", defaultExecWait, maxExecWait)},
+		"timeout":     map[string]any{"type": "integer", "minimum": 0, "maximum": maxExecTimeout, "description": "Seconds to kill. Omit for servers."},
+	}
+	if runtime.GOOS != "windows" {
+		properties["tty"] = map[string]any{"type": "boolean", "description": "Interactive PTY with echo."}
 	}
 	if workspaceSandboxEnabled(opts) {
 		commandLines = append(commandLines, sandboxGuideLine(opts))
-		properties["sandbox_permissions"] = map[string]any{"type": "string", "enum": []string{"use_default", "require_permissions", "require_escalated"}, "description": "Default to configured access. For this command only, require_permissions keeps the sandbox and needs network=true or writable_roots or both. Only if those cannot suffice, require_escalated removes the sandbox and forbids both fields. Both requests require justification."}
-		properties["network"] = map[string]any{"type": "boolean", "description": "IP access only, excludes credentials."}
-		properties["writable_roots"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Narrow existing directories, absolute or workspace-relative. No ~ or variables. Excludes filesystem roots, home, shared temp and protected config. Shell only."}
-		properties["justification"] = map[string]any{"type": "string", "description": "Explain the operation, required access and why existing access falls short."}
+		properties["sandbox_permissions"] = map[string]any{"type": "string", "enum": []string{"use_default", "require_permissions", "require_escalated"}, "description": "Keep defaults for host credentials. require_permissions grants requested network and/or writable_roots. Only if insufficient, require_escalated disables sandbox for this command and forbids both fields."}
+		properties["network"] = map[string]any{"type": "boolean", "description": "IP access with require_permissions only. Excludes credentials."}
+		properties["writable_roots"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Requires sandbox_permissions=require_permissions and justification. Existing directories only. No variables, ~, broad roots, home, shared temp or protected config."}
+		properties["justification"] = map[string]any{"type": "string", "description": "Required reason for any permission override."}
 	}
 	sessionProperties := map[string]any{
-		"session_id": map[string]any{"type": "integer", "minimum": 1, "description": "Session id returned by exec."},
-		"input":      map[string]any{"type": "string", "description": "Stdin with C escapes. Append \\n for Enter. Use \\\\ for a literal backslash, \\e for Esc, \\u0003 for interrupt (tty or Unix SIGINT)."},
+		"session_id": map[string]any{"type": "integer", "minimum": 1},
+		"input":      map[string]any{"type": "string", "description": "C-escaped stdin. \\n Enter, \\\\ backslash, \\e Esc, \\u0003 interrupt (TTY or Unix)."},
 		"eof":        map[string]any{"type": "boolean", "description": "Close stdin after input (Ctrl-D on tty)."},
-		"kill":       map[string]any{"type": "boolean", "description": "Terminate the process."},
-		"wait":       map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to wait for output before returning (default %d, capped at %d; 0 returns immediately).", defaultSessionWait, maxExecWait)},
+		"kill":       map[string]any{"type": "boolean"},
+		"wait":       map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds for output (default %d, cap %d, 0 immediate).", defaultSessionWait, maxExecWait)},
 	}
 	if watchable {
-		properties["notify_on"] = map[string]any{"type": "string", "description": fmt.Sprintf("Go regular expression. The first matching line ends the wait (default then %d). Lines that match later notify you in batches. Match failures too, not only success; \".\" matches every line.", defaultWatchWait)}
-		sessionProperties["notify_on"] = map[string]any{"type": "string", "description": "Set or replace the pattern of output lines that notify you from now on. Empty ends the notifications."}
+		properties["notify_on"] = map[string]any{"type": "string", "description": fmt.Sprintf("Go regex for success or failure. First match ends wait (default %ds). Later matches wake you in batches, so end turn.", defaultWatchWait)}
+		sessionProperties["notify_on"] = map[string]any{"type": "string", "description": "Replace the output regex. Empty disables notifications."}
 	}
 	commandDescription := strings.Join(commandLines, "\n")
-
-	sessionDescription := strings.Join([]string{
-		"Poll an exec session for new output and exit status, or control it. Poll cancellation leaves it running. Cancelling a blocked write closes stdin and requests termination.",
-		"Each input requires its own approval check. Never bypass a denial or expand permissions via stdin.",
-	}, "\n")
+	parameters := func(props map[string]any, required string) map[string]any {
+		return map[string]any{
+			"type":                 "object",
+			"properties":           props,
+			"required":             []string{required},
+			"additionalProperties": false,
+		}
+	}
 
 	return []tool.Tool{
 		{
@@ -606,12 +608,13 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 			Description: commandDescription,
 			Effect:      ClassifyEffect,
 
-			Parameters: map[string]any{
-				"type":       "object",
-				"properties": properties,
-
-				"required":             []string{"command"},
-				"additionalProperties": false,
+			Parameters: parameters(properties, "command"),
+			ReadOnlySchema: func() (string, map[string]any) {
+				props := maps.Clone(properties)
+				for _, key := range []string{"sandbox_permissions", "network", "writable_roots", "justification"} {
+					delete(props, key)
+				}
+				return "Only recognized read-only commands. Prefer file tools. No permission overrides or stdin. Never bypass denials. A session_id means still running.", parameters(props, "command")
 			},
 
 			Execute: func(ctx context.Context, args map[string]any) (tool.Result, error) {
@@ -623,16 +626,16 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 		},
 		{
 			Name:        "exec_session",
-			Description: sessionDescription,
+			Description: "Collect exec output and status. Avoid short polling. Stdin requires separate approval. Never bypass denials or expand access via input. Cancelling a blocked write closes stdin and requests termination.",
 			Effect:      classifyExecSession,
 
-			Parameters: map[string]any{
-				"type": "object",
-
-				"properties": sessionProperties,
-
-				"required":             []string{"session_id"},
-				"additionalProperties": false,
+			Parameters: parameters(sessionProperties, "session_id"),
+			ReadOnlySchema: func() (string, map[string]any) {
+				props := maps.Clone(sessionProperties)
+				for _, key := range []string{"input", "eof", "kill"} {
+					delete(props, key)
+				}
+				return "Collect exec output and exit status. Avoid short polling.", parameters(props, "session_id")
 			},
 
 			Execute: func(ctx context.Context, args map[string]any) (tool.Result, error) {

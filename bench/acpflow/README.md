@@ -98,15 +98,22 @@ The shell sandbox can write to the shared temp directory where these fixtures
 live. The scenarios measure whether the agent works across directories when
 asked. Write approvals require a separate fixture.
 
-`-scenario` also takes a comma-separated list, or `suite` for every Go
-scenario. A list or suite writes one result per scenario into the `-output`
-directory; `-repeat N` runs each scenario N times.
+Use `-scenario shared` for the 27 Go cases that work across agents. Use
+`-scenario suite` for all 29 Go cases, including Wingman's session modes.
+A comma-separated list also works. Each selection writes one result per
+scenario into the `-output` directory. Use `-repeat N` for N rounds.
+Use a separate directory for each model and build. Suite filenames contain
+the agent, effort and scenario, so a second model can overwrite the first.
 
 ## Read the results
 
 `-output` writes the run JSON and a neighboring `.otel.json` telemetry file.
 It also generates comparison JSON and HTML from matching result pairs in the
 same directory. Open the HTML directly in a browser or print it to PDF.
+In **Time and model usage**, choose a scenario and switch the metric to
+compare first input, total or uncached input, output, or prompt sizes.
+The HTML shows the latest run per agent, model, effort and scenario. Use
+`-summary` for medians across repetitions.
 
 Use `-telemetry-output PATH` to choose a telemetry path, `-report PATH` to
 choose the HTML path, or `-report none` to skip report generation.
@@ -133,13 +140,14 @@ failed tool calls by name, and the full call list with arguments and output.
 The recorder identifies conversations using a hash of the client thread ID,
 prompt cache key or, as a fallback, the start of the instructions. Clients
 that reuse those identifiers can undercount workers. Request summaries include
-the model and reasoning effort sent to the gateway. Schema size includes
-declarations sent through `additional_tools`. Provider adapters may transform
-them after recording.
+the model and reasoning effort sent to the gateway. Request and token totals
+include workers and helpers, including plain-text Responses requests for
+approval reviews or completion checks. Older results can omit these requests.
 
 Keep runs private. Request logs, result JSON and telemetry can contain
-prompts, paths and tool output. `-record none` turns recording off and
-`-record PATH` chooses the file.
+prompts, paths and tool output. `-record none` skips the JSONL file.
+The runner still computes behavior metrics and includes tool arguments and
+output in the result. `-record PATH` chooses the file for an individual run.
 
 Regenerate a report from saved runs without making model requests:
 
@@ -151,6 +159,9 @@ go run ./bench/acpflow \
 ```
 
 ## Compare runs
+
+The [input comparison](input-results.md) measures Wingman before and after
+shortening the prompts, and Codex on the same three models.
 
 Run cases sequentially against the same gateway, model, and effort. Concurrent
 runs compete for gateway capacity and affect timings. Use `high` for a typical
@@ -187,6 +198,36 @@ cache reads within each run before taking the median. Cache share uses the
 pooled input totals. Other signals are summed. Inspect the call list when
 the results look unusual. A successful wrapper tool can contain a failed
 shell command.
+
+`ACTION MS` gives the median time to the first visible message or tool start
+in the initial turn. It excludes hidden reasoning events and Codex's
+model metadata warning, which can arrive before inference. The HTML report
+records this value as `first_action_ms`. Missing events produce a dash.
+This includes gateway, queue and generation time, so it cannot isolate
+model prefill speed.
+
+For gateways that execute tool search, the `hosted_search` and
+`hosted_search_miss` signals count server-side searches and empty result
+sets. These events are part of the original Responses request. Counting
+them as separate requests would inflate usage.
+
+Three columns measure the earliest request in the lead conversation. The
+recorder uses the request start time because concurrent responses can arrive
+out of order.
+
+| Column | JSON field in `behavior` | Measurement |
+| --- | --- | --- |
+| `FIRST IN` | `first_input_tokens` | Gateway input tokens including cache reads, tools, initial context and the task. A dash indicates missing usage. |
+| `INSTR B` | `instructions_bytes` | UTF-8 bytes in instructions, system text and all developer or system messages. Workspace context sent as user messages is excluded. |
+| `TOOLS B` | `tool_schema_bytes` | Sum of the JSON declaration sizes in bytes, including `additional_tools` attached to input items. |
+
+Bytes describe what a client sends. The gateway can transform tools before
+inference. Use reported tokens to compare input costs on the same model.
+Old results with per-request usage can recover `FIRST IN` in the summary.
+Earlier instruction counts may include only the first developer message.
+
+See the [tool delivery and editing experiments](tool-results.md) and
+the [earlier three-model prompt comparison](input-results.md).
 
 Run `go run ./bench/acpflow -help` for timeouts and other options. The timeout
 covers the complete scenario; reaching it stops the wrapper and its child CLI.

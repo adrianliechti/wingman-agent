@@ -168,10 +168,21 @@ func (c *benchClient) addMessage(id acp.MessageId, text string, replace bool) {
 		message.Reset()
 	}
 	message.WriteString(text)
-	if !c.sawText && text != "" {
+	if !c.sawText && strings.TrimSpace(text) != "" {
+		if modelMetadataWarning(text) {
+			c.add(timedEvent{Kind: "client_warning", Preview: preview(text)})
+			return
+		}
 		c.add(timedEvent{Kind: "first_message", Preview: preview(text)})
 		c.sawText = true
 	}
+}
+
+// The Codex adapter forwards this CLI diagnostic over ACP before inference.
+// Keep it in the transcript without starting the model response clock.
+func modelMetadataWarning(text string) bool {
+	return strings.HasPrefix(text, "Warning: Model metadata for `") &&
+		strings.Contains(text, "` not found. Defaulting to fallback metadata")
 }
 
 func (c *benchClient) add(event timedEvent) {

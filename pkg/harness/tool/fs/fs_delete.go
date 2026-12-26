@@ -20,15 +20,14 @@ func deleteTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...string
 	return tool.Tool{
 		Name:        "delete",
 		Effect:      tool.StaticEffect(tool.EffectMutates),
-		Description: "Delete one or more UTF-8 text files (up to 10 MiB each). To remove a package or directory, list its files together in file_paths. Empty parent directories are removed automatically. Use literal paths to regular files. File symlinks are refused. If validation fails, no files change.",
+		Description: "Delete regular UTF-8 files (10 MiB each), pruning empty parents. Prevalidates all paths. No symlinks.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"file_paths": map[string]any{
-					"type":        "array",
-					"minItems":    1,
-					"items":       map[string]any{"type": "string"},
-					"description": writePathScope,
+					"type":     "array",
+					"minItems": 1,
+					"items":    map[string]any{"type": "string"},
 				},
 			},
 			"required":             []string{"file_paths"},

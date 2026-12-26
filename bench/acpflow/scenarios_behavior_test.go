@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -280,6 +281,71 @@ func functionOutput(id string, output any) map[string]any {
 	return map[string]any{"type": "function_call_output", "call_id": id, "output": output}
 }
 
+func TestInitialContextIncludesEveryInstructionAndOnlyFirstLeadUsage(t *testing.T) {
+	first := responsesExchange(t, "base", []any{
+		map[string]any{"type": "additional_tools", "tools": []any{map[string]any{"name": "clock"}}},
+		map[string]any{"type": "message", "role": "developer", "content": []any{map[string]any{"text": "policy"}}},
+		map[string]any{"role": "developer", "content": "rules"},
+		map[string]any{"role": "system", "content": "ä"},
+		map[string]any{"role": "user", "content": "task"},
+	}, nil, 800, 700)
+	first.AtMS = 10
+	second := responsesExchange(t, "base", []any{map[string]any{"role": "user", "content": "more"}}, nil, 1100, 0)
+	second.AtMS = 20
+	other := responsesExchange(t, "worker", []any{map[string]any{"role": "user", "content": "child"}}, nil, 500, 0)
+	other.AtMS = 15
+	exchanges := []recordedExchange{other, second, first}
+	b := analyzeBehavior(exchanges, leadConversation(exchanges))
+	if b.InputTokens != 2400 || b.FirstInputTokens != 800 || b.InstructionsBytes != len("basepolicyrulesä") ||
+		b.ToolSchemaBytes != len(`{"name":"edit","type":"function"}`)+len(`{"name":"clock"}`) {
+		t.Fatalf("wrong initial context: %+v", b)
+	}
+	b.FirstInputTokens = 0
+	if got := b.initialInput(); got != 800 {
+		t.Errorf("initial input derived from legacy requests = %d, want 800", got)
+	}
+
+	msg := parseRequest(json.RawMessage(`{"system":[{"text":"policy"}],"messages":[{"role":"developer","content":"guide"},{"role":"user","content":"question"}]}`))
+	if msg.instructionsBytes != len("policyguide") {
+		t.Fatalf("messages instructions: %d bytes", msg.instructionsBytes)
+	}
+}
+
+func TestHostedSearchDoesNotDoubleCountUsageOrCalls(t *testing.T) {
+	exchange := responsesExchange(t, "lead", []any{map[string]any{"role": "user", "content": "Find a chat"}}, []any{
+		map[string]any{"type": "tool_search_call", "execution": "server"},
+		map[string]any{"type": "tool_search_output", "execution": "server", "tools": []any{}},
+		map[string]any{"type": "tool_search_call", "execution": "server"},
+		map[string]any{"type": "tool_search_output", "execution": "server", "tools": []any{map[string]any{"name": "chat_list"}}},
+		map[string]any{"type": "tool_search_call", "execution": "client"},
+		functionCall("c1", "chat_list", nil),
+	}, 431, 230)
+	records := []recordedExchange{exchange}
+	b := analyzeBehavior(records, leadConversation(records))
+	if b.Signals["hosted_search"] != 2 || b.Signals["hosted_search_miss"] != 1 ||
+		b.ModelRequests != 1 || b.InputTokens != 431 || b.CachedReadTokens != 230 ||
+		len(b.Calls) != 1 || b.ToolCalls["chat_list"] != 1 {
+		t.Fatalf("wrong hosted search accounting: %+v", b)
+	}
+}
+
+func TestBehaviorIncludesPlainTextHelperUsage(t *testing.T) {
+	helper := recordedExchange{
+		Status:   200,
+		Request:  json.RawMessage(`{"model":"reviewer","instructions":"Review","input":"check the action"}`),
+		Response: `{"usage":{"input_tokens":71,"input_tokens_details":{"cached_tokens":20},"output_tokens":3}}`,
+	}
+	lead := responsesExchange(t, "base", []any{map[string]any{"role": "user", "content": "task"}}, nil, 500, 100)
+	lead.AtMS = 12
+	exchanges := []recordedExchange{helper, lead}
+	b := analyzeBehavior(exchanges, leadConversation(exchanges))
+	if b.ModelRequests != 2 || b.LeadRequests != 1 || b.FirstInputTokens != 500 ||
+		b.InputTokens != 571 || b.CachedReadTokens != 120 || b.OutputTokens != 13 ||
+		b.Requests[0].Lead || b.Signals["worker_conversations"] != 0 {
+		t.Fatalf("wrong attribution for plain-text request: %+v", b)
+	}
+}
+
 func TestAnalyzeBehaviorReadsToolChoicesFromResponsesTraffic(t *testing.T) {
 	lead := "You are the lead agent. " + strings.Repeat("x", 400)
 	user := map[string]any{"type": "message", "role": "user", "content": "reorganize"}
@@ -385,8 +451,9 @@ func TestRequestRecorderForwardsAndStoresInferenceTraffic(t *testing.T) {
 	}
 	defer recorder.Close()
 
+	const payload = `{"input":"compare","tools":[{"name":"compare","description":"<x> & <y>"}]}`
 	post := func(path string) string {
-		request, _ := http.NewRequest(http.MethodPost, recorder.URL()+path, bytes.NewReader([]byte(`{"input":[1]}`)))
+		request, _ := http.NewRequest(http.MethodPost, recorder.URL()+path, strings.NewReader(payload))
 		request.Header.Set("Accept-Encoding", "br")
 		response, err := http.DefaultClient.Do(request)
 		if err != nil {
@@ -396,7 +463,7 @@ func TestRequestRecorderForwardsAndStoresInferenceTraffic(t *testing.T) {
 		body, _ := io.ReadAll(response.Body)
 		return string(body)
 	}
-	if got := post("/v1/responses"); !strings.Contains(got, `{"echo":{"input":[1]}}`) {
+	if got := post("/v1/responses"); !strings.Contains(got, `{"echo":`+payload+`}`) {
 		t.Fatalf("proxied response = %q", got)
 	}
 	post("/v1/embeddings")
@@ -405,15 +472,26 @@ func TestRequestRecorderForwardsAndStoresInferenceTraffic(t *testing.T) {
 	if len(exchanges) != 1 || exchanges[0].Path != "/v1/responses" {
 		t.Fatalf("recorded %d exchanges, want only the inference request", len(exchanges))
 	}
-	if string(exchanges[0].Request) != `{"input":[1]}` || !strings.Contains(exchanges[0].Response, `"echo"`) {
+	if string(exchanges[0].Request) != payload || !strings.Contains(exchanges[0].Response, `"echo"`) {
 		t.Fatalf("recorded exchange = %+v", exchanges[0])
 	}
 	path := filepath.Join(t.TempDir(), "run.requests.jsonl")
 	if err := recorder.writeJSONL(path); err != nil {
 		t.Fatal(err)
 	}
-	if data, _ := os.ReadFile(path); bytes.Count(data, []byte("\n")) != 1 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Count(data, []byte("\n")) != 1 {
 		t.Fatalf("JSONL = %q, want one line", data)
+	}
+	var saved recordedExchange
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := parseRequest(saved.Request).toolSchemaBytes, parseRequest(exchanges[0].Request).toolSchemaBytes; got != want {
+		t.Fatalf("tool definitions grew from %d to %d bytes in the request log", want, got)
 	}
 }
 
@@ -439,8 +517,13 @@ func TestSummaryLinesUpTwoResultDirectories(t *testing.T) {
 	legacy.Turns = []benchTurn{{FinalText: "Should I proceed?"}, {FinalText: "Done."}}
 	write("main", "a-r1.json", legacy)
 	write("main", "a-r2.json", run(true, 11, 1000, 300, map[string]int{"shell_file_op": 2}))
-	write("branch", "a-r1.json", run(true, 6, 800, 600, map[string]int{"edit_move": 5}))
-	write("branch", "a-r2.json", run(false, 8, 800, 600, nil))
+	a := run(true, 6, 800, 600, map[string]int{"edit_move": 5})
+	b := run(false, 8, 800, 600, nil)
+	a.Behavior.FirstInputTokens, b.Behavior.FirstInputTokens = 100, 110
+	a.Behavior.InstructionsBytes, b.Behavior.InstructionsBytes = 400, 440
+	a.Behavior.ToolSchemaBytes, b.Behavior.ToolSchemaBytes = 710, 710
+	write("branch", "a-r1.json", a)
+	write("branch", "a-r2.json", b)
 	// Sidecars and unrelated JSON in a result directory are not runs.
 	writeTestFile(t, base, "branch/a-r1.otel.json", `{"summary":{}}`)
 	writeTestFile(t, base, "branch/comparison.json", `{"runs":[]}`)
@@ -455,6 +538,9 @@ func TestSummaryLinesUpTwoResultDirectories(t *testing.T) {
 	}
 	fields := func(line string) []string { return strings.Fields(line) }
 	branch, main := fields(lines[1]), fields(lines[2])
+	if strings.Join(branch[15:18], " ") != "105 420 710" || main[15] != "-" {
+		t.Errorf("missing or incorrect initial context medians:\n%s", out.String())
+	}
 	// Scenario, model/effort, agent, runs, pass, seconds, requests, lead, input, cached, uncached...
 	if branch[2] != "wingman@branch" || branch[4] != "1/2" || branch[6] != "7.0" || branch[9] != "75%" {
 		t.Errorf("branch row = %v", branch)
@@ -464,6 +550,24 @@ func TestSummaryLinesUpTwoResultDirectories(t *testing.T) {
 	}
 	if !strings.Contains(lines[1], "agent_wait=2 edit_move=5") || !strings.Contains(lines[2], "asks_back=1 shell_file_op=3") {
 		t.Errorf("signals are not summed per row:\n%s", out.String())
+	}
+}
+
+func TestFirstActionUsesOnlyVisibleEventsOfTheFirstTurn(t *testing.T) {
+	r := benchResult{Events: []timedEvent{{Kind: "first_message", AtMS: 0}}}
+	if ms, ok := r.firstAction(); !ok || ms != 0 {
+		t.Errorf("immediate message: %d, %t", ms, ok)
+	}
+	r.Turns = []benchTurn{
+		{Events: []timedEvent{{Kind: "first_thought", AtMS: 10}, {Kind: "tool_start", AtMS: 180}, {Kind: "first_message", AtMS: 400}}},
+		{Events: []timedEvent{{Kind: "first_message", AtMS: 20}}},
+	}
+	if ms, ok := r.firstAction(); !ok || ms != 180 {
+		t.Errorf("first turn: %d, %t", ms, ok)
+	}
+	r.Turns[0].Events = r.Turns[0].Events[:1]
+	if _, ok := r.firstAction(); ok {
+		t.Fatal("later turn or hidden thought counted as a first action")
 	}
 }
 
@@ -494,6 +598,22 @@ func TestSummarySeparatesEffortAndReportsWorkerMedians(t *testing.T) {
 	medium := strings.Fields(lines[2])
 	if medium[1] != "m/medium" || medium[4] != "2/2" || medium[10] != "1100" || medium[12] != "1.5" || medium[13] != "1.5" {
 		t.Fatalf("bad medians: %q", medium)
+	}
+}
+
+func TestSharedScenariosExcludeOnlyWingmanModes(t *testing.T) {
+	all := slices.Clone(allGoScenarios)
+	want := slices.DeleteFunc(slices.Clone(all), func(name string) bool {
+		return name == "mode_switch" || name == "unattended"
+	})
+	if got := scenarioNames("shared"); !slices.Equal(got, want) {
+		t.Fatalf("shared scenarios = %v, want %v", got, want)
+	}
+	if !slices.Equal(scenarioNames("suite"), all) {
+		t.Fatal("selecting shared scenarios changed the full suite")
+	}
+	if got := scenarioNames("mode_switch,unattended"); !slices.Equal(got, []string{"mode_switch", "unattended"}) {
+		t.Fatalf("explicit scenarios = %v", got)
 	}
 }
 

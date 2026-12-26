@@ -141,7 +141,6 @@ func testLiveCompletion(t *testing.T, backend, model, resumeModel string, faultR
 		t.Fatal(err)
 	}
 	cfg.MaxTurns = 16
-	cfg.DisableWebSearch = true
 	cfg.DisableWebFetch = true
 	a := New(ws, cfg, nil)
 	t.Cleanup(func() { _ = a.Close() })

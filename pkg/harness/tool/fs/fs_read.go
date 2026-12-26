@@ -27,14 +27,14 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 		Name:   "read",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
 
-		Description: fmt.Sprintf("Read a file as numbered text (including HTML/SVG). At %d KiB continue from the returned offset. PDF, RTF, Office, OpenDocument, EPUB, EML and MSG convert to Markdown. PNG, JPEG, GIF and WebP attach as images up to %d MB and 64 MP. Resizing keeps only the first GIF frame. Animated WebP must fit. Other binaries rejected.", DefaultMaxBytes/1024, tool.MaxImageSourceBytes/(1024*1024)),
+		Description: fmt.Sprintf("Numbered text (offset and limit in lines, starting at 1). PDF/Office/OpenDocument/RTF/EPUB/email as Markdown. Page at %d KiB via returned offset. Attach PNG/JPEG/GIF/WebP up to %d MB and 64 MP. Resized GIFs show frame one. Animated WebP must fit. SVG is text.", DefaultMaxBytes/1024, tool.MaxImageSourceBytes/(1024*1024)),
 
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"file_path": map[string]any{"type": "string", "description": "File path, relative to the workspace or absolute. " + readPathScope(allowedReadRoots)},
-				"offset":    map[string]any{"type": "integer", "minimum": 1, "description": "First text or Markdown line (1-based)."},
-				"limit":     map[string]any{"type": "integer", "minimum": 1, "description": "Number of text or Markdown lines."},
+				"file_path": map[string]any{"type": "string"},
+				"offset":    map[string]any{"type": "integer", "minimum": 1},
+				"limit":     map[string]any{"type": "integer", "minimum": 1},
 			},
 			"required":             []string{"file_path"},
 			"additionalProperties": false,

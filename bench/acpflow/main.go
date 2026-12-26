@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -340,7 +341,7 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 		case "bug_review":
 			err = writeBugReviewFixture(fixture)
 		default:
-			err = fmt.Errorf("unknown scenario %q (choose %s, dashboard, or suite)", scenario, strings.Join(allGoScenarios, ", "))
+			err = fmt.Errorf("unknown scenario %q (choose %s, dashboard, shared, or suite)", scenario, strings.Join(allGoScenarios, ", "))
 		}
 	}
 	if err != nil {
@@ -576,6 +577,22 @@ type scenarioRun struct {
 	suffix string
 }
 
+func scenarioNames(selection string) []string {
+	switch selection {
+	case "suite":
+		return allGoScenarios
+	case "shared":
+		// Compare agents without requesting Wingman-specific session modes.
+		return slices.DeleteFunc(slices.Clone(allGoScenarios), func(name string) bool {
+			return slices.ContainsFunc(scriptedScenarios[name].steps, func(s scenarioStep) bool {
+				return s.mode != "" || s.unattended
+			})
+		})
+	default:
+		return strings.Split(selection, ",")
+	}
+}
+
 func repeatScenarios(scenarios []string, repeat int) []scenarioRun {
 	var runs []scenarioRun
 	for i := 1; i <= max(repeat, 1); i++ {
@@ -631,7 +648,7 @@ func main() {
 	agentName := flag.String("agent", "wingman", "wingman, codex, or claude")
 	model := flag.String("model", "gpt-5.6-sol", "model ID")
 	effort := flag.String("effort", "high", "reasoning effort")
-	scenario := flag.String("scenario", "invoice", strings.Join(allGoScenarios, ", ")+", dashboard, a comma-separated list, or suite")
+	scenario := flag.String("scenario", "invoice", strings.Join(allGoScenarios, ", ")+", dashboard, a comma-separated list, shared (cross-agent cases), or suite (all Go cases)")
 	repeat := flag.Int("repeat", 1, "runs per scenario for a list or suite; model behavior varies, so compare several")
 	summary := flag.String("summary", "", "print pass rates and behavior metrics for comma-separated result directories without running an agent")
 	nodeModules := flag.String("node-modules", "server/ui/node_modules", "preinstalled node_modules for dashboard")
@@ -684,11 +701,8 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
 
-	if *scenario == "suite" || strings.Contains(*scenario, ",") || *repeat > 1 {
-		scenarios := allGoScenarios
-		if *scenario != "suite" {
-			scenarios = strings.Split(*scenario, ",")
-		}
+	scenarios := scenarioNames(*scenario)
+	if len(scenarios) > 1 || *repeat > 1 {
 		outDir := *output
 		if outDir == "" {
 			var err error

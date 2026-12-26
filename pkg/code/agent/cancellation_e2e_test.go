@@ -208,24 +208,24 @@ func TestConcurrentSendDuringMCPApproval(t *testing.T) {
 	}
 }
 
-func TestTurnPinsInitiallyEmptyManagedTools(t *testing.T) {
+func TestTurnPinsInitiallyEmptyHostTools(t *testing.T) {
 	a, id, _ := cancellationE2EAgent(t, hook.Hooks{})
 	stream, err := a.Send(t.Context(), id, []harness.Content{{Text: "hello"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.workspace.WarmUp()
-	_, lspTools := a.workspace.ManagedTools()
-	if len(lspTools) == 0 {
-		t.Fatal("workspace warmup did not publish language tools")
+	if err := a.SetHostTools(id, func() []tool.Tool {
+		return []tool.Tool{{Name: "host_only"}}
+	}); err != nil {
+		t.Fatal(err)
 	}
-	assertTools(t, a, id, []string{"lsp"}, nil)
+	assertTools(t, a, id, []string{"host_only"}, nil)
 	for _, err := range stream {
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	assertTools(t, a, id, nil, []string{"lsp"})
+	assertTools(t, a, id, nil, []string{"host_only"})
 }
 
 func TestConcurrentSessionStartupSendE2E(t *testing.T) {

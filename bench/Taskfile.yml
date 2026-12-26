@@ -148,6 +148,22 @@ tasks:
     cmds:
       - bench/.venv/bin/harbor run --config bench/tbench/compare.yaml --jobs-dir '{{.TASKFILE_DIR}}/jobs' --yes
 
+  compare-local:
+    desc: Compare this checkout, Claude Code and Codex on three CPU tasks
+    deps: [setup]
+    dir: '{{.TASKFILE_DIR}}/..'
+    env:
+      PYTHONPATH: '{{.TASKFILE_DIR}}/..'
+    cmds:
+      - mkdir -p bench/jobs/bin
+      - |
+        set -e
+        arch=$(docker version --format '{{`{{.Server.Arch}}`}}')
+        export CGO_ENABLED=0 GOOS=linux GOARCH="$arch"
+        go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o bench/jobs/bin/wingman-linux ./cmd/wingman
+        go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w" -o bench/jobs/bin/runner-linux ./bench/tbench/runner
+      - bench/.venv/bin/harbor run --config bench/tbench/compare-local.yaml --jobs-dir '{{.TASKFILE_DIR}}/jobs' --yes
+
   clean:
     desc: Remove the local benchmark environment and Harbor job outputs
     dir: '{{.TASKFILE_DIR}}'

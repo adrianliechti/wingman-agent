@@ -69,6 +69,13 @@ func TestSessionContextDescribesConfiguredAccess(t *testing.T) {
 			check(s.contextInstructions(), !tc.options.DisableShell, true)
 			check(s.subagentContext(s.harness.AvailableTools()), !tc.options.DisableShell, true)
 			check(s.subagentContext([]tool.Tool{{Name: "read"}}), false, false)
+			if !tc.options.DisableShell && !tc.options.DisableSandbox {
+				// Verification agents can run commands without receiving the edit tool.
+				got := s.subagentContext([]tool.Tool{{Name: "exec"}})
+				if !strings.Contains(got, "Shell writable roots: `") || strings.Contains(got, "File-tool writable roots:") {
+					t.Errorf("shell-only agent needs explicit writable roots: %s", got)
+				}
+			}
 		})
 	}
 }
@@ -191,10 +198,10 @@ func TestSharedPromptReferencesRegisteredToolSchemas(t *testing.T) {
 	}
 	s := a.session(id)
 	assertTools(t, a, id,
-		[]string{"exec_command", "web_search", "ask", "task_output", "task_send", "task_stop"},
-		[]string{"exec", "search_web", "elicit", "agent_output", "agent_send", "agent_stop"},
+		[]string{"exec_command", "web_search", "search_web", "fetch", "lsp", "ask", "task_output", "task_send", "task_stop"},
+		[]string{"exec", "chat_read", "elicit", "agent_output", "agent_send", "agent_stop"},
 	)
-	retiredNames := regexp.MustCompile(`\b(exec_command|web_search|task_output|task_send|task_stop)\b`)
+	retiredNames := regexp.MustCompile(`\b(exec_command|web_search|search_web|task_output|task_send|task_stop)\b`)
 	identifiers := map[string]bool{}
 	var collectProperties func(any)
 	collectProperties = func(value any) {
@@ -259,9 +266,6 @@ func TestPromptGuidanceFollowsConfiguredTools(t *testing.T) {
 	}{
 		{name: "all"},
 		{name: "no shell", options: Options{DisableShell: true}},
-		{name: "no search", options: Options{DisableWebSearch: true}},
-		{name: "no fetch", options: Options{DisableWebFetch: true}},
-		{name: "no web", options: Options{DisableWebSearch: true, DisableWebFetch: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := New(ws, Config{Options: tc.options}, nil)
@@ -285,13 +289,24 @@ func TestPromptGuidanceFollowsConfiguredTools(t *testing.T) {
 				}
 				for name, want := range map[string]bool{
 					"exec": !tc.options.DisableShell, "exec_session": !tc.options.DisableShell,
-					"search_web": !tc.options.DisableWebSearch, "fetch": !tc.options.DisableWebFetch,
+					"search_web": false, "fetch": false, "lsp": false,
 					"edit": true, "agent": true,
 				} {
 					if strings.Contains(got, "`"+name+"`") != want {
 						t.Errorf("prompt guidance for %s does not match configuration (unattended=%v)", name, unattended)
 					}
 				}
+			}
+			// Plan keeps the cached prefix and tool catalog. The active mode
+			// explains that only recognized read-only commands can run.
+			if err := a.SetMode(t.Context(), id, "plan"); err != nil {
+				t.Fatal(err)
+			}
+			if s.baseInstructions() != baseline {
+				t.Error("plan mode invalidated the cached base instructions")
+			}
+			if strings.Contains(s.contextInstructions(), "shell commands recognized as read-only") == tc.options.DisableShell {
+				t.Error("plan shell restrictions do not match shell availability")
 			}
 		})
 	}
@@ -337,14 +352,12 @@ func TestDelegatedRequestsIncludeRuntimeAndActiveMode(t *testing.T) {
 		plan         bool
 		unattended   bool
 		role         string
-		disableWeb   bool
 		disableShell bool
 	}{
 		{name: "reviewer", role: "code-reviewer"},
 		{name: "general purpose", role: "general-purpose"},
 		{name: "plan", role: "code-reviewer", plan: true},
 		{name: "unattended plan", role: "code-reviewer", plan: true, unattended: true},
-		{name: "no web", role: "code-reviewer", disableWeb: true},
 		{name: "no shell", role: "verification", disableShell: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -354,13 +367,10 @@ func TestDelegatedRequestsIncludeRuntimeAndActiveMode(t *testing.T) {
 			}
 			s.unattended.Store(tc.unattended)
 			originalTools := s.tools
-			if tc.disableWeb || tc.disableShell {
+			if tc.disableShell {
 				var filtered []tool.Tool
 				for _, candidate := range s.tools {
-					if tc.disableWeb && (candidate.Name == "search_web" || candidate.Name == "fetch") {
-						continue
-					}
-					if tc.disableShell && (candidate.Name == "exec" || candidate.Name == "exec_session") {
+					if candidate.Name == "exec" || candidate.Name == "exec_session" {
 						continue
 					}
 					filtered = append(filtered, candidate)
@@ -406,6 +416,9 @@ func TestDelegatedRequestsIncludeRuntimeAndActiveMode(t *testing.T) {
 					if strings.Contains(got, "`"+name+"`") != available[name] {
 						t.Errorf("child prompt guidance for %s does not match serialized tools", name)
 					}
+				}
+				if available["search_web"] || available["fetch"] || available["lsp"] || available["code"] {
+					t.Error("child advertised retired built-in tools")
 				}
 				if available["agent"] || strings.Contains(got, "# Delegation") || strings.Contains(got, "shared delegation policy") {
 					t.Error("child retained unavailable delegation capability")

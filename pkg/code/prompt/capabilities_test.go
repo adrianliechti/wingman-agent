@@ -11,7 +11,7 @@ func allPromptTools() []string {
 	return []string{
 		"glob", "grep", "read", "edit", "delete",
 		"exec", "exec_session", "schedule", "elicit",
-		"fetch", "search_web", "lsp",
+		"fetch", "search_web", "browser", "lsp",
 		"agent", "agent_output", "agent_send", "agent_stop",
 	}
 }
@@ -19,7 +19,7 @@ func allPromptTools() []string {
 func TestPromptGuidanceFollowsAvailableTools(t *testing.T) {
 	models := map[string]Variant{"fallback": VariantFor("")}
 	maps.Copy(models, variants)
-	for _, tools := range [][]string{nil, {"read", "glob", "grep"}, {"lsp"}, {"search_web"}, {"fetch"}, {"agent"}, allPromptTools()} {
+	for _, tools := range [][]string{nil, {"read", "glob", "grep"}, {"lsp"}, {"search_web"}, {"fetch"}, {"browser"}, {"agent"}, allPromptTools()} {
 		// File discovery and reading are always registered, including in Plan
 		// mode and every supported child role. Only optional tools vary.
 		tools = append(slices.Clone(tools), "read", "glob", "grep")
@@ -34,7 +34,7 @@ func TestPromptGuidanceFollowsAvailableTools(t *testing.T) {
 					}
 					for heading, want := range map[string]bool{
 						"Delegation":        data.HasTools("agent"),
-						"Web research":      data.HasTools("search_web") || data.HasTools("fetch"),
+						"Web research":      data.HasTools("search_web") || data.HasTools("fetch") || data.HasTools("browser"),
 						"Code intelligence": data.HasTools("lsp"),
 					} {
 						if strings.Contains(got, "# "+heading+"\n") != want {

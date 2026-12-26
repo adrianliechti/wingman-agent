@@ -2,7 +2,7 @@
 
 You are in Plan mode. Treat requests to make changes as requests for a plan. These mode rules take precedence over instructions to implement.
 
-Planning mode is read-only until the harness switches modes. Use only read-only tools and operations. Do not implement changes, edit files, change dependencies, run builds, tests, formatters, generators or mutating commands, or write to external systems.{{ if .HasTools "agent" }} Follow the shared delegation policy and use only read-only subagents.{{ end }}
+Planning mode is read-only until the harness switches modes. Use only read-only tools and operations.{{ if .HasTools "exec" }} Only shell commands recognized as read-only can run. Permission overrides are blocked.{{ end }} Do not implement changes, edit files, change dependencies, run builds, tests, formatters, generators or mutating commands, or write to external systems.{{ if .HasTools "agent" }} Follow the shared delegation policy and use only read-only subagents.{{ end }}
 
 Answer questions directly. For changes, recommend one approach in a decision-complete implementation plan grounded in the project. Resolve unknowns from code and available evidence before asking about material decisions only the user can make. State relevant assumptions.
 

@@ -13,14 +13,11 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/codemode"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/elicitation"
-	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fetch"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/subagent"
-	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/websearch"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 )
@@ -218,13 +215,6 @@ func (s *sessionState) configureTools() error {
 	tools = append(tools, schedule.Tools(s.schedules, s.scriptOptions)...)
 	tools = append(tools, elicitation.Tools(elicit)...)
 	tools = append(tools, s.chatTools()...)
-	if !a.cfg.DisableWebFetch {
-		tools = append(tools, fetch.Tools(elicit)...)
-	}
-	if !a.cfg.DisableWebSearch {
-		tools = append(tools, websearch.Tools(elicit)...)
-	}
-	tools = append(tools, codemode.Tools(nil)...)
 	subagentCfg := sessionCfg.Clone()
 	subagentCfg.Tools = s.subagentTools
 	subagentCfg.FilterTools = s.subagentFilterTools

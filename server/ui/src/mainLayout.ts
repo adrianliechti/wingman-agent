@@ -11,7 +11,6 @@ export interface CenterTab {
 		| "terminal"
 		| "browser"
 		| "task"
-		| "insights"
 		| "connections";
 	label: string;
 	path?: string;

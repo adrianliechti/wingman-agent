@@ -372,21 +372,6 @@ func TestGitAPIHistoryAndCompare(t *testing.T) {
 	if len(history) != 3 || !foundFeature || !foundUnreferenced || initialHash == "" {
 		t.Fatalf("history = %+v", history)
 	}
-	insightsResponse, err := http.Get(web.URL + "/api/workspace/insights")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer insightsResponse.Body.Close()
-	var insights struct {
-		Commits int `json:"commits"`
-	}
-	if err := json.NewDecoder(insightsResponse.Body).Decode(&insights); err != nil {
-		t.Fatal(err)
-	}
-	if insightsResponse.StatusCode != http.StatusOK || insights.Commits != len(history) {
-		t.Fatalf("workspace insights = %+v, status %d", insights, insightsResponse.StatusCode)
-	}
-
 	rootComparison := getGitComparison(t, web.URL, ":empty", initialHash, "direct")
 	if len(rootComparison.Files) != 1 || rootComparison.Files[0].Path != "base.txt" || rootComparison.Files[0].Status != "added" {
 		t.Fatalf("root comparison = %+v", rootComparison)

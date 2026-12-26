@@ -15,7 +15,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 	return []tool.Tool{
 		{
 			Name:        "agent_output",
-			Description: "List tracked agents or get one status and its result (possibly truncated). Background completions notify you automatically. Avoid polling.",
+			Description: "List agents, or get status and clipped result by task ID. Avoid polling.",
 			Effect:      tool.StaticEffect(tool.EffectReadOnly),
 			Hidden:      true,
 
@@ -23,7 +23,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 				"type": "object",
 
 				"properties": map[string]any{
-					"id": map[string]any{"type": "string", "description": "Task id of a tracked agent. Omit to list all."},
+					"id": map[string]any{"type": "string"},
 				},
 
 				"additionalProperties": false,
@@ -61,15 +61,15 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 		},
 		{
 			Name:        "agent_send",
-			Description: "Send a message to an agent. A running agent reads it before its next step: correct its course, add a finding or answer its question. A finished, failed or stopped agent resumes in the background with its context. Verify independently with a fresh agent.",
+			Description: "Send guidance before the agent's next step, or resume one of the last 50 finished tasks in the background with its context.",
 			Effect:      tool.StaticEffect(tool.EffectMutates),
 
 			Parameters: map[string]any{
 				"type": "object",
 
 				"properties": map[string]any{
-					"id":      map[string]any{"type": "string", "description": "Task id of the agent."},
-					"message": map[string]any{"type": "string", "description": "The guidance, answer, follow-up task or question. The agent keeps its earlier context; only state what is new."},
+					"id":      map[string]any{"type": "string"},
+					"message": map[string]any{"type": "string"},
 				},
 
 				"required":             []string{"id", "message"},
@@ -106,14 +106,14 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 		},
 		{
 			Name:        "agent_stop",
-			Description: "Request cancellation. Status stays running until stopped. Partial output is incomplete and edits persist.",
+			Description: "Cancel task. Wait for stopped status. Edits persist.",
 			Effect:      tool.StaticEffect(tool.EffectMutates),
 
 			Parameters: map[string]any{
 				"type": "object",
 
 				"properties": map[string]any{
-					"id": map[string]any{"type": "string", "description": "Task id of the running agent to stop."},
+					"id": map[string]any{"type": "string"},
 				},
 
 				"required":             []string{"id"},
@@ -137,7 +137,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 		},
 		{
 			Name:        "agent_wait",
-			Description: "Wait for background agents. Returns statuses and completed results, or earlier when an agent sends you a message. Results delivered here suppress duplicate notifications. Pending agents notify you later.",
+			Description: "Wait for background results (default all). Messages interrupt. Timeout returns status.",
 			Effect:      tool.StaticEffect(tool.EffectReadOnly),
 			Timeout:     -1,
 
@@ -146,21 +146,19 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 
 				"properties": map[string]any{
 					"ids": map[string]any{
-						"type":        "array",
-						"items":       map[string]any{"type": "string"},
-						"minItems":    1,
-						"description": "Task ids of tracked agents to wait on.",
+						"type":     "array",
+						"items":    map[string]any{"type": "string"},
+						"minItems": 1,
 					},
 					"mode": map[string]any{
-						"type":        "string",
-						"enum":        []string{"all", "any"},
-						"description": "`all` (default) waits for every listed agent to finish; `any` returns as soon as at least one listed agent is finished.",
+						"type": "string",
+						"enum": []string{"all", "any"},
 					},
 					"timeout_seconds": map[string]any{
 						"type":        "integer",
 						"minimum":     1,
 						"maximum":     600,
-						"description": "Maximum seconds to wait before returning current statuses (default 120, max 600).",
+						"description": "Default 120.",
 					},
 				},
 

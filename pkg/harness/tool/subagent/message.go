@@ -40,9 +40,9 @@ func messageTool(tasks *task.Registry, self *task.Task) tool.Tool {
 	return tool.Tool{
 		Name: messageToolName,
 		Description: strings.Join([]string{
-			fmt.Sprintf("Send a message to an agent while you work. You are agent %s. Replies reach you as agent messages before your next step.", self.ID),
-			"Use it when it changes what the receiver does: a decision you are blocked on, a file you both need to edit, a finding others depend on. Your result belongs in the final report.",
-			"Call it without `to` to list the running agents.",
+			fmt.Sprintf("You are agent %s. Replies arrive before your next step.", self.ID),
+			"Share blockers, coordination needs or findings others depend on. Save results for the final report.",
+			"Omit `to` to list running agents.",
 		}, "\n"),
 		Effect:  tool.StaticEffect(tool.EffectReadOnly),
 		Timeout: -1,
@@ -51,9 +51,9 @@ func messageTool(tasks *task.Registry, self *task.Task) tool.Tool {
 			"type": "object",
 
 			"properties": map[string]any{
-				"to":           map[string]any{"type": "string", "description": "`lead` for the agent that launched you, an agent id, or `all` for every other running agent."},
+				"to":           map[string]any{"type": "string", "description": "Agent ID, `lead` or `all` running peers."},
 				"message":      map[string]any{"type": "string", "description": "Self-contained text. The receiver does not see your work."},
-				"wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": maxReplyWait, "description": "Seconds to wait for a reply when you cannot continue without it (default 0)."},
+				"wait_seconds": map[string]any{"type": "integer", "minimum": 0, "maximum": maxReplyWait, "description": "Wait only if blocked (default 0)."},
 			},
 
 			"additionalProperties": false,

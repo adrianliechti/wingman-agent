@@ -24,11 +24,11 @@ func withEditCheck(tools []tool.Tool) []tool.Tool {
 	edits := maps.Clone(props["edits"].(map[string]any))
 	items := maps.Clone(edits["items"].(map[string]any))
 	itemProps := maps.Clone(items["properties"].(map[string]any))
-	itemProps["delete"] = map[string]any{"type": "boolean", "description": "Remove the file instead of editing it; pass two empty strings."}
+	itemProps["delete"] = map[string]any{"type": "boolean", "description": "Remove the file instead of editing it. Set old_string and new_string to \"\"."}
 	items["properties"] = itemProps
 	edits["items"] = items
 	props["edits"] = edits
-	props["check"] = map[string]any{"type": "string", "description": "Shell command that checks the result after all edits (e.g. format then test). Failure leaves edits applied. Omit until ready."}
+	props["check"] = map[string]any{"type": "string", "description": "Shell command that checks the result after all edits. Failure leaves edits applied."}
 	params["properties"] = props
 	edit.Parameters = params
 

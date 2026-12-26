@@ -64,6 +64,31 @@ func TestComparisonReportNormalizesRunsWithoutContent(t *testing.T) {
 	}
 }
 
+func TestComparisonReportUsesRecordedTrafficForInputCosts(t *testing.T) {
+	dir := t.TempDir()
+	writeReportFixture(t, dir, "wingman", benchResult{
+		Agent: "wingman", Model: "sample", Effort: "medium", Scenario: "invoice",
+		Behavior: &behavior{
+			ModelRequests: 2, LeadRequests: 1, FirstInputTokens: 420,
+			InstructionsBytes: 900, ToolSchemaBytes: 1200,
+			InputTokens: 500, CachedReadTokens: 300, OutputTokens: 25,
+		},
+	}, otlpArtifact{Summary: otlpSummary{InputTokens: 420, OutputTokens: 20}})
+	report, err := buildComparisonReport(dir, "medium")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Runs) != 1 {
+		t.Fatalf("runs = %d, want 1", len(report.Runs))
+	}
+	got := report.Runs[0]
+	if got.ModelRequests != 2 || got.FirstInputTokens != 420 || got.InstructionsBytes != 900 ||
+		got.ToolSchemaBytes != 1200 || got.InputTokens != 500 || got.CachedReadTokens != 300 ||
+		got.OutputTokens != 25 || got.CacheHitRatio != 0.6 {
+		t.Fatalf("gateway measurements = %+v", got)
+	}
+}
+
 func TestReportFailureUsesContentFreeCategories(t *testing.T) {
 	if got := reportFailure("prompt: context deadline exceeded while reading /private/project"); got != "timeout" {
 		t.Fatalf("failure = %q, want timeout", got)

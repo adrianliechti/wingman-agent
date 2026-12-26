@@ -19,9 +19,9 @@ const (
 // ReadParameters describes the same excerpt options for a URL and a live tab.
 func ReadParameters() map[string]any {
 	return map[string]any{
-		"find":   map[string]any{"type": "string", "minLength": 1, "maxLength": maxFindRunes, "description": "Case-insensitive literal text. Return the first matching line at or after offset and the lines following it."},
-		"offset": map[string]any{"type": "integer", "minimum": 1, "description": "1-based line of rendered text at which to start reading or searching."},
-		"limit":  map[string]any{"type": "integer", "minimum": 1, "description": fmt.Sprintf("Maximum lines to return. A numbered excerpt defaults to %d lines.", defaultExcerptLines)},
+		"find":   map[string]any{"type": "string", "minLength": 1, "maxLength": maxFindRunes, "description": "First case-insensitive literal match from offset."},
+		"offset": map[string]any{"type": "integer", "minimum": 1, "description": "First line (1-based)."},
+		"limit":  map[string]any{"type": "integer", "minimum": 1, "description": fmt.Sprintf("Lines (excerpt default %d).", defaultExcerptLines)},
 	}
 }
 
