@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"io"
 	"net/http"
@@ -454,7 +455,7 @@ func TestSummaryLinesUpTwoResultDirectories(t *testing.T) {
 	}
 	fields := func(line string) []string { return strings.Fields(line) }
 	branch, main := fields(lines[1]), fields(lines[2])
-	// scenario model agent runs pass seconds requests lead input cached output toolerr signals...
+	// Scenario, model/effort, agent, runs, pass, seconds, requests, lead, input, cached, uncached...
 	if branch[2] != "wingman@branch" || branch[4] != "1/2" || branch[6] != "7.0" || branch[9] != "75%" {
 		t.Errorf("branch row = %v", branch)
 	}
@@ -463,6 +464,36 @@ func TestSummaryLinesUpTwoResultDirectories(t *testing.T) {
 	}
 	if !strings.Contains(lines[1], "agent_wait=2 edit_move=5") || !strings.Contains(lines[2], "asks_back=1 shell_file_op=3") {
 		t.Errorf("signals are not summed per row:\n%s", out.String())
+	}
+}
+
+func TestSummarySeparatesEffortAndReportsWorkerMedians(t *testing.T) {
+	dir := t.TempDir()
+	for i, effort := range []string{"medium", "medium", "high"} {
+		r := benchResult{
+			Scenario: "parallel_worktrees", Model: "m", Effort: effort, Agent: "wingman", TestsPassed: true,
+			Behavior: &behavior{
+				InputTokens: 1200, CachedReadTokens: int64(200 * i),
+				Signals: map[string]int{"worker_conversations": i + 1, "peak_worker_requests": i + 1},
+			},
+		}
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, dir, fmt.Sprintf("run%d.json", i), string(data))
+	}
+	var out bytes.Buffer
+	if err := writeSummary(&out, []string{dir}); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 || !strings.Contains(lines[1], "m/high") || strings.Contains(out.String(), "worker_conversations=") {
+		t.Fatalf("unexpected summary:\n%s", out.String())
+	}
+	medium := strings.Fields(lines[2])
+	if medium[1] != "m/medium" || medium[4] != "2/2" || medium[10] != "1100" || medium[12] != "1.5" || medium[13] != "1.5" {
+		t.Fatalf("bad medians: %q", medium)
 	}
 }
 

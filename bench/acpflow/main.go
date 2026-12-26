@@ -125,9 +125,7 @@ func Total(weightGrams int) int { return 500 + weightGrams/10 }
 			return err
 		}
 	}
-	cmd := exec.Command("git", "init", "-q")
-	cmd.Dir = root
-	return cmd.Run()
+	return initFixtureRepo(root, false)
 }
 
 func writeDashboardFixture(root, nodeModules string) error {
@@ -210,9 +208,7 @@ export default defineConfig({ plugins: [react(), tailwindcss()] });
 	if err := os.Symlink(nodeModules, filepath.Join(root, "node_modules")); err != nil {
 		return fmt.Errorf("link preinstalled node_modules: %w", err)
 	}
-	cmd := exec.Command("git", "init", "-q")
-	cmd.Dir = root
-	return cmd.Run()
+	return initFixtureRepo(root, false)
 }
 
 func replaceEnv(parent []string, values map[string]string) []string {
@@ -394,6 +390,9 @@ func runOne(ctx context.Context, binary, agentName, model, effort, scenario, nod
 		"OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT": "NO_CONTENT",
 	}
 	switch agentName {
+	case "codex":
+		// Keep the user's settings, tools and session history out of the fixture.
+		environment["CODEX_HOME"] = wingmanHome
 	case "claude":
 		maps.Copy(environment, claudeTelemetryEnvironment(otlpURL, model))
 	}

@@ -7,6 +7,32 @@ Compared repositories:
 
 ---
 
+## Worktree recovery and efficiency, December 26
+
+This pass compares the Wingman changes based on `97483cbb` with the local
+Codex source at `2c3aa99b28`. The earlier reviews below describe the versions
+available at the time.
+
+| Task | Wingman | Codex source |
+| --- | --- | --- |
+| Start a separate session | A named branch starts at HEAD. Web and desktop users can reopen it, copy selected changes and return to the original workspace. | CLI startup checks out detached HEAD. CLI cleanup is disabled. The default retention count of 15 belongs to the desktop settings. |
+| Give the model another checkout | An isolated worker gets the current files, including uncommitted edits. The lead reviews and applies selected paths. | The TUI exposes creation, status and listing to the model. Creation defaults to the remote default branch and returns a path the task can use. Uncommitted edits stay behind. |
+| Recover after interruption | A saved agent ID works after restart or task-history eviction. Duplicate paths count once. Conflicts and unselected files stay pending. | The worktree browser and listing reconnect tasks to their checkouts. The spawn interface has no equivalent snapshot and selective merge operation. |
+
+Wingman still lacks a model-facing command to attach an arbitrary checkout
+to the lead task by Git revision. For separate investigations the user can
+open a named worktree directly. The [recovery guide](docs/agents.md#recover-agent-changes)
+and [runtime dependency audit](docs/runtime-dependencies.md) describe the
+available controls and the embedded go-git implementation.
+
+In the [24 paired and solo trials](bench/acpflow/parallel-results.md), the
+fastest strategy for both clients was one agent. With two workers editing
+the same file in isolated checkouts, Wingman finished in a median 23.78 s
+and the installed Codex CLI in 39.58 s. The installed CLI retried worktree
+setup after a sandbox denial in all three trials. These measurements used
+the same Wingman gateway, requested model and effort. They are specific to
+this fixture and include coordination and retries.
+
 ## December 26 follow-up
 
 This review covers Codex commit `f8cc658d46` of December 25 and looks at Git monitoring, worktrees, work between agents, and what wakes an agent. It closes the gaps of section 4 below.
@@ -16,7 +42,7 @@ This review covers Codex commit `f8cc658d46` of December 25 and looks at Git mon
 | Message a running agent | `send_message`, `followup_task` | — (`agent_send` took finished agents only) | Reaches the running agent before its next step |
 | Message from a running agent | To its parent and peers | Only the final report | `agent_message` to the lead or a peer, optionally waiting for the answer |
 | Waiting for agents | Ends on any message or user input | Ended on completion only | Ends on completion, a message, or user input |
-| Worktree per session | `--worktree`, detached HEAD, keeps the last 15 | — | `--worktree NAME` on its own branch, removed when unchanged |
+| Worktree per session | `--worktree`, detached HEAD, CLI automatic cleanup disabled | — | `--worktree NAME` on its own branch, removed when unchanged |
 | Agent creates a worktree itself | `create_worktree`: a clean checkout attached to the thread, which the model uses by path | — | Only for the agents it launches |
 | Worktree per subagent | — (subagents share the parent's directory) | — | `isolation: "worktree"`, with uncommitted changes carried over and a three-way merge back |
 | Repository moves outside the agent | Shown in the UI | — | Shown in the UI, and the model is told what moved |

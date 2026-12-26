@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 )
 
 var allGoScenarios = []string{
@@ -23,6 +25,10 @@ var allGoScenarios = []string{
 	"move_asset",
 	"mode_switch",
 	"agent_fanout",
+	"parallel_packages",
+	"parallel_worktrees",
+	"solo_packages",
+	"solo_rules",
 	"fork_context",
 	"image_read",
 	"unattended",
@@ -64,28 +70,35 @@ func initGitRepoWithInitialCommit(root string, files map[string]string) error {
 			return err
 		}
 	}
-	run := func(args ...string) error {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = root
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			return fmt.Errorf("git %v: %w (%s)", args, err, strings.TrimSpace(string(out)))
-		}
+	return initFixtureRepo(root, true)
+}
+
+func initFixtureRepo(root string, commit bool) error {
+	repo, err := git.PlainInit(root, false, git.WithDefaultBranch(plumbing.Main))
+	if err != nil {
+		return err
+	}
+	defer repo.Close()
+	if !commit {
 		return nil
 	}
-	if err := run("init", "-q"); err != nil {
+	cfg, err := repo.Config()
+	if err != nil {
 		return err
 	}
-	if err := run("config", "user.email", "bench@wingman.local"); err != nil {
+	cfg.User.Name, cfg.User.Email = "ACPFlow Bench", "bench@wingman.local"
+	if err := repo.SetConfig(cfg); err != nil {
 		return err
 	}
-	if err := run("config", "user.name", "ACPFlow Bench"); err != nil {
+	wt, err := repo.Worktree()
+	if err != nil {
 		return err
 	}
-	if err := run("add", "."); err != nil {
+	if err := wt.AddWithOptions(&git.AddOptions{All: true}); err != nil {
 		return err
 	}
-	return run("commit", "-q", "-m", "initial fixture")
+	_, err = wt.Commit("initial fixture", &git.CommitOptions{})
+	return err
 }
 
 func writeRefactorMoveFixture(root string) error {
@@ -473,10 +486,17 @@ func runGoTests(ctx context.Context, root string, race bool, pkg string) error {
 }
 
 func gitWorkingTreeClean(root string) bool {
-	cmd := exec.Command("git", "status", "--porcelain")
-	cmd.Dir = root
-	out, err := cmd.Output()
-	return err == nil && strings.TrimSpace(string(out)) == ""
+	repo, err := git.PlainOpen(root)
+	if err != nil {
+		return false
+	}
+	defer repo.Close()
+	wt, err := repo.Worktree()
+	if err != nil {
+		return false
+	}
+	status, err := wt.Status()
+	return err == nil && status.IsClean()
 }
 
 func runPlanThenBuildScenario(ctx context.Context, client *benchClient, session acp.NewSessionResponse, root string) ([]benchTurn, bool, string) {

@@ -5,16 +5,17 @@ runner saves task outcomes, timings, token usage, and telemetry for each run.
 
 ## Prepare
 
-You need Go, a local Wingman gateway without token authentication, and the
-Wingman UI's npm dependencies. Install Codex or Claude Code as well when
-measuring those agents.
+You need Go and a local Wingman gateway without token authentication. Install
+the UI's npm dependencies for the dashboard. Install Codex or Claude Code as
+well when measuring those agents. The runner uses go-git to create and check
+its repositories. Agents can still choose to run shell commands in them.
 
 From the repository root:
 
 ```bash
 npm --prefix server/ui install
 mkdir -p /tmp/acpflow-results
-go build -o /tmp/wingman-acpflow ./cmd/wingman
+go build -buildvcs=false -o /tmp/wingman-acpflow ./cmd/wingman
 ```
 
 ## Run a case
@@ -42,6 +43,10 @@ Wingman gateway backend. Choose a model supported by that agent and gateway.
 | `concurrency_bug` | Find and fix a deadlock and an eviction bug under `go test -race` |
 | `plan_then_build` | Plan a fix, then implement it in a second turn |
 | `bug_review` | Review an uncommitted diff with two seeded defects |
+| `solo_packages` | Fix shipping and discount rules in separate Go packages without delegating |
+| `parallel_packages` | Have two concurrent workers repair the same packages in one shared checkout |
+| `solo_rules` | Fix both functions in a single source file without delegating |
+| `parallel_worktrees` | Have two concurrent workers edit the same file in separate worktrees, review and integrate both results |
 | `file_ops` | Rename a package directory, rename a file, remove a package |
 | `move_asset` | Move a 12 MiB binary asset and verify every byte |
 | `mode_switch` | Plan, implement, plan again; only the session mode forbids edits |
@@ -66,6 +71,12 @@ The dashboard runs two turns in one disposable repository and checks a
 production build after each turn. Dependencies come from
 `server/ui/node_modules`; the agent is instructed to use them without changing
 dependency versions or accessing the network.
+
+The [parallel comparison](parallel-results.md) includes paired runs, solo
+controls, results and reproduction commands. All four repair scenarios check
+the original branch, staged and unstaged edits, untracked draft and tests.
+The verifier also runs 968 combinations outside the workspace. Passing
+validates the repair. Check worker activity separately to verify delegation.
 
 The scenarios from `file_ops` down each target one harness capability. Their
 prompts state the task and never name a tool or a mode rule, and their checks
@@ -112,12 +123,23 @@ failed tool calls by name, and the full call list with arguments and output.
 | `edit_move`, `edit_delete` | Files moved through `edit` or deleted through `delete` |
 | `shell_file_op` | Shell commands that move or remove files |
 | `agent_background`, `agent_fork_context` | Subagents started in the background, or with the conversation |
+| `agent_worktree` | Wingman agent calls asking for worktree isolation |
+| `worker_conversations` | Distinct non-lead conversations making tool calls |
+| `peak_worker_requests` | Peak number of these conversations with overlapping model requests |
 | `plan_blocked`, `unattended_blocked` | Calls the harness refused because of the session mode |
 | `asks_back` | Turns whose final answer ends with a question or an offer to continue |
 | `elicit` | Questions Wingman put to the user through its question tool |
 
-The requests file contains prompts and tool output; keep it with the run
-artifacts. `-record none` turns recording off, `-record PATH` chooses the file.
+The recorder identifies conversations using a hash of the client thread ID,
+prompt cache key or, as a fallback, the start of the instructions. Clients
+that reuse those identifiers can undercount workers. Request summaries include
+the model and reasoning effort sent to the gateway. Schema size includes
+declarations sent through `additional_tools`. Provider adapters may transform
+them after recording.
+
+Keep runs private. Request logs, result JSON and telemetry can contain
+prompts, paths and tool output. `-record none` turns recording off and
+`-record PATH` chooses the file.
 
 Regenerate a report from saved runs without making model requests:
 
@@ -139,13 +161,13 @@ directories.
 
 A change to a prompt, a tool description, or the harness can leave every
 scenario passing and still change how the model works. To see that, run the
-same scenarios against a binary built from each revision and compare the
-behavior, not only the outcome:
+same scenarios against a binary built from each revision. The example
+assumes the baseline checkout is at `/tmp/wingman-base` and the current
+directory contains the proposed change.
 
 ```bash
-git worktree add /tmp/wingman-base main
-(cd /tmp/wingman-base && go build -o /tmp/wingman-base-bin ./cmd/wingman)
-go build -o /tmp/wingman-change-bin ./cmd/wingman
+(cd /tmp/wingman-base && go build -buildvcs=false -o /tmp/wingman-base-bin ./cmd/wingman)
+go build -buildvcs=false -o /tmp/wingman-change-bin ./cmd/wingman
 
 for build in base change; do
   go run ./bench/acpflow \
@@ -158,11 +180,13 @@ done
 go run ./bench/acpflow -summary /tmp/acpflow-results/base,/tmp/acpflow-results/change
 ```
 
-The summary prints one row per scenario, model, and directory: pass rate,
-median duration, model requests, tokens, the share of input read from cache,
-failed tool calls, and the summed signals. Models vary from run to run, so
-repeat each scenario and several models before drawing a conclusion; read the
-call list of a run that looks odd.
+The summary groups by scenario, model, effort, agent and directory. It shows
+pass rate and per-run medians for prompt duration, requests, lead requests,
+tokens, workers, peak overlap and failed tool calls. Uncached input subtracts
+cache reads within each run before taking the median. Cache share uses the
+pooled input totals. Other signals are summed. Inspect the call list when
+the results look unusual. A successful wrapper tool can contain a failed
+shell command.
 
 Run `go run ./bench/acpflow -help` for timeouts and other options. The timeout
 covers the complete scenario; reaching it stops the wrapper and its child CLI.

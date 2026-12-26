@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -30,6 +31,9 @@ type requestSummary struct {
 	DurationMS   int64    `json:"duration_ms"`
 	Status       int      `json:"status"`
 	Lead         bool     `json:"lead"`
+	Conversation string   `json:"conversation,omitempty"`
+	Model        string   `json:"model,omitempty"`
+	Effort       string   `json:"effort,omitempty"`
 	InputTokens  int64    `json:"input_tokens"`
 	CachedTokens int64    `json:"cached_read_tokens"`
 	OutputTokens int64    `json:"output_tokens"`
@@ -50,7 +54,7 @@ const maxRecordedCallText = 4000
 
 var shellFileOp = regexp.MustCompile(`(^|[;&|(\s])(git\s+(mv|rm)|mv|rm|rmdir|unlink)\s`)
 
-// Codex sends its tools as input items, so without a tool-bearing request the first one leads.
+// Prefer a tool-bearing request over auxiliary calls such as title generation.
 func leadConversation(exchanges []recordedExchange) string {
 	first := ""
 	for _, exchange := range exchanges {
@@ -89,6 +93,7 @@ func analyzeBehavior(exchanges []recordedExchange, leadKey string) behavior {
 
 		summary := requestSummary{
 			AtMS: exchange.AtMS, DurationMS: exchange.DurationMS, Status: exchange.Status, Lead: lead,
+			Conversation: request.conversationKey, Model: request.model, Effort: request.effort,
 			InputTokens: response.inputTokens, CachedTokens: response.cachedTokens, OutputTokens: response.outputTokens,
 		}
 		result.ModelRequests++
@@ -121,6 +126,10 @@ func analyzeBehavior(exchanges []recordedExchange, leadKey string) behavior {
 		result.Requests = append(result.Requests, summary)
 	}
 
+	if count, peak := workerConcurrency(result.Requests); count > 0 {
+		result.Signals["worker_conversations"] = count
+		result.Signals["peak_worker_requests"] = peak
+	}
 	for _, id := range order {
 		call := calls[id]
 		call.Output = clip(outputs[id], maxRecordedCallText)
@@ -134,6 +143,47 @@ func analyzeBehavior(exchanges []recordedExchange, leadKey string) behavior {
 		result.Calls = append(result.Calls, *call)
 	}
 	return result
+}
+
+// Measure overlapping requests on distinct non-lead conversations that made
+// tool calls. Neither a fan-out prompt nor several tool calls prove parallelism.
+// The recorder appends on completion, so sort by time with ends before starts.
+func workerConcurrency(requests []requestSummary) (count, peak int) {
+	type event struct {
+		at           int64
+		conversation string
+		delta        int
+	}
+	workers := map[string]bool{}
+	for _, r := range requests {
+		if !r.Lead && r.Conversation != "" && len(r.Calls) > 0 && r.Status < 400 {
+			workers[r.Conversation] = true
+		}
+	}
+	var events []event
+	for _, r := range requests {
+		if workers[r.Conversation] && r.DurationMS > 0 && r.Status < 400 {
+			events = append(events, event{r.AtMS, r.Conversation, 1}, event{r.AtMS + r.DurationMS, r.Conversation, -1})
+		}
+	}
+	slices.SortFunc(events, func(a, b event) int {
+		if a.at < b.at {
+			return -1
+		}
+		if a.at > b.at {
+			return 1
+		}
+		return a.delta - b.delta
+	})
+	active := map[string]int{}
+	for _, e := range events {
+		active[e.conversation] += e.delta
+		if active[e.conversation] == 0 {
+			delete(active, e.conversation)
+		}
+		peak = max(peak, len(active))
+	}
+	return len(workers), peak
 }
 
 func addSignals(signals map[string]int, call toolCallRecord, output string) {
@@ -164,6 +214,9 @@ func addSignals(signals map[string]int, call toolCallRecord, output string) {
 			signals["shell_file_op"]++
 		}
 	case "agent":
+		if args["isolation"] == "worktree" {
+			signals["agent_worktree"]++
+		}
 		if background, _ := args["background"].(bool); background {
 			signals["agent_background"]++
 		}
@@ -193,6 +246,8 @@ func clip(value string, limit int) string {
 
 type parsedRequest struct {
 	inference         bool
+	model             string
+	effort            string
 	conversationKey   string
 	instructionsBytes int
 	toolSchemaBytes   int
@@ -207,11 +262,19 @@ type parsedOutput struct {
 
 func parseRequest(raw json.RawMessage) parsedRequest {
 	var body struct {
-		Instructions string            `json:"instructions"`
-		System       json.RawMessage   `json:"system"`
-		Tools        []json.RawMessage `json:"tools"`
-		Input        json.RawMessage   `json:"input"`
-		Messages     []struct {
+		Instructions string `json:"instructions"`
+		Model        string `json:"model"`
+		Reasoning    struct {
+			Effort string `json:"effort"`
+		} `json:"reasoning"`
+		CacheKey string `json:"prompt_cache_key"`
+		Client   struct {
+			ThreadID string `json:"thread_id"`
+		} `json:"client_metadata"`
+		System   json.RawMessage   `json:"system"`
+		Tools    []json.RawMessage `json:"tools"`
+		Input    json.RawMessage   `json:"input"`
+		Messages []struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
@@ -230,6 +293,12 @@ func parseRequest(raw json.RawMessage) parsedRequest {
 	for _, item := range items {
 		kind := rawString(item["type"])
 		switch kind {
+		case "additional_tools":
+			// Codex places its declarations in the input instead of the top-level array.
+			var declarations []json.RawMessage
+			if json.Unmarshal(item["tools"], &declarations) == nil {
+				body.Tools = append(body.Tools, declarations...)
+			}
 		case "function_call_output", "custom_tool_call_output":
 			parsed.outputs[rawString(item["call_id"])] = parsedOutput{text: flattenText(item["output"])}
 		case "message":
@@ -260,8 +329,16 @@ func parseRequest(raw json.RawMessage) parsedRequest {
 	for _, tool := range body.Tools {
 		parsed.toolSchemaBytes += len(tool)
 	}
-	// A mode appends to the prompt, so only its opening identifies the conversation.
-	digest := sha256.Sum256([]byte(instructions[:min(len(instructions), 256)]))
+	parsed.model, parsed.effort = body.Model, body.Reasoning.Effort
+	// Codex workers share their lead's prompt and cache key. Wingman uses
+	// a key per agent. Fall back to the mode-independent prompt prefix.
+	identity := instructions[:min(len(instructions), 256)]
+	if body.Client.ThreadID != "" {
+		identity = body.Client.ThreadID
+	} else if body.CacheKey != "" {
+		identity = body.CacheKey
+	}
+	digest := sha256.Sum256([]byte(identity))
 	parsed.conversationKey = hex.EncodeToString(digest[:8])
 	return parsed
 }
