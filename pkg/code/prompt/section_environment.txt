@@ -12,18 +12,18 @@
 {{- if or (.HasTools "read") (.HasTools "grep") (.HasTools "glob")}}
 {{- if .FileReadRoots}}
 - File-tool readable roots: {{range $i, $root := .FileReadRoots}}{{if $i}}, {{end}}`{{$root}}`{{end}}.
-- File-tool path arguments do not expand environment variables; use literal paths from these roots. Credential stores are refused.
+- File-tool path arguments do not expand environment variables. Use literal absolute or workspace-relative paths in these roots. Credential stores are refused.
 {{- if .HasTools "exec"}}
 - For a path outside these roots, such as a sibling checkout, use shell commands to list, search, and read it. Inside them, keep using the file tools.
 {{- end}}
 {{- else}}
-- File tools read and search ordinary local files inside or outside the working directory, such as a sibling checkout{{if and $writes .FileWriteRoots}}; they change files only in the writable roots below{{end}}. Credential stores are refused. Path arguments do not expand environment variables; use literal paths.
+- File tools read and search ordinary local files inside or outside the working directory, such as a sibling checkout{{if and $writes .FileWriteRoots}}; they change files only in the writable roots below{{end}}. Credential stores are refused. Path arguments do not expand environment variables. Use literal absolute or workspace-relative paths.
 {{- end}}
 {{- end}}
 {{- if and $writes .FileWriteRoots}}
 - File-tool writable roots: {{range $i, $root := .FileWriteRoots}}{{if $i}}, {{end}}`{{$root}}`{{end}}. Protected configuration remains read-only.
 {{- if .HasTools "exec"}}
-- When the task calls for changing a file outside these roots, use a shell command and request write access to its directory if the sandbox requires it.
+- When the task calls for changing a file outside these roots, use a shell command. Request access only for directories the shell cannot already write.
 {{- end}}
 {{- end}}
 {{- if and (.HasTools "exec") .ShellContext}}

@@ -20,7 +20,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AppWindow,
 	Bot,
-	ChartColumn,
 	Compass,
 	Code2,
 	Eye,
@@ -124,7 +123,6 @@ import type {
 	EditorSelectionContext,
 	FileTabHandle,
 } from "./components/FileTab";
-import { InsightsView } from "./components/InsightsView";
 import { ConnectionsView } from "./components/ConnectionsView";
 import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
@@ -1093,12 +1091,6 @@ export default function App() {
 		);
 	};
 
-	const openInsights = () => {
-		showCenterTab(
-			{ id: "insights", type: "insights", label: "Insights" },
-			"keep",
-		);
-	};
 	const openConnections = () => {
 		showCenterTab(
 			{ id: "connections", type: "connections", label: "Connections" },
@@ -2286,12 +2278,6 @@ export default function App() {
 						icon: <GitFork size={12} className="text-fg-dim shrink-0" />,
 						run: () => setWorktrees(""),
 					},
-					{
-						id: "insights",
-						label: "Show insights",
-						icon: <ChartColumn size={12} className="text-fg-dim shrink-0" />,
-						run: openInsights,
-					},
 				]
 			: []),
 		{
@@ -2488,14 +2474,6 @@ export default function App() {
 					sessionId={tab.sessionId ?? ""}
 					taskId={tab.taskId}
 					onReviewWorktree={gitState.data ? setWorktrees : undefined}
-				/>
-			);
-		}
-		if (tab.type === "insights") {
-			return (
-				<InsightsView
-					key={tab.id}
-					onOpenFile={(path, line) => openFile(path, line)}
 				/>
 			);
 		}
@@ -2853,7 +2831,6 @@ export default function App() {
 						canInit={gitState.data === null}
 						onOpenDiff={openDiff}
 						onOpenCompare={openCompare}
-						onOpenInsights={openInsights}
 						onWorktrees={() => setWorktrees("")}
 						onOpenFile={(path, disposition) =>
 							openFile(path, undefined, undefined, undefined, disposition)

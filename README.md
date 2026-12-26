@@ -161,19 +161,15 @@ embedded resources, stay blocked until visited directly. External
 agents can use their own tools but cannot drive this tab.
 
 Use the `browser` tool's `read` action to read the current tab as Markdown
-without reloading it. For independent reads, `fetch` opens the URL directly in
-a fresh Scout browser. Scout handles redirects, cookies and page scripts for
-that read. The page can only make same-origin GET and HEAD requests. Both
-tools support `find`, `offset` and `limit` for numbered excerpts. `fetch`
-also reads images, documents and plain text. Set `WINGMAN_DISABLE_WEBFETCH=1`
-to disable both agent tools.
+without reloading it. Use `find`, `offset` and `limit` for numbered excerpts.
+Set `WINGMAN_DISABLE_WEBFETCH=1` to disable agent access to the shared tab.
 
 The session list shows the sessions of every agent in the folder, with what
 needs you first. In the desktop app it holds the sessions of every project, and
 opening a session of another project moves the window there while all agents
 keep running; see [sessions and recovery](docs/sessions.md#resume-a-conversation).
 
-Code navigation in the editor, and for the agent's `lsp` tool, comes from the
+Code navigation in the editor comes from the
 [language servers](#language-servers) on your `PATH`.
 
 For access from a phone or another computer, see [remote web access](docs/remote-control.md).
@@ -185,10 +181,9 @@ directory, at `ws://localhost:9100/ahp`.
 
 ## Language servers
 
-Wingman uses language servers for the editor's code intelligence and for the
-agent's `lsp` tool: definitions, references, hover, symbols, implementations,
-and call hierarchies. It does not install them. A server starts the first time
-a file with one of its extensions is opened in the editor, queried, or edited
+Wingman uses language servers for editor navigation and automatic diagnostics
+after agent edits. It does not install them. A server starts the first time
+a file with one of its extensions is opened in the editor or edited
 by the agent, and only if its command is on your `PATH` or in a usual tool
 directory such as `~/go/bin`, `~/.cargo/bin`, or Homebrew's. After an agent
 edit, the errors and warnings the server reports for the file within two
@@ -409,9 +404,6 @@ in the terminal UI or choose **Show connections** from the browser's command
 palette. A server that failed to start is listed with its error. The browser
 page also lists the installed plugins and the available skills; in the
 terminal UI, `/plugins` and `/skills` show them.
-
-The model can write a short Python script that calls its tools, MCP tools
-included, and get back only the result. See [code mode](docs/code-mode.md).
 
 See [configuration examples](examples/README.md) for ready-to-copy skills,
 plugins, custom agents, and MCP settings. Wingman stores its settings and sessions

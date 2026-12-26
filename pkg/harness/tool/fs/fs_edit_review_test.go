@@ -34,6 +34,37 @@ func TestEditPreservesQuotesWhenWhitespaceAlsoDiffers(t *testing.T) {
 	}
 }
 
+func TestReplaceAllKeepsTheSelectedMatchRule(t *testing.T) {
+	for _, tc := range []struct{ name, content, old, replacement, want string }{
+		{"exact before typography", "say \"old\"\nsay “old”\n", `say "old"`, `say "new"`, "say \"new\"\nsay “old”\n"},
+		{"quote match leaves other dashes", "say “a-b”\nsay “a—b”\nsay “a-b”\n", `say "a-b"`, `say "ok"`, "say “ok”\nsay “a—b”\nsay “ok”\n"},
+		{"quote match preserves trailing spaces", "say “old”  \n", `say "old"`, `say "new"`, "say “new”  \n"},
+		{"fuzzy match still available", "say “a—b”\nsay “a–b”\n", `say "a-b"`, `say "ok"`, "say “ok”\nsay “ok”\n"},
+		{"mixed width and whitespace", "🙂複  \n‘a’—b  \n  \t\né ‘a’–b\t", "'a'-b", "'c'", "🙂複  \n‘c’\n  \t\né ‘c’"},
+		{"contractions and opening quotes", "“hello” ‘old’", `"hello" 'old'`, `["hé"] 'don't' ('go')`, "[“hé”] ‘don’t’ (‘go’)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := applyEditOp(tc.content, editOp{oldText: tc.old, newText: tc.replacement, replaceAll: true}, "file")
+			if err != nil || got != tc.want {
+				t.Fatalf("edit = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEditAmbiguityReportsOriginalLines(t *testing.T) {
+	for _, tc := range []struct{ old, content, want string }{
+		{"const", "text\nconst a\nconst b\nconst c", "more than 2 occurrences"},
+		{`"x"`, "🙂\n“x”\nline\n“x”", "lines 2 and 4"},
+		{"a-b", "🙂\t\n  \t\na—b\t\n\na–b", "lines 3 and 5"},
+	} {
+		_, err := applyEditOp(tc.content, editOp{oldText: tc.old, newText: "new"}, "file")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("ambiguous %q: got %v, want %q", tc.old, err, tc.want)
+		}
+	}
+}
+
 func TestEditRejectsUnsafeTextWithoutPartialWrites(t *testing.T) {
 	for _, tc := range []struct{ name, before, old, replacement, wantErr string }{
 		{"binary source", "hello\x00\r\n", "hello", "bye", "UTF-8 text"},

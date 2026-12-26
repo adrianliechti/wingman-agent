@@ -1,0 +1,7 @@
+build,client_bytes,requests,median_before_ms,median_first_ms,median_elapsed_ms,round_1_ms,round_2_ms,round_3_ms,round_4_ms,round_5_ms,round_6_ms,converted_roles
+original,17680,480,0.4151,0.2308,0.8069,0.7901,0.813,0.8084,0.8069,0.8074,0.8171,"user,assistant,system,user,system,user"
+initial,17680,480,0.4214,0.2336,0.8342,0.8106,0.8071,0.8512,0.8571,0.8043,0.8737,"user,assistant,user,user,system"
+revised,17680,480,0.4205,0.2326,0.8217,0.8752,0.8003,0.8078,0.8399,0.8428,0.8251,"user,assistant,user,user,system,system"
+original,137680,360,0.7824,0.2334,1.32,1.3349,1.3883,1.2881,1.2814,1.3518,1.3174,"user,assistant,system,user,system,user"
+initial,137680,360,0.805,0.2381,1.4002,1.344,1.3787,1.373,1.4698,1.3439,1.4984,"user,assistant,user,user,system"
+revised,137680,360,0.7987,0.2355,1.3469,1.3234,1.3176,1.328,1.4255,1.4601,1.3151,"user,assistant,user,user,system,system"

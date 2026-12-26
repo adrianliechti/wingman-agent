@@ -1,6 +1,5 @@
 import {
 	Bot,
-	ChartColumn,
 	FileText,
 	GitCompare,
 	Globe2,
@@ -19,7 +18,6 @@ export type TabKind =
 	| "terminal"
 	| "browser"
 	| "task"
-	| "insights"
 	| "connections";
 
 export function Tab({
@@ -70,11 +68,9 @@ export function Tab({
 						? GitCompare
 						: kind === "task"
 							? Bot
-							: kind === "insights"
-								? ChartColumn
-								: kind === "connections"
-									? Plug
-									: FileText;
+							: kind === "connections"
+								? Plug
+								: FileText;
 
 	return (
 		<button

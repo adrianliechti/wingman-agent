@@ -1,6 +1,5 @@
-// Package model is the single source of truth for the models wingman serves:
-// display name, capability class and token limits. Values are kept in sync
-// with the wingman-vscode catalog (src/models.ts).
+// Package model defines the model picker, provider capabilities and
+// model-specific defaults used by Wingman.
 package model
 
 import (
@@ -36,6 +35,10 @@ type Model struct {
 	Effort    string
 	Efforts   []string
 	Verbosity string
+
+	// AgentPrompt names a shared instructions template for models whose ID
+	// doesn't already match the template's directory. It never limits tools.
+	AgentPrompt string `json:"-"`
 }
 
 func (m Model) InputTokens() int {
@@ -145,10 +148,11 @@ var Models = []Model{
 		Verbosity: "low",
 	},
 	{
-		ID:        "gpt-6.1-terra",
-		Namespace: "openai",
-		Name:      "GPT 6.1 Terra",
-		Class:     ClassMedium,
+		ID:          "gpt-6.1-terra",
+		Namespace:   "openai",
+		Name:        "GPT 6.1 Terra",
+		Class:       ClassMedium,
+		AgentPrompt: "gpt-6-astra",
 
 		Output:           128000,
 		Context:          1050000,
@@ -246,11 +250,26 @@ var Models = []Model{
 	// Anthropic
 
 	{
-		ID:        "claude-opus-5-5",
-		Aliases:   []string{"claude-opus-5.5"},
-		Namespace: "anthropic",
-		Name:      "Claude Opus 5.5",
-		Class:     ClassLarge,
+		ID:          "claude-sonnet-5-6",
+		Aliases:     []string{"claude-sonnet-5.6"},
+		Namespace:   "anthropic",
+		Name:        "Claude Sonnet 5.6",
+		Class:       ClassMedium,
+		AgentPrompt: "claude-lean",
+
+		Output:  128_000,
+		Context: 1_000_000,
+
+		Effort:  "medium",
+		Efforts: []string{"low", "medium", "high", "xhigh", "max"},
+	},
+	{
+		ID:          "claude-opus-5-5",
+		Aliases:     []string{"claude-opus-5.5"},
+		Namespace:   "anthropic",
+		Name:        "Claude Opus 5.5",
+		Class:       ClassLarge,
+		AgentPrompt: "claude-lean",
 
 		Output:  128000,
 		Context: 1000000,
@@ -260,11 +279,12 @@ var Models = []Model{
 		Efforts: []string{"low", "medium", "high", "xhigh", "max"},
 	},
 	{
-		ID:        "claude-sonnet-5-5",
-		Aliases:   []string{"claude-sonnet-5.5"},
-		Namespace: "anthropic",
-		Name:      "Claude Sonnet 5.5",
-		Class:     ClassMedium,
+		ID:          "claude-sonnet-5-5",
+		Aliases:     []string{"claude-sonnet-5.5"},
+		Namespace:   "anthropic",
+		Name:        "Claude Sonnet 5.5",
+		Class:       ClassMedium,
+		AgentPrompt: "claude-lean",
 
 		Output:  128000,
 		Context: 1000000,

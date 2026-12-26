@@ -74,7 +74,6 @@ interface Props {
 		mode: CompareMode,
 		disposition?: TabDisposition,
 	) => void;
-	onOpenInsights?: () => void;
 	onWorktrees?: () => void;
 	onOpenFile?: (path: string, disposition?: TabDisposition) => void;
 }
@@ -107,7 +106,6 @@ export function DiffsPanel({
 	canInit = false,
 	onOpenDiff,
 	onOpenCompare,
-	onOpenInsights,
 	onWorktrees,
 	onOpenFile,
 }: Props) {
@@ -213,7 +211,6 @@ export function DiffsPanel({
 					onRequest={request}
 					onOpenDiff={onOpenDiff}
 					onOpenCompare={onOpenCompare}
-					onOpenInsights={onOpenInsights}
 					onWorktrees={onWorktrees}
 					onOpenFile={onOpenFile}
 					onCommit={async () => {
@@ -395,7 +392,6 @@ function GitChanges({
 	onRequest,
 	onOpenDiff,
 	onOpenCompare,
-	onOpenInsights,
 	onWorktrees,
 	onOpenFile,
 	onCommit,
@@ -420,7 +416,6 @@ function GitChanges({
 		mode: CompareMode,
 		disposition?: TabDisposition,
 	) => void;
-	onOpenInsights?: () => void;
 	onWorktrees?: () => void;
 	onOpenFile?: (path: string, disposition?: TabDisposition) => void;
 	onCommit: () => Promise<void>;
@@ -773,7 +768,6 @@ function GitChanges({
 							open={historyOpen}
 							disabled={disabled}
 							onCompare={onOpenCompare}
-							onOpenInsights={onOpenInsights}
 							onToggle={toggleHistory}
 						/>
 					</Panel>

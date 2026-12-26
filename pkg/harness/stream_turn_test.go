@@ -323,6 +323,61 @@ func TestStreamingToolsPreserveReadWriteBarriers(t *testing.T) {
 	})
 }
 
+func TestStreamingToolsReuseFirstFreeReadSlot(t *testing.T) {
+	for _, tc := range []struct {
+		limit int
+		want  time.Duration
+	}{
+		{1, 10 * time.Second},
+		{2, 5 * time.Second},
+		{0, 5 * time.Second},
+		{-1, 5 * time.Second},
+	} {
+		t.Run(fmt.Sprintf("limit=%d", tc.limit), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				round := streamToolRound{
+					agent: &Agent{Config: &Config{ToolTimeout: -1, MaxParallelTools: tc.limit}},
+					ctx:   t.Context(),
+					tools: []tool.Tool{
+						{Name: "read", Effect: tool.StaticEffect(tool.EffectReadOnly), Execute: func(_ context.Context, args map[string]any) (tool.Result, error) {
+							time.Sleep(time.Duration(args["seconds"].(float64)) * time.Second)
+							return tool.Text("read"), nil
+						}},
+						{Name: "write", Effect: tool.StaticEffect(tool.EffectMutates), Execute: func(context.Context, map[string]any) (tool.Result, error) {
+							if elapsed := time.Since(start); elapsed != tc.want {
+								t.Errorf("write started at %s, want %s", elapsed, tc.want)
+							}
+							return tool.Text("wrote"), nil
+						}},
+					},
+				}
+				// At a limit of two, the short second read frees a slot for
+				// the third while the first is still running.
+				for _, seconds := range []int{5, 1, 4} {
+					round.start(ToolCall{ID: fmt.Sprint(seconds), Name: "read", Args: fmt.Sprintf(`{"seconds":%d}`, seconds)})
+					synctest.Wait()
+				}
+				round.start(ToolCall{ID: "w", Name: "write", Args: "{}"})
+				var results []string
+				if err := round.drain(func(m Message, _ error) bool {
+					result := m.Content[0].ToolResult
+					if result.IsError {
+						t.Errorf("%s failed: %s", result.ID, result.Content.Text())
+					}
+					results = append(results, result.ID)
+					return true
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(results, []string{"5", "1", "4", "w"}) {
+					t.Fatalf("results out of order: %v", results)
+				}
+			})
+		})
+	}
+}
+
 func TestStreamingCancellationDrainsStartedTool(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := heldResponseClient(itemDoneEvents(loopCall("read", "probe", `{}`)), "", make(chan struct{}), func(*http.Request) string {

@@ -18,39 +18,31 @@ func Tools(store Store, options ...*Options) []tool.Tool {
 	if len(options) > 0 {
 		opts = options[0]
 	}
+	properties := map[string]any{
+		"action": map[string]any{
+			"type": "string",
+			"enum": []string{"create", "list", "pause", "resume", "remove"},
+		},
+		"prompt": map[string]any{"type": "string"},
+		"schedule": map[string]any{
+			"type":        "string",
+			"description": "Local interval (every 15m, min 10s), cron (57 8 * * *), or once (YYYY-MM-DDTHH:MM or RFC3339). Avoid :00/:30 if flexible.",
+		},
+		"id": map[string]any{"type": "string", "description": "ID or unique prefix to modify."},
+	}
+	if opts == nil || !opts.Disabled {
+		properties["script"] = map[string]any{
+			"type":        "string",
+			"description": "For frequent checks, test with `exec` first. Runs before each wake. Print {\"wake\":false} to skip. Other output or failure wakes you.",
+		}
+	}
 	return []tool.Tool{{
-		Name:   "schedule",
-		Effect: scheduleEffect,
-		Description: strings.Join([]string{
-			"Manage scheduled tasks. When a task comes due, you are woken with its prompt.",
-			"- `create` takes `prompt` and `schedule`, plus an optional pre-check `script`. `list` shows every task with its status and next run. `pause`, `resume`, and `remove` take a task `id`.",
-			"- Schedules use local time: an interval (\"every 15m\", counted from the last run, at least 10s), a 5-field cron expression (\"0 9 * * 1-5\"), or a one-time timestamp (\"2026-04-15T09:00\" or RFC 3339) that is removed after it runs.",
-			"- Every fire costs a model turn. For frequent checks, add a `script` so most fires skip silently. When the requested time is approximate, avoid the :00 and :30 marks (\"57 8 * * *\" rather than \"0 9 * * *\").",
-		}, "\n"),
+		Name:        "schedule",
+		Effect:      scheduleEffect,
+		Description: "Schedule future model turns. Create with prompt and schedule. Each wake costs a turn. List shows status and next runs.",
 		Parameters: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"action": map[string]any{
-					"type": "string",
-					"enum": []string{"create", "list", "pause", "resume", "remove"},
-				},
-				"prompt": map[string]any{
-					"type":        "string",
-					"description": "create: what the task should do when it runs.",
-				},
-				"schedule": map[string]any{
-					"type":        "string",
-					"description": "create: interval, cron expression, or timestamp.",
-				},
-				"script": map[string]any{
-					"type":        "string",
-					"description": "create: pre-check run with the `exec` shell before each fire. Print {\"wake\": false} to skip the run; any other output, or a failure, wakes you with the output attached. Test it with `exec` first.",
-				},
-				"id": map[string]any{
-					"type":        "string",
-					"description": "pause, resume, remove: task ID or a unique prefix.",
-				},
-			},
+			"type":                 "object",
+			"properties":           properties,
 			"required":             []string{"action"},
 			"additionalProperties": false,
 		},

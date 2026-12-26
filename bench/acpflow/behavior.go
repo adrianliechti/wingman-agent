@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ type behavior struct {
 	LeadRequests      int              `json:"lead_requests"`
 	FailedRequests    int              `json:"failed_requests,omitempty"`
 	InputTokens       int64            `json:"input_tokens"`
+	FirstInputTokens  int64            `json:"first_input_tokens,omitempty"`
 	CachedReadTokens  int64            `json:"cached_read_tokens"`
 	OutputTokens      int64            `json:"output_tokens"`
 	InstructionsBytes int              `json:"instructions_bytes"`
@@ -54,8 +56,13 @@ const maxRecordedCallText = 4000
 
 var shellFileOp = regexp.MustCompile(`(^|[;&|(\s])(git\s+(mv|rm)|mv|rm|rmdir|unlink)\s`)
 
-// Prefer a tool-bearing request over auxiliary calls such as title generation.
+// Prefer the earliest tool-bearing request over auxiliary calls such as title
+// generation. The recorder appends concurrent requests in completion order.
 func leadConversation(exchanges []recordedExchange) string {
+	exchanges = slices.Clone(exchanges)
+	slices.SortStableFunc(exchanges, func(a, b recordedExchange) int {
+		return cmp.Compare(a.AtMS, b.AtMS)
+	})
 	first := ""
 	for _, exchange := range exchanges {
 		request := parseRequest(exchange.Request)
@@ -78,6 +85,7 @@ func analyzeBehavior(exchanges []recordedExchange, leadKey string) behavior {
 	var order []string
 	outputs := map[string]string{}
 	outputErrors := map[string]bool{}
+	var firstLeadMS int64
 
 	for _, exchange := range exchanges {
 		request := parseRequest(exchange.Request)
@@ -85,11 +93,15 @@ func analyzeBehavior(exchanges []recordedExchange, leadKey string) behavior {
 			continue
 		}
 		lead := request.conversationKey == leadKey
-		if lead && result.InstructionsBytes == 0 {
+		response := parseResponse(exchange.Response)
+		// Exchanges arrive in completion order. Count the same initial request
+		// for all three measurements, even when its instructions are empty.
+		if lead && (result.LeadRequests == 0 || exchange.AtMS < firstLeadMS) {
+			firstLeadMS = exchange.AtMS
+			result.FirstInputTokens = response.inputTokens
 			result.InstructionsBytes = request.instructionsBytes
 			result.ToolSchemaBytes = request.toolSchemaBytes
 		}
-		response := parseResponse(exchange.Response)
 
 		summary := requestSummary{
 			AtMS: exchange.AtMS, DurationMS: exchange.DurationMS, Status: exchange.Status, Lead: lead,
@@ -106,6 +118,12 @@ func analyzeBehavior(exchanges []recordedExchange, leadKey string) behavior {
 		result.InputTokens += response.inputTokens
 		result.CachedReadTokens += response.cachedTokens
 		result.OutputTokens += response.outputTokens
+		if response.searches > 0 {
+			result.Signals["hosted_search"] += response.searches
+		}
+		if response.searchMisses > 0 {
+			result.Signals["hosted_search_miss"] += response.searchMisses
+		}
 
 		for _, call := range response.calls {
 			summary.Calls = append(summary.Calls, call.Name)
@@ -283,10 +301,17 @@ func parseRequest(raw json.RawMessage) parsedRequest {
 	if json.Unmarshal(raw, &body) != nil {
 		return parsed
 	}
-	instructions := body.Instructions
-	if instructions == "" && len(body.System) > 0 {
-		instructions = flattenText(body.System)
+	// The gateway accepts top-level instructions and separate developer
+	// messages. Count all of them, but use only the first for the fallback ID.
+	var instructions string
+	addInstructions := func(text string) {
+		parsed.instructionsBytes += len(text)
+		if instructions == "" {
+			instructions = text
+		}
 	}
+	addInstructions(body.Instructions)
+	addInstructions(flattenText(body.System))
 
 	var items []map[string]json.RawMessage
 	_ = json.Unmarshal(body.Input, &items)
@@ -301,14 +326,18 @@ func parseRequest(raw json.RawMessage) parsedRequest {
 			}
 		case "function_call_output", "custom_tool_call_output":
 			parsed.outputs[rawString(item["call_id"])] = parsedOutput{text: flattenText(item["output"])}
-		case "message":
-			// Codex sends its base prompt as the first developer message.
-			if instructions == "" && rawString(item["role"]) == "developer" {
-				instructions = flattenText(item["content"])
+		case "message", "":
+			switch rawString(item["role"]) {
+			case "system", "developer":
+				addInstructions(flattenText(item["content"]))
 			}
 		}
 	}
 	for _, message := range body.Messages {
+		if message.Role == "system" || message.Role == "developer" {
+			addInstructions(flattenText(message.Content))
+			continue
+		}
 		var blocks []map[string]json.RawMessage
 		if json.Unmarshal(message.Content, &blocks) != nil {
 			continue
@@ -323,8 +352,9 @@ func parseRequest(raw json.RawMessage) parsedRequest {
 		}
 	}
 
-	parsed.inference = len(items) > 0 || len(body.Messages) > 0
-	parsed.instructionsBytes = len(instructions)
+	// Responses also accepts a plain string. Approval reviews and completion
+	// checks use that form and contribute to the total cost of a task.
+	parsed.inference = len(items) > 0 || len(body.Messages) > 0 || rawString(body.Input) != ""
 	parsed.toolCount = len(body.Tools)
 	for _, tool := range body.Tools {
 		parsed.toolSchemaBytes += len(tool)
@@ -347,6 +377,8 @@ type parsedResponse struct {
 	inputTokens  int64
 	cachedTokens int64
 	outputTokens int64
+	searches     int
+	searchMisses int
 	calls        []toolCallRecord
 }
 
@@ -380,7 +412,7 @@ func parseResponse(raw string) parsedResponse {
 				return
 			}
 			parsed.addResponsesUsage(event.Response.Usage)
-			parsed.calls = append(parsed.calls, responsesCalls(event.Response.Output)...)
+			parsed.addResponseItems(event.Response.Output)
 		case "message_start":
 			if event.Message != nil {
 				parsed.addMessagesUsage(event.Message.Usage)
@@ -400,7 +432,7 @@ func parseResponse(raw string) parsedResponse {
 			// Non-streamed Responses body.
 			if len(event.Output) > 0 || len(event.Usage) > 0 {
 				parsed.addResponsesUsage(event.Usage)
-				parsed.calls = append(parsed.calls, responsesCalls(event.Output)...)
+				parsed.addResponseItems(event.Output)
 			}
 		}
 	}
@@ -421,19 +453,30 @@ func parseResponse(raw string) parsedResponse {
 	return parsed
 }
 
-func responsesCalls(output []map[string]json.RawMessage) []toolCallRecord {
-	var calls []toolCallRecord
+func (r *parsedResponse) addResponseItems(output []map[string]json.RawMessage) {
 	for _, item := range output {
 		switch rawString(item["type"]) {
+		case "tool_search_call":
+			// Hosted searches run within a gateway request. Their usage
+			// is already included and the client never executes them.
+			if rawString(item["execution"]) == "server" {
+				r.searches++
+			}
+		case "tool_search_output":
+			if rawString(item["execution"]) == "server" {
+				var tools []json.RawMessage
+				if rawString(item["status"]) == "incomplete" || json.Unmarshal(item["tools"], &tools) != nil || len(tools) == 0 {
+					r.searchMisses++
+				}
+			}
 		case "function_call":
-			calls = append(calls, toolCallRecord{ID: rawString(item["call_id"]), Name: rawString(item["name"]), Args: rawString(item["arguments"])})
+			r.calls = append(r.calls, toolCallRecord{ID: rawString(item["call_id"]), Name: rawString(item["name"]), Args: rawString(item["arguments"])})
 		case "custom_tool_call":
-			calls = append(calls, toolCallRecord{ID: rawString(item["call_id"]), Name: rawString(item["name"]), Args: rawString(item["input"])})
+			r.calls = append(r.calls, toolCallRecord{ID: rawString(item["call_id"]), Name: rawString(item["name"]), Args: rawString(item["input"])})
 		case "local_shell_call":
-			calls = append(calls, toolCallRecord{ID: rawString(item["call_id"]), Name: "local_shell", Args: string(item["action"])})
+			r.calls = append(r.calls, toolCallRecord{ID: rawString(item["call_id"]), Name: "local_shell", Args: string(item["action"])})
 		}
 	}
-	return calls
 }
 
 func (p *parsedResponse) addResponsesUsage(raw json.RawMessage) {

@@ -5,7 +5,6 @@ go 1.27.5
 require (
 	github.com/adrianliechti/go-cli v0.1.1
 	github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d
-	github.com/adrianliechti/go-monty v0.0.0-20261210223330-a7287dd80393
 	github.com/adrianliechti/go-shell v0.1.13-0.20261225114306-633994d4832e
 	github.com/adrianliechti/scout v0.1.12
 	github.com/alecthomas/chroma/v2 v2.27.0
@@ -77,7 +76,6 @@ require (
 	github.com/segmentio/asm v1.2.1 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/tc-hib/winres v0.3.1 // indirect
-	github.com/tetratelabs/wazero v1.12.0 // indirect
 	github.com/tidwall/gjson v1.22.1 // indirect
 	github.com/tidwall/match v1.2.2 // indirect
 	github.com/tidwall/pretty v1.3.2 // indirect

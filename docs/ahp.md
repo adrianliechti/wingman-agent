@@ -271,7 +271,7 @@ cache from that startup response and refreshes on `workspace_changed` events.
 Task and terminal support are always present on supported builds, so their
 flags are removed. Git status is fetched separately from `/api/workspace/git`,
 which returns `null` when repository initialization is available; `git_init` is
-therefore also removed. `/api/workspace/insights` returns Git activity statistics.
+therefore also removed.
 
 Agents and their models come from the AHP root state, and a new chat's default
 settings from `resolveSessionConfig`; `/api/v2/backends` and its settings route
@@ -310,8 +310,8 @@ Comparison mode is `direct` or `merge-base`. Mutation bodies are bounded to
 1 MiB, reject unknown/unrelated fields, and have a two-minute deadline. Requests
 are not automatically retried. AI commit-message generation is removed; commits
 use the message entered by the user. The former `/api/git/*` routes are removed.
-Status and insights have workspace endpoints; stage, unstage, and discard
-operations use AHP.
+Git status has a workspace endpoint. Stage, unstage, and discard operations
+use AHP.
 
 Three shared AHP channels describe workspace changes:
 `ahp-changeset:/<namespace>/uncommitted`, `ahp-changeset:/<namespace>/staged`,
@@ -565,8 +565,8 @@ and delivery. Draft chats use the workspace catalogue until a session exists.
 A language server is one of the definitions in the README's language server
 table or of a personal plugin's `.lsp.json`, chosen by file extension and run
 from `PATH` in the project directory. It starts with the first request for a
-file it handles, from the editor, the agent's `lsp` tool, or an agent edit;
-none starts when a project opens.
+file it handles from the editor or after an agent edit. Opening a project
+alone does not start a server.
 
 LSP uses full-document synchronization with increasing versions and UTF-16
 positions. Unsaved buffers are restored after reconnect. Editor buffers are

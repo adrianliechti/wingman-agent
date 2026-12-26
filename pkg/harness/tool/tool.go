@@ -32,6 +32,10 @@ type Tool struct {
 	Effect      func(args map[string]any) Effect
 	Telemetry   TelemetryMetadata
 
+	// ReadOnlySchema optionally describes the subset of a dynamic tool usable
+	// by a read-only role. The caller still enforces Effect for every call.
+	ReadOnlySchema func() (description string, parameters map[string]any)
+
 	// OutputSchema is the JSON Schema of the tool's result, for tools whose
 	// text output is JSON of a declared shape.
 	OutputSchema map[string]any

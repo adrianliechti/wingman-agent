@@ -1,0 +1,54 @@
+# One attempt per client and task, five minutes of agent time.
+n_attempts: 1
+n_concurrent_trials: 1
+retry:
+  max_retries: 0
+environment:
+  type: docker
+  # Build the task's Dockerfile natively. Harbor still runs the separate
+  # verifier from the dataset's pinned image.
+  force_build: true
+  kwargs:
+    extra_docker_compose:
+      - bench/tbench/docker-smoke.yaml
+extra_instruction_paths:
+  - bench/tbench/instructions.md
+agents:
+  - import_path: bench.tbench.agent:LocalWingmanAgent
+    model_name: anthropic/claude-sonnet-5-6
+    override_timeout_sec: 300
+    env:
+      WINGMAN_URL: ${WINGMAN_BENCH_URL:-http://host.docker.internal:4242}
+      WINGMAN_TOKEN: ${WINGMAN_BENCH_TOKEN:-local-benchmark-placeholder}
+      WINGMAN_EFFORT: medium
+      WINGMAN_ELICITATION: accept
+      WINGMAN_SANDBOX: "off"
+  - name: claude-code
+    model_name: claude-sonnet-5-6
+    override_timeout_sec: 300
+    kwargs:
+      version: 2.1.358
+      reasoning_effort: medium
+    env:
+      ANTHROPIC_BASE_URL: ${WINGMAN_BENCH_URL:-http://host.docker.internal:4242}
+      ANTHROPIC_API_KEY: ${WINGMAN_BENCH_TOKEN:-local-benchmark-placeholder}
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: claude-sonnet-5-6
+      ANTHROPIC_DEFAULT_OPUS_MODEL: claude-sonnet-5-6
+      ANTHROPIC_DEFAULT_SONNET_MODEL: claude-sonnet-5-6
+  - name: codex
+    model_name: openai/claude-sonnet-5-6
+    override_timeout_sec: 300
+    kwargs:
+      version: 0.180.0
+      reasoning_effort: medium
+      web_search: disabled
+    env:
+      OPENAI_BASE_URL: ${WINGMAN_BENCH_OPENAI_URL:-http://host.docker.internal:4242/v1}
+      OPENAI_API_KEY: ${WINGMAN_BENCH_TOKEN:-local-benchmark-placeholder}
+datasets:
+  - name: terminal-bench/terminal-bench
+    ref: 4.0.0
+    task_names:
+      - terminal-bench/bun-sourcemap-leak
+      - terminal-bench/wal-recovery-ordering
+      - terminal-bench/session-window-debug

@@ -24,14 +24,14 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 		Name:   "glob",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
 
-		Description: "Find files newest first, including dotfiles and ignored files. Skip VCS directories and symlinks during traversal. Basenames like *.go recurse. Patterns with / are relative to path. Absolute patterns override path and preserve depth.",
+		Description: "Files newest first, even hidden or ignored. Skips VCS dirs and symlinks. Basenames recurse. Slashed globs like src/**/*.ts use path (default workspace). Absolute globs override path. Page with returned skip.",
 
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"skip":    map[string]any{"type": "integer", "minimum": 0, "description": "Use returned skip for the next page."},
-				"pattern": map[string]any{"type": "string", "description": "Glob such as src/**/*.ts."},
-				"path":    map[string]any{"type": "string", "description": "Search directory (default workspace). " + readPathScope(allowedReadRoots)},
+				"skip":    map[string]any{"type": "integer", "minimum": 0},
+				"pattern": map[string]any{"type": "string"},
+				"path":    map[string]any{"type": "string"},
 			},
 			"required":             []string{"pattern"},
 			"additionalProperties": false,

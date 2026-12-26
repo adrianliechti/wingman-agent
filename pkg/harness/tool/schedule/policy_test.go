@@ -25,6 +25,10 @@ func TestScheduleScriptsRequireTheExecutionPolicy(t *testing.T) {
 			asked := 0
 			opts := &Options{WorkDir: t.TempDir(), Disabled: tc.disabled, Elicitation: &tool.Elicitation{Confirm: func(context.Context, string) (bool, error) { asked++; return tc.approve, nil }}}
 			tools := Tools(store, opts)
+			_, offered := tools[0].Parameters["properties"].(map[string]any)["script"]
+			if offered == tc.disabled {
+				t.Errorf("script offered=%v with shell disabled=%v", offered, tc.disabled)
+			}
 			_, err := tools[0].Execute(t.Context(), map[string]any{"action": "create", "prompt": "check", "schedule": "every 1h", "script": "git clean -fdx"})
 			if tc.disabled || !tc.approve {
 				if err == nil {

@@ -24,7 +24,6 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
-	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/codemode"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
@@ -968,8 +967,8 @@ func formatFileChangeNotice(paths []string) string {
 }
 
 func (s *sessionState) catalogTools() []tool.Tool {
-	mcpTools, lspTools := s.parent.workspace.ManagedTools()
-	return slices.Concat(s.tools, mcpTools, lspTools)
+	mcpTools, _ := s.parent.workspace.ManagedTools()
+	return slices.Concat(s.tools, mcpTools)
 }
 
 // sessionTools adds the host's tools, which only the session's own model
@@ -999,7 +998,7 @@ func (s *sessionState) filterTools(tools []tool.Tool) []tool.Tool {
 		guarded[i] = s.guardModeTool(t)
 	}
 	slices.SortStableFunc(guarded, func(a, b tool.Tool) int { return cmp.Compare(a.Name, b.Name) })
-	return codemode.Annotate(guarded)
+	return guarded
 }
 
 func (s *sessionState) subagentTools() []tool.Tool {
@@ -1021,7 +1020,7 @@ func (s *sessionState) subagentFilterTools(tools []tool.Tool) []tool.Tool {
 		cloned = slices.DeleteFunc(cloned, func(t tool.Tool) bool { return t.Name == "elicit" || t.Name == "ask" })
 	}
 	slices.SortStableFunc(cloned, func(a, b tool.Tool) int { return cmp.Compare(a.Name, b.Name) })
-	return codemode.Annotate(cloned)
+	return cloned
 }
 
 // guardModeTool keeps tool schemas invariant across Plan/Agent/Unattended mode
@@ -1107,8 +1106,7 @@ func (s *sessionState) contextInstructions() string {
 }
 
 func (s *sessionState) subagentContext(tools []tool.Tool) string {
-	_, data := instructionTemplate("", s.instructionsData())
-	data.ToolNames, data.EditCheck = promptToolNames(tools), editChecks(tools)
+	_, data := instructionTemplate("", s.workspaceInstructions(s.parent.workspace.RootPath, tools, nil))
 	return prompt.BuildAgentContext(data)
 }
 
@@ -1147,35 +1145,48 @@ func instructionTemplate(modelID string, data prompt.SectionData) (string, promp
 }
 
 func (s *sessionState) instructionsData() prompt.SectionData {
+	return s.workspaceInstructions(s.parent.workspace.RootPath, s.harness.AvailableTools(), nil)
+}
+
+// Build the context once for the actual checkout and tool set. A child may have
+// shell access without edit access or a separate worktree with extra Git roots.
+func (s *sessionState) workspaceInstructions(dir string, tools []tool.Tool, opts *shell.Options) prompt.SectionData {
 	ws := s.parent.workspace
 	now := time.Now()
-	var shellContext string
-	if s.scriptOptions != nil {
-		shellContext = shell.ExecutionContext(ws.RootPath, s.scriptOptions.Shell)
-	}
-	var readRoots []string
-	if len(s.fileReadRoots) > 0 {
-		readRoots = promptRoots(append([]string{ws.RootPath}, s.fileReadRoots...))
-	}
-	return prompt.SectionData{
-		ToolNames:      promptToolNames(s.harness.AvailableTools()),
+	data := prompt.SectionData{
+		ToolNames:      promptToolNames(tools),
+		EditCheck:      editChecks(tools),
 		PlanMode:       s.currentMode() == modePlan,
 		UnattendedMode: s.unattended.Load(),
 		Date:           now.Format("2006-01-02"),
 		Timezone:       localTimezone(now),
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
-		WorkingDir:     ws.RootPath,
+		WorkingDir:     dir,
 		Shell:          localShell(),
-		FileReadRoots:  readRoots,
-		FileWriteRoots: promptRoots(append([]string{ws.RootPath}, s.fileWriteRoots...)),
-		ShellContext:   shellContext,
-		Git:            promptGitState(ws.RootPath),
 		MemoryDir:      ws.MemoryPath,
 		MemoryContent:  ws.MemoryContent(),
 		Skills:         ws.SkillsPrompt(),
 		Instructions:   s.instructions(),
 	}
+	if dir == ws.RootPath {
+		data.Git = promptGitState(dir)
+	} else {
+		data.WorktreeOf = ws.RootPath
+	}
+	if len(s.fileReadRoots) > 0 {
+		data.FileReadRoots = promptRoots(append([]string{dir}, s.fileReadRoots...))
+	}
+	if data.HasTools("edit") || data.HasTools("delete") {
+		data.FileWriteRoots = promptRoots(append([]string{dir}, s.fileWriteRoots...))
+	}
+	if opts == nil && s.scriptOptions != nil {
+		opts = s.scriptOptions.Shell
+	}
+	if opts != nil && data.HasTools("exec") {
+		data.ShellContext = shell.ExecutionContext(dir, opts, data.FileWriteRoots...)
+	}
+	return data
 }
 
 // promptRoots keeps existing roots once, omitting those inside an earlier listed root.

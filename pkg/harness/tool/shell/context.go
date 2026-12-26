@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 )
 
 // ExecutionContext states the configured shell boundary for the prompt, not
-// per-command grants; the exec tool describes how to work within it.
-func ExecutionContext(workspace string, opts *Options) string {
+// per-command grants. listedRoots are the file-tool roots printed alongside it.
+func ExecutionContext(workspace string, opts *Options, listedRoots ...string) string {
 	var b strings.Builder
 	switch {
 	case os.Getenv(workspaceSandboxActiveEnv) == "1":
@@ -20,18 +21,25 @@ func ExecutionContext(workspace string, opts *Options) string {
 		b.WriteString("- Shell sandbox: disabled by host configuration; commands run with host user permissions.\n")
 	default:
 		b.WriteString("- Shell sandbox: enabled (workspace-write).\n")
-		fmt.Fprintf(&b, "- Shell writable roots: %s.\n", formatPaths(opts.writableRoots(workspace)))
+		roots := opts.writableRoots(workspace)
+		if slices.Equal(roots, listedRoots) {
+			b.WriteString("- Shell writable roots: same as file tools.\n")
+		} else {
+			fmt.Fprintf(&b, "- Shell writable roots: %s.\n", formatPaths(roots))
+		}
 		switch {
 		case opts != nil && opts.Network:
 			b.WriteString("- Shell IP network: enabled by host configuration.\n")
-		case runtime.GOOS == "linux" || (runtime.GOOS == "darwin" && (opts == nil || !opts.DisableLoopback)):
+		case runtime.GOOS == "linux":
+			b.WriteString("- Shell IP network: private loopback per command. Start server and client together.\n")
+		case runtime.GOOS == "darwin" && (opts == nil || !opts.DisableLoopback):
 			b.WriteString("- Shell IP network: loopback only by default.\n")
 		default:
 			b.WriteString("- Shell IP network: blocked by default.\n")
 		}
 		if opts != nil && opts.SharedTemp {
 			if dirs := sharedTempDirs(); len(dirs) > 0 {
-				fmt.Fprintf(&b, "- Shell shared temporary directories, also writable: %s.\n", formatPaths(dirs))
+				fmt.Fprintf(&b, "- Also writable: %s.\n", formatPaths(dirs))
 			}
 		}
 	}
@@ -40,7 +48,7 @@ func ExecutionContext(workspace string, opts *Options) string {
 		b.WriteString("- Shell utilities are the BSD versions: `sed` has no `\\b`, `\\+` or `\\|` (use `sed -E` with `[[:<:]]` and `[[:>:]]`, or `perl -pi -e`), and `sed -i` takes a suffix argument (`sed -i ''`).\n")
 	}
 	if opts != nil && opts.TempDir != "" {
-		fmt.Fprintf(&b, "- Shell temporary storage: TMPDIR = TEMP = TMP = `%s`, removed on session close. Store persistent outputs in a project directory.", opts.TempDir)
+		fmt.Fprintf(&b, "- Prefer private TMPDIR = TEMP = TMP = `%s` (deleted on close). Keep deliverables in the project.", opts.TempDir)
 	} else if workspaceSandboxEnabled(opts) {
 		b.WriteString("- Use the command's private TMPDIR/TEMP/TMP for temporary files and caches; inspect their values in the shell.")
 	}

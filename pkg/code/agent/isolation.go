@@ -82,9 +82,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 		own = append(own, shell.ExecTools(manager, checkout.Dir, s.parent.prompts, &shellOpts)...)
 	}
 	tools := func() []tool.Tool {
-		// Language servers only know the shared files.
-		mcpTools, _ := ws.ManagedTools()
-		shared := slices.DeleteFunc(slices.Concat(s.tools, mcpTools), func(t tool.Tool) bool {
+		shared := slices.DeleteFunc(s.catalogTools(), func(t tool.Tool) bool {
 			return slices.ContainsFunc(own, func(o tool.Tool) bool { return o.Name == t.Name })
 		})
 		return append(slices.Clone(own), shared...)
@@ -94,15 +92,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 		Resumed: resumed,
 		Tools:   tools,
 		Context: func(tools []tool.Tool) string {
-			_, data := instructionTemplate("", s.instructionsData())
-			data.ToolNames, data.EditCheck = promptToolNames(tools), editChecks(tools)
-			data.WorkingDir, data.WorktreeOf = checkout.Dir, ws.RootPath
-			data.FileWriteRoots = promptRoots(append([]string{checkout.Dir}, s.fileWriteRoots...))
-			if len(s.fileReadRoots) > 0 {
-				data.FileReadRoots = promptRoots(append([]string{checkout.Dir}, s.fileReadRoots...))
-			}
-			data.ShellContext = shell.ExecutionContext(checkout.Dir, &shellOpts)
-			data.Git = nil // The worktree guidance covers it.
+			_, data := instructionTemplate("", s.workspaceInstructions(checkout.Dir, tools, &shellOpts))
 			return prompt.BuildAgentContext(data)
 		},
 		Close: func(ctx context.Context) (string, error) {
@@ -141,20 +131,16 @@ func describePending(id string, pending *worktree.Pending) string {
 // applyTool brings the changes of isolated agents into the shared files.
 func (s *sessionState) applyTool() tool.Tool {
 	return tool.Tool{
-		Name: subagent.ApplyToolName,
-		Description: strings.Join([]string{
-			"Bring the changes of a finished agent that ran with isolation=worktree into the shared files. Review them first.",
-			"Files that changed here meanwhile are merged. A file whose edits collide is left as it is and stays pending, and the result names it. The changes arrive uncommitted.",
-			"With discard the changes are dropped for good instead.",
-		}, "\n"),
-		Effect: tool.StaticEffect(tool.EffectMutates),
+		Name:        subagent.ApplyToolName,
+		Description: "Review before merging agent edits locally. No commit. Conflicts and unselected files stay pending.",
+		Effect:      tool.StaticEffect(tool.EffectMutates),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"id":      map[string]any{"type": "string", "description": "Task id or full worktree id from its report or wingman worktree list."},
-				"paths":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only these files, as the agent's report lists them. The others stay pending. Omit for all."},
-				"preview": map[string]any{"type": "boolean", "description": "Show the agent's patch without applying it."},
-				"discard": map[string]any{"type": "boolean", "description": "Drop all pending changes of the agent."},
+				"id":      map[string]any{"type": "string", "description": "Task ID or full worktree ID."},
+				"paths":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Reported paths. Default all."},
+				"preview": map[string]any{"type": "boolean", "description": "Show patch only."},
+				"discard": map[string]any{"type": "boolean", "description": "Drop all pending edits permanently."},
 			},
 			"required":             []string{"id"},
 			"additionalProperties": false,

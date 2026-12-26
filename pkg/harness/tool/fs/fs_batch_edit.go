@@ -22,7 +22,7 @@ func batchEditTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...str
 	return tool.Tool{
 		Name:        "edit",
 		Effect:      tool.StaticEffect(tool.EffectMutates),
-		Description: "Batch changes in order. Read before replacing UTF-8 text (10 MiB/file). Copy exact text without line numbers. Matching tolerates minor whitespace and typography differences. Pure moves accept binary files of any size. Creates parent directories and rejects file symlinks. Validates before writing and attempts rollback on failure.",
+		Description: "Ordered UTF-8 edits (10 MiB/file). Read first. Copy exact text without line numbers. Pure moves allow any size or format. Creates parents, rejects file symlinks, validates before writing and attempts rollback on failure.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -32,11 +32,11 @@ func batchEditTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...str
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"file_path":   map[string]any{"type": "string", "description": writePathScope},
-							"old_string":  map[string]any{"type": "string", "description": "Unique match, empty for creation or pure move."},
-							"new_string":  map[string]any{"type": "string", "description": "Replacement or new content, empty for pure move."},
-							"replace_all": map[string]any{"type": "boolean", "description": "Replace all matches.", "default": false},
-							"move_to":     map[string]any{"type": "string", "description": "Vacant destination at this step."},
+							"file_path":   map[string]any{"type": "string", "description": "Verified path within writable roots."},
+							"old_string":  map[string]any{"type": "string", "description": "Unique match. Empty to create or move unchanged."},
+							"new_string":  map[string]any{"type": "string", "description": "Replacement or new content. Empty for pure move."},
+							"replace_all": map[string]any{"type": "boolean", "default": false},
+							"move_to":     map[string]any{"type": "string", "description": "Unused destination."},
 						},
 						// Some providers write arguments in schema order and drop an optional one they have passed; required ones survive.
 						"required":             []string{"file_path", "old_string", "new_string"},

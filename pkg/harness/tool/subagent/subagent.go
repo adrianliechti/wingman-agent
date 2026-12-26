@@ -89,14 +89,14 @@ var subagentTypes = map[string]subagentType{
 }
 
 var builtinOrder = []struct{ name, blurb string }{
-	{"general-purpose", "scoped multi-step research or implementation."},
-	{"explore", "read-only codebase research — broad searches, subsystem mapping, feature tracing."},
-	{"verification", "runs builds/tests/executions to verify an implementation."},
-	{"security", "read-only audit for exploitable vulnerabilities."},
-	{"code-architect", "read-only implementation blueprint for a larger feature."},
-	{"code-reviewer", "read-only high-precision review — bugs, security, guideline violations."},
-	{"code-simplifier", "behavior-preserving cleanup of recently changed code."},
-	{"test-engineer", "designs and adds tests using the project's conventions."},
+	{"general-purpose", "research or implementation."},
+	{"explore", "read-only codebase research."},
+	{"verification", "run builds and tests."},
+	{"security", "read-only vulnerability audit."},
+	{"code-architect", "read-only design."},
+	{"code-reviewer", "read-only review for bugs and rule violations."},
+	{"code-simplifier", "behavior-preserving cleanup."},
+	{"test-engineer", "add tests."},
 }
 
 func mergeTypes(custom []Definition) (types map[string]subagentType, names []string, blurbs []string) {
@@ -486,44 +486,44 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 	}
 
 	lines := []string{
-		"Delegate a bounded task in a separate context. Only the final report returns to you. Choose the narrowest role. Give independent verifiers the claim alone.",
+		"Delegate in separate context. Choose the narrowest role. Give verifiers only the claim.",
 	}
 	lines = append(lines, blurbs...)
 	if tasks != nil {
-		lines = append(lines, "Tracked runs return a task id. agent_send reaches running agents and resumes the latest 50 finished ones. Background agents can message you and each other.")
+		lines = append(lines, "Returns task ID. Background agents can message peers and parent.")
 	}
 
 	properties := map[string]any{
 		"description": map[string]any{"type": "string", "description": "Short UI label."},
-		"prompt":      map[string]any{"type": "string", "description": "Self-contained goal, relevant paths or symbols, allowed edits, exclusions and expected report."},
+		"prompt":      map[string]any{"type": "string", "description": "Goal, paths, constraints and expected report."},
 		"agent_type": map[string]any{
 			"type": "string",
 			"enum": names,
 		},
 		"schema": map[string]any{
 			"type":        "object",
-			"description": "JSON Schema for a required report tool call. Missing or invalid reports fail.",
+			"description": "JSON Schema for a mandatory final report.",
 		},
 		"model": map[string]any{
 			"type":        "string",
-			"description": "Omit to inherit unless the custom role sets a model. Use default to force inheritance, utility for mechanical work or complex for difficult tasks. The plan alias selects complex without changing mode.",
+			"description": "Omit to inherit or use role default. default forces inheritance. utility for simple work, complex (alias plan) for difficult work.",
 			"enum":        []string{"default", "utility", "complex", "plan"},
 		},
 		"effort": map[string]any{
 			"type":        "string",
-			"description": "Inherits by default. Overrides are clamped to model support.",
+			"description": "Inherits up to model limit.",
 			"enum":        []string{"none", "low", "medium", "high", "xhigh", "max"},
 		},
 		"fork_context": map[string]any{
 			"type":        "boolean",
-			"description": "Copy completed conversation history into the agent (default false).",
+			"description": "Include prior turns.",
 		},
 	}
 
 	if tasks != nil {
 		properties["background"] = map[string]any{
 			"type":        "boolean",
-			"description": "Return a task id immediately. Completion notifies you. Assign disjoint files to background editors.",
+			"description": "Return now, notify on completion.",
 		}
 	}
 
@@ -531,7 +531,7 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 		properties["isolation"] = map[string]any{
 			"type":        "string",
 			"enum":        []string{isolationWorktree},
-			"description": "worktree: the agent edits a private copy of the files, uncommitted changes included. Use it for editors that run in parallel or whose result you want to judge first. Nothing changes here until you bring its changes in with agent_apply.",
+			"description": "Private checkout including local edits. Review and merge via agent_apply.",
 		}
 	}
 
@@ -1010,7 +1010,9 @@ func toolsForType(tools []tool.Tool, typ subagentType) []tool.Tool {
 			continue
 		}
 
-		if typ.WrapDynamicReadOnly && t.Effect != nil && t.Effect(nil) == tool.EffectDynamic {
+		// A composite acts only through the filtered toolbox. Check each
+		// nested call, since the script itself always has a dynamic effect.
+		if typ.WrapDynamicReadOnly && !t.Composite && t.Effect != nil && t.Effect(nil) == tool.EffectDynamic {
 			t = readOnlyDynamicTool(t)
 		}
 
@@ -1021,6 +1023,9 @@ func toolsForType(tools []tool.Tool, typ subagentType) []tool.Tool {
 }
 
 func readOnlyDynamicTool(t tool.Tool) tool.Tool {
+	if t.ReadOnlySchema != nil {
+		t.Description, t.Parameters = t.ReadOnlySchema()
+	}
 	originalExecute := t.Execute
 	originalEffect := t.Effect
 

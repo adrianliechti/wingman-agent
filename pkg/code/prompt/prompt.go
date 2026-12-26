@@ -39,10 +39,11 @@ var variants = loadVariants()
 // Model prefixes with the same adapted instructions share one template.
 // A dedicated directory takes precedence if a later capture diverges.
 var variantRoutes = func() map[string]string {
-	routes := map[string]string{
-		"claude-opus-5-5":   "claude-lean",
-		"claude-sonnet-5-5": "claude-lean",
-		"gpt-6-1-terra":     "gpt-6-astra",
+	routes := make(map[string]string)
+	for _, m := range model.Models {
+		if m.AgentPrompt != "" {
+			routes[model.Normalize(m.ID)] = m.AgentPrompt
+		}
 	}
 	for name := range variants {
 		routes[name] = name

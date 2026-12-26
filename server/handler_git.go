@@ -36,10 +36,6 @@ func (s *Server) handleGitCommits(w http.ResponseWriter, r *http.Request) {
 	result, err := s.Project.gitHistory(r.Context())
 	writeGitResult(w, result, err)
 }
-func (s *Server) handleWorkspaceInsights(w http.ResponseWriter, r *http.Request) {
-	result, err := s.Project.gitInsights(r.Context())
-	writeGitResult(w, result, err)
-}
 func (s *Server) handleGitAction(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, gitRequestLimit))

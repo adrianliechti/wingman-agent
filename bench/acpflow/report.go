@@ -50,6 +50,12 @@ type comparisonRun struct {
 	Telemetry        comparisonTelemetry `json:"telemetry"`
 	ResultArtifact   string              `json:"result_artifact"`
 	OTELArtifact     string              `json:"otel_artifact"`
+	FirstActionMS    *int64              `json:"first_action_ms,omitempty"`
+
+	// These are available only from the first recorded lead request.
+	FirstInputTokens  int64 `json:"first_input_tokens,omitempty"`
+	InstructionsBytes int   `json:"instructions_bytes,omitempty"`
+	ToolSchemaBytes   int   `json:"tool_schema_bytes,omitempty"`
 }
 
 type comparisonTurn struct {
@@ -131,7 +137,7 @@ func buildComparisonReport(directory, effort string) (comparisonReport, error) {
 		Methodology: []string{
 			"Runs execute sequentially over ACP against the same gateway; concurrency would distort wall-clock latency.",
 			"Wingman's measured mutation surface is one provider-neutral JSON-schema edit function; it does not advertise a proprietary free-form patch tool.",
-			"Tool calls come from ACP lifecycle events. Model-request counts come from each harness's native OTEL signal.",
+			"Tool calls come from ACP events. Requests and tokens come from recorded gateway traffic where available, with native telemetry and ACP usage as fallbacks.",
 			"Raw OTLP payloads are retained in the .otel.json sidecars; this report embeds only structural summaries and content-free event timing.",
 			"Results are single samples and directional, not a statistically significant model-quality evaluation.",
 		},
@@ -276,12 +282,24 @@ func normalizeComparisonRun(candidate reportCandidate) (comparisonRun, error) {
 		run.ToolCalls = turn.ToolCalls
 		run.Turns = []comparisonTurn{turn}
 	}
+	if ms, ok := result.firstAction(); ok {
+		run.FirstActionMS = &ms
+	}
+	if b := result.Behavior; b != nil && b.ModelRequests > 0 {
+		run.ModelRequests = b.ModelRequests
+		run.FirstInputTokens = b.initialInput()
+		run.InstructionsBytes = b.InstructionsBytes
+		run.ToolSchemaBytes = b.ToolSchemaBytes
+	}
 	run.InputTokens, run.OutputTokens, run.CachedReadTokens, run.CacheHitRatio = computeRunTokenMetrics(result, summary)
 	return run, nil
 }
 
 func computeRunTokenMetrics(result benchResult, summary otlpSummary) (inputTokens, outputTokens, cachedReadTokens int64, cacheHitRatio float64) {
-	if summary.InputTokens > 0 || summary.OutputTokens > 0 || summary.CachedReadTokens > 0 {
+	if b := result.Behavior; b != nil && b.InputTokens > 0 {
+		// Match -summary, including helper requests outside the main ACP turn.
+		inputTokens, outputTokens, cachedReadTokens = b.InputTokens, b.OutputTokens, b.CachedReadTokens
+	} else if summary.InputTokens > 0 || summary.OutputTokens > 0 || summary.CachedReadTokens > 0 {
 		inputTokens = summary.InputTokens
 		outputTokens = summary.OutputTokens
 		cachedReadTokens = summary.CachedReadTokens

@@ -292,7 +292,6 @@ func (s *Server) registerRoutes(r chi.Router) {
 		r.Get("/workspace/terminals", s.handleTerminals)
 		r.Get("/workspace/terminals/{terminal}/status", s.handleTerminalStatus)
 		r.Get("/workspace", s.handleWorkspace)
-		r.Get("/workspace/insights", s.handleWorkspaceInsights)
 		r.Route("/workspace/worktrees", func(r chi.Router) {
 			r.Get("/", s.handleWorktrees)
 			r.Post("/open", worktreeAction(s.openWorktree))

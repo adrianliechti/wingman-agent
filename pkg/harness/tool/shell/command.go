@@ -23,31 +23,15 @@ func safetyGuardLine(elicit *tool.Elicitation) string {
 	if elicit == nil || (elicit.Confirm == nil && elicit.Review == nil) {
 		return "- No approver. Risky commands and permission requests will be rejected."
 	}
-	return "- Approval policy applies per command. Request permissions through exec. Never bypass denial by changing tools, syntax or execution mode."
+	return "- Request approval per command. Never bypass denials with other tools, syntax or modes."
 }
 
 func sandboxGuideLine(opts *Options) string {
-	network := "IP network access is blocked by default"
-	switch {
-	case opts != nil && opts.Network:
-		network = "IP network access is enabled by host configuration"
-	case runtime.GOOS == "darwin" && (opts == nil || !opts.DisableLoopback):
-		network = "IP network access is blocked by default except loopback, so local servers and tests work"
-	case runtime.GOOS == "linux":
-		network = "IP network access is blocked by default; each command has a private loopback, so start a server and its client in the same command"
-	}
-	temp := "Do not assume /tmp is writable"
-	switch {
-	case opts != nil && opts.SharedTemp && runtime.GOOS != "windows":
-		temp = "/tmp and the user's temporary directory are writable too"
-	case runtime.GOOS == "darwin":
-		temp += `. Use mktemp "$TMPDIR/x.XXXXXX" on macOS`
-	}
 	protection := "Read-only in project roots: " + protectedPathsText() + ". Private temp permits configuration fixtures."
 	if runtime.GOOS == "darwin" {
-		protection += " A directory that contains one cannot be renamed or removed."
+		protection += " Cannot rename or remove containing directories."
 	} else {
-		protection += " OS enforcement covers only existing protected paths at project roots; do not bypass this restriction with newly created or nested paths."
+		protection += " Never bypass these restrictions with new or nested paths, even when unenforced."
 	}
 	credentials := ""
 	if opts == nil || !opts.ReadCredentials {
@@ -55,10 +39,8 @@ func sandboxGuideLine(opts *Options) string {
 	}
 	return strings.Join([]string{
 		"- OS sandbox." + credentials + " " + protection,
-		"- Prefer private TMPDIR/TEMP/TMP. " + temp + ".",
-		"- Keep inherited caches and HOME. Go's writing stat cache warning is harmless. On cache write failure redirect only that disposable cache to private temp for this command.",
-		"- " + network + ". For host credentials (e.g. git push) use default permissions.",
-		"- On a likely sandbox denial within wait, the harness may seek approval and retry the entire command with network access or outside the sandbox. Isolate non-repeatable steps. Validation commands never auto-retry.",
+		"- Keep HOME and caches. Ignore Go stat cache warnings. Redirect only failing disposable caches to private temp.",
+		"- Sandbox denials during wait can prompt for an entire-command retry with broader access. Isolate non-repeatable steps. Validation never auto-retries.",
 	}, "\n")
 }
 
