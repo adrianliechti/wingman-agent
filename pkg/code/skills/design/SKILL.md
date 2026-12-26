@@ -1,0 +1,60 @@
+---
+name: design
+description: Create or refine pages, screens, slides and data dashboards on the design canvas.
+---
+# Design
+
+Create visual work the user reviews on Wingman's design canvas. The canvas shows a folder: every HTML file in it is an artboard, drawn beside the others and updated when the file changes.
+
+Request: $ARGUMENTS
+
+## Folder
+
+Work in `designs/<name>/`, using the folder the user named or has open, otherwise a short name for the subject.
+
+- `<artboard>.html` is one complete page. Set its name with `<title>` and its size with `<meta name="artboard" content="width=1440, height=900">` in the head. Usual sizes: desktop 1440×900, phone 390×844, slide 1920×1080, square 1080×1080, letter 816×1056. A page taller than its artboard is shown in full, so size sections in pixels rather than `vh`.
+- `tokens.css` holds the custom properties that all artboards share. Link it from each page and use the properties instead of repeating values.
+- `data/` holds the CSV or JSON files that charts read.
+
+The canvas stores positions as `x` and `y` in the same meta tag. Leave them as they are and omit them on new artboards. Write static markup for anything the user may want to select and edit; use scripts for behavior and data. Do not depend on a build step or a CDN.
+
+The user also edits these files directly on the canvas. Read a file again before changing it in a later turn, and keep their changes.
+
+## Direction
+
+Look for a design system first: `DESIGN.md` at the project root, then the project's own tokens, components and existing screens. Follow what you find, including its fonts and its wording. With none of these, choose a direction that suits the subject and state it in one sentence.
+
+If the audience, content or format is unclear and would change the result, ask up to three short questions before starting. Otherwise begin, and mention what you assumed.
+
+Decide the hierarchy before the styling: what the reader should see first, and what they do next. Use real content from the request or the project. Do not invent figures, customers or quotes; mark missing content clearly as a placeholder. Leave out sections and decoration that carry no information. Check text contrast, and that nothing overflows its artboard.
+
+## Options
+
+When the user asks for options, make two to four that differ in layout, hierarchy or tone, not only in color. Give each its own file with a round and a letter, such as `1a-editorial.html` and `1b-dense.html`. A later round continues with `2a`. Keep earlier rounds, so the user can refer to `1b` at any time.
+
+## Controls
+
+The canvas turns annotated properties in `tokens.css` into controls that work without another request:
+
+```css
+:root {
+  --accent: #b4532a; /* tweak: Accent */
+  --radius: 10px; /* tweak: Corners, 0..32 */
+  --density: 1; /* tweak: Density, 0.75..1.5 by 0.05 */
+  --heading-weight: 600; /* tweak: Heading weight, 500|600|700 */
+}
+```
+
+Annotate the three to six values with the most visible effect, and make sure each one changes the page.
+
+## Data
+
+Keep the data in `data/` and load it with `fetch("data/<file>")`, so that a new file updates the chart. Do not copy numbers into the markup. Check the columns, types and gaps in the file before choosing a chart, and compute totals from the rows. Draw charts with inline SVG or plain HTML. Label axes and units, start bars at zero, and show the source and the period. Handle loading, failed and empty states. For a dashboard put the few numbers that matter first; for an analysis lead with the finding and let the chart support it.
+
+## Comments and handoff
+
+A comment on the canvas arrives with the lines of the element it is about. Change that element, and others only where the comment calls for it.
+
+When the user wants the design built, treat the pages as a reference: rebuild them with the project's framework, components and tokens instead of copying the HTML.
+
+Finish by naming the artboards you created or changed and any open question. Do not describe the design at length, because the user can see it.

@@ -127,6 +127,15 @@ export class FileClient {
 		}
 		return textFile(path, result.data);
 	}
+	async revision(path: string, signal?: AbortSignal): Promise<string> {
+		signal?.throwIfAborted();
+		const metadata = await this.ahp.request("resourceResolve", {
+			channel: rootChannel,
+			uri: await this.uri(path),
+		});
+		signal?.throwIfAborted();
+		return metadata.etag ?? "";
+	}
 	async create(
 		path: string,
 		options: { content?: string; directory?: boolean } = {},

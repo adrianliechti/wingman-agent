@@ -147,8 +147,8 @@ and actions. Use `Ctrl+P` (`⌘P`) to search filenames or `Ctrl+Shift+F`
 Enter to open it.
 
 Select **+** in the session header to open the **Workspace** alongside your
-conversation. Choose **Files**, **Changes**, **Terminal**, **Browser** or
-**Background tasks**. The **+** beside the tabs opens another view. Each
+conversation. Choose **Files**, **Changes**, **Design**, **Terminal**,
+**Browser** or **Background tasks**. The **+** beside the tabs opens another view. Each
 terminal opens in its own tab.
 
 Drag the divider to resize the split, or choose **Enter fullscreen** to hide
@@ -173,6 +173,9 @@ in chat and include the desired path.
 
 After a turn edits files, select the [change summary](docs/reviewing-changes.md)
 to inspect that turn in **Changes**. Select a file to jump to its diff.
+
+Choose **Design** to create pages, slides and data dashboards on a
+[canvas](docs/design.md) that you and the agent edit together.
 
 Choose **Browser** in the workspace or **New Browser** in **Search** to open
 [Scout](https://github.com/adrianliechti/scout) for the current chat. Enter an
@@ -409,8 +412,8 @@ The only built-in listed is `skill-creator`. Ask Wingman to create, improve, or
 install a skill in plain language, or invoke `/skill-creator` or `$skill-creator`.
 For example, `/skill-creator install the skill from ../shared/skills/checklist`
 installs it in this project. Ask for a personal installation to use it across projects.
-The other built-ins, `/init`, `/simplify`, and `/review`, run only when
-invoked with `/` or `$`. Use `/skills` to see the full list.
+The other built-ins, `/design`, `/init`, `/simplify`, and `/review`, run only
+when invoked with `/` or `$`. Use `/skills` to see the full list.
 
 `/review` covers local changes, a base branch, a commit, or a specific request
 such as `/review create a threat model for the login flow` or

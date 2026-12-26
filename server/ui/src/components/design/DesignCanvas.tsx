@@ -1,0 +1,977 @@
+import {
+	ArrowUpRight,
+	ChevronDown,
+	Copy,
+	Download,
+	Expand,
+	Frame,
+	Hammer,
+	Hand,
+	LayoutGrid,
+	MessageCircle,
+	MousePointer2,
+	Pencil,
+	Play,
+	SlidersHorizontal,
+	Sparkles,
+	Square,
+	Trash2,
+	Type,
+	Upload,
+	type LucideIcon,
+} from "lucide-react";
+import {
+	useContext,
+	useEffect,
+	useEffectEvent,
+	useRef,
+	useState,
+	type KeyboardEvent,
+	type PointerEvent as ReactPointerEvent,
+} from "react";
+import { deleteWorkspaceFile, workspaceFilePreviewURL } from "../../api/files";
+import { useDesign } from "../../hooks/useDesign";
+import {
+	arrange,
+	createFile,
+	type PlacedBoard,
+	readFile,
+	unusedName,
+} from "../../state/designFolder";
+import {
+	elementLines,
+	insertElement,
+	movedBy,
+	parseElements,
+	readArtboard,
+	removeElement,
+	setArtboard,
+	setStyle,
+	setText,
+	setTitle,
+	setTweak,
+	standalone,
+	type StyleChange,
+} from "../../state/designSource";
+import {
+	artboardFormats,
+	type Format,
+	slideFormats,
+} from "../../state/designTemplates";
+import { lineAttachment, lineCard } from "../../state/lineRequest";
+import { LineRequestContext } from "../../state/lineRequestContext";
+import { errorText } from "../../utils/errorText";
+import { PanZoomCanvas } from "../PanZoomCanvas";
+import { Dialog, dialogButtonClass, useToast } from "../ui/Feedback";
+import {
+	FloatingMenu,
+	menuClass,
+	MenuItem,
+	MenuSeparator,
+	MoreMenu,
+} from "../ui/Floating";
+import { Artboard, type ArtboardHandle, type PageElement } from "./Artboard";
+import { TextField } from "./controls";
+import { FormatCards } from "./DesignStart";
+import { DesignInspector, ElementInspector } from "./Inspector";
+import { Presenter } from "./Presenter";
+import { CommentForm, SelectionBar } from "./SelectionBar";
+import { Surface, type Tool } from "./Surface";
+
+const PIN = "wingman.pin";
+const tools: { id: Tool; label: string; key: string; icon: LucideIcon }[] = [
+	{ id: "select", label: "Select", key: "v", icon: MousePointer2 },
+	{ id: "hand", label: "Move around", key: "h", icon: Hand },
+	{ id: "text", label: "Text", key: "t", icon: Type },
+	{ id: "rectangle", label: "Rectangle", key: "r", icon: Square },
+	{ id: "comment", label: "Comment", key: "c", icon: MessageCircle },
+];
+interface Selection {
+	path: string;
+	version: number;
+	element: PageElement;
+}
+
+export function DesignCanvas({
+	path,
+	onHome,
+	onRename,
+	onArtboard,
+	onAsk,
+	onImport,
+	onOpenFile,
+}: {
+	path: string;
+	onHome: () => void;
+	onRename: (name: string) => void;
+	onArtboard: (format: Format, position?: { x: number; y: number }) => void;
+	onAsk: (text?: string, files?: string[]) => void;
+	onImport: () => void;
+	onOpenFile: (path: string, line?: number) => void;
+}) {
+	const { design, error, change, source, undo, redo, refresh } =
+		useDesign(path);
+	const chat = useContext(LineRequestContext);
+	const toast = useToast();
+	const root = useRef<HTMLDivElement>(null);
+	const pages = useRef(new Map<string, ArtboardHandle>());
+	const [chosenTool, setTool] = useState<Tool>("select");
+	const [panning, setPanning] = useState(false);
+	const tool = panning ? "hand" : chosenTool;
+	const [selection, setSelection] = useState<Selection | null>(null);
+	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+	const [commenting, setCommenting] = useState(false);
+	const [editing, setEditing] = useState<string | null>(null);
+	const [panel, setPanel] = useState(false);
+	const [presenting, setPresenting] = useState<string | null>(null);
+	const [renaming, setRenaming] = useState(false);
+	const [deleting, setDeleting] = useState<PlacedBoard | null>(null);
+	const [heights, setHeights] = useState<Record<string, number>>({});
+	const [offset, setOffset] = useState<{
+		path: string;
+		x: number;
+		y: number;
+	}>();
+	const [tweaks, setTweaks] = useState<Record<string, string>>({});
+
+	const loaded = design?.boards ?? [];
+	const boards = arrange(
+		loaded.map((board) => ({
+			...board,
+			height: Math.max(board.height, heights[board.path] ?? 0),
+		})),
+	);
+	const declared = (board: PlacedBoard) =>
+		loaded.find((item) => item.path === board.path)!;
+	const selectedBoard = boards.find((board) => board.path === selection?.path);
+	const current = selectedBoard ?? boards[0];
+
+	// Fixed while artboards move, so that the view does not jump on a drop.
+	const [origin, setOrigin] = useState({ count: 0, x: 0, y: 0 });
+	if (origin.count !== boards.length)
+		setOrigin({
+			count: boards.length,
+			x: Math.min(...boards.map((board) => board.x), Infinity),
+			y: Math.min(...boards.map((board) => board.y), Infinity),
+		});
+
+	const select = (board: PlacedBoard, element: PageElement | null) => {
+		void saveStyle();
+		setSelection(
+			element && { path: board.path, version: board.version, element },
+		);
+		setCommenting(!!element && tool === "comment");
+	};
+	const clear = () => {
+		void saveStyle();
+		setSelection(null);
+		setCommenting(false);
+	};
+
+	const unsaved = useRef<
+		| (Omit<Selection, "element"> & {
+				id: number;
+				style: StyleChange;
+		  })
+		| null
+	>(null);
+	const styleTimer = useRef(0);
+	const saveStyle = async () => {
+		window.clearTimeout(styleTimer.current);
+		const edit = unsaved.current;
+		unsaved.current = null;
+		if (!edit) return;
+		await change(
+			edit.path,
+			(html) => setStyle(html, parseElements(html)[edit.id], edit.style),
+			{ live: true, version: edit.version },
+		);
+	};
+	const applyStyle = async (style: StyleChange) => {
+		if (!selection) return;
+		const { path, version, element } = selection;
+		unsaved.current = {
+			path,
+			version,
+			id: element.id,
+			style: { ...unsaved.current?.style, ...style },
+		};
+		window.clearTimeout(styleTimer.current);
+		styleTimer.current = window.setTimeout(() => void saveStyle(), 400);
+		const next = await pages.current
+			.get(path)
+			?.request({ type: "style", id: element.id, style });
+		if (next)
+			setSelection((latest) =>
+				latest?.path === path && latest.element.id === next.id
+					? { ...latest, element: next }
+					: latest,
+			);
+	};
+
+	const unsavedTweaks = useRef<Record<string, string>>({});
+	const tweakTimer = useRef(0);
+	const saveTweaks = async () => {
+		window.clearTimeout(tweakTimer.current);
+		const values = Object.entries(unsavedTweaks.current);
+		unsavedTweaks.current = {};
+		if (!values.length || !design?.tokens) return;
+		await change(
+			design.tokens.path,
+			(css) =>
+				values.reduce(
+					(text, [name, value]) => setTweak(text, name, value),
+					css,
+				),
+			{ live: true },
+		);
+		setTweaks((latest) =>
+			Object.fromEntries(
+				Object.entries(latest).filter(
+					([name]) => name in unsavedTweaks.current,
+				),
+			),
+		);
+	};
+	const applyTweak = (name: string, value: string) => {
+		setTweaks((latest) => ({ ...latest, [name]: value }));
+		for (const page of pages.current.values()) page.setVariable(name, value);
+		unsavedTweaks.current[name] = value;
+		window.clearTimeout(tweakTimer.current);
+		tweakTimer.current = window.setTimeout(() => void saveTweaks(), 400);
+	};
+	const saveOnLeave = useEffectEvent(() => {
+		void saveStyle();
+		void saveTweaks();
+	});
+	useEffect(() => () => saveOnLeave(), []);
+
+	const editText = (path: string, id: number) => {
+		setEditing(path);
+		pages.current.get(path)?.edit(id);
+	};
+	const inserted = useRef<{ path: string; id: number; edit: boolean } | null>(
+		null,
+	);
+	const insert = async (board: PlacedBoard, markup: string, edit: boolean) => {
+		setTool("select");
+		await change(
+			board.path,
+			(html) => {
+				const { source, id } = insertElement(html, markup);
+				inserted.current = { path: board.path, id, edit };
+				return source;
+			},
+			{ version: board.version },
+		);
+	};
+	/** A new page starts without a selection, so find the element again. */
+	const ready = async (board: PlacedBoard, height: number) => {
+		setHeights((latest) =>
+			latest[board.path] === height
+				? latest
+				: { ...latest, [board.path]: height },
+		);
+		const added =
+			inserted.current?.path === board.path ? inserted.current : null;
+		inserted.current = null;
+		const known = selection?.path === board.path ? selection.element : null;
+		const id = added?.id ?? known?.id;
+		if (id === undefined) return;
+		const element = await pages.current
+			.get(board.path)
+			?.request({ type: "get", id });
+		const same = element && (added || element.tag === known?.tag);
+		setSelection(
+			same ? { path: board.path, version: board.version, element } : null,
+		);
+		if (same && added?.edit) editText(board.path, id);
+	};
+
+	const remove = async () => {
+		if (!selection) return;
+		await saveStyle();
+		setSelection(null);
+		await change(
+			selection.path,
+			(html) => removeElement(html, parseElements(html)[selection.element.id]),
+			{ version: selection.version },
+		);
+	};
+	const parent = () => {
+		const elements = parseElements(selectedBoard?.content ?? "");
+		const id = elements[selection?.element.id ?? -1]?.parent ?? -1;
+		return { id, tag: elements[id]?.tag ?? "body" };
+	};
+	const selectParent = async () => {
+		if (!selectedBoard) return;
+		const element = await pages.current
+			.get(selectedBoard.path)
+			?.request({ type: "get", id: parent().id });
+		if (element) select(selectedBoard, element);
+	};
+	const comment = async (text: string) => {
+		if (!chat || !selection) return;
+		if (chat.composer.getSnapshot().submitting) {
+			toast({ title: "Wait for the current message to finish sending." });
+			return;
+		}
+		await saveStyle();
+		const html = source(selection.path);
+		const lines = elementLines(html, parseElements(html)[selection.element.id]);
+		const attachment = lineAttachment(
+			{ path: selection.path, removed: false, ...lines },
+			lines.start,
+			"Comment",
+			text,
+		);
+		const { x, y, width } = selection.element;
+		chat.composer.update({
+			attachments: [
+				...(chat.composer.getSnapshot().attachments ?? []),
+				{
+					...attachment,
+					_meta: { ...attachment._meta, [PIN]: { x: x + width, y } },
+				},
+			],
+		});
+		chat.showSession();
+		setCommenting(false);
+		setSelection(null);
+	};
+	const pins = (chat?.attachments ?? []).flatMap((attachment) => {
+		const card = lineCard(attachment);
+		const at = attachment._meta?.[PIN] as { x: number; y: number } | undefined;
+		return card && at ? [{ path: card.path, body: card.body, ...at }] : [];
+	});
+
+	const run = (action: () => Promise<unknown>) =>
+		action().catch((error) =>
+			toast({
+				title: "Could not change the design",
+				description: errorText(error),
+				tone: "error",
+			}),
+		);
+	/** Artboards without a position would otherwise make room for the placed one. */
+	const place = (moved?: { path: string; x: number; y: number }) =>
+		Promise.all(
+			boards.map((board) => {
+				const { x, y } = moved?.path === board.path ? moved : board;
+				return change(
+					board.path,
+					(html) => {
+						const info = readArtboard(html, board.name);
+						return info.x === x && info.y === y
+							? html
+							: setArtboard(html, { ...info, x, y });
+					},
+					{ live: true, record: moved?.path === board.path },
+				);
+			}),
+		);
+	const addArtboard = async (format: Format) => {
+		if (!boards.length) return onArtboard(format);
+		await place();
+		const right = Math.max(...boards.map((board) => board.x + board.width));
+		onArtboard(format, {
+			x: right + 120,
+			y: Math.min(...boards.map((board) => board.y)),
+		});
+	};
+	const duplicate = (board: PlacedBoard) =>
+		run(async () => {
+			await place();
+			const name = unusedName(
+				board.name,
+				boards.map((item) => item.name),
+			);
+			const { width, height } = declared(board);
+			await createFile(
+				`${path}/${name}.html`,
+				setTitle(
+					setArtboard(source(board.path), {
+						width,
+						height,
+						x: board.x + board.width + 120,
+						y: board.y,
+					}),
+					`${board.title} copy`,
+				),
+			);
+			await refresh();
+		});
+	const download = (board: PlacedBoard) =>
+		run(async () => {
+			const files = Object.fromEntries(
+				await Promise.all(
+					[
+						...(design?.tokens ? [design.tokens.path] : []),
+						...(design?.data.map((file) => file.path) ?? []),
+					].map(async (file) => [
+						file.slice(path.length + 1),
+						await readFile(file),
+					]),
+				),
+			);
+			const url = URL.createObjectURL(
+				new Blob([standalone(source(board.path), files)], {
+					type: "text/html",
+				}),
+			);
+			const link = document.createElement("a");
+			link.href = url;
+			link.download = `${board.name}.html`;
+			link.click();
+			window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+		});
+
+	const boardDrag = useRef<{ x: number; y: number; scale: number } | null>(
+		null,
+	);
+	const moveBoard = {
+		down: (event: ReactPointerEvent<HTMLElement>, board: PlacedBoard) => {
+			if (event.button !== 0 || tool === "hand") return;
+			const frame = event.currentTarget.closest("[data-artboard]")!;
+			boardDrag.current = {
+				x: event.clientX,
+				y: event.clientY,
+				scale: frame.getBoundingClientRect().width / board.width,
+			};
+			event.currentTarget.setPointerCapture(event.pointerId);
+		},
+		move: (event: ReactPointerEvent, board: PlacedBoard) => {
+			const start = boardDrag.current;
+			if (!start) return;
+			const x = (event.clientX - start.x) / start.scale;
+			const y = (event.clientY - start.y) / start.scale;
+			if (offset || Math.hypot(x, y) * start.scale > 3)
+				setOffset({ path: board.path, x, y });
+		},
+		up: async (board: PlacedBoard) => {
+			boardDrag.current = null;
+			if (offset?.path !== board.path) return;
+			await place({
+				path: board.path,
+				x: board.x + offset.x,
+				y: board.y + offset.y,
+			});
+			setOffset(undefined);
+		},
+	};
+
+	const onKeyDown = (event: KeyboardEvent) => {
+		if (
+			(event.target as Element).closest(
+				"textarea, input:not([type=range], [type=color])",
+			)
+		)
+			return;
+		const key = event.key.toLowerCase();
+		if (event.metaKey || event.ctrlKey) {
+			if (key !== "z") return;
+			event.preventDefault();
+			void saveStyle()
+				.then(saveTweaks)
+				.then(event.shiftKey ? redo : undo);
+			return;
+		}
+		if (event.altKey) return;
+		const element = selection?.element;
+		const arrow = {
+			arrowleft: [-1, 0],
+			arrowright: [1, 0],
+			arrowup: [0, -1],
+			arrowdown: [0, 1],
+		}[key];
+		const chosen = tools.find((item) => item.key === key);
+		if (key === " ") setPanning(true);
+		else if (key === "escape") {
+			if (chosenTool !== "select") setTool("select");
+			else clear();
+		} else if (element && arrow) {
+			const step = event.shiftKey ? 10 : 1;
+			void applyStyle(movedBy(element.style, arrow[0] * step, arrow[1] * step));
+		} else if (element && (key === "delete" || key === "backspace"))
+			void remove();
+		else if (element?.text && key === "enter")
+			editText(selection!.path, element.id);
+		else if (chosen) {
+			setTool(chosen.id);
+			if (chosen.id === "comment" && element) setCommenting(true);
+		} else return;
+		event.preventDefault();
+	};
+
+	const [menu, setMenu] = useState<"designs" | "artboard" | "export" | null>(
+		null,
+	);
+	const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+	const menuButton = (name: NonNullable<typeof menu>) => ({
+		type: "button" as const,
+		"aria-haspopup": "menu" as const,
+		"aria-expanded": menu === name,
+		onClick: (event: { currentTarget: HTMLElement }) => {
+			setMenuAnchor(event.currentTarget);
+			setMenu(menu === name ? null : name);
+		},
+	});
+	const item = (
+		label: string,
+		Icon: LucideIcon,
+		action: () => void,
+		hint?: string,
+		disabled = false,
+	) => (
+		<MenuItem
+			key={label}
+			icon={<Icon size={15} />}
+			label={label}
+			hint={hint}
+			disabled={disabled}
+			onClick={() => {
+				setMenu(null);
+				action();
+			}}
+		/>
+	);
+
+	if (presenting && boards.length)
+		return (
+			<Presenter
+				boards={loaded}
+				path={presenting}
+				assets={design!.assets}
+				onPath={setPresenting}
+				onClose={() => setPresenting(null)}
+			/>
+		);
+
+	const name = path.split("/").pop()!;
+	const selectedElement =
+		selection &&
+		parseElements(selectedBoard?.content ?? "")[selection.element.id];
+	const line =
+		selectedElement &&
+		elementLines(selectedBoard!.content, selectedElement).start;
+	const empty = design && !boards.length;
+	const hud = (
+		<div
+			data-canvas-hud
+			className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-border-strong bg-bg-elevated p-1 shadow-xl @max-[560px]:bottom-14"
+		>
+			{tools.map(({ id, label, key, icon: Icon }) => (
+				<button
+					key={id}
+					type="button"
+					className="toolbar-button"
+					title={`${label} (${key.toUpperCase()})`}
+					aria-label={label}
+					aria-pressed={tool === id}
+					onClick={() => {
+						setTool(id);
+						if (id === "comment" && selection) setCommenting(true);
+					}}
+				>
+					<Icon size={16} />
+				</button>
+			))}
+			<button
+				{...menuButton("artboard")}
+				className="toolbar-button"
+				title="Add artboard"
+				aria-label="Add artboard"
+			>
+				<Frame size={16} />
+			</button>
+			<span className="toolbar-divider" />
+			<button
+				type="button"
+				className="flex h-8 items-center gap-1.5 rounded-lg bg-bg-active px-2.5 text-[13px] whitespace-nowrap text-fg hover:bg-bg-hover"
+				onClick={() => (selection ? setCommenting(true) : onAsk())}
+			>
+				<Sparkles size={14} />
+				<span className="@max-[660px]:sr-only">Ask Wingman</span>
+			</button>
+		</div>
+	);
+
+	return (
+		<div
+			ref={root}
+			tabIndex={-1}
+			data-design-canvas
+			className="flex h-full flex-col outline-none"
+			onKeyDown={onKeyDown}
+			onKeyUp={(event) => event.key === " " && setPanning(false)}
+			onBlur={() => setPanning(false)}
+			onPointerDown={(event) => {
+				if (!(event.target as Element).closest("input, textarea, button"))
+					root.current?.focus({ preventScroll: true });
+			}}
+		>
+			<div className="view-toolbar">
+				{renaming ? (
+					<TextField
+						label="Design name"
+						value={name}
+						className="w-48"
+						onCommit={(value) => {
+							setRenaming(false);
+							onRename(value);
+						}}
+					/>
+				) : (
+					<button
+						{...menuButton("designs")}
+						className="-ml-2 flex h-7 min-w-0 items-center gap-1 rounded-md px-2 hover:bg-bg-hover"
+					>
+						<span className="truncate">{name}</span>
+						<ChevronDown size={13} className="shrink-0 text-fg-dim" />
+					</button>
+				)}
+				<div className="flex-1" />
+				<button
+					type="button"
+					className="toolbar-button"
+					title="Present"
+					aria-label="Present"
+					disabled={!current}
+					onClick={() => setPresenting(current.path)}
+				>
+					<Play size={15} />
+				</button>
+				<button
+					type="button"
+					className="toolbar-button"
+					title="Controls and properties"
+					aria-label="Controls and properties"
+					aria-pressed={panel}
+					onClick={() => setPanel(!panel)}
+				>
+					<SlidersHorizontal size={15} />
+				</button>
+				<button
+					{...menuButton("export")}
+					className="toolbar-button"
+					title="Export"
+					aria-label="Export"
+					disabled={!current}
+				>
+					<Upload size={15} />
+				</button>
+			</div>
+			<FloatingMenu
+				open={menu !== null}
+				onOpenChange={(open) => !open && setMenu(null)}
+				reference={menuAnchor}
+				placement={menu === "artboard" ? "top" : "bottom-start"}
+				label="Design actions"
+				className={menuClass}
+			>
+				{menu === "designs" && (
+					<>
+						{item("All designs", LayoutGrid, onHome)}
+						{item(
+							"Rename",
+							Pencil,
+							() => setRenaming(true),
+							undefined,
+							!current,
+						)}
+					</>
+				)}
+				{menu === "artboard" &&
+					[...artboardFormats, slideFormats[0]].map((format) =>
+						item(
+							format.label,
+							Frame,
+							() => void addArtboard(format),
+							`${format.width} × ${format.height}`,
+						),
+					)}
+				{menu === "export" && current && (
+					<>
+						{item(
+							"Build in this project",
+							Hammer,
+							() =>
+								onAsk(
+									`Build "${current.title}" in this project. Use its own framework, components and tokens.`,
+									[current.path],
+								),
+							current.name,
+						)}
+						<MenuSeparator />
+						{item("Open in browser", ArrowUpRight, () =>
+							window.open(workspaceFilePreviewURL(current.path), "_blank"),
+						)}
+						{item("Download HTML", Download, () => void download(current))}
+					</>
+				)}
+			</FloatingMenu>
+			<div className="flex min-h-0 flex-1">
+				<div className="@container relative min-w-0 flex-1">
+					{error && !design ? (
+						<p role="alert" className="p-6 text-center text-danger">
+							{errorText(error)}
+						</p>
+					) : empty ? (
+						<div className="flex h-full flex-col items-center justify-center gap-1 overflow-y-auto p-6 text-center text-[13px]">
+							<div>Nothing here yet</div>
+							<p className="mb-5 text-fg-dim">
+								{design.data.length
+									? `${design.data.map((file) => file.name).join(", ")} is ready. Say in the chat what to show.`
+									: "Describe it in the chat, or choose a first artboard."}
+							</p>
+							{!design.data.length && (
+								<div className="flex flex-wrap justify-center gap-2">
+									<FormatCards
+										formats={artboardFormats}
+										onChoose={onArtboard}
+									/>
+								</div>
+							)}
+						</div>
+					) : (
+						<PanZoomCanvas
+							width={Math.max(
+								...boards.map((board) => board.x + board.width - origin.x),
+								1,
+							)}
+							height={Math.max(
+								...boards.map((board) => board.y + board.height - origin.y),
+								1,
+							)}
+							fitKey={boards.length}
+							dragExclude={tool === "hand" ? undefined : "[data-artboard]"}
+							onBackgroundClick={clear}
+							hud={hud}
+						>
+							{boards.map((board) => {
+								const moved = offset?.path === board.path ? offset : undefined;
+								return (
+									<div
+										key={board.path}
+										data-artboard={board.name}
+										className="absolute"
+										style={{
+											left: board.x - origin.x + (moved?.x ?? 0),
+											top: board.y - origin.y + (moved?.y ?? 0),
+											width: board.width,
+											height: board.height,
+										}}
+									>
+										<div
+											className="absolute bottom-full left-0 flex h-8 origin-bottom-left items-center text-[12.5px] text-fg-muted"
+											style={{
+												width: `calc(${board.width}px * var(--canvas-zoom))`,
+												transform: "scale(calc(1 / var(--canvas-zoom)))",
+											}}
+										>
+											<span
+												className="min-w-0 flex-1 cursor-move truncate"
+												title={`${board.title} · ${board.path}`}
+												onPointerDown={(event) => moveBoard.down(event, board)}
+												onPointerMove={(event) => moveBoard.move(event, board)}
+												onPointerUp={() => void moveBoard.up(board)}
+											>
+												{board.title}
+											</span>
+											<button
+												type="button"
+												className="toolbar-button size-7!"
+												title="Present"
+												aria-label={`Present ${board.title}`}
+												onClick={() => setPresenting(board.path)}
+											>
+												<Expand size={13} />
+											</button>
+											<MoreMenu label={`${board.title} actions`}>
+												{(close) => (
+													<>
+														<MenuItem
+															icon={<Copy size={15} />}
+															label="Duplicate"
+															onClick={() => {
+																close();
+																void duplicate(board);
+															}}
+														/>
+														<MenuItem
+															icon={<Pencil size={15} />}
+															label="Open source"
+															onClick={() => {
+																close();
+																onOpenFile(board.path);
+															}}
+														/>
+														<MenuItem
+															icon={<Trash2 size={15} />}
+															label="Delete…"
+															danger
+															onClick={() => {
+																close();
+																setDeleting(board);
+															}}
+														/>
+													</>
+												)}
+											</MoreMenu>
+										</div>
+										<Artboard
+											ref={(handle) => {
+												if (handle) pages.current.set(board.path, handle);
+												return () => void pages.current.delete(board.path);
+											}}
+											board={board}
+											assets={design?.assets ?? 0}
+											editing={editing === board.path}
+											onReady={(height) => void ready(board, height)}
+											onText={(id, text, changed) => {
+												setEditing(null);
+												root.current?.focus({ preventScroll: true });
+												if (changed)
+													void change(
+														board.path,
+														(html) =>
+															setText(html, parseElements(html)[id], text),
+														{ live: true, version: board.version },
+													);
+											}}
+										/>
+										{tool !== "hand" && editing !== board.path && (
+											<Surface
+												board={board}
+												height={board.height}
+												tool={tool}
+												page={() => pages.current.get(board.path)}
+												selected={
+													selection?.path === board.path
+														? selection.element
+														: undefined
+												}
+												selectionRef={setAnchor}
+												onSelect={(element) => select(board, element)}
+												onEditText={(element) => {
+													select(board, element);
+													editText(board.path, element.id);
+												}}
+												onStyle={(style) => void applyStyle(style)}
+												onInsert={(box, sized) =>
+													void insert(
+														board,
+														sized
+															? `<div style="position: absolute; left: ${Math.round(box.x)}px; top: ${Math.round(box.y)}px; width: ${Math.round(box.width)}px; height: ${Math.round(box.height)}px; background: #d4d4d4"></div>`
+															: `<p style="position: absolute; left: ${Math.round(box.x)}px; top: ${Math.round(box.y)}px; margin: 0; font-size: 24px">Text</p>`,
+														!sized,
+													)
+												}
+											/>
+										)}
+										{pins
+											.filter((pin) => pin.path === board.path)
+											.map((pin) => (
+												<span
+													key={`${pin.x}:${pin.y}:${pin.body}`}
+													data-design-pin
+													title={pin.body}
+													className="absolute flex size-6 origin-bottom-left items-center justify-center rounded-full rounded-bl-none bg-info text-bg"
+													style={{
+														left: pin.x,
+														top: pin.y,
+														transform:
+															"translateY(-100%) scale(calc(1 / var(--canvas-zoom)))",
+													}}
+												>
+													<MessageCircle size={13} />
+												</span>
+											))}
+									</div>
+								);
+							})}
+						</PanZoomCanvas>
+					)}
+					{empty && hud}
+				</div>
+				{panel && design && (
+					<aside
+						aria-label="Properties"
+						className="w-60 shrink-0 overflow-y-auto border-l border-border-subtle"
+					>
+						{selection && selectedBoard && line ? (
+							<ElementInspector
+								element={selection.element}
+								location={`${selection.path}:${line}`}
+								canSelectParent={parent().tag !== "body"}
+								onStyle={(style) => void applyStyle(style)}
+								onParent={() => void selectParent()}
+								onSource={() => onOpenFile(selection.path, line)}
+								onDelete={() => void remove()}
+							/>
+						) : (
+							<DesignInspector
+								design={design}
+								drafts={tweaks}
+								onTweak={applyTweak}
+								onAskTweaks={() =>
+									onAsk(
+										"Add controls for the values that change the look most.",
+									)
+								}
+								onOpenFile={onOpenFile}
+								onImport={onImport}
+							/>
+						)}
+					</aside>
+				)}
+			</div>
+			<Dialog
+				open={deleting !== null}
+				title="Delete artboard?"
+				description={deleting ? `${deleting.path} will be deleted.` : undefined}
+				onClose={() => setDeleting(null)}
+			>
+				<button
+					type="button"
+					className={dialogButtonClass}
+					onClick={() => setDeleting(null)}
+				>
+					Cancel
+				</button>
+				<button
+					type="button"
+					className={`${dialogButtonClass} border-danger/40 text-danger hover:bg-danger/10`}
+					onClick={() => {
+						const board = deleting!;
+						setDeleting(null);
+						clear();
+						void run(async () => {
+							await deleteWorkspaceFile(board.path);
+							await refresh();
+						});
+					}}
+				>
+					Delete
+				</button>
+			</Dialog>
+			{selection && !editing && commenting && (
+				<CommentForm
+					key={`${selection.path}:${selection.element.id}`}
+					anchor={anchor}
+					onSubmit={(text) => void comment(text)}
+					onClose={() => setCommenting(false)}
+				/>
+			)}
+			{selection && !editing && !commenting && !panel && tool === "select" && (
+				<SelectionBar
+					element={selection.element}
+					anchor={anchor}
+					onStyle={(style) => void applyStyle(style)}
+					onComment={() => setCommenting(true)}
+					onInspect={() => setPanel(true)}
+				/>
+			)}
+		</div>
+	);
+}

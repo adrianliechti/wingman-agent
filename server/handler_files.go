@@ -76,7 +76,7 @@ func (s *Server) handleFilePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	http.Redirect(w, r, s.preview.startURL(rel, r.Host), http.StatusTemporaryRedirect)
+	http.Redirect(w, r, s.preview.startURL(rel, r.Host, r.URL.Query().Has("design")), http.StatusTemporaryRedirect)
 }
 
 type fileSearchHit struct {

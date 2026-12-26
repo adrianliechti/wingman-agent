@@ -7,6 +7,8 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"mime"
 	"net"
 	"net/http"
@@ -57,10 +59,13 @@ func (p *filePreviewServer) URL() string {
 	return "http://" + p.listener.Addr().String()
 }
 
-func (p *filePreviewServer) startURL(file, requestHost string) string {
+func (p *filePreviewServer) startURL(file, requestHost string, design bool) string {
 	query := url.Values{
 		"token": {hex.EncodeToString(p.secret)},
 		"path":  {filepath.ToSlash(file)},
+	}
+	if design {
+		query.Set("design", p.sign("design", "http://"+requestHost))
 	}
 	host := requestHost
 	if parsed, _, err := net.SplitHostPort(requestHost); err == nil {
@@ -89,6 +94,10 @@ func (p *filePreviewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rootDir, ok := p.previewRoot(r)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if design := r.URL.Query().Get("design"); design != "" {
+		p.handleDesign(w, design)
 		return
 	}
 
@@ -155,14 +164,43 @@ func (p *filePreviewServer) handleStart(w http.ResponseWriter, r *http.Request) 
 	rootDir := filepath.Dir(file)
 	http.SetCookie(w, &http.Cookie{
 		Name:     previewCookieName,
-		Value:    p.signRoot(rootDir),
+		Value:    p.sign("", filepath.ToSlash(rootDir)),
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	http.Redirect(w, r, "/"+url.PathEscape(filepath.Base(file)), http.StatusSeeOther)
+	target := "/" + url.PathEscape(filepath.Base(file))
+	if design := r.URL.Query().Get("design"); design != "" {
+		target += "?" + url.Values{"design": {design}}.Encode()
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
+}
+
+// designLoader shows the page its canvas sends, at the file's own address so
+// that relative URLs work. A page from another origin must not run scripts here.
+const designLoader = `<!doctype html><script>
+addEventListener("message", function render(event) {
+	if (event.source !== parent || event.origin !== %[1]s || typeof event.data?.html !== "string") return;
+	removeEventListener("message", render);
+	document.open();
+	document.write(event.data.html);
+	document.close();
+});
+parent.postMessage({ type: "load" }, %[1]s);
+</script>`
+
+func (p *filePreviewServer) handleDesign(w http.ResponseWriter, signed string) {
+	origin, ok := p.verify("design", signed)
+	if !ok {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	quoted, _ := json.Marshal(origin)
+	p.setPreviewHeaders(w)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprintf(w, designLoader, quoted)
 }
 
 func (p *filePreviewServer) previewRoot(r *http.Request) (string, bool) {
@@ -170,33 +208,33 @@ func (p *filePreviewServer) previewRoot(r *http.Request) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	parts := strings.Split(cookie.Value, ".")
-	if len(parts) != 2 {
+	decoded, ok := p.verify("", cookie.Value)
+	if !ok {
 		return "", false
 	}
-	encoded := parts[0]
-	want, err := hex.DecodeString(parts[1])
-	if err != nil {
-		return "", false
-	}
-	mac := hmac.New(sha256.New, p.secret)
-	_, _ = mac.Write([]byte(encoded))
-	if !hmac.Equal(want, mac.Sum(nil)) {
-		return "", false
-	}
-	decoded, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return "", false
-	}
-	rootDir, ok := previewWorkspaceDirRel(string(decoded))
-	return rootDir, ok
+	return previewWorkspaceDirRel(decoded)
 }
 
-func (p *filePreviewServer) signRoot(rootDir string) string {
-	encoded := base64.RawURLEncoding.EncodeToString([]byte(filepath.ToSlash(rootDir)))
+// The purpose keeps a value signed for one use from being accepted for another.
+func (p *filePreviewServer) signature(purpose, encoded string) []byte {
 	mac := hmac.New(sha256.New, p.secret)
-	_, _ = mac.Write([]byte(encoded))
-	return encoded + "." + hex.EncodeToString(mac.Sum(nil))
+	_, _ = mac.Write([]byte(purpose + "." + encoded))
+	return mac.Sum(nil)
+}
+
+func (p *filePreviewServer) sign(purpose, value string) string {
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(value))
+	return encoded + "." + hex.EncodeToString(p.signature(purpose, encoded))
+}
+
+func (p *filePreviewServer) verify(purpose, signed string) (string, bool) {
+	encoded, signature, _ := strings.Cut(signed, ".")
+	got, err := hex.DecodeString(signature)
+	if err != nil || !hmac.Equal(got, p.signature(purpose, encoded)) {
+		return "", false
+	}
+	value, err := base64.RawURLEncoding.DecodeString(encoded)
+	return string(value), err == nil
 }
 
 func (p *filePreviewServer) setPreviewHeaders(w http.ResponseWriter) {

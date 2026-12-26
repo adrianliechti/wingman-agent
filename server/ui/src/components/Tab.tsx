@@ -4,6 +4,7 @@ import {
 	Folder,
 	GitCompare,
 	Globe,
+	Palette,
 	Terminal,
 	X,
 } from "lucide-react";
@@ -18,6 +19,7 @@ const icons = {
 	diff: SquareDiff,
 	compare: GitCompare,
 	browser: Globe,
+	design: Palette,
 	terminal: Terminal,
 	tasks: Bot,
 	task: Bot,

@@ -696,7 +696,7 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 			t.Errorf("skill %q has empty content", sk.Name)
 		}
 		switch sk.Name {
-		case "review", "simplify":
+		case "design", "review", "simplify":
 			if !strings.Contains(sk.Content, "$ARGUMENTS") {
 				t.Errorf("argument-taking skill %q does not expose Claude-compatible $ARGUMENTS", sk.Name)
 			}
@@ -720,7 +720,7 @@ func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 	if strings.Count(prompt, "<skill>") != 1 || !strings.Contains(prompt, "<name>skill-creator</name>") {
 		t.Fatalf("unexpected built-in prompt: %s", prompt)
 	}
-	wantNames := []string{"init", "review", "skill-creator", "simplify"}
+	wantNames := []string{"design", "init", "review", "skill-creator", "simplify"}
 	if len(skills) != len(wantNames) {
 		t.Errorf("loaded %d bundled skills, want %d; got %v", len(skills), len(wantNames), names)
 	}

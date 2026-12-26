@@ -3484,6 +3484,7 @@ test("a session opens a resizable workspace, enters fullscreen, and restores its
 		/^Changes/,
 		/^Browser/,
 		/^Files/,
+		/^Design/,
 		/^Terminal/,
 		/^Background tasks/,
 	]);
@@ -7006,4 +7007,94 @@ test("standalone line prompts persist, support multiple comments and remove clea
 	await expect(
 		page.locator('[data-entry-id^="user:"] [data-line-card]'),
 	).toHaveCount(1);
+});
+
+test("the design canvas edits artboards on disk and stages comments", async ({
+	page,
+}) => {
+	const folder = join(process.env.E2E_WORKSPACE!, "designs/untitled");
+	const source = () => readFile(join(folder, "desktop.html"), "utf8");
+	await composer(page);
+	const menu = await openWorkspaceMenuViews(page);
+	await menu.getByRole("menuitem", { name: "Design", exact: true }).click();
+	await page.getByRole("button", { name: "Desktop", exact: true }).click();
+	await expect(
+		page.locator("[data-chat-composer]").getByText("designs/untitled"),
+	).toBeVisible();
+
+	const artboard = page.locator('[data-artboard="desktop"]');
+	const heading = artboard
+		.locator("iframe")
+		.contentFrame()
+		.getByRole("heading");
+	const surface = artboard.locator("[data-design-surface]");
+	const clickHeading = async (action: "click" | "dblclick") => {
+		const box = (await heading.boundingBox())!;
+		await page.mouse[action](box.x + 20, box.y + box.height / 2);
+	};
+	await expect(heading).toHaveText("Heading");
+	await clickHeading("click");
+	await expect(surface.locator('[data-design-selection="h1"]')).toBeVisible();
+	const size = page.getByRole("textbox", { name: "Font size" });
+	await size.fill("90");
+	await size.press("Enter");
+	await expect.poll(source).toContain('<h1 style="font-size: 90px">Heading');
+
+	await clickHeading("dblclick");
+	await expect(heading).toBeFocused();
+	await page.keyboard.type("Beans & bread");
+	await page.keyboard.press("Enter");
+	await expect.poll(source).toContain(">Beans &amp; bread</h1>");
+	await page.keyboard.press("ControlOrMeta+z");
+	await expect.poll(source).toContain(">Heading</h1>");
+
+	await page.keyboard.press("Escape");
+	await page.getByRole("button", { name: "Controls and properties" }).click();
+	await page.getByRole("slider", { name: /Corners/ }).fill("28");
+	await expect
+		.poll(() => readFile(join(folder, "tokens.css"), "utf8"))
+		.toContain("--radius: 28px;");
+
+	await writeFile(
+		join(folder, "desktop.html"),
+		(await source()).replace(">Heading<", ">Changed by the agent<"),
+	);
+	await expect(heading).toHaveText("Changed by the agent");
+	await page.keyboard.press("c");
+	await clickHeading("click");
+	await page
+		.getByRole("textbox", { name: "Tell Wingman what to change" })
+		.fill("Use a warmer tone");
+	await page.keyboard.press("Enter");
+	const line = (await source())
+		.split("\n")
+		.findIndex((text) => text.includes("<h1"));
+	await expect(
+		page.locator("[data-chat-composer] [data-line-card]"),
+	).toContainText(`desktop.html:${line + 1}`);
+	await expect(artboard.locator("[data-design-pin]")).toBeVisible();
+});
+
+test("importing a CSV starts a data design", async ({ page }) => {
+	const chat = await composer(page);
+	const menu = await openWorkspaceMenuViews(page);
+	await menu.getByRole("menuitem", { name: "Design", exact: true }).click();
+	await page.getByRole("button", { name: "Data", exact: true }).click();
+	await page.getByLabel("Import data").setInputFiles({
+		name: "Orders 2026.csv",
+		mimeType: "text/csv",
+		buffer: Buffer.from("month,orders\n2026-01,3\n"),
+	});
+	await expect(chat).toHaveValue(
+		"Build a dashboard from data/orders-2026.csv.",
+	);
+	expect(
+		await readFile(
+			join(
+				process.env.E2E_WORKSPACE!,
+				"designs/dashboard/data/orders-2026.csv",
+			),
+			"utf8",
+		),
+	).toBe("month,orders\n2026-01,3\n");
 });

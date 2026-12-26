@@ -36,6 +36,8 @@ export const queryKeys = {
 		content: (path: string) => ["server", "files", "content", path] as const,
 		tree: (path: string) => ["server", "files", "tree", path] as const,
 		search: (query: string) => ["server", "files", "search", query] as const,
+		designs: ["server", "files", "designs"] as const,
+		design: (path: string) => ["server", "files", "design", path] as const,
 	},
 	tasks: {
 		all: ["server", "tasks"] as const,

@@ -42,6 +42,7 @@ import {
 	Loader2,
 	SquarePen,
 	Maximize2,
+	Palette,
 	Minimize2,
 	MessageSquarePlus,
 	Menu as MenuIcon,
@@ -115,6 +116,7 @@ import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
 import { WorktreesDialog } from "./components/WorktreesDialog";
 import { BrowserView } from "./components/BrowserView";
+import type { DesignRequest } from "./components/design/DesignView";
 import type { FileTreeHandle } from "./components/FileTree";
 
 import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
@@ -168,6 +170,11 @@ const FileTab = lazy(async () => {
 });
 const DiffTab = lazy(async () => {
 	return { default: (await import("./components/DiffTab")).DiffTab };
+});
+const DesignView = lazy(async () => {
+	return {
+		default: (await import("./components/design/DesignView")).DesignView,
+	};
 });
 type SessionDeleteRequest = { id: string; title: string } | null;
 const WORKSPACE_SPLIT_KEY = "wingman.workspace.width";
@@ -1138,6 +1145,33 @@ export default function App({
 			});
 		}
 	};
+	const showDesign = (path?: string) => {
+		const tab: WorkspaceTab = {
+			id: "design",
+			type: "design",
+			label: path?.split("/").pop() ?? "Design",
+			path,
+		};
+		setTabs((current) =>
+			current.some((item) => item.id === tab.id)
+				? current.map((item) => (item.id === tab.id ? tab : item))
+				: [...current, tab],
+		);
+		activateTab(tab);
+	};
+	const askForDesign = ({ text, files, attachment }: DesignRequest) => {
+		const { text: written, attachments } = composer.getSnapshot();
+		showSession();
+		composer.update({
+			attachments: attachments?.filter((item) => item.displayKind !== "design"),
+		});
+		setComposerSeed({
+			text: [written.trim(), text].filter(Boolean).join("\n"),
+			files,
+			attachments: [attachment],
+			nonce: Date.now(),
+		});
+	};
 	const consumeComposerSeed = (nonce: number) => {
 		setComposerSeed((current) => (current?.nonce === nonce ? null : current));
 	};
@@ -1268,6 +1302,15 @@ export default function App({
 			icon: Folder,
 			shortcut: shortcut("F"),
 			run: () => showNavigator("files"),
+		},
+		{
+			label: "Design",
+			icon: Palette,
+			run: () => {
+				const open = tabs.find((tab) => tab.type === "design");
+				if (open) activateTab(open);
+				else showDesign();
+			},
 		},
 		{
 			label: "Terminal",
@@ -1611,6 +1654,16 @@ export default function App({
 		}
 		if (tab.type === "browser" && tab.sessionId) {
 			return <BrowserView sessionId={tab.sessionId} />;
+		}
+		if (tab.type === "design") {
+			return (
+				<DesignView
+					path={tab.path}
+					onPath={showDesign}
+					onAsk={askForDesign}
+					onOpenFile={openFile}
+				/>
+			);
 		}
 		if (tab.type === "task" && tab.taskId) {
 			return (

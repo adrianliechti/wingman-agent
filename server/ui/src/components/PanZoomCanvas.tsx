@@ -1,5 +1,6 @@
 import { Maximize, ZoomIn, ZoomOut } from "lucide-react";
 import {
+	type CSSProperties,
 	type ReactNode,
 	useEffect,
 	useLayoutEffect,
@@ -54,6 +55,7 @@ export function PanZoomCanvas({
 		moved: boolean;
 	} | null>(null);
 
+	const fitted = useRef(false);
 	const fit = useCallback(() => {
 		const container = containerRef.current;
 		if (!container) return;
@@ -69,6 +71,7 @@ export function PanZoomCanvas({
 			x: (cw - w * k) / 2,
 			y: (ch - h * k) / 2,
 		});
+		fitted.current = true;
 	}, []);
 
 	const fittedFor = useRef<unknown>(UNFIT);
@@ -77,6 +80,13 @@ export function PanZoomCanvas({
 		fittedFor.current = fitKey;
 		fit();
 	}, [fitKey, fit]);
+	useEffect(() => {
+		const observer = new ResizeObserver(() => {
+			if (fitted.current) fit();
+		});
+		observer.observe(containerRef.current!);
+		return () => observer.disconnect();
+	}, [fit]);
 
 	useEffect(() => {
 		const container = containerRef.current;
@@ -85,6 +95,7 @@ export function PanZoomCanvas({
 			const zooming = event.ctrlKey || event.metaKey;
 			if (!zooming && wheelMode === "zoom-only") return;
 			event.preventDefault();
+			fitted.current = false;
 			const current = transformRef.current;
 			if (zooming) {
 				const rect = container.getBoundingClientRect();
@@ -112,6 +123,7 @@ export function PanZoomCanvas({
 	const zoomBy = (factor: number) => {
 		const container = containerRef.current;
 		if (!container) return;
+		fitted.current = false;
 		const current = transformRef.current;
 		const k = clampZoom(current.k * factor);
 		const scale = k / current.k;
@@ -160,7 +172,10 @@ export function PanZoomCanvas({
 				if (!drag || drag.pointerId !== event.pointerId) return;
 				const dx = event.clientX - drag.startX;
 				const dy = event.clientY - drag.startY;
-				if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+				if (Math.abs(dx) + Math.abs(dy) > 3) {
+					drag.moved = true;
+					fitted.current = false;
+				}
 				setTransform({
 					...transformRef.current,
 					x: drag.originX + dx,
@@ -181,12 +196,15 @@ export function PanZoomCanvas({
 		>
 			<div
 				className="absolute top-0 left-0"
-				style={{
-					width,
-					height,
-					transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`,
-					transformOrigin: "0 0",
-				}}
+				style={
+					{
+						width,
+						height,
+						transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`,
+						transformOrigin: "0 0",
+						"--canvas-zoom": transform.k,
+					} as CSSProperties
+				}
 			>
 				{children}
 			</div>

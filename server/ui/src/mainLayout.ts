@@ -19,6 +19,7 @@ export interface WorkspaceTab {
 		| "compare"
 		| "terminal"
 		| "browser"
+		| "design"
 		| "task";
 	label: string;
 	path?: string;
