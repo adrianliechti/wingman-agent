@@ -4,6 +4,7 @@ import type { SessionSummary } from "@microsoft/agent-host-protocol";
 import { SessionStatus } from "../src/state/ahpValues.ts";
 import {
 	attentionQueue,
+	contextChats,
 	fleetCounts,
 	fleetEvents,
 	fleetSession,
@@ -524,4 +525,34 @@ test("the projects used last are listed, the others wait behind one line", () =>
 		["Needs you", "here", "a", "b"],
 	);
 	assert.deepEqual(shownGroups(groups, 4), { groups, hidden: 0 });
+});
+
+test("context offers the other chats, newest first, and archived ones on search", () => {
+	const sessions = fleetSessions([
+		summary("Old login bug", READ, "2026-11-01T11:00:00Z"),
+		summary("Current", READ),
+		summary("Login redesign", READ, "2026-11-10T11:00:00Z", {
+			chats: [
+				{ resource: "ahp-chat:/Login redesign", title: "Login redesign" },
+				{ resource: "ahp-chat:/fork", title: "Try the login again" },
+			] as SessionSummary["chats"],
+		}),
+		summary("Archived login", READ | ARCHIVED, "2026-11-15T11:00:00Z"),
+	]);
+	const titles = (query: string, limit = 10) =>
+		contextChats(sessions, "ahp-chat:/Current", query, limit).map(
+			(chat) => chat.title,
+		);
+	assert.deepEqual(titles(""), [
+		"Login redesign",
+		"Try the login again",
+		"Old login bug",
+	]);
+	assert.deepEqual(titles("", 1), ["Login redesign"]);
+	assert.deepEqual(titles("LOGIN again"), ["Try the login again"]);
+	assert.deepEqual(titles("archived"), ["Archived login"]);
+	assert.equal(
+		contextChats(sessions, undefined, "redesign", 1)[0]?.id,
+		"ahp-chat:/Login redesign",
+	);
 });

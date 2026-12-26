@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -549,20 +548,19 @@ func (h *Host) chatTranscript(attachment *types.MessageChatAttachment) (string, 
 		}
 		turns = turns[:i+1]
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "<attached_chat label=%q resource=%q>\n", attachment.Label, attachment.Resource)
-	for _, turn := range turns {
+	said := make([]code.ChatTurn, len(turns))
+	for i, turn := range turns {
 		// Attachments of its messages stay references.
-		fmt.Fprintf(&b, "User:\n%s\n\nAssistant:\n", turn.Message.Text)
+		said[i].User = turn.Message.Text
+		var answer []string
 		for _, part := range turn.ResponseParts {
 			if markdown, ok := part.Value.(*types.MarkdownResponsePart); ok {
-				fmt.Fprintln(&b, markdown.Content)
+				answer = append(answer, markdown.Content)
 			}
 		}
-		b.WriteString("\n")
+		said[i].Assistant = strings.Join(answer, "\n")
 	}
-	b.WriteString("</attached_chat>")
-	return b.String(), nil
+	return code.AttachedChat(attachment.Label, attachment.Resource, said), nil
 }
 
 func promptAnswers(view PromptView, answers map[string]types.ChatInputAnswer) (map[string]any, error) {

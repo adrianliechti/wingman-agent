@@ -238,6 +238,14 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			emitE2ETextResponse(w, "msg_no_browser", "No browser available.")
+		case strings.Contains(string(body), "chat context question"):
+			answer := "No chat arrived."
+			if strings.Contains(string(body), "attached_chat") && strings.Contains(string(body), "chat context source") {
+				answer = "The attached chat arrived."
+			}
+			emitE2ETextResponse(w, "msg_chat_context", answer)
+		case strings.Contains(string(body), "chat context source"):
+			emitE2ETextResponse(w, "msg_chat_source", "The heron flies at dawn.")
 		case strings.Contains(string(body), "voice conversation fixture"):
 			var request struct{ Model string }
 			if json.Unmarshal(body, &request) != nil || request.Model != "gpt-5.4" {

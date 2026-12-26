@@ -3189,17 +3189,61 @@ test("keeps composer pickers visible in a constrained window", async ({
 		});
 	});
 	await composer(page);
-	await page.getByTitle("Add file context").click();
+	await page.getByTitle("Add context").click();
 
-	const picker = page.getByRole("dialog", { name: "Find a file" });
+	const picker = page.getByRole("dialog", { name: "Find a file or chat" });
 	await expect(picker).toBeVisible();
-	await expect(picker.getByPlaceholder("Search files…")).toBeFocused();
+	await expect(
+		picker.getByPlaceholder("Search files and chats…"),
+	).toBeFocused();
 	await expect(
 		picker.getByRole("button", { name: "Attach image from your computer" }),
 	).toBeVisible();
 	await expectFloatingInViewport(page, picker);
 	await page.keyboard.press("Escape");
 	await expect(picker).toBeHidden();
+});
+
+test("adds another chat as context for a message", async ({ page }) => {
+	const input = await composer(page);
+	await input.fill("chat context source");
+	await input.press("Enter");
+	await expect(page.getByText("The heron flies at dawn.")).toBeVisible();
+
+	await openNewChat(page);
+	const next = page
+		.getByPlaceholder("Message Wingman…")
+		.filter({ visible: true });
+	await expect(next).toHaveValue("");
+	const add = page.getByTitle("Add context").filter({ visible: true });
+	await add.click();
+	const picker = page.getByRole("dialog", { name: "Find a file or chat" });
+	await picker
+		.getByPlaceholder("Search files and chats…")
+		.fill("context source");
+	await picker.getByRole("button", { name: /chat context source/ }).click();
+	await expect(picker).toBeHidden();
+	const chip = page
+		.getByTitle("Chat: chat context source")
+		.filter({ visible: true });
+	await expect(chip).toHaveCount(1);
+	await chip.getByRole("button", { name: "Remove attachment" }).click();
+	await expect(chip).toHaveCount(0);
+
+	// The keyboard picks it as well.
+	await add.click();
+	await picker
+		.getByPlaceholder("Search files and chats…")
+		.fill("context source");
+	await expect(
+		picker.getByRole("button", { name: /chat context source/ }),
+	).toBeVisible();
+	await page.keyboard.press("Enter");
+	await expect(chip).toHaveCount(1);
+	await next.fill("chat context question");
+	await next.press("Enter");
+	await expect(page.getByText("The attached chat arrived.")).toBeVisible();
+	await expect(chip).toHaveCount(1);
 });
 
 test("discovers new agents after earlier tasks finish during the same turn", async ({
@@ -3920,7 +3964,7 @@ test("composer hides mode then model as session history narrows the chat", async
 		await expect(model).toBeVisible({ visible: showModel });
 		await expect(harness).toBeVisible();
 		await expect(input).toHaveValue("Keep this draft while resizing");
-		await expect(composerBox.getByTitle("Add file context")).toBeVisible();
+		await expect(composerBox.getByTitle("Add context")).toBeVisible();
 		await expect(composerBox.getByTitle("Send (Enter)")).toBeEnabled();
 		await expect
 			.poll(() =>

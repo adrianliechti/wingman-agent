@@ -217,6 +217,7 @@ func (s *sessionState) configureTools() error {
 	tools = ws.WithLanguageSync(tools)
 	tools = append(tools, schedule.Tools(s.schedules, s.scriptOptions)...)
 	tools = append(tools, elicitation.Tools(elicit)...)
+	tools = append(tools, s.chatTools()...)
 	if !a.cfg.DisableWebFetch {
 		tools = append(tools, fetch.Tools(elicit)...)
 	}

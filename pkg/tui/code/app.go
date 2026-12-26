@@ -126,6 +126,7 @@ type App struct {
 
 	pendingContent []harness.Content
 	pendingFiles   []string
+	pendingChats   []code.ChatRef
 
 	// Clipboard functions are injectable so UI behavior can be tested without
 	// reading from or writing to the host clipboard.
@@ -1279,7 +1280,7 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 				a.cancelStream()
 				return
 			}
-			if a.editor.Text() != "" || len(a.pendingContent) > 0 || len(a.pendingFiles) > 0 {
+			if a.editor.Text() != "" || len(a.pendingContent) > 0 || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
 				a.disarmQuitGate()
 				a.editor.SetText("")
 				a.clearPendingContent()
@@ -1473,6 +1474,7 @@ func (a *App) cancelStream() {
 func (a *App) clearPendingContent() {
 	a.pendingContent = nil
 	a.pendingFiles = nil
+	a.pendingChats = nil
 }
 
 func (a *App) countPendingImages() int {

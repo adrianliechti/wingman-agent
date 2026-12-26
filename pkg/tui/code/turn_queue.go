@@ -144,9 +144,10 @@ func (a *App) editQueuedInput(input code.TurnInput) {
 	}
 	a.editingQueueID = input.ID
 	a.editor.SetText(queuedText(input))
-	a.pendingFiles = nil
+	a.pendingFiles, a.pendingChats = nil, nil
 	if input.Display != nil {
 		a.pendingFiles = slices.Clone(input.Display.Files)
+		a.pendingChats = slices.Clone(input.Display.Chats)
 	}
 	a.pendingContent = nil
 	for _, part := range input.Content {
