@@ -122,7 +122,7 @@ func TestLocalCodingToolsAfterWorkspaceWarmup(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			absent := []string{"search_web", "fetch", "lsp", "code"}
+			absent := []string{"search_web", "fetch", "lsp"}
 			present := []string{"read", "glob", "grep", "edit", "delete", "elicit", "schedule",
 				"agent", "agent_output", "agent_send", "agent_wait", "agent_stop", "chat_list", "chat_read"}
 			if test.options.DisableShell {

@@ -417,7 +417,7 @@ func TestDelegatedRequestsIncludeRuntimeAndActiveMode(t *testing.T) {
 						t.Errorf("child prompt guidance for %s does not match serialized tools", name)
 					}
 				}
-				if available["search_web"] || available["fetch"] || available["lsp"] || available["code"] {
+				if available["search_web"] || available["fetch"] || available["lsp"] {
 					t.Error("child advertised retired built-in tools")
 				}
 				if available["agent"] || strings.Contains(got, "# Delegation") || strings.Contains(got, "shared delegation policy") {

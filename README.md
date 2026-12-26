@@ -405,6 +405,9 @@ palette. A server that failed to start is listed with its error. The browser
 page also lists the installed plugins and the available skills; in the
 terminal UI, `/plugins` and `/skills` show them.
 
+The model can write a short Python script that calls its tools, MCP tools
+included, and get back only the result. See [code mode](docs/code-mode.md).
+
 See [configuration examples](examples/README.md) for ready-to-copy skills,
 plugins, custom agents, and MCP settings. Wingman stores its settings and sessions
 in `~/.wingman`; set `WINGMAN_HOME` to choose another location.

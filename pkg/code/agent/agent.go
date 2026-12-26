@@ -24,6 +24,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/codemode"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
@@ -998,7 +999,7 @@ func (s *sessionState) filterTools(tools []tool.Tool) []tool.Tool {
 		guarded[i] = s.guardModeTool(t)
 	}
 	slices.SortStableFunc(guarded, func(a, b tool.Tool) int { return cmp.Compare(a.Name, b.Name) })
-	return guarded
+	return codemode.Annotate(guarded)
 }
 
 func (s *sessionState) subagentTools() []tool.Tool {
@@ -1020,7 +1021,7 @@ func (s *sessionState) subagentFilterTools(tools []tool.Tool) []tool.Tool {
 		cloned = slices.DeleteFunc(cloned, func(t tool.Tool) bool { return t.Name == "elicit" || t.Name == "ask" })
 	}
 	slices.SortStableFunc(cloned, func(a, b tool.Tool) int { return cmp.Compare(a.Name, b.Name) })
-	return cloned
+	return codemode.Annotate(cloned)
 }
 
 // guardModeTool keeps tool schemas invariant across Plan/Agent/Unattended mode

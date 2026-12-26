@@ -13,6 +13,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/codemode"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/elicitation"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
@@ -215,6 +216,7 @@ func (s *sessionState) configureTools() error {
 	tools = append(tools, schedule.Tools(s.schedules, s.scriptOptions)...)
 	tools = append(tools, elicitation.Tools(elicit)...)
 	tools = append(tools, s.chatTools()...)
+	tools = append(tools, codemode.Tools(nil)...)
 	subagentCfg := sessionCfg.Clone()
 	subagentCfg.Tools = s.subagentTools
 	subagentCfg.FilterTools = s.subagentFilterTools

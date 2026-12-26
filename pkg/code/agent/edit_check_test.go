@@ -206,6 +206,30 @@ func TestEditCheckRunsInTheSameCallE2E(t *testing.T) {
 	}
 }
 
+func TestEditCheckRunsFromAScriptE2E(t *testing.T) {
+	script := `result = await edit(edits=[{"file_path": "notes.txt", "old_string": "one", "new_string": "two"}], check="echo checked-ok")
+result`
+	a, id, requests := editCheckSession(t, nil, editCheckReads, map[string]any{"name": "code", "arguments": map[string]any{"code": script}})
+	sendEditCheck(t, a, id, "change the notes")
+	sent := requests()
+	if len(sent) != 3 {
+		t.Fatalf("requests=%d, want 3", len(sent))
+	}
+	output := lastOutput(t, sent[2])
+	for _, want := range []string{"Applied 1 edit across 1 file.", "Check `echo checked-ok`:", "checked-ok", "Command completed"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("result lacks %q: %q", want, output)
+		}
+	}
+	reviews, err := a.TurnReviews(t.Context(), id)
+	if err != nil || len(reviews) != 1 {
+		t.Fatalf("reviews = %+v, %v", reviews, err)
+	}
+	if review := reviews[0]; len(review.Files) != 1 || len(review.Checks) != 1 || review.Validation != "passed" {
+		t.Fatalf("review = %+v", review)
+	}
+}
+
 func TestEditCheckNeedsTheApprovalExecNeedsE2E(t *testing.T) {
 	ui := &reviewUI{decline: true}
 	// Discarding work across the repository is reviewed even inside the sandbox.
