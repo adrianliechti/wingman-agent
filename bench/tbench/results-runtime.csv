@@ -1,0 +1,10 @@
+build,task,version,model,effort,reward,passed_checks,total_checks,verification_repeats,agent_seconds,requests,first_input,total_input,cached_read,uncached_input,output,interrupted_calls,interrupted_input,interrupted_cached,interrupted_output,task_checksum
+verification,bun-sourcemap-leak,local-88bc30d723af,claude-sonnet-5-6,medium,0,32,36,1,,9,8485,153059,87995,65064,11533,2,36632,14747,7,fb420f8f5cf1222a1644119305f67e5e3478bcc3745011904168ad447b765120
+verification,session-window-debug,local-88bc30d723af,claude-sonnet-5-6,medium,0,6,7,1,,4,7960,61496,40804,20692,8943,0,0,0,0,c1ca98766d4b95244cb48acfeeeef8bb30a2acee129bd25e3b6c38683b0b0016
+verification,wal-recovery-ordering,local-88bc30d723af,claude-sonnet-5-6,medium,0,96,97,6,,6,8919,128230,72600,55630,13564,1,21217,9169,3,fec3a548e8e582d0e5699f8a5dd15e3a5ad950a3452d926293a039912abc8c48
+longer,bun-sourcemap-leak,local-39008e4c7b93,claude-sonnet-5-6,medium,0,32,36,1,111.901,9,8494,184133,149785,34348,15540,0,0,0,0,fb420f8f5cf1222a1644119305f67e5e3478bcc3745011904168ad447b765120
+longer,session-window-debug,local-39008e4c7b93,claude-sonnet-5-6,medium,0,6,7,1,70.739,4,7971,51531,29906,21625,10000,0,0,0,0,c1ca98766d4b95244cb48acfeeeef8bb30a2acee129bd25e3b6c38683b0b0016
+longer,wal-recovery-ordering,local-39008e4c7b93,claude-sonnet-5-6,medium,0,96,97,5,87.416,4,8928,89945,58547,31398,12922,0,0,0,0,fec3a548e8e582d0e5699f8a5dd15e3a5ad950a3452d926293a039912abc8c48
+final,bun-sourcemap-leak,local-60aa1efd2156,claude-sonnet-5-6,medium,0,32,36,1,88.922,8,8346,172643,138103,34540,13434,0,0,0,0,fb420f8f5cf1222a1644119305f67e5e3478bcc3745011904168ad447b765120
+final,session-window-debug,local-60aa1efd2156,claude-sonnet-5-6,medium,0,4,7,1,71.281,3,7823,41451,20065,21386,9880,0,0,0,0,c1ca98766d4b95244cb48acfeeeef8bb30a2acee129bd25e3b6c38683b0b0016
+final,wal-recovery-ordering,local-60aa1efd2156,claude-sonnet-5-6,medium,0,96,97,1,92.219,4,8780,93263,59972,33291,14429,0,0,0,0,fec3a548e8e582d0e5699f8a5dd15e3a5ad950a3452d926293a039912abc8c48

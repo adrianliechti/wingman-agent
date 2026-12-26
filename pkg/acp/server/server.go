@@ -972,9 +972,10 @@ func (s *Server) Prompt(ctx context.Context, params acp.PromptRequest) (result a
 		}
 	}
 
-	// ACP agent_message_chunk updates cannot be retracted. Deliberately leave
-	// Reset unsupported so a recoverable error after visible output terminates
-	// the attempt instead of duplicating it with an invisible retry.
+	// ACP cannot retract visible updates, so leave Reset unsupported.
+	// notifyContent ignores partial calls. Skip those previews at the source
+	// so they don't prevent a safe retry while arguments are still arriving.
+	ctx = harness.WithoutToolCallPreviews(ctx)
 	input := acp.ContentFromBlocks(params.Prompt)
 	// Background results that arrived while no turn was running could not
 	// start one. They reach the model with this prompt instead.

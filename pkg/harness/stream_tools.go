@@ -27,13 +27,13 @@ func stopToolTurn(ctx context.Context, reason string) {
 // provider history. Reads may overlap; mutations wait for earlier work and
 // prevent later reads from overtaking them.
 type streamToolRound struct {
-	agent       *Agent
-	ctx         context.Context
-	tools       []tool.Tool
-	calls       []*streamToolCall
-	barrier     <-chan struct{}
-	reads       []<-chan struct{}
-	parallelism int
+	agent   *Agent
+	ctx     context.Context
+	tools   []tool.Tool
+	calls   []*streamToolCall
+	barrier <-chan struct{}
+	reads   []<-chan struct{}
+	slots   chan struct{}
 }
 
 type streamToolCall struct {
@@ -45,32 +45,44 @@ type streamToolCall struct {
 func (r *streamToolRound) start(call ToolCall) {
 	if len(r.calls) == 0 {
 		r.agent.beginToolRound()
-		r.parallelism = r.agent.MaxParallelTools
-		if r.parallelism == 0 {
-			r.parallelism = DefaultMaxParallelTools
+		limit := r.agent.MaxParallelTools
+		if limit == 0 {
+			limit = DefaultMaxParallelTools
+		}
+		if limit > 0 {
+			r.slots = make(chan struct{}, limit)
 		}
 	}
-	readOnly := r.agent.isReadOnly(call, r.tools)
 	entry := &streamToolCall{call: call, done: make(chan struct{})}
-	var wait []<-chan struct{}
-	if r.barrier != nil {
-		wait = append(wait, r.barrier)
-	}
-	if readOnly {
-		if r.parallelism > 0 && len(r.reads) >= r.parallelism {
-			wait = append(wait, r.reads[len(r.reads)-r.parallelism])
+	previous := r.barrier
+	var reads []<-chan struct{}
+	var admitted chan struct{}
+	if r.agent.isReadOnly(call, r.tools) {
+		// Queue reads in call order. Once a read has a slot, the next
+		// can take whichever slot opens first, even while it is running.
+		if r.slots != nil {
+			admitted = make(chan struct{})
+			r.barrier = admitted
 		}
 		r.reads = append(r.reads, entry.done)
 	} else {
-		wait = append(wait, r.reads...)
+		reads = r.reads
 		r.reads = nil
 		r.barrier = entry.done
 	}
 	r.calls = append(r.calls, entry)
 	go func() {
 		defer close(entry.done)
-		for _, done := range wait {
+		if previous != nil {
+			<-previous
+		}
+		for _, done := range reads {
 			<-done
+		}
+		if admitted != nil {
+			r.slots <- struct{}{}
+			close(admitted)
+			defer func() { <-r.slots }()
 		}
 		entry.outcome = r.agent.runSingleToolCallOutcomeDeferred(r.ctx, call, r.tools)
 	}()

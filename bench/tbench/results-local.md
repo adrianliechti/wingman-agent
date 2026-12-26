@@ -2,6 +2,9 @@
 
 26 December 2026 · [Per-task results](results-local.csv) · [Run locally](README.md#compare-the-current-checkout-with-claude-code-and-codex)
 
+The [runtime follow-up](../acpflow/runtime-results.md#terminal-bench)
+repeats the same three tasks after the scheduling, retry and edit fixes.
+
 **Codex passed one task. Wingman and Claude Code each passed none.**
 Wingman used 14.3% less total input than Claude Code and 15.7% less than
 Codex. It took 16.3% and 12.5% longer respectively. The smaller starting

@@ -29,6 +29,15 @@ type StreamEventHandlers struct {
 
 type streamEventHandlersKey struct{}
 
+type noToolPreviewsKey struct{}
+
+// WithoutToolCallPreviews skips partial argument snapshots for consumers
+// that only display completed calls. A dropped connection during a hidden
+// preview can then be retried without retracting visible output.
+func WithoutToolCallPreviews(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noToolPreviewsKey{}, true)
+}
+
 // WithStreamEventHandlers installs synchronous lifecycle operations for an
 // Agent.Send consumer. Handlers must return quickly.
 func WithStreamEventHandlers(ctx context.Context, handlers StreamEventHandlers) context.Context {

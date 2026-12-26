@@ -262,7 +262,9 @@ Codex on Sonnet received HTTP 400 on the implementation turn of
 user items. The gateway mapped it to a system message at a position Sonnet
 rejected. Moving that text after the user items in an isolated gateway build let
 the same case pass (6 requests, 111,669 input and 24,181 uncached tokens). The
-original failure remains in the results. The local gateway was unchanged.
+original failure remains in the results. The local gateway was unchanged
+during this pilot. A [follow-up run](runtime-results.md#gateway-replay)
+tested the fix after the gateway restarted.
 
 In a separate Inkling experiment, an extra 65 bytes of instructions emphasized
 the existing `edit.check` parameter. On eight cases, total input fell 12.2%. On

@@ -3,6 +3,9 @@
 Compare Wingman, Codex, and Claude on the same coding task through ACP v2. The
 runner saves task outcomes, timings, token usage, and telemetry for each run.
 
+See the [tool comparison](tool-results.md) and [runtime measurements](runtime-results.md)
+for results on the local coding tasks.
+
 ## Prepare
 
 You need Go and a local Wingman gateway without token authentication. Install

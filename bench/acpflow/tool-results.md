@@ -2,6 +2,9 @@
 
 26 December 2026 · [Case data](tool-results.csv) · [Input probes](tool-probes.csv) · [Discovery checks](tool-discovery.csv) · [Terminal-Bench sample](../tbench/results-local.md)
 
+The [runtime follow-up](runtime-results.md) measures edit speed and tests the
+same tool catalog with two versions of the instructions.
+
 **Keep the same 17 built-in tools and one batch editor for every model.**
 Use the model list to select the prompt. This gives a small model the same
 editing and delegation capabilities as a frontier model. A model can ask
