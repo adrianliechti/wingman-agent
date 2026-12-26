@@ -118,6 +118,9 @@ import { BrowserView } from "./components/BrowserView";
 import type { FileTreeHandle } from "./components/FileTree";
 
 import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
+import { FileDropZone } from "./components/FileDropZone";
+import { useAddFiles } from "./hooks/useAddFiles";
+import { bringsFiles, droppedItems } from "./utils/fileDrag";
 import { Dialog, dialogButtonClass, useToast } from "./components/ui/Feedback";
 import { PanelEmptyState } from "./components/ui/EmptyState";
 import { FloatingMenu, FloatingSurface } from "./components/ui/Floating";
@@ -300,6 +303,7 @@ export default function App({
 	const toast = useToast();
 	const workspace = useWorkspaceInfo();
 	const fileTree = useRef<FileTreeHandle>(null);
+	const addFiles = useAddFiles();
 	const [fileTools, setFileTools] = useState<HTMLDivElement | null>(null);
 	const sidebarPosition = workspace?.["window.sidebar.position"] ?? "right";
 	const sidebarOnRight = sidebarPosition === "right";
@@ -598,6 +602,12 @@ export default function App({
 			navigationKey: line ? 1 : undefined,
 		};
 		showWorkspaceTab(tab, disposition);
+	};
+
+	const dropFiles = async (data: DataTransfer) => {
+		const items = droppedItems(data);
+		const added = await addFiles(items);
+		if (added.length === 1 && !items[0].entry?.isDirectory) openFile(added[0]);
 	};
 
 	const handleFileMove = (from: string, to: string) => {
@@ -1573,7 +1583,7 @@ export default function App({
 				<PanelEmptyState
 					icon={Folder}
 					title="Open files appear here"
-					hint="Pick a file in the tree, or click a file path in the conversation."
+					hint="Pick a file in the tree, click a file path in the conversation, or drop a file here to add it."
 				/>
 			);
 		}
@@ -1679,6 +1689,13 @@ export default function App({
 				if (activeTab?.preview) keepTab(activeTab.id);
 			}}
 		>
+			{(activeTab?.type === "file" || activeTab?.type === "files") && (
+				<FileDropZone
+					label="Drop to add to the project"
+					accepts={bringsFiles}
+					onDrop={(data) => void dropFiles(data)}
+				/>
+			)}
 			{!activeTab && <WorkspaceLauncher actions={workspaceActions} />}
 			{activeTab && !staysConnected(activeTab) && renderTabBoundary(activeTab)}
 			{/* Keep live sessions connected when switching views or hiding the workspace. */}

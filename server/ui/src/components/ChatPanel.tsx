@@ -35,6 +35,13 @@ import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { useCanCompact, useChatCommands } from "../hooks/useChatCommands";
 import { useVoiceAvailable, useVoiceInput } from "../hooks/useVoiceInput";
 import { useConversation } from "../hooks/useConversation";
+import { useAddFiles } from "../hooks/useAddFiles";
+import {
+	attachable,
+	draggedWorkspaceFile,
+	type DroppedItem,
+	droppedItems,
+} from "../utils/fileDrag";
 import { VoiceMeter } from "./chat/VoiceMeter";
 import {
 	type ChatCommand,
@@ -59,6 +66,7 @@ import { TurnView } from "./chat/TurnView";
 import { AttachmentChip } from "./chat/entries";
 import { buildTurns, findEntryElement, type Turn } from "./chat/turns";
 import { FilePicker } from "./FilePicker";
+import { FileDropZone } from "./FileDropZone";
 import type { ChatHit } from "../state/fleet";
 import { AgentPicker } from "./AgentPicker";
 import { ModelPicker } from "./ModelPicker";
@@ -929,9 +937,15 @@ export function ChatPanel({
 		textareaRef.current?.focus();
 	};
 
-	const addFile = (path: string) => {
+	const addFiles = useAddFiles();
+	const attachFiles = (paths: string[]) => {
 		const { files } = draft.getSnapshot();
-		if (!files.includes(path)) draft.update({ files: [...files, path] });
+		const added = paths.filter((path) => !files.includes(path));
+		if (added.length) draft.update({ files: [...files, ...added] });
+	};
+
+	const addFile = (path: string) => {
+		attachFiles([path]);
 		setShowPicker(false);
 		textareaRef.current?.focus();
 	};
@@ -988,49 +1002,21 @@ export function ChatPanel({
 		});
 	};
 
-	const [dragOver, setDragOver] = useState(false);
-	const dragDepthRef = useRef(0);
-
-	const hasDragPayload = (e: React.DragEvent) => {
-		const types = e.dataTransfer?.types;
-		if (!types) return false;
-		return (
-			types.includes("Files") || types.includes("application/x-wingman-file")
-		);
-	};
-
-	const handleDragEnter = (e: React.DragEvent) => {
-		if (!hasDragPayload(e)) return;
-		e.preventDefault();
-		dragDepthRef.current++;
-		setDragOver(true);
-	};
-
-	const handleDragOver = (e: React.DragEvent) => {
-		if (!hasDragPayload(e)) return;
-		e.preventDefault();
-	};
-
-	const handleDragLeave = (e: React.DragEvent) => {
-		if (!hasDragPayload(e)) return;
-		dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-		if (dragDepthRef.current === 0) setDragOver(false);
-	};
-
-	const handleDrop = (e: React.DragEvent) => {
-		if (!hasDragPayload(e)) return;
-		e.preventDefault();
-		dragDepthRef.current = 0;
-		setDragOver(false);
-		const path = e.dataTransfer.getData("application/x-wingman-file");
+	const handleDrop = async (data: DataTransfer) => {
+		textareaRef.current?.focus();
+		const path = draggedWorkspaceFile(data);
 		if (path) {
-			addFile(path);
+			attachFiles([path]);
 			return;
 		}
-		if (e.dataTransfer.files?.length) {
-			void addImageFiles(e.dataTransfer.files);
-			textareaRef.current?.focus();
+		const images: File[] = [];
+		const others: DroppedItem[] = [];
+		for (const item of droppedItems(data)) {
+			if (item.file?.type.startsWith("image/")) images.push(item.file);
+			else others.push(item);
 		}
+		if (images.length) void addImageFiles(images);
+		if (others.length) attachFiles(await addFiles(others));
 	};
 
 	const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1054,10 +1040,6 @@ export function ChatPanel({
 		<div
 			data-session-start={starting || undefined}
 			className="chat-panel relative flex h-full flex-col overflow-hidden bg-bg"
-			onDragEnter={handleDragEnter}
-			onDragOver={handleDragOver}
-			onDragLeave={handleDragLeave}
-			onDrop={handleDrop}
 		>
 			<ScrollSnapshot
 				phase={phase}
@@ -1066,13 +1048,11 @@ export function ChatPanel({
 				}}
 				restore={applyPendingAnchor}
 			/>
-			{dragOver && (
-				<div className="absolute inset-2 z-30 pointer-events-none rounded-lg border-2 border-dashed border-accent bg-accent/5 flex items-center justify-center">
-					<span className="text-[12px] text-fg-muted bg-bg/80 px-3 py-1 rounded">
-						Drop to attach
-					</span>
-				</div>
-			)}
+			<FileDropZone
+				label="Drop to attach"
+				accepts={attachable}
+				onDrop={(data) => void handleDrop(data)}
+			/>
 			<div
 				data-chat-history
 				className={

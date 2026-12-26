@@ -36,6 +36,8 @@ import { gitStatusQuery } from "../api/git";
 import { queryKeys } from "../api/query";
 import type { FileEntry, GitFileStatus } from "../types/protocol";
 import type { TabDisposition } from "../types/tabs";
+import { useAddFiles } from "../hooks/useAddFiles";
+import { beginFileDrag, bringsFiles, droppedItems } from "../utils/fileDrag";
 import { Dialog, dialogButtonClass, useToast } from "./ui/Feedback";
 import { FileIcon } from "./ui/FileIcon";
 import {
@@ -78,6 +80,9 @@ interface FileClipboard {
 	directory: boolean;
 	operation: "copy" | "cut";
 }
+
+const dropTargetClass =
+	"bg-accent/10 outline-2 -outline-offset-2 outline-dashed outline-accent";
 
 async function pasteClipboard(
 	clipboard: FileClipboard,
@@ -128,6 +133,8 @@ export function FileTree({
 	);
 	const [focusedPath, setFocusedPath] = useState<string | null>(null);
 	const [deleteTarget, setDeleteTarget] = useState<TreeNode | null>(null);
+	const [dropFolder, setDropFolder] = useState<string | null>(null);
+	const addFiles = useAddFiles();
 	const nodesRef = useRef(nodes);
 	const refreshRef = useRef(0);
 	const renameSubmittingRef = useRef(false);
@@ -503,6 +510,27 @@ export function FileTree({
 		}
 	};
 
+	const folderAt = (target: EventTarget) => {
+		const row = (target as Element).closest<HTMLElement>("[data-tree-path]");
+		return containingDirectory(
+			findNode(nodes, row?.dataset.treePath ?? "") ?? null,
+		);
+	};
+
+	const handleDrop = async (event: React.DragEvent) => {
+		setDropFolder(null);
+		if (!bringsFiles(event.dataTransfer)) return;
+		event.preventDefault();
+		const folder = folderAt(event.target);
+		const items = droppedItems(event.dataTransfer);
+		const node = findNode(nodes, folder);
+		// Open the folder first: a tree that is being refreshed drops the result.
+		if (node && !node.expanded) await toggleDir(folder).catch(() => {});
+		const added = await addFiles(items, folder);
+		if (added.length === 1 && !items[0].entry?.isDirectory)
+			onFileSelect(added[0]);
+	};
+
 	const focusTreePath = (path: string) => {
 		setFocusedPath(path);
 		requestAnimationFrame(() =>
@@ -603,13 +631,11 @@ export function FileTree({
 			return (
 				<div key={node.path}>
 					<div
-						className={`flex h-7 cursor-pointer items-center gap-2 rounded-lg pr-2 text-[13px] whitespace-nowrap text-fg select-none hover:bg-bg-surface aria-selected:bg-bg-hover ${fileClipboard?.operation === "cut" && fileClipboard.path === node.path ? "opacity-50" : ""}`}
+						className={`flex h-7 cursor-pointer items-center gap-2 rounded-lg pr-2 text-[13px] whitespace-nowrap text-fg select-none hover:bg-bg-surface aria-selected:bg-bg-hover ${fileClipboard?.operation === "cut" && fileClipboard.path === node.path ? "opacity-50" : ""} ${dropFolder === node.path ? dropTargetClass : ""}`}
 						style={{ paddingLeft: 8 + depth * 16 }}
 						draggable={!node.is_dir && !isRenaming}
 						onDragStart={(e) => {
-							e.dataTransfer.setData("application/x-wingman-file", node.path);
-							e.dataTransfer.setData("text/plain", node.path);
-							e.dataTransfer.effectAllowed = "copy";
+							beginFileDrag(e.dataTransfer, node.path);
 						}}
 						onClick={() => {
 							if (isRenaming) return;
@@ -701,9 +727,20 @@ export function FileTree({
 
 	return (
 		<div
-			className="relative min-h-0 flex-1 overflow-y-auto px-1.5 pb-1.5"
+			className={`relative min-h-0 flex-1 overflow-y-auto rounded-lg px-1.5 pb-1.5 ${dropFolder === "" ? dropTargetClass : ""}`}
 			role="tree"
 			aria-label="Workspace files"
+			onDragOver={(event) => {
+				if (!bringsFiles(event.dataTransfer)) return;
+				event.preventDefault();
+				event.dataTransfer.dropEffect = "copy";
+				setDropFolder(folderAt(event.target));
+			}}
+			onDragLeave={(event) => {
+				if (!event.currentTarget.contains(event.relatedTarget as Node))
+					setDropFolder(null);
+			}}
+			onDrop={(event) => void handleDrop(event)}
 			onContextMenu={(event) => {
 				if ((event.target as Element).closest("[data-tree-path]")) return;
 				event.preventDefault();

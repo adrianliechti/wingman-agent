@@ -22,6 +22,7 @@ import App from "./App.tsx";
 import { createServerQueryClient, queryKeys } from "./api/query.ts";
 import { APIError } from "./api/http.ts";
 import { openSessionFolder } from "./api/workspaces.ts";
+import { watchFileDrags } from "./utils/fileDrag.ts";
 import { writeStored } from "./utils/storage.ts";
 import { AppCrashed, ProjectUnavailable } from "./AppCrashed.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
@@ -55,6 +56,7 @@ async function openWindowWorkspace() {
 	return fetchWorkspace();
 }
 
+watchFileDrags();
 const root = createRoot(document.getElementById("root")!);
 let queries: ReturnType<typeof createServerQueryClient> | undefined;
 

@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -65,6 +68,51 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 	disposition := "attachment; filename=\"" + strings.ReplaceAll(name, "\"", "") + "\"; filename*=UTF-8''" + url.PathEscape(name)
 	w.Header().Set("Content-Disposition", disposition)
 	http.ServeContent(w, r, name, info.ModTime(), f)
+}
+
+// handleFileUpload adds a file to the workspace, or a folder if the path ends
+// in a slash. It replaces nothing: a taken name gets a suffix, as on paste.
+func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("path")
+	rel, ok := workspaceRel(name)
+	if !ok {
+		http.Error(w, "invalid path", http.StatusBadRequest)
+		return
+	}
+	root := s.Project.workspace.Root
+	folder := strings.HasSuffix(name, "/")
+	stem, ext := rel, ""
+	if base := filepath.Base(rel); !folder && strings.LastIndexByte(base, '.') > 0 {
+		ext = filepath.Ext(base)
+		stem = strings.TrimSuffix(rel, ext)
+	}
+	var f *os.File
+	var err error
+	for n := 1; ; n++ {
+		if folder {
+			err = root.Mkdir(rel, 0o755)
+		} else {
+			f, err = root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		}
+		if !errors.Is(err, fs.ErrExist) || n > 50 {
+			break
+		}
+		rel = stem + " copy" + ext
+		if n > 1 {
+			rel = fmt.Sprintf("%s copy %d%s", stem, n, ext)
+		}
+	}
+	if err == nil && f != nil {
+		_, err = io.Copy(f, r.Body)
+		if err = errors.Join(err, f.Close()); err != nil {
+			_ = root.Remove(rel)
+		}
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]string{"path": filepath.ToSlash(rel)})
 }
 
 // handleFilePreview redirects an HTML document to the isolated preview server.

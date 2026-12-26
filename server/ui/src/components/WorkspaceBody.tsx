@@ -3,6 +3,7 @@ import { FoldVertical, List } from "lucide-react";
 import { Activity, type ReactNode, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { useNarrowPanel } from "../hooks/useNarrowPanel";
+import { beginFileDrag } from "../utils/fileDrag";
 import type { WorkspaceTab } from "../mainLayout";
 
 export type NavigatorView = "files" | "changes";
@@ -182,7 +183,14 @@ function DocumentName({ tab }: { tab?: WorkspaceTab }) {
 				</span>
 			)}
 			{tab?.type !== "files" && (
-				<span className="max-w-full shrink-0 truncate" dir="auto">
+				<span
+					className="max-w-full shrink-0 truncate"
+					dir="auto"
+					draggable={tab?.type === "file"}
+					onDragStart={(event) => {
+						if (path) beginFileDrag(event.dataTransfer, path);
+					}}
+				>
 					{path?.slice(slash + 1) ?? tab?.label}
 				</span>
 			)}

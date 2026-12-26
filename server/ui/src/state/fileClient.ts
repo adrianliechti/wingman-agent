@@ -20,6 +20,8 @@ const excludedDirs = new Set([
 	".cache",
 ]);
 const excludedFiles = new Set([".ds_store", "thumbs.db"]);
+export const hiddenFile = (name: string) =>
+	excludedFiles.has(name.toLowerCase());
 
 export function resourceErrorCode(error: unknown): number | undefined {
 	return typeof error === "object" && error !== null && "code" in error
@@ -41,6 +43,9 @@ export class FileClient {
 	}
 	async uri(path: string) {
 		await this.ahp.ready();
+		return this.resolve(path);
+	}
+	private resolve(path: string) {
 		if (
 			path.startsWith("/") ||
 			path.split(/[\\/]/).includes("..") ||
@@ -53,7 +58,12 @@ export class FileClient {
 			: root;
 	}
 	async absolutePath(path: string) {
-		const url = new URL(await this.uri(path));
+		await this.ahp.ready();
+		return this.localPath(path);
+	}
+	/** The absolute path on the host, once the connection has been ready. */
+	localPath(path: string) {
+		const url = new URL(this.resolve(path));
 		const decoded = decodeURIComponent(url.pathname);
 		return /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded;
 	}
@@ -67,7 +77,7 @@ export class FileClient {
 		return result.entries
 			.filter(
 				(entry) =>
-					!excludedFiles.has(entry.name.toLowerCase()) &&
+					!hiddenFile(entry.name) &&
 					!(entry.type === "directory" && excludedDirs.has(entry.name)),
 			)
 			.map((entry) => ({

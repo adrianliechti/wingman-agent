@@ -13,6 +13,7 @@ import { textPreviewKind, type FileView } from "../utils/filePreview";
 import { DataPreview } from "./DataPreview";
 import { MarkdownContent } from "./MarkdownContent";
 import { SourceView, type SourceLocation } from "./SourceView";
+import { beginFileDrag } from "../utils/fileDrag";
 
 export function FileTab({
 	path,
@@ -187,6 +188,7 @@ function ImagePreview({ src, name }: { src: string; name: string }) {
 			<img
 				src={src}
 				alt={name}
+				onDragStart={(event) => beginFileDrag(event.dataTransfer, name)}
 				className="h-auto w-auto object-contain"
 				style={{
 					maxWidth: "min(100%, 1024px)",
