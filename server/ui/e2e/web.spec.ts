@@ -807,14 +807,22 @@ test("switches a single session from the list while keeping the workspace", asyn
 	await openSessions(page);
 	const searchButton = page.getByRole("button", { name: "Search sessions" });
 	await searchButton.click();
-	const search = page.getByRole("textbox", { name: "Search sessions" });
+	const dialog = page.getByRole("dialog", { name: "Search" });
+	const search = dialog.getByRole("combobox", { name: "Search" });
 	await expect(search).toBeFocused();
+	await expect(dialog.getByRole("tab", { name: "Sessions" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
 	await search.fill("session two");
-	await expect(sessionRow(page, savedSessions[1].id)).toBeVisible();
-	await expect(sessionRow(page, savedSessions[0].id)).toHaveCount(0);
-	await page.getByRole("button", { name: "Clear session search" }).click();
-	await expect(search).toHaveValue("");
-	await expect(search).toBeFocused();
+	await expect(
+		dialog.getByRole("option", { name: /Preview session two/ }),
+	).toBeVisible();
+	await expect(
+		dialog.getByRole("option", { name: /Preview session one/ }),
+	).toHaveCount(0);
+	await search.fill("");
+	await expect(dialog.getByRole("option")).toHaveCount(3);
 	await search.press("Escape");
 	await expect(search).toHaveCount(0);
 	await expect(searchButton).toBeFocused();
@@ -891,13 +899,13 @@ test("a slow session switch keeps the current chat and a later choice wins", asy
 	await expect(input).toHaveValue("Unsent while switching");
 });
 
-test("command palette arrow keys remain stable while scrolling under the pointer", async ({
+test("search dialog arrow keys remain stable while scrolling under the pointer", async ({
 	page,
 }) => {
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	const input = palette.getByRole("combobox", { name: "Search commands" });
+	const palette = page.getByRole("dialog", { name: "Search" });
+	const input = palette.getByRole("combobox", { name: "Search" });
 	const options = palette.getByRole("option");
 	await expect(options.nth(15)).toBeAttached();
 	await options.nth(3).hover();
@@ -917,15 +925,15 @@ test("command palette arrow keys remain stable while scrolling under the pointer
 	await expect(options.first()).toHaveAttribute("aria-selected", "true");
 });
 
-test("the command palette waits for file results matching its current query", async ({
+test("the search dialog waits for file results matching its current query", async ({
 	page,
 }) => {
 	await writeFile(workspacePath("review-palette-alpha.txt"), "alpha\n");
 	await writeFile(workspacePath("review-palette-beta.txt"), "beta\n");
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	const input = palette.getByRole("combobox", { name: "Search commands" });
+	const palette = page.getByRole("dialog", { name: "Search" });
+	const input = palette.getByRole("combobox", { name: "Search" });
 	await input.fill("review-palette-alpha");
 	await expect(
 		palette.getByRole("option", { name: /review-palette-alpha/ }),
@@ -966,9 +974,9 @@ test("prompt history arrows preserve drafts, selection, and multiline editing", 
 	);
 	const input = await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const palette = page.getByRole("dialog", { name: "Search" });
 	await palette
-		.getByRole("combobox", { name: "Search commands" })
+		.getByRole("combobox", { name: "Search" })
 		.fill("History arrows");
 	await palette.getByRole("option", { name: "History arrows" }).click();
 	await expect(page.getByText("second prompt", { exact: true })).toBeVisible();
@@ -1015,8 +1023,8 @@ test("composition keys do not submit prompts or run palette commands", async ({
 	await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
 	await expect(input).toHaveValue("未確定の入力");
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	const search = palette.getByRole("combobox", { name: "Search commands" });
+	const palette = page.getByRole("dialog", { name: "Search" });
+	const search = palette.getByRole("combobox", { name: "Search" });
 	await search.fill("New session");
 	await expect(palette.getByRole("option").first()).toBeVisible();
 	await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
@@ -1424,10 +1432,8 @@ test("new ACP chats load mode and model before the first message", async ({
 	const backend = await mockACPBackend(page);
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	await palette
-		.getByRole("combobox", { name: "Search commands" })
-		.fill("new chat");
+	const palette = page.getByRole("dialog", { name: "Search" });
+	await palette.getByRole("combobox", { name: "Search" }).fill("new chat");
 	await palette
 		.getByRole("option", { name: "New session (Codex)", exact: true })
 		.click();
@@ -1626,10 +1632,8 @@ test("session drafts keep their own content and settings across switches", async
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
 	for (const action of ["Switch to First model", "Switch to Agent mode"]) {
 		await page.keyboard.press("Control+k");
-		const palette = page.getByRole("dialog", { name: "Command palette" });
-		await palette
-			.getByRole("combobox", { name: "Search commands" })
-			.fill(action);
+		const palette = page.getByRole("dialog", { name: "Search" });
+		await palette.getByRole("combobox", { name: "Search" }).fill(action);
 		await palette.getByRole("option", { name: action, exact: true }).click();
 	}
 	await expect(
@@ -1731,11 +1735,9 @@ test("uses canonical product names for agents", async ({ page }) => {
 		fixture.agents.set(id, id);
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const palette = page.getByRole("dialog", { name: "Search" });
 	await expect(palette).toBeVisible();
-	await palette
-		.getByRole("combobox", { name: "Search commands" })
-		.fill("new chat");
+	await palette.getByRole("combobox", { name: "Search" }).fill("new chat");
 	for (const name of ["Claude", "Codex", "Copilot", "OpenCode", "Pi"]) {
 		await expect(
 			palette.getByRole("option", {
@@ -2448,9 +2450,12 @@ test("compares branches and commits in a main content tab", async ({
 	await expect(field).toHaveCount(0);
 	await deleted.locator("[data-line-text]").click({ button: "right" });
 	await page.getByRole("menuitem", { name: "Attach as context" }).click();
-	await expect(comparisonComposer).toHaveValue(
-		/src\/deleted.ts:1 \(comparison, removed lines, original version\)[\s\S]*old/,
-	);
+	await expect(comparisonComposer).toHaveValue("");
+	const removedCard = page.locator('[data-line-card="Context"]');
+	await expect(removedCard).toContainText("deleted.ts:1 · removed");
+	await removedCard.locator("summary").click();
+	await expect(removedCard).toContainText("src/deleted.ts:1 · comparison");
+	await expect(removedCard.locator("pre")).toHaveText("old");
 	for (let index = 0; index < 20; index++) {
 		await virtualList.evaluate(
 			(element, scrollToEnd) => {
@@ -2967,13 +2972,13 @@ test("syntax-highlights shell scripts without a language server", async ({
 	).toBeVisible();
 });
 
-test("keeps the command palette mounted while filtering commands", async ({
+test("keeps the search dialog mounted while filtering commands", async ({
 	page,
 }) => {
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const commandInput = page.getByRole("combobox", { name: "Search commands" });
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const commandInput = page.getByRole("combobox", { name: "Search" });
+	const palette = page.getByRole("dialog", { name: "Search" });
 	await commandInput.evaluate((element) =>
 		element.setAttribute("data-mount-marker", "palette-input"),
 	);
@@ -3554,16 +3559,22 @@ test("keeps the open file and the file tree while searching and switching worksp
 	await expect(
 		page.getByRole("button", { name: /Move file tree/ }),
 	).toHaveCount(0);
-	await toolbar.getByRole("button", { name: "Search in files" }).click();
-	const search = list.getByRole("textbox", { name: "Search workspace" });
-	await expect(search).toBeFocused();
-	await search.fill("example.com/wingman-e2e");
+	const search = list.getByRole("textbox", { name: "Filter files" });
+	await expect(search).toHaveAttribute("placeholder", "Filter, or ? to search");
+	await search.fill("editable");
+	await expect(
+		list
+			.getByRole("group", { name: "Matching files" })
+			.getByRole("button", { name: "editable.txt", exact: true }),
+	).toBeVisible();
+	await search.press("Escape");
+	await search.fill("? example.com/wingman-e2e");
 	await expect(
 		list.getByRole("button", { name: /module example\.com\/wingman-e2e/ }),
 	).toBeVisible();
 	await expect(fileTab).toHaveAttribute("aria-selected", "true");
 	await expect(viewer).toContainText("original");
-	await toolbar.getByRole("button", { name: "Close workspace search" }).click();
+	await list.getByRole("button", { name: "Close workspace search" }).click();
 	await expect(folder).toHaveAttribute("aria-expanded", "true");
 	await page.keyboard.press("Control+Alt+d");
 	await expect(page.getByRole("tab", { name: /^Changes/ })).toHaveAttribute(
@@ -3578,27 +3589,43 @@ test("keeps the open file and the file tree while searching and switching worksp
 	await expect(viewer).toContainText("original");
 	await expect(list).toHaveAttribute("data-panel-side", "right");
 	await page.keyboard.press("Control+Shift+f");
-	await expect(search).toBeFocused();
-	await expect(search).toHaveValue("example.com/wingman-e2e");
+	await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
 	await expect(fileTab).toHaveAttribute("aria-selected", "true");
 });
 
-test("search in files opens inside Files from the session", async ({
+test("search in files opens from the session without replacing the workspace", async ({
 	page,
 }) => {
 	await composer(page);
 	await page.keyboard.press("Control+Shift+f");
-	await expect(page.getByRole("tab", { name: /^Files/ })).toHaveAttribute(
+	const dialog = page.getByRole("dialog", { name: "Search" });
+	await expect(dialog.getByRole("tab", { name: "Code" })).toHaveAttribute(
 		"aria-selected",
 		"true",
 	);
+	const input = dialog.getByRole("combobox");
+	await expect(input).toBeFocused();
+	await input.fill("example.com/wingman-e2e");
 	await expect(
-		page.getByRole("textbox", { name: "Search workspace" }),
-	).toBeFocused();
-	await page.getByRole("button", { name: "Close workspace search" }).click();
-	await expect(
-		page.getByRole("tree", { name: "Workspace files" }),
+		dialog.getByRole("option", { name: /module example\.com/ }),
 	).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(
+		page.getByRole("button", { name: "Open workspace" }),
+	).toBeVisible();
+	await page.keyboard.press("Control+p");
+	await expect(dialog.getByRole("tab", { name: "Files" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await input.fill("editable.txt");
+	await dialog
+		.getByRole("option", { name: /editable\.txt/ })
+		.first()
+		.click();
+	await expect(page.locator('[data-source-view="editable.txt"]')).toContainText(
+		"original",
+	);
 });
 
 test("aligns workspace tools with the split and leaves room for native window controls", async ({
@@ -4268,10 +4295,8 @@ test("terminals share the workspace tab strip and keep independent scrollback", 
 }) => {
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	await palette
-		.getByRole("combobox", { name: "Search commands" })
-		.fill("terminal");
+	const palette = page.getByRole("dialog", { name: "Search" });
+	await palette.getByRole("combobox", { name: "Search" }).fill("terminal");
 	await expect(
 		palette.getByRole("option", { name: /New Terminal/ }),
 	).toHaveCount(1);
@@ -4305,10 +4330,16 @@ test("follows the system theme in browser previews", async ({ page }) => {
 	await page.emulateMedia({ colorScheme: "dark" });
 	await composer(page);
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-	await expect(page.locator("link[data-wingman-favicon]")).toHaveAttribute(
-		"href",
-		"/icon_dark.svg",
-	);
+	const favicon = page.locator('link[rel="icon"]');
+	await expect(favicon).toHaveAttribute("href", "/wingman.png");
+	expect(
+		await favicon.evaluate(async (link: HTMLLinkElement) => {
+			const icon = new Image();
+			icon.src = link.href;
+			await icon.decode();
+			return icon.naturalWidth;
+		}),
+	).toBe(512);
 
 	await openFiles(page);
 	await page.getByRole("treeitem", { name: /theme-preview\.html/ }).click();
@@ -4320,6 +4351,7 @@ test("follows the system theme in browser previews", async ({ page }) => {
 	await page.emulateMedia({ colorScheme: "light" });
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 	await expect(preview).toHaveCSS("color-scheme", "light");
+	await expect(favicon).toHaveAttribute("href", "/wingman.png");
 	await page.reload();
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
@@ -4425,13 +4457,9 @@ test("uses accessible desktop panels and command navigation", async ({
 	await expect(page.getByRole("dialog", { name: "Side panel" })).toHaveCount(0);
 
 	await page.keyboard.press("Control+k");
-	await expect(
-		page.getByRole("dialog", { name: "Command palette" }),
-	).toBeVisible();
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	await expect(
-		palette.getByRole("combobox", { name: "Search commands" }),
-	).toBeFocused();
+	await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+	const palette = page.getByRole("dialog", { name: "Search" });
+	await expect(palette.getByRole("combobox", { name: "Search" })).toBeFocused();
 	await expect(
 		palette.getByText("Show sessions", { exact: true }),
 	).toBeVisible();
@@ -4668,6 +4696,46 @@ test.describe("phone navigation", () => {
 		await expect(input).toHaveValue(
 			"Keep this draft through rotation and resizing",
 		);
+	});
+
+	test("search from the phone session list opens files and adds a line comment to the same draft", async ({
+		page,
+	}) => {
+		const input = await composer(page);
+		await input.fill("My mobile draft");
+		await page
+			.getByRole("button", { name: "Show sessions", exact: true })
+			.tap();
+		await page.getByRole("button", { name: "Search sessions" }).tap();
+		const dialog = page.getByRole("dialog", { name: "Search", exact: true });
+		await expect(dialog.getByRole("tab", { name: "Sessions" })).toHaveAttribute(
+			"aria-selected",
+			"true",
+		);
+		await expect(
+			page.getByRole("dialog", { name: "Sessions", exact: true }),
+		).toBeHidden();
+		await dialog.getByRole("tab", { name: "Files" }).tap();
+		await dialog.getByRole("combobox", { name: "Search" }).fill("editable.txt");
+		await dialog
+			.getByRole("option", { name: /editable.txt/ })
+			.first()
+			.tap();
+		const file = page.locator('[data-source-view="editable.txt"]');
+		await expect(file).toBeVisible();
+		await file
+			.getByRole("button", { name: "Add comment on line 1", exact: true })
+			.tap();
+		const comment = file.getByRole("textbox", {
+			name: "Tell Wingman what to change",
+		});
+		await comment.fill("Check the first line");
+		await comment.press("Enter");
+		await expect(input).toBeVisible();
+		await expect(input).toHaveValue("My mobile draft");
+		await expect(
+			page.locator("[data-chat-composer] [data-line-card]"),
+		).toContainText("Check the first line");
 	});
 
 	test("switches agents and opens the selected agent's sessions without nested popups", async ({
@@ -4971,9 +5039,7 @@ test("recovery: drafts survive reload with attachments and recover after switchi
 	await openNewChat(page);
 	await expect(input).toHaveValue("");
 	await page.keyboard.press("Control+k");
-	await page
-		.getByRole("combobox", { name: "Search commands" })
-		.fill("Recover draft");
+	await page.getByRole("combobox", { name: "Search" }).fill("Recover draft");
 	await page
 		.getByRole("option", { name: /Recover draft: Draft before reload/ })
 		.click();
@@ -5541,7 +5607,7 @@ test("voice conversation delegates to the coding model and preserves the draft",
 		page.getByRole("button", { name: "Unmute microphone", exact: true }),
 	).toBeVisible();
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const palette = page.getByRole("dialog", { name: "Search" });
 	await expect(palette).toBeVisible();
 	await palette.getByRole("combobox").press("Escape");
 	await expect(palette).toBeHidden();
@@ -6406,7 +6472,7 @@ test.describe("worktree controls", () => {
 		});
 	});
 
-	test("opens worktrees from Changes and the command palette", async ({
+	test("opens worktrees from Changes and the search dialog", async ({
 		page,
 	}) => {
 		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
@@ -6425,7 +6491,7 @@ test.describe("worktree controls", () => {
 		await expect(dialog).toHaveCount(0);
 		await page.keyboard.press("Control+k");
 		await page
-			.getByRole("combobox", { name: "Search commands" })
+			.getByRole("combobox", { name: "Search" })
 			.fill("Manage worktrees");
 		await page.getByRole("option", { name: /Manage worktrees/ }).click();
 		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
@@ -6539,9 +6605,10 @@ test.describe("worktree controls", () => {
 	});
 });
 
-test("line comments send a contextual chat request and preserve composer drafts", async ({
+test("line comments collect cards with a draft and send context once", async ({
 	page,
 }) => {
+	await page.emulateMedia({ colorScheme: "dark" });
 	const composerInput = await composer(page);
 	await composerInput.fill("Unsent draft");
 	await openFiles(page);
@@ -6556,9 +6623,37 @@ test("line comments send a contextual chat request and preserve composer drafts"
 	await comment.fill("explain this selected line");
 	await page.screenshot({ path: test.info().outputPath("comment.png") });
 	await comment.press("Enter");
-	await expect(page.getByText("Received line context.")).toBeVisible();
-	await expect(composerInput).toHaveValue("Unsent draft");
 	await expect(comment).toHaveCount(0);
+	await expect(composerInput).toHaveValue("Unsent draft");
+	const card = page.locator('[data-chat-composer] [data-line-card="Comment"]');
+	await expect(card).toContainText("explain this selected line");
+	await expect(card).toContainText("Comment · editable.txt:1");
+	await expect(page.locator("[data-line-added]")).toContainText(
+		"Line 1 · Added to prompt",
+	);
+	await page.screenshot({
+		path: test.info().outputPath("added-to-prompt.png"),
+	});
+	await expect(page.locator('[data-entry-id^="user:"]')).toHaveCount(0);
+	await composerInput.press("Enter");
+	await expect(page.getByText("Received line context.")).toBeVisible();
+	await expect(card).toHaveCount(0);
+	await expect(page.locator("[data-line-added]")).toHaveCount(0);
+	await expect(composerInput).toHaveValue("");
+	const entry = page.locator('[data-entry-id^="user:"]');
+	await expect(entry).toHaveCount(1);
+	await expect(entry.locator("[data-line-card] summary")).toContainText(
+		"explain this selected line",
+	);
+	await expect(entry).not.toContainText("`".repeat(3));
+	await expect(entry).toContainText("Unsent draft");
+	await page.screenshot({ path: test.info().outputPath("sent-card.png") });
+	await page.reload();
+	await expect(entry.locator("[data-line-card] summary")).toContainText(
+		"Comment · editable.txt:1",
+	);
+	await entry.locator("summary").click();
+	await expect(entry.locator("pre")).toHaveText("original");
 	expect(await readFile(workspacePath("editable.txt"), "utf8")).toBe(
 		"original\n",
 	);
@@ -6589,9 +6684,11 @@ test("source actions support ranges, attachment, finding text and disk refresh",
 		.first()
 		.dispatchEvent("contextmenu", { clientX: 600, clientY: 280 });
 	await page.getByRole("menuitem", { name: "Attach as context" }).click();
-	await expect(input).toHaveValue(
-		/First question[\s\S]*range.ts:1-2[\s\S]*const end = 2;/,
-	);
+	await expect(input).toHaveValue("First question");
+	const card = page.locator('[data-line-card="Context"]');
+	await expect(card).toContainText("Context · range.ts:1-2");
+	await card.locator("summary").click();
+	await expect(card.locator("pre")).toContainText("const end = 2;");
 	await page.getByRole("button", { name: "Find in file" }).click();
 	await page.getByRole("textbox", { name: "Find in file" }).fill("end");
 	await expect(code.locator("mark")).toHaveText("end");
@@ -6623,4 +6720,288 @@ test("shows Mermaid source without fetching a diagram renderer", async ({
 		"Source --> Preview",
 	);
 	expect(requests).toEqual([]);
+});
+
+test("hovering Sessions previews the list and clicking pins it", async ({
+	page,
+}) => {
+	await mockSavedSessions(
+		page,
+		[
+			{
+				id: "hover-example",
+				title: "Hover example",
+				updated_at: "2026-08-14T10:00:00Z",
+			},
+		],
+		[],
+	);
+	const input = await composer(page);
+	await input.fill("A draft");
+	const show = page.getByRole("button", { name: "Show sessions" });
+	const preview = page.locator("[data-sessions-preview]");
+	const center = page.locator('[data-layout-panel="center"]');
+	const before = await center.boundingBox();
+	await show.hover();
+	await expect(preview).toBeVisible();
+	await expect(center).toHaveJSProperty(
+		"clientWidth",
+		Math.round(before!.width),
+	);
+	await expect(input).toBeFocused();
+	await sessionRow(page, "hover-example").hover();
+	await expect(preview).toBeVisible();
+	await page.screenshot({
+		path: test.info().outputPath("session-preview.png"),
+	});
+	await page.mouse.move(650, 350);
+	await expect(preview).toBeHidden();
+	await show.hover();
+	await expect(preview).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(preview).toBeHidden();
+	await show.click();
+	await expect(
+		page.getByRole("button", { name: "Hide sessions" }),
+	).toBeVisible();
+	await page.mouse.move(650, 350);
+	await expect(preview).toBeHidden();
+	await expect(sessionRow(page, "hover-example")).toBeVisible();
+	await expect(input).toHaveValue("A draft");
+});
+
+test("unified search switches types, handles file filters and jumps to a code hit", async ({
+	page,
+}) => {
+	await page.emulateMedia({ colorScheme: "dark" });
+	await writeFile(
+		workspacePath("peek.ts"),
+		"const value = 1;\n// Example Example\n",
+	);
+	await mockSavedSessions(
+		page,
+		[
+			{
+				id: "search-example",
+				title: "Test diff with random changes",
+				updated_at: "2026-08-14T10:00:00Z",
+			},
+		],
+		[],
+	);
+	const input = await composer(page);
+	await input.fill("Keep my message");
+	await page.keyboard.press("Control+k");
+	const dialog = page.getByRole("dialog", { name: "Search" });
+	const search = dialog.getByRole("combobox");
+	await expect(dialog.getByText("Recents")).toBeVisible();
+	await expect(
+		dialog.getByText("Actions", { exact: true }).last(),
+	).toBeVisible();
+	await page.screenshot({ path: test.info().outputPath("unified-search.png") });
+	await search.press("ArrowRight");
+	await expect(dialog.getByRole("tab", { name: "Sessions" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await search.fill("diff with random");
+	await expect(dialog.getByRole("option", { name: /Test diff/ })).toBeVisible();
+	await dialog.getByRole("tab", { name: "Code" }).click();
+	await expect(search).toHaveValue("diff with random");
+	await dialog.getByRole("button", { name: "Show file filters" }).click();
+	await dialog.getByLabel("Files to include").fill("peek.ts");
+	await dialog.getByRole("button", { name: "Match case" }).click();
+	await search.fill("example");
+	await expect(dialog.getByText("No matches")).toBeVisible();
+	await search.fill("Example");
+	await expect(dialog.getByRole("option")).toHaveCount(2);
+	await search.press("ArrowDown");
+	await search.press("Enter");
+	const pane = page.locator('[data-source-view="peek.ts"]');
+	await expect(pane.getByRole("status")).toHaveText("2 of 2");
+	await expect(pane.locator("mark").nth(1)).toHaveAttribute(
+		"data-current",
+		"true",
+	);
+	await expect(input).toHaveValue("Keep my message");
+});
+
+test("question mark searches the tree and highlights each occurrence in the viewer", async ({
+	page,
+}) => {
+	await page.emulateMedia({ colorScheme: "dark" });
+	await writeFile(
+		workspacePath("match.go"),
+		"package demo\n// matchTest matchTest\n",
+	);
+	await writeFile(workspacePath("match2.go"), "// matchTest\n");
+	await composer(page);
+	await openFiles(page);
+	const filter = page.getByRole("textbox", { name: "Filter files" });
+	await filter.fill("? matchTest");
+	await expect(page.getByText("3 matches in 2 files")).toBeVisible();
+	const second = page.getByTitle("match.go:2:14", { exact: true });
+	await expect(second.locator("mark")).toHaveCSS("white-space", "pre");
+	await second.click();
+	const pane = page.locator('[data-source-view="match.go"]');
+	await expect(pane.getByRole("status")).toHaveText("2 of 2");
+	await expect(pane.getByRole("textbox", { name: "Find in file" })).toHaveValue(
+		"matchTest",
+	);
+	await page.screenshot({ path: test.info().outputPath("tree-search.png") });
+	await pane.getByRole("button", { name: "Next match" }).click();
+	await expect(pane.getByRole("status")).toHaveText("1 of 2");
+	await pane.getByRole("button", { name: "Use regular expression" }).click();
+	await pane.getByRole("textbox", { name: "Find in file" }).fill("matchT.st");
+	await expect(pane.locator("mark")).toHaveCount(2);
+	await page.getByTitle("match2.go:1:4", { exact: true }).click();
+	await expect(page.locator('[data-source-view="match2.go"] mark')).toHaveText(
+		"matchTest",
+	);
+	const results = page.getByRole("group", { name: "Matching lines" });
+	await results
+		.getByRole("button", { name: "Collapse matches in match.go" })
+		.click();
+	await expect(results.getByTitle("match.go:2:14")).toHaveCount(0);
+	await results.getByTitle("match.go", { exact: true }).click();
+	await expect(pane.getByRole("status")).toHaveText("1 of 2");
+	await filter.press("Escape");
+	await expect(
+		page.getByRole("tree", { name: "Workspace files" }),
+	).toBeVisible();
+});
+
+test("file filter keyboard navigation follows visible results and scrolls to the matched column", async ({
+	page,
+}) => {
+	const sample =
+		"const label = 'searchColumn " + "X".repeat(400) + " searchColumn';";
+	await writeFile(
+		workspacePath("search-column.ts"),
+		"// row\n".repeat(250) + sample + "\n",
+	);
+	await writeFile(workspacePath("search-next.ts"), "// searchColumn\n");
+	await composer(page);
+	await openFiles(page);
+	const list = page.locator('[data-workspace-list="files"]');
+	const filter = list.getByRole("textbox", { name: "Filter files" });
+	await filter.fill("search-next");
+	await expect(
+		list.getByRole("button", { name: "search-next.ts", exact: true }),
+	).toBeVisible();
+	await filter.press("ArrowUp");
+	await filter.press("Enter");
+	await expect(
+		page.locator('[data-source-view="search-next.ts"]'),
+	).toBeVisible();
+	await page.getByRole("button", { name: "File view settings" }).click();
+	await page.getByRole("menuitemcheckbox", { name: "Word wrap" }).click();
+	await page.keyboard.press("Escape");
+	await filter.fill("? searchColumn");
+	await expect(list.getByText("3 matches in 2 files")).toBeVisible();
+	await list
+		.getByRole("button", { name: "Remove search-next.ts from results" })
+		.click();
+	await expect(list.getByText("2 matches in 1 file")).toBeVisible();
+	await expect(list.locator("mark").last()).toBeInViewport({ ratio: 1 });
+	await filter.press("ArrowUp");
+	await filter.press("Enter");
+	const pane = page.locator('[data-source-view="search-column.ts"]');
+	await expect(pane.getByRole("status")).toHaveText("2 of 2");
+	const row = pane.locator('[data-code-row="250"]');
+	await expect(row.locator("mark[data-current]")).toBeInViewport();
+	await expect(row.locator("[data-line-text]")).toHaveText(sample);
+	await expect(row.locator('[class^="th-"]').first()).toBeVisible();
+	await pane.getByRole("button", { name: "Next match" }).click();
+	await expect(pane.getByRole("status")).toHaveText("1 of 2");
+	await expect(row.locator("mark[data-current]")).toBeInViewport();
+	await list.getByRole("button", { name: "Use regular expression" }).click();
+	await filter.fill("? (?i)searchcolumn");
+	await expect(list.getByText("3 matches in 2 files")).toBeVisible();
+	await list.getByTitle("search-next.ts:1:4", { exact: true }).click();
+	await expect(
+		page.locator('[data-source-view="search-next.ts"] mark[data-current]'),
+	).toHaveText("searchColumn");
+});
+
+test("file view settings apply to code, preserve copied text and survive reloads", async ({
+	page,
+}) => {
+	const text = "\tconst    hello = 9;";
+	await writeFile(workspacePath("view-options.ts"), text + "\n");
+	await composer(page);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "view-options.ts" }).click();
+	const button = page.getByRole("button", { name: "File view settings" });
+	await button.click();
+	const menu = page.getByRole("menu", { name: "File view settings" });
+	const wrap = menu.getByRole("menuitemcheckbox", { name: "Word wrap" });
+	await wrap.click();
+	await expect(wrap).toHaveAttribute("aria-checked", "false");
+	await menu.getByRole("menuitem", { name: /Tab size/ }).hover();
+	await page.getByRole("menuitemradio", { name: "2", exact: true }).click();
+	const code = page.locator('[data-code-rows="view-options.ts"]');
+	await expect(code).toHaveCSS("tab-size", "2");
+	await menu.getByRole("menuitem", { name: "More settings" }).hover();
+	const more = page.getByRole("menu", { name: "More settings" });
+	await expect(more).toBeVisible();
+	await page.screenshot({ path: test.info().outputPath("file-settings.png") });
+	for (const name of ["Show whitespace", "Scroll past end", "Preview tabs"])
+		await more.getByRole("menuitemcheckbox", { name }).click();
+	await expect(
+		page.getByRole("tab", { name: /view-options.ts/ }),
+	).not.toHaveAttribute("data-tab-preview", "true");
+	await expect(code.locator(".code-tab")).toHaveCount(1);
+	await expect(code.locator("[data-line-text]").first()).toHaveText(text, {
+		useInnerText: true,
+	});
+	await expect(page.locator("[data-scroll-past-end]")).toBeAttached();
+	await page.reload();
+	await composer(page);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "view-options.ts" }).click();
+	await expect(code).toHaveCSS("tab-size", "2");
+	await expect(code.locator(".code-tab")).toHaveCount(1);
+	await expect(code.locator("[data-line-text]").first()).toHaveCSS(
+		"white-space",
+		"pre",
+	);
+	await expect(
+		page.getByRole("tab", { name: /view-options.ts/ }),
+	).not.toHaveAttribute("data-tab-preview", "true");
+});
+
+test("standalone line prompts persist, support multiple comments and remove cleanly", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "editable.txt" }).click();
+	const add = async (line: number, body: string) => {
+		await page
+			.getByRole("button", { name: "Add comment on line " + line, exact: true })
+			.click();
+		const field = page.getByRole("textbox", {
+			name: "Tell Wingman what to change",
+		});
+		await field.fill(body);
+		await field.press("Enter");
+	};
+	await add(1, "explain this selected line");
+	await add(2, "Remove the trailing blank");
+	const cards = page.locator("[data-chat-composer] [data-line-card]");
+	await expect(cards).toHaveCount(2);
+	await expect(input).toHaveValue("");
+	await page.reload();
+	await expect(cards).toHaveCount(2);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "editable.txt" }).click();
+	await expect(page.locator("[data-line-added]")).toHaveCount(2);
+	await cards.last().getByRole("button", { name: "Remove attachment" }).click();
+	await expect(page.locator("[data-line-added]")).toHaveCount(1);
+	await input.press("Enter");
+	await expect(page.getByText("Received line context.")).toBeVisible();
+	await expect(
+		page.locator('[data-entry-id^="user:"] [data-line-card]'),
+	).toHaveCount(1);
 });

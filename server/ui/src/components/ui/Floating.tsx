@@ -57,7 +57,12 @@ function moveMenuFocus(container: HTMLElement, event: KeyboardEvent) {
 			'[role="menuitem"]:not([disabled]), [role="menuitemradio"]:not([disabled]), [role="menuitemcheckbox"]:not([disabled])',
 		),
 	).filter((item) => item.getAttribute("aria-disabled") !== "true");
-	if (items.length === 0) return;
+	if (
+		items.length === 0 ||
+		event.defaultPrevented ||
+		!container.contains(event.target as Node)
+	)
+		return;
 
 	const current = items.indexOf(document.activeElement as HTMLElement);
 	let next: number | undefined;
@@ -199,9 +204,9 @@ export function FloatingSurface({
 }
 
 export function FloatingMenu(
-	props: Omit<FloatingSurfaceProps, "role" | "focusOnOpen" | "menuNavigation">,
+	props: Omit<FloatingSurfaceProps, "role" | "menuNavigation">,
 ) {
-	return <FloatingSurface {...props} role="menu" focusOnOpen menuNavigation />;
+	return <FloatingSurface focusOnOpen {...props} role="menu" menuNavigation />;
 }
 
 export const menuClass =

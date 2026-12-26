@@ -17,12 +17,7 @@
 			name="viewport"
 			content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
 		/>
-		<link
-			data-wingman-favicon
-			rel="icon"
-			type="image/svg+xml"
-			href="/icon_dark.svg"
-		/>
+		<link rel="icon" type="image/png" href="/wingman.png" />
 		<script>
 			(() => {
 				const theme = matchMedia("(prefers-color-scheme: light)").matches
@@ -31,8 +26,6 @@
 				document.documentElement.dataset.theme = theme;
 				document.documentElement.style.colorScheme = theme;
 				document.documentElement.classList.toggle("dark", theme === "dark");
-				document.querySelector("[data-wingman-favicon]").href =
-					theme === "dark" ? "/icon_dark.svg" : "/icon_light.svg";
 			})();
 		</script>
 		<title>Wingman</title>

@@ -108,6 +108,7 @@ export function FileTab({
 					/>
 				) : (
 					<SourceView
+						key={location.navigationKey}
 						toolbar={toolbar}
 						path={path}
 						text={file.content ?? ""}

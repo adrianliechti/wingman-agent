@@ -1,3 +1,8 @@
+import type {
+	MessageAttachment,
+	MessageAttachmentKind,
+	SimpleMessageAttachment,
+} from "@microsoft/agent-host-protocol";
 import type { ReviewLine } from "./reviewLines.ts";
 
 function markdownFenceFor(text: string): string {
@@ -87,13 +92,21 @@ export function locateTarget(
 	return { index: current < 0 ? Math.min(index, count - 1) : current, changed };
 }
 
-export function lineLabel({ start, end }: LineTarget) {
+export function lineLabel({ start, end }: Pick<LineTarget, "start" | "end">) {
 	return start === end ? "Line " + start : "Lines " + start + "–" + end;
 }
 
+export function lineLocation({
+	path,
+	start,
+	end,
+}: Pick<LineTarget, "path" | "start" | "end">) {
+	return path + ":" + start + (start === end ? "" : "-" + end);
+}
+
 export function lineContext(target: LineTarget) {
-	const { path, start, end, source, removed, text } = target;
-	const location = path + ":" + start + (start === end ? "" : "-" + end);
+	const { source, removed, text } = target;
+	const location = lineLocation(target);
 	const info = [
 		source,
 		removed ? "removed lines, original version" : "",
@@ -120,4 +133,110 @@ export function lineMessage(
 		? "Apply this suggested change:\n" + message
 		: message.trim();
 	return request + "\n\n" + lineContext(target);
+}
+
+type LineKind = "Comment" | "Suggestion" | "Context";
+export type LineCard = Omit<LineTarget, "text"> & {
+	kind: LineKind;
+	body: string;
+	anchor: number;
+	from: number;
+	length: number;
+};
+
+// An AHP simple attachment survives a draft, a queued message and chat history.
+// Keep the potentially large snapshot in one place, separate from composer text.
+export function lineAttachment(
+	target: LineTarget,
+	anchor: number,
+	kind: LineKind,
+	message = "",
+): SimpleMessageAttachment {
+	const { text, ...position } = target;
+	const modelRepresentation =
+		kind === "Context"
+			? lineContext(target)
+			: lineMessage(target, message, kind === "Suggestion");
+	const card: LineCard = {
+		...position,
+		anchor,
+		kind,
+		body:
+			kind === "Context"
+				? text.trim().slice(0, 120)
+				: kind === "Comment"
+					? message.trim()
+					: message,
+		// The final newline separates the selected text from its closing fence.
+		from: modelRepresentation.lastIndexOf("\n") - text.length,
+		length: text.length,
+	};
+	return {
+		type: "simple" as MessageAttachmentKind.Simple,
+		displayKind: "selection",
+		label: lineLocation(target),
+		modelRepresentation,
+		_meta: { "wingman.line": card },
+	};
+}
+
+// Other providers can send their own simple attachments with opaque metadata.
+function lineMetadata(attachment: MessageAttachment) {
+	if (
+		attachment.type !== "simple" ||
+		typeof attachment.modelRepresentation !== "string"
+	)
+		return;
+	const card = attachment._meta?.["wingman.line"] as LineCard | undefined;
+	if (
+		!card ||
+		!["Comment", "Suggestion", "Context"].includes(card.kind) ||
+		typeof card.body !== "string" ||
+		typeof card.path !== "string" ||
+		(card.source !== undefined && typeof card.source !== "string") ||
+		typeof card.removed !== "boolean" ||
+		![card.start, card.end, card.anchor, card.from, card.length].every(
+			Number.isSafeInteger,
+		) ||
+		card.start < 1 ||
+		card.anchor < card.start ||
+		card.anchor > card.end ||
+		card.from < 0 ||
+		card.length < 0 ||
+		card.from + card.length > attachment.modelRepresentation.length
+	)
+		return;
+	return card;
+}
+
+export function lineCard(attachment: MessageAttachment) {
+	const card = lineMetadata(attachment);
+	if (
+		!card ||
+		attachment.type !== "simple" ||
+		attachment.modelRepresentation === undefined
+	)
+		return;
+	return {
+		...card,
+		text: attachment.modelRepresentation.slice(
+			card.from,
+			card.from + card.length,
+		),
+	};
+}
+
+// A turn needs input even if every instruction is in a comment. A bare
+// context selection still waits for the user's question.
+export function linePrompt(attachments: MessageAttachment[] = []) {
+	let first: LineCard | undefined;
+	for (const attachment of attachments) {
+		const card = lineMetadata(attachment);
+		if (!card || card.kind === "Context") continue;
+		if (first) return "See my attached code comments.";
+		first = card;
+	}
+	return first
+		? "See my " + first.kind.toLowerCase() + " on " + lineLocation(first) + "."
+		: "";
 }

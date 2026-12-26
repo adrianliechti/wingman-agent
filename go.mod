@@ -21,7 +21,6 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	github.com/microsoft/agent-host-protocol/clients/go v1.1.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/odvcencio/gotreesitter v0.59.0
 	github.com/openai/openai-go/v4 v4.15.0
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rogpeppe/go-internal v1.16.0

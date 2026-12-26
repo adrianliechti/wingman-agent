@@ -12,6 +12,7 @@ import {
 	fleetState,
 	FleetViewStore,
 	groupFleet,
+	searchChats,
 	newestSessions,
 	nextAttention,
 	relativeTime,
@@ -134,11 +135,8 @@ test("the list shows what needs the user, then what works, then the rest by day"
 		summary("today", IDLE, "2026-11-17T10:00:00Z"),
 		summary("yesterday", ERROR, "2026-11-16T10:00:00Z"),
 	].map(fleetSession);
-	const view = (
-		filter: Parameters<typeof groupFleet>[1]["filter"],
-		search = "",
-	) =>
-		groupFleet(sessions, { filter, search, now }).map((group) => [
+	const view = (filter: Parameters<typeof groupFleet>[1]["filter"]) =>
+		groupFleet(sessions, { filter, now }).map((group) => [
 			group.label,
 			group.sessions.map((session) => session.title),
 		]);
@@ -157,7 +155,12 @@ test("the list shows what needs the user, then what works, then the rest by day"
 		["Today", ["archived-working", "archived"]],
 		["This week", ["archived-waiting"]],
 	]);
-	assert.deepEqual(view("all", "YESTER"), [["Yesterday", ["yesterday"]]]);
+	assert.deepEqual(
+		searchChats(sessions, "YESTER", String).recent.map(
+			({ chat }) => chat.title,
+		),
+		["yesterday"],
+	);
 	assert.deepEqual(fleetCounts(sessions), { needsInput: 2, working: 1 });
 	assert.deepEqual(
 		groupFleet(
@@ -170,20 +173,11 @@ test("the list shows what needs the user, then what works, then the rest by day"
 		),
 		[],
 	);
-	assert.deepEqual(
-		groupFleet(
-			[
-				fleetSession(
-					summary("x", IDLE | READ, undefined, { provider: "codex" }),
-				),
-			],
-			{
-				filter: "all",
-				search: "codex cli",
-				providerName: () => "Codex CLI",
-				now,
-			},
-		).length,
+	const provider = fleetSession(
+		summary("x", IDLE | READ, undefined, { provider: "codex" }),
+	);
+	assert.equal(
+		searchChats([provider], "codex cli", () => "Codex CLI").recent.length,
 		1,
 	);
 });
@@ -365,8 +359,6 @@ test("the list's view follows the window to another project", () => {
 		{
 			filter: "needs-input",
 			provider: "codex",
-			search: "",
-			searching: false,
 			expanded: { [`project:${b}`]: true, [`project:${c}`]: false },
 		},
 		a,
@@ -375,8 +367,6 @@ test("the list's view follows the window to another project", () => {
 	assert.deepEqual(restoreFleetView(stored), {
 		filter: "needs-input",
 		provider: "codex",
-		search: "",
-		searching: false,
 		expanded: {
 			[`project:${a}`]: true,
 			[`project:${b}`]: true,
@@ -393,13 +383,13 @@ test("the list's view follows the window to another project", () => {
 	});
 });
 
-test("a search travels with its field open, and a damaged view starts afresh", () => {
-	const stored = storeFleetView({ ...DEFAULT_FLEET_VIEW, search: "deploy" });
-	assert.deepEqual(restoreFleetView(stored), {
+test("old inline search fields are ignored and a damaged view starts afresh", () => {
+	const stored = JSON.stringify({
 		...DEFAULT_FLEET_VIEW,
 		search: "deploy",
 		searching: true,
 	});
+	assert.deepEqual(restoreFleetView(stored), DEFAULT_FLEET_VIEW);
 	for (const damaged of [null, "", "{", "null", "7", '"text"'])
 		assert.deepEqual(restoreFleetView(damaged), DEFAULT_FLEET_VIEW);
 	assert.deepEqual(
@@ -435,14 +425,12 @@ test("the view store shares one view and keeps it for the window's next page", (
 	assert.equal(store.getSnapshot().filter, "running");
 	assert.equal(store.getSnapshot(), store.getSnapshot());
 	release();
-	store.set({ search: "deploy" });
+	store.set({ provider: "codex" });
 	assert.equal(changes, 2);
 	// The page of project b reads the view that the page of a left.
 	assert.deepEqual(new FleetViewStore(storage, b).getSnapshot(), {
 		filter: "running",
-		provider: "",
-		search: "deploy",
-		searching: true,
+		provider: "codex",
 		expanded: { [`project:${a}`]: true, [`project:${b}`]: true },
 	});
 });

@@ -4,6 +4,9 @@ import {
 	lineContext,
 	lineLabel,
 	lineMessage,
+	lineAttachment,
+	lineCard,
+	linePrompt,
 	lineTarget,
 	locateTarget,
 } from "../src/state/lineRequest.ts";
@@ -81,4 +84,42 @@ test("opening folded context reanchors a draft and a disk edit cannot silently r
 		{ index: 3, changed: true },
 	);
 	assert.equal(target.text, "after");
+});
+
+test("line attachments keep the user comment and the original snapshot separate", () => {
+	const target = lineTarget("src/file.go", "staged", row, 1, 0, 3)!;
+	const attachment = lineAttachment(target, 12, "Comment", "What changed? 🌊");
+	const card = lineCard(JSON.parse(JSON.stringify(attachment)))!;
+	assert.equal(card.body, "What changed? 🌊");
+	assert.equal(card.text, "start\nbefore\nend");
+	assert.equal(card.anchor, 12);
+	assert.equal(card.removed, true);
+	assert.equal(attachment.label, "src/file.go:11-13");
+	assert.equal(
+		attachment.modelRepresentation,
+		lineMessage(target, card.body, false),
+	);
+	assert.ok(linePrompt([attachment]));
+	assert.equal(linePrompt([lineAttachment(target, 12, "Context")]), "");
+	assert.equal(
+		lineCard({
+			...attachment,
+			_meta: { "wingman.line": { ...card, from: 999999 } },
+		}),
+		undefined,
+	);
+});
+
+test("raw suggestion indentation and embedded fences survive the attachment round trip", () => {
+	const target = {
+		...lineTarget("README.md", undefined, row, 2)!,
+		text: "```js\n~~~\n🧭",
+	};
+	const attachment = lineAttachment(target, 14, "Suggestion", "  new value\n");
+	assert.equal(lineCard(attachment)?.body, "  new value\n");
+	assert.equal(lineCard(attachment)?.text, target.text);
+	assert.match(
+		attachment.modelRepresentation!,
+		/^Apply this suggested change:/,
+	);
 });

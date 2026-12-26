@@ -1,9 +1,13 @@
+import { useFileSettings } from "../hooks/useFileSettings";
+import type { Occurrence } from "../utils/findInFile";
 import { tokenize, type HighlightToken } from "@tanstack/highlight";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import {
 	memo,
 	useMemo,
+	useRef,
+	useState,
 	useLayoutEffect,
 	type RefObject,
 	Fragment,
@@ -24,7 +28,8 @@ interface Props {
 	wrap?: boolean;
 	focus?: number;
 	navigationKey?: number;
-	search?: string;
+	matches?: Map<number, Occurrence[]>;
+	current?: Occurrence;
 }
 
 // Tokenize modest files together so multiline tokens keep their colors.
@@ -55,12 +60,15 @@ export function CodeRows({
 	lines,
 	rows,
 	expand,
-	wrap = true,
+	wrap,
 	focus,
 	navigationKey,
-	search,
+	matches,
+	current,
 }: Props) {
 	"use no memo";
+	const { tabSize, showWhitespace, indentGuides, wordWrap } = useFileSettings();
+	wrap ??= wordWrap;
 	const language = languageForPath(path);
 	const syntax = useMemo(
 		() => (content ? highlightLines(content, language) : undefined),
@@ -71,12 +79,15 @@ export function CodeRows({
 		rows?.[i] ?? { kind: "context", next: i + 1, text: lines?.[i] ?? "" };
 	const review = useLineRequest(path, source, getRow, count, rows);
 	const virtualized = count > 120;
+	// The scroll ref belongs to a parent and may still be null during
+	// our first layout pass. Attach once the rows are mounted.
+	const [root, setRoot] = useState<HTMLDivElement | null>(null);
 	// Diffs share their scroll container with the other files in a comparison.
 	// Grouping rows avoids a per-line observer on large multi-file changes.
 	const blockSize = rows ? 32 : 1;
 	// oxlint-disable-next-line react/incompatible-library -- The virtualizer owns live measurements.
 	const virtual = useVirtualizer({
-		enabled: virtualized,
+		enabled: virtualized && !!root,
 		count: Math.ceil(count / blockSize),
 		getScrollElement: () => scroll.current,
 		estimateSize: (i) => Math.min(blockSize, count - i * blockSize) * 20,
@@ -85,14 +96,29 @@ export function CodeRows({
 	});
 	const width = Math.max(3, String(count).length);
 	useLayoutEffect(() => {
-		if (!focus || !scroll.current || rows) return;
+		if (!focus || !root || rows) return;
 		const index = Math.min(count, Math.max(1, focus)) - 1;
 		if (virtualized) virtual.scrollToIndex(index, { align: "center" });
 		else
-			scroll.current
+			root
 				.querySelector('[data-code-row="' + index + '"]')
 				?.scrollIntoView({ block: "center" });
-	}, [focus, navigationKey, scroll, count, rows, virtualized, virtual]);
+	}, [focus, navigationKey, root, count, rows, virtualized, virtual]);
+	// The virtual row may mount after scrollToIndex. Reveal the specific
+	// match once, including offscreen columns on unwrapped lines.
+	const revealed = useRef<Occurrence>(undefined);
+	useLayoutEffect(() => {
+		if (!current || rows) {
+			revealed.current = undefined;
+			return;
+		}
+		if (revealed.current === current) return;
+		const mark = root?.querySelector("mark[data-current]");
+		if (mark) {
+			revealed.current = current;
+			mark.scrollIntoView({ block: "nearest", inline: "center" });
+		}
+	});
 	function renderRow(i: number) {
 		const row = getRow(i);
 		if (row.kind === "gap") {
@@ -120,6 +146,13 @@ export function CodeRows({
 		}
 		const number = row.next ?? row.old;
 		const marked = focus === i + 1;
+		let indent = 0;
+		if (indentGuides)
+			for (const char of row.text) {
+				if (char === " ") indent++;
+				else if (char === "\t") indent += tabSize - (indent % tabSize);
+				else break;
+			}
 		return (
 			<Fragment key={i}>
 				<div
@@ -153,11 +186,25 @@ export function CodeRows({
 									: "whitespace-pre"
 						}
 					>
+						{indent >= tabSize && (
+							<span
+								aria-hidden="true"
+								className="pointer-events-none absolute inset-y-0 left-0 max-w-full select-none"
+								style={{
+									width: Math.floor(indent / tabSize) * tabSize + "ch",
+									backgroundImage:
+										"linear-gradient(to right, var(--color-border-strong) 1px,transparent 1px)",
+									backgroundSize: tabSize + "ch 100%",
+								}}
+							/>
+						)}
 						<CodeLine
 							text={row.text}
 							language={language}
 							tokens={syntax?.[i]}
-							search={search}
+							hits={matches?.get(i + 1)}
+							current={marked ? current : undefined}
+							showWhitespace={showWhitespace}
 						/>
 					</span>
 				</div>
@@ -167,10 +214,14 @@ export function CodeRows({
 	}
 	return (
 		<div
+			ref={virtualized || focus ? setRoot : undefined}
 			data-code-rows={path}
-			className="relative font-mono text-[13px] leading-5 select-text [tab-size:4]"
+			className="relative font-mono text-[13px] leading-5 select-text"
 			data-virtual-lines={virtualized || undefined}
-			style={virtualized ? { height: virtual.getTotalSize() } : undefined}
+			style={{
+				tabSize,
+				height: virtualized ? virtual.getTotalSize() : undefined,
+			}}
 		>
 			{virtualized
 				? virtual.getVirtualItems().map((block) => (
@@ -195,42 +246,99 @@ export function CodeRows({
 	);
 }
 
+// Keep the original text nodes intact for selection, copying and comments.
+// Space dots and tab arrows are paint only.
+function whitespace(value: string, visible: boolean) {
+	if (!visible || !/[ \t]/.test(value)) return value;
+	return value.split(/( +|\t)/).map((part, i) =>
+		i % 2 ? (
+			<span key={i} className={part === "\t" ? "code-tab" : "code-spaces"}>
+				{part}
+			</span>
+		) : (
+			part
+		),
+	);
+}
+
 const CodeLine = memo(function CodeLine({
 	text,
 	language,
 	tokens,
-	search,
+	hits,
+	current,
+	showWhitespace,
 }: {
 	text: string;
 	language: string;
 	tokens?: HighlightToken[];
-	search?: string;
+	hits?: Occurrence[];
+	current?: Occurrence;
+	showWhitespace: boolean;
 }) {
-	if (search && text.toLowerCase().includes(search.toLowerCase())) {
-		const pieces = text.split(
-			new RegExp(
-				"(" + search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")",
-				"ig",
-			),
-		);
-		return pieces.map((part, i) =>
-			i % 2 ? (
-				<mark className="rounded-sm bg-warning/40 text-fg" key={i}>
-					{part}
-				</mark>
+	const syntax =
+		text && text.length <= 4000
+			? (tokens ?? tokenize(text, { lang: language }).tokens)
+			: undefined;
+	if (!hits) {
+		if (!syntax) return text;
+		return syntax.map((token, i) => {
+			const value = whitespace(token.value, showWhitespace);
+			return token.className ? (
+				<span key={i} className={"th-" + token.className}>
+					{value}
+				</span>
 			) : (
-				part
-			),
-		);
+				value
+			);
+		});
 	}
-	if (!text || text.length > 4000) return text;
-	return (tokens ?? tokenize(text, { lang: language }).tokens).map((token, i) =>
-		token.className ? (
-			<span key={i} className={"th-" + token.className}>
-				{token.value}
-			</span>
-		) : (
-			token.value
-		),
-	);
+	// A single match can span several syntax tokens. Walk both sets of
+	// boundaries once and keep highlighting outside the mark.
+	const parts: React.ReactNode[] = [];
+	let from = 0;
+	let tokenStart = 0;
+	let index = 0;
+	function until(end: number) {
+		if (!syntax) {
+			parts.push(whitespace(text.slice(from, end), showWhitespace));
+			return;
+		}
+		while (from < end && index < syntax.length) {
+			const token = syntax[index];
+			const tokenEnd = tokenStart + token.value.length;
+			if (tokenEnd <= from) {
+				tokenStart = tokenEnd;
+				index++;
+				continue;
+			}
+			const next = Math.min(tokenEnd, end);
+			const value = whitespace(text.slice(from, next), showWhitespace);
+			parts.push(
+				token.className ? (
+					<span key={"t" + from} className={"th-" + token.className}>
+						{value}
+					</span>
+				) : (
+					value
+				),
+			);
+			from = next;
+		}
+	}
+	for (const hit of hits) {
+		until(hit.start);
+		parts.push(
+			<mark
+				key={hit.start}
+				data-current={hit === current || undefined}
+				className="rounded-sm bg-warning/30 text-fg data-current:bg-orange data-current:text-black empty:border-l-2 empty:border-warning"
+			>
+				{whitespace(text.slice(hit.start, hit.end), showWhitespace)}
+			</mark>,
+		);
+		from = hit.end;
+	}
+	until(text.length);
+	return parts;
 });

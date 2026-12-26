@@ -14,8 +14,8 @@ wingman --agent codex --continue
 ```
 
 In the browser, select a conversation in the list on the left. If the list is
-hidden, use the panel button at the left of the title bar or **Show sessions**
-in the command palette. Each window shows one session at a time. Switching
+hidden, hover over **Show sessions** to preview it or click to keep it open.
+Each window shows one session at a time. Switching
 sessions in the same project keeps your workspace tabs open. You can drag the
 list's edge to resize it. The window remembers its width and whether it was open.
 
@@ -60,10 +60,14 @@ The eight projects used last are listed; **Show more projects** lists the
 others, and a search looks through all of them. Opening a session of another
 project moves the window there, with its files, changes and terminals; the
 agents of both projects keep running, and approvals in the list work for any
-project. The list keeps its filter, search, expanded groups and scroll position
+project. The list keeps its filter, expanded groups and scroll position
 through the move. The project you left stays open in it. If a folder is gone,
-the window stays where it is and tells you why. Searching the list opens the
-groups that hold what it found.
+the window stays where it is and tells you why.
+
+Choose **Search** in the session list to search titles, projects and agents.
+The **Sessions** tab includes forks and can find archived conversations.
+Use **All** to search sessions, files, code and actions together.
+
 A window shows one project at a time, named in its address; **Open Folder**
 moves it to any folder.
 
@@ -94,7 +98,7 @@ read for every browser and for VS Code.
 
 The list's button and the page title count the sessions that need you. Press
 `Ctrl+Alt+N` (`⌃⌥N` on macOS), or search for **Go to next session that needs
-you** in the command palette, to open the next one; after those it visits
+you** in **Search**, to open the next one. After those it visits
 sessions that finished unseen. In a browser, the bell in the list turns on
 system notifications for when a session needs you, finishes or fails while the
 page is in the background; the desktop app's window cannot show them.
@@ -121,7 +125,7 @@ wingman --resume <session-id> --fork
 ```
 
 In the browser, right-click a session in the session list and choose **Fork
-session**, or search for **Fork Session** in the command palette.
+session**, or choose **Fork Session** in **Search**.
 
 ## Steer work or queue a follow-up
 
@@ -173,7 +177,7 @@ these modes.
 Drafts and attachments are saved separately from sent messages. Switching
 sessions preserves each draft. Select the session to resume a message. A draft
 without a listed session appears under **Drafts** in the session list. You
-can also search for **Recover draft** in the command palette.
+can also choose **Recover draft** in **Search**.
 
 If saving fails, keep the page open and use the retry action. Pending text stays
 in memory while the page is open. Resolve storage errors before closing it.

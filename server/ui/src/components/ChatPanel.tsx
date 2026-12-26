@@ -1,3 +1,4 @@
+import { linePrompt } from "../state/lineRequest";
 import type {
 	MessageAttachment,
 	MessageAttachmentKind,
@@ -30,7 +31,6 @@ import { workspaceClient } from "../state/workspaceClient.ts";
 import { useSessionSettings } from "../state/workspaceContext.ts";
 import { useToast } from "./ui/Feedback.tsx";
 import { atTextareaEdge } from "../utils/textareaNavigation";
-import { useColorScheme } from "../hooks/useColorScheme";
 import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { useCanCompact, useChatCommands } from "../hooks/useChatCommands";
 import { useVoiceAvailable, useVoiceInput } from "../hooks/useVoiceInput";
@@ -112,7 +112,6 @@ export interface ChatPanelProps {
 		text: string;
 		attachments?: MessageAttachment[];
 		files?: string[];
-		append?: boolean;
 		nonce: number;
 	} | null;
 	onSeedConsumed?: (nonce: number) => void;
@@ -197,7 +196,6 @@ export function ChatPanel({
 	seed,
 	onSeedConsumed,
 }: ChatPanelProps) {
-	const scheme = useColorScheme();
 	const workspace = useWorkspaceInfo();
 	const toast = useToast();
 	const { settings, setSettings, retryModels } = useSessionSettings(
@@ -213,8 +211,12 @@ export function ChatPanel({
 		submitting,
 		error: sendError,
 	} = useSyncExternalStore(draft.subscribe, draft.getSnapshot);
-	// The host needs text, a file or an image; other attachments only add context.
-	const hasDraft = !!input.trim() || images.length > 0 || files.length > 0;
+	// Inline comments can supply the whole request.
+	const hasDraft =
+		!!input.trim() ||
+		images.length > 0 ||
+		files.length > 0 ||
+		!!linePrompt(attachments);
 	const blocked = !available || submitting || prompts.length > 0;
 	const [caret, setCaret] = useState(input.length);
 	const [dismissedToken, setDismissedToken] = useState<string | null>(null);
@@ -354,15 +356,12 @@ export function ChatPanel({
 		consumedSeed.current = seed.nonce;
 		const current = draft.getSnapshot();
 		draft.update({
-			attachments: seed.append
-				? [...(current.attachments ?? []), ...(seed.attachments ?? [])]
-				: seed.attachments,
+			attachments: [
+				...visibleAttachments(current.attachments),
+				...(seed.attachments ?? []),
+			],
 		});
-		setDraft(
-			seed.append && current.text.trim()
-				? `${current.text}\n\n${seed.text}`
-				: seed.text,
-		);
+		setDraft(seed.text);
 		if (seed.files?.length)
 			draft.update({ files: [...new Set([...current.files, ...seed.files])] });
 		historyIdxRef.current = null;
@@ -723,7 +722,8 @@ export function ChatPanel({
 	): Promise<boolean> => {
 		if (!available || prompts.length) return false;
 		const current = draft.getSnapshot();
-		const text = (overrideText ?? current.text).trim();
+		const text =
+			(overrideText ?? current.text).trim() || linePrompt(current.attachments);
 		if (
 			(!text && current.images.length === 0 && current.files.length === 0) ||
 			current.submitting
@@ -1122,7 +1122,7 @@ export function ChatPanel({
 						<div className="session-greeting relative text-center">
 							<h1>What are we building?</h1>
 							<img
-								src={scheme === "light" ? "/icon_light.svg" : "/icon_dark.svg"}
+								src="/wingman.png"
 								alt="Wingman"
 								className="absolute -bottom-1 right-6 size-14"
 							/>
@@ -1251,7 +1251,7 @@ export function ChatPanel({
 									/>
 								)}
 								{files.length + shownAttachments.length > 0 && (
-									<div className="flex flex-wrap gap-1 px-2.5 pt-2">
+									<div className="flex max-h-[30dvh] flex-wrap items-start gap-1.5 overflow-auto px-2.5 pt-2">
 										{files.map((p) => {
 											const name = p.split("/").pop() || p;
 											return (

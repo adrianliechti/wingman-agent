@@ -1,12 +1,9 @@
+import { useFileSettings } from "../hooks/useFileSettings";
+import { useFileMatches } from "../hooks/useFileMatches";
+import { FindButtons } from "./FindOptions";
+import { defaultFindOptions, type FileSearch } from "../api/search";
 import { createPortal } from "react-dom";
-import {
-	ChevronDown,
-	ChevronUp,
-	ExternalLink,
-	Search,
-	WrapText,
-	X,
-} from "lucide-react";
+import { ChevronDown, ChevronUp, ExternalLink, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { CodeRows } from "./CodeRows";
@@ -15,6 +12,7 @@ export interface SourceLocation {
 	line?: number;
 	column?: number;
 	navigationKey?: number;
+	find?: FileSearch;
 }
 
 export function SourceView({
@@ -24,6 +22,7 @@ export function SourceView({
 	line,
 	column,
 	navigationKey,
+	find: initialFind,
 }: SourceLocation & {
 	path: string;
 	text: string;
@@ -31,26 +30,39 @@ export function SourceView({
 }) {
 	const scroll = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLInputElement>(null);
-	const [query, setQuery] = useState("");
-	const [finding, setFinding] = useState(false);
-	const [index, setIndex] = useState(0);
-	const [wrap, setWrap] = useState(true);
+	const [search, setSearch] = useState<FileSearch>(
+		initialFind ?? { ...defaultFindOptions, query: "" },
+	);
+	const [finding, setFinding] = useState(!!initialFind);
+	const [index, setIndex] = useState<number>();
+	const { wordWrap: wrap, scrollPastEnd } = useFileSettings();
 	const workspace = useWorkspaceInfo();
 	const content = useMemo(() => text.replace(/\r\n?/g, "\n"), [text]);
 	const lines = useMemo(() => content.split("\n"), [content]);
-	const matches = useMemo(() => {
-		const result: number[] = [];
-		if (!finding || !query) return result;
-		const needle = query.toLowerCase();
-		lines.forEach((value, i) => {
-			if (value.toLowerCase().includes(needle)) result.push(i + 1);
-		});
-		return result;
-	}, [finding, query, lines]);
-	const selected = index % Math.max(1, matches.length);
-	const focus = matches[selected] ?? line;
+	const matches = useFileMatches(
+		content,
+		finding ? search : null,
+		search === initialFind ? line : undefined,
+		column,
+	);
+	const count = matches.hits.length;
+	const selected =
+		index === undefined
+			? Math.max(
+					0,
+					matches.hits.findIndex(
+						(hit) => hit.line === line && hit.start + 1 === column,
+					),
+				)
+			: index % Math.max(1, count);
+	const current = matches.hits[selected];
+	const focus = current?.line ?? line;
 	const move = (delta: number) =>
-		setIndex((selected + delta + matches.length) % Math.max(1, matches.length));
+		setIndex((selected + delta + count) % Math.max(1, count));
+	function closeFind() {
+		setFinding(false);
+		scroll.current?.focus();
+	}
 	function find() {
 		setFinding(true);
 		requestAnimationFrame(() => {
@@ -88,7 +100,11 @@ export function SourceView({
 		"vscode://file/" +
 		absolute.replace(/^\//, "").split("/").map(encodeURIComponent).join("/") +
 		(focus ? ":" + focus : "") +
-		(column && focus === line ? ":" + column : "");
+		(current
+			? ":" + (current.start + 1)
+			: column && focus === line
+				? ":" + column
+				: "");
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-source-view={path}>
 			{toolbar &&
@@ -102,16 +118,6 @@ export function SourceView({
 							onClick={find}
 						>
 							<Search size={14} />
-						</button>
-						<button
-							type="button"
-							title="Wrap lines"
-							aria-label="Wrap lines"
-							aria-pressed={wrap}
-							className="toolbar-button aria-pressed:bg-bg-hover"
-							onClick={() => setWrap(!wrap)}
-						>
-							<WrapText size={14} />
 						</button>
 						{local && workspace?.path && (
 							<a
@@ -127,58 +133,87 @@ export function SourceView({
 					toolbar,
 				)}
 			{finding && (
-				<div className="flex min-h-9 shrink-0 items-center gap-1 border-b border-border-subtle px-2 text-xs text-fg-dim">
-					<div className="flex min-w-0 flex-1 items-center gap-1">
-						<input
-							ref={input}
-							type="text"
-							aria-label="Find in file"
-							placeholder="Find in file"
-							className="h-7 min-w-0 flex-1 rounded bg-bg-input px-2 text-fg"
-							value={query}
-							onChange={(e) => {
-								setIndex(0);
-								setQuery(e.target.value);
-							}}
-							onKeyDown={(e) => {
-								if (e.key === "Escape") {
-									setFinding(false);
-									scroll.current?.focus();
-								}
-								if (e.key === "Enter") move(e.shiftKey ? -1 : 1);
-							}}
-						/>
-						{query && (
-							<span role="status" className="whitespace-nowrap">
-								{matches.length ? selected + 1 : 0} / {matches.length}
+				<div
+					className="@container shrink-0 border-b border-border bg-bg-surface px-2 py-1 text-[13px] text-fg-dim"
+					data-file-find
+				>
+					<div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+						<div className="flex h-7 min-w-0 flex-1 basis-56 items-center rounded-lg bg-bg-input pr-1 focus-within:ring-1 focus-within:ring-info">
+							<input
+								ref={input}
+								type="text"
+								aria-label="Find in file"
+								placeholder="Find in file"
+								spellCheck={false}
+								autoComplete="off"
+								autoCapitalize="none"
+								autoCorrect="off"
+								className="h-7 min-w-0 flex-1 bg-transparent px-2 text-fg outline-none"
+								value={search.query}
+								onChange={(e) => {
+									setIndex(0);
+									setSearch({ ...search, query: e.target.value });
+								}}
+								onKeyDown={(e) => {
+									if (e.nativeEvent.isComposing) return;
+									if (e.key === "Escape") {
+										e.stopPropagation();
+										closeFind();
+									}
+									if (e.key === "Enter") {
+										e.preventDefault();
+										move(e.shiftKey ? -1 : 1);
+									}
+								}}
+							/>
+							<FindButtons
+								value={search}
+								onChange={(options) => {
+									setIndex(0);
+									setSearch({ ...options, query: search.query });
+								}}
+							/>
+						</div>
+						<div className="flex min-w-0 flex-1 basis-40 items-center @md:flex-none">
+							<span role="status" className="mr-auto truncate text-xs">
+								{matches.error ??
+									(matches.workspaceOnly
+										? "Workspace match"
+										: matches.pending
+											? "Searching…"
+											: search.query &&
+												(count ? selected + 1 : 0) +
+													" of " +
+													count +
+													(matches.truncated ? "+" : ""))}
 							</span>
-						)}
-						<button
-							type="button"
-							className="toolbar-button"
-							disabled={!matches.length}
-							aria-label="Previous matching line"
-							onClick={() => move(-1)}
-						>
-							<ChevronUp size={14} />
-						</button>
-						<button
-							type="button"
-							className="toolbar-button"
-							disabled={!matches.length}
-							aria-label="Next matching line"
-							onClick={() => move(1)}
-						>
-							<ChevronDown size={14} />
-						</button>
-						<button
-							type="button"
-							className="toolbar-button"
-							aria-label="Close find"
-							onClick={() => setFinding(false)}
-						>
-							<X size={14} />
-						</button>
+							<button
+								type="button"
+								className="toolbar-button"
+								disabled={!count}
+								aria-label="Previous match"
+								onClick={() => move(-1)}
+							>
+								<ChevronUp size={16} />
+							</button>
+							<button
+								type="button"
+								className="toolbar-button"
+								disabled={!count}
+								aria-label="Next match"
+								onClick={() => move(1)}
+							>
+								<ChevronDown size={16} />
+							</button>
+							<button
+								type="button"
+								className="toolbar-button"
+								aria-label="Close find"
+								onClick={closeFind}
+							>
+								<X size={16} />
+							</button>
+						</div>
 					</div>
 				</div>
 			)}
@@ -191,8 +226,16 @@ export function SourceView({
 			>
 				<CodeRows
 					{...{ path, scroll, lines, content, wrap, focus, navigationKey }}
-					search={finding ? query : ""}
+					matches={matches.lines}
+					current={current}
 				/>
+				{scrollPastEnd && (
+					<div
+						data-scroll-past-end
+						aria-hidden="true"
+						className="h-[calc(100%-1.5rem)]"
+					/>
+				)}
 			</div>
 		</div>
 	);

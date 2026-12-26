@@ -1,12 +1,12 @@
 package shell
 
 import (
+	"slices"
+	"strings"
 	"testing"
-
-	"github.com/odvcencio/gotreesitter"
 )
 
-func TestPowerShellArgumentMaskRespectsContext(t *testing.T) {
+func TestPowerShellArgumentContext(t *testing.T) {
 	for _, source := range []string{
 		`1 -2`, `$value = 1 -2`, `$value -2`, `if (1 -2) { Get-Item . }`,
 		`1 --`, `$value --`, `1 -2 -count=1`, `$value = 1 -2 -count=1`,
@@ -17,17 +17,12 @@ func TestPowerShellArgumentMaskRespectsContext(t *testing.T) {
 		"go test -count=`1", `go test -count=$value`, `go test -count=$(Remove-Item -Recurse target)`,
 	} {
 		t.Run(source, func(t *testing.T) {
-			original := []byte(source)
-			parsed := maskPowerShellArgumentWords(original)
-			lang := languageForDialect(dialectPowerShell)
-			tree, err := gotreesitter.NewParser(lang).Parse(parsed)
-			if err != nil || tree == nil {
-				t.Fatalf("parse: %v", err)
+			syntax := parseShellSyntax(source, dialectPowerShell)
+			if syntax.executableSource != source {
+				t.Fatalf("non-argument context was changed to %q", syntax.executableSource)
 			}
-			defer tree.Release()
-			restorePowerShellNonArguments(tree.RootNode(), lang, original, parsed)
-			if string(parsed) != source {
-				t.Fatalf("non-argument context was changed to %q", parsed)
+			if strings.Contains(source, "Remove-Item") && !slices.Contains(syntax.statements, "Remove-Item -Recurse target") {
+				t.Fatalf("missing nested command in %q", syntax.statements)
 			}
 		})
 	}
@@ -70,7 +65,7 @@ func TestPowerShellNativeArgumentsRetainDangerousCommands(t *testing.T) {
 	}
 }
 
-// The grammar lexes these into one argument token, or stops reading; neither may pass as understood.
+// Ambiguous parameters and stop-parsing tokens must go to review.
 func TestPowerShellOpaqueArgumentsFailClosed(t *testing.T) {
 	for _, command := range []string{
 		`tool -x="$(Remove-Item -Recurse -Force C:/x)"`,

@@ -1,4 +1,5 @@
-import { FoldVertical, List, Search } from "lucide-react";
+import { FileViewMenu } from "./FileViewMenu";
+import { FoldVertical, List } from "lucide-react";
 import { Activity, type ReactNode, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { useNarrowPanel } from "../hooks/useNarrowPanel";
@@ -31,8 +32,8 @@ export function WorkspaceBody({
 	changes,
 	children,
 	documentActions,
-	searching,
 	onSearch,
+	onMove,
 	onBrowse,
 	onCollapseFolders,
 }: {
@@ -42,8 +43,8 @@ export function WorkspaceBody({
 	changes: ReactNode;
 	children: ReactNode;
 	documentActions?: ReactNode;
-	searching: boolean;
-	onSearch: (open: boolean) => void;
+	onSearch: () => void;
+	onMove: () => void;
 	onBrowse: (view: NavigatorView) => void;
 	onCollapseFolders: () => void;
 }) {
@@ -62,21 +63,21 @@ export function WorkspaceBody({
 	const listName = view === "files" ? "file tree" : "change list";
 	const toggleLabel = `${alongside ? "Hide" : "Show"} ${listName}`;
 	const left = position === "left";
-	const searchVisible = searching && showList;
-	const searchLabel = searchVisible
-		? "Close workspace search"
-		: "Search in files";
-	const listToggle = view && !browsing && tab?.type !== "files" && (
+	const toggle =
+		view && !browsing && tab?.type !== "files"
+			? () => {
+					if (narrow) onBrowse(view);
+					else setHidden((current) => ({ ...current, [view]: !current[view] }));
+				}
+			: undefined;
+	const listToggle = toggle && (
 		<button
 			type="button"
 			className="toolbar-button"
 			title={toggleLabel}
 			aria-label={toggleLabel}
 			aria-pressed={alongside}
-			onClick={() => {
-				if (narrow) onBrowse(view);
-				else setHidden((current) => ({ ...current, [view]: !current[view] }));
-			}}
+			onClick={toggle}
 		>
 			<List size={16} />
 		</button>
@@ -135,21 +136,7 @@ export function WorkspaceBody({
 				<div className="view-toolbar" data-view-toolbar>
 					<DocumentName tab={tab} />
 					{documentActions}
-					<button
-						type="button"
-						className="toolbar-button"
-						title={searchLabel}
-						aria-label={searchLabel}
-						aria-pressed={searchVisible}
-						aria-keyshortcuts="Control+Shift+F Meta+Shift+F"
-						onClick={() => {
-							if (!showList) onBrowse("files");
-							onSearch(!searchVisible);
-						}}
-					>
-						<Search size={16} />
-					</button>
-					{showList && !searchVisible && (
+					{showList && (
 						<button
 							type="button"
 							className="toolbar-button"
@@ -161,6 +148,11 @@ export function WorkspaceBody({
 						</button>
 					)}
 					{listToggle}
+					<FileViewMenu
+						{...{ position, showList, onSearch, onMove }}
+						onToggle={toggle}
+						onCollapse={onCollapseFolders}
+					/>
 				</div>
 			)}
 			<Group
@@ -184,14 +176,14 @@ function DocumentName({ tab }: { tab?: WorkspaceTab }) {
 			className="flex min-w-0 flex-1 items-baseline gap-1.5"
 			title={path ?? tab?.label}
 		>
+			{slash > 0 && (
+				<span className="order-first min-w-0 truncate text-fg-dim">
+					{path?.slice(0, slash).replaceAll("/", " / ")} /
+				</span>
+			)}
 			{tab?.type !== "files" && (
 				<span className="max-w-full shrink-0 truncate" dir="auto">
 					{path?.slice(slash + 1) ?? tab?.label}
-				</span>
-			)}
-			{slash > 0 && (
-				<span className="min-w-0 truncate text-[12px] text-fg-dim">
-					{path?.slice(0, slash)}
 				</span>
 			)}
 		</span>

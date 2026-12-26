@@ -1,8 +1,9 @@
-import { ArrowUp, X, Loader2 } from "lucide-react";
+import { ArrowUp, X } from "lucide-react";
 import {
 	useRef,
 	useEffect,
 	useState,
+	useSyncExternalStore,
 	type RefObject,
 	type ReactNode,
 } from "react";
@@ -24,8 +25,13 @@ export function LineRequests({
 	const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(
 		() => new Map(),
 	);
+	const { composer } = value;
+	const attachments = useSyncExternalStore(
+		composer.subscribe,
+		() => composer.getSnapshot().attachments,
+	);
 	return (
-		<LineRequestContext value={{ ...value, drafts, setDrafts }}>
+		<LineRequestContext value={{ ...value, attachments, drafts, setDrafts }}>
 			{children}
 		</LineRequestContext>
 	);
@@ -72,7 +78,6 @@ export function LineForm({
 				<button
 					type="button"
 					onClick={onCancel}
-					disabled={draft.pending}
 					aria-label="Cancel comment"
 					className="shrink-0 rounded p-1 hover:bg-bg-hover hover:text-fg"
 				>
@@ -91,14 +96,13 @@ export function LineForm({
 					value={draft.text}
 					aria-label={label}
 					placeholder={label + "…"}
-					disabled={draft.pending}
 					className="min-h-9 min-w-0 flex-1 resize-y bg-transparent py-1 leading-5 outline-none placeholder:text-fg-dim"
 					onChange={(event) => onChange(event.target.value)}
 					onKeyDown={(event) => {
 						if (event.nativeEvent.isComposing) return;
 						if (event.key === "Escape") {
 							event.stopPropagation();
-							if (!draft.pending) onCancel();
+							onCancel();
 						}
 						if (event.key === "Enter" && !event.shiftKey) {
 							event.preventDefault();
@@ -109,22 +113,13 @@ export function LineForm({
 				<button
 					type="submit"
 					className="flex size-7 items-center justify-center rounded-full bg-fg text-bg disabled:bg-bg-hover disabled:text-fg-dim"
-					disabled={draft.pending || !draft.text.trim()}
-					aria-label="Send to chat"
-					title="Send to chat (Enter)"
+					disabled={!draft.text.trim()}
+					aria-label="Add to prompt"
+					title="Add to prompt (Enter)"
 				>
-					{draft.pending ? (
-						<Loader2 size={15} className="animate-spin" />
-					) : (
-						<ArrowUp size={16} />
-					)}
+					<ArrowUp size={16} />
 				</button>
 			</div>
-			{draft.failed && (
-				<p role="alert" className="text-xs text-danger">
-					Delivery was not confirmed. Retry to send this request.
-				</p>
-			)}
 		</form>
 	);
 }

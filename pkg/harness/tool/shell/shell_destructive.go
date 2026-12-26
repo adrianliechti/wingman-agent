@@ -10,9 +10,8 @@ import (
 )
 
 const (
-	// maxDestructiveParseBytes bounds the text handed to the parser, whose cost
-	// grows with the square of a command's argument count. Longer text is
-	// scanned word by word instead.
+	// maxDestructiveParseBytes bounds the text passed to the parser. Longer
+	// text is scanned word by word instead.
 	maxDestructiveParseBytes = 32 << 10
 	// maxNestedScripts bounds how deep sh -c, eval and similar are followed.
 	maxNestedScripts = 4

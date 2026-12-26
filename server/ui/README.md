@@ -23,8 +23,12 @@ keep its version compatible with `@vitejs/plugin-react` when updating dependenci
 
 File previews and chat use TanStack Markdown. TanStack Highlight colors
 code fences, source files and unified diffs. Mermaid diagrams display as
-source. Files and diffs share virtualized line rendering and send inline
-requests through the current chat.
+source. Files and diffs share virtualized line rendering. Line comments
+join the current chat draft as cards with a snapshot of the selected code.
+
+Search and the file tree's `?` filter stream workspace matches from the same
+endpoint. The file viewer runs regular expressions and large searches in a
+worker so they can be cancelled without blocking the UI.
 
 ## Frontend development
 

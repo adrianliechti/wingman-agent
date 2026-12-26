@@ -21,11 +21,33 @@ import {
 } from "../state/fleet.ts";
 import { readStored, writeStored } from "../utils/storage.ts";
 
-/** The session list's filter and search, shared by every place that shows the list. */
+/** The session list's filters, shared by every place that shows the list. */
 export function useFleetView() {
 	const store = workspaceClient().fleetView;
 	const view = useSyncExternalStore(store.subscribe, store.getSnapshot);
 	return [view, store.set] as const;
+}
+
+/** CLI agents expose their sessions once the host starts them. */
+export function useListAgents(
+	backend: string,
+	agents: { id: string }[],
+	provider?: string,
+	preview = false,
+) {
+	const { catalog } = workspaceClient();
+	const ids = provider || agents.map((agent) => agent.id).join("\n");
+	useEffect(() => {
+		function include() {
+			for (const id of new Set([backend, ...ids.split("\n")]))
+				if (id) void catalog.include(id).catch(() => {});
+		}
+		if (!preview) return include();
+		// Render cached sessions immediately. Passing over the trigger on
+		// the way to another control should not launch the installed CLIs.
+		const timer = window.setTimeout(include, 400);
+		return () => window.clearTimeout(timer);
+	}, [catalog, backend, ids, preview]);
 }
 
 /** The host's sessions as the session list shows them. */

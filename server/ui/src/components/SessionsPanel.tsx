@@ -41,6 +41,7 @@ import {
 	keepUnread,
 	useFleet,
 	useFleetView,
+	useListAgents,
 	useHere,
 	useNotificationSetting,
 	useNow,
@@ -81,6 +82,8 @@ interface Props {
 	onOpenProject?: (uri: string, name: string) => void;
 	/** Larger targets and a menu button for phones. */
 	touch?: boolean;
+	preview?: boolean;
+	onSearch?: () => void;
 }
 
 const FILTERS: { id: FleetFilter; label: string; empty: string }[] = [
@@ -117,14 +120,20 @@ function useAgentName(agents: ReturnType<typeof useAgents>) {
 
 /** The list's search, filter and notification switches. They sit in the
  * window's toolbar above the list, and beside the list on a phone. */
-export function SessionsToolbar({ touch = false }: { touch?: boolean }) {
+export function SessionsToolbar({
+	touch = false,
+	onSearch,
+}: {
+	touch?: boolean;
+	onSearch: () => void;
+}) {
 	const toast = useToast();
 	const agents = useAgents();
 	const agentName = useAgentName(agents);
 	const { loaded, starting, counts } = useFleet();
 	const notifications = useNotificationSetting();
 	const [view, setView] = useFleetView();
-	const { filter, provider, searching } = view;
+	const { filter, provider } = view;
 	const [filterButton, setFilterButton] = useState<HTMLButtonElement | null>(
 		null,
 	);
@@ -143,15 +152,11 @@ export function SessionsToolbar({ touch = false }: { touch?: boolean }) {
 			)}
 			<button
 				type="button"
-				id="sessions-search-toggle"
-				className={`${iconButton} ${searching ? "bg-bg-hover text-fg" : ""}`}
-				aria-expanded={searching}
-				aria-controls={searching ? "sessions-search" : undefined}
-				onClick={() => {
-					setView({ searching: !searching, search: "" });
-				}}
-				title={searching ? "Close search" : "Search sessions"}
-				aria-label={searching ? "Close search" : "Search sessions"}
+				className={iconButton}
+				aria-haspopup="dialog"
+				onClick={onSearch}
+				title="Search sessions"
+				aria-label="Search sessions"
 			>
 				<Search size={touch ? 18 : 15} />
 			</button>
@@ -266,6 +271,8 @@ export function SessionsPanel({
 	onSessionFork,
 	onOpenProject,
 	touch = false,
+	preview = false,
+	onSearch,
 }: Props) {
 	const client = workspaceClient();
 	const act = useSessionAction();
@@ -275,10 +282,9 @@ export function SessionsPanel({
 	const now = useNow();
 	const here = useHere();
 	const [view, setView] = useFleetView();
-	const { filter, provider, search, searching } = view;
+	const { filter, provider } = view;
 	const setFilter = (next: FleetFilter) => setView({ filter: next });
 	const setProvider = (next: string) => setView({ provider: next });
-	const setSearch = (next: string) => setView({ search: next });
 	const [menu, setMenu] = useState<Menu | null>(null);
 	const { fleetView } = client;
 	const list = useRef<HTMLDivElement>(null);
@@ -299,40 +305,25 @@ export function SessionsPanel({
 			fleetView.rememberPosition({ top: node.scrollTop });
 		};
 	}, [fleetView]);
-	const searchInput = useRef<HTMLInputElement>(null);
-	useEffect(() => {
-		if (searching) searchInput.current?.focus();
-	}, [searching]);
 	const agentName = useAgentName(agents);
-	// An agent lists the sessions of its own CLI only once it runs, so the list
-	// starts the agents it shows: every agent, or the one it is filtered to.
-	const agentIds = agents.map((agent) => agent.id).join("\n");
-	useEffect(() => {
-		const shown = provider ? [provider] : agentIds.split("\n");
-		for (const id of new Set([backend, ...shown]))
-			if (id) void client.catalog.include(id).catch(() => {});
-	}, [client, backend, provider, agentIds]);
+	useListAgents(backend, agents, provider, preview);
 	const groups = useMemo(
 		() =>
 			groupFleet(sessions, {
 				filter,
-				search,
 				provider,
-				providerName: agentName,
 				here,
 				ownProject: client.scope.project,
 				now,
 			}),
-		[sessions, filter, search, provider, agentName, here, client, now],
+		[sessions, filter, provider, here, client, now],
 	);
 	const otherProject = (session: FleetSession) =>
 		here(session) || session.sessionFolder
 			? undefined
 			: session.project?.displayName;
-	// A search shows what it found in every project; the groups return to how
-	// the user left them when it ends.
 	const expanded = (group: FleetGroup) =>
-		!!search.trim() || (view.expanded[group.id] ?? group.project?.here ?? true);
+		view.expanded[group.id] ?? group.project?.here ?? true;
 	// A row renders again only when its session changes, so what the rows
 	// call keeps its identity while the panel renders.
 	const select = useRef(onSessionSelect);
@@ -349,13 +340,11 @@ export function SessionsPanel({
 		[],
 	);
 	const menuFork = !!menu && menu.chat.id !== menu.session.id;
-	// The projects used last come first; the others wait behind one line. A
-	// search shows every project that holds what it found.
 	const { groups: listedGroups, hidden: hiddenProjects } = shownGroups(
 		groups,
-		allProjects || search.trim() ? Infinity : PROJECT_GROUPS,
+		allProjects ? Infinity : PROJECT_GROUPS,
 	);
-	const filtered = filter !== "all" || !!provider || !!search.trim();
+	const filtered = filter !== "all" || !!provider;
 	const inactive = useSyncExternalStore(
 		drafts.subscribe,
 		drafts.inactiveDrafts,
@@ -369,55 +358,13 @@ export function SessionsPanel({
 		);
 	}, [inactive, sessions]);
 	const showDrafts = !filtered && pending.length > 0;
-	const emptyText = search.trim()
-		? "No matching sessions"
-		: (FILTERS.find((item) => item.id === filter)?.empty ?? "");
+	const emptyText = FILTERS.find((item) => item.id === filter)?.empty ?? "";
 
 	return (
 		<nav className="flex h-full w-full flex-col" aria-label="Sessions">
-			{(touch || searching) && (
-				<div
-					className={`flex shrink-0 items-center gap-1 px-2 pb-1.5 ${touch ? "min-h-12" : "pt-1.5"}`}
-				>
-					{searching ? (
-						<div
-							id="sessions-search"
-							className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-border bg-bg-input px-2 text-fg-muted focus-within:border-border-strong ${touch ? "h-11" : "h-8"}`}
-						>
-							<Search size={14} aria-hidden="true" className="shrink-0" />
-							<input
-								ref={searchInput}
-								value={search}
-								onChange={(event) => setSearch(event.target.value)}
-								onKeyDown={(event) => {
-									if (event.key !== "Escape" || event.nativeEvent.isComposing)
-										return;
-									event.stopPropagation();
-									setView({ searching: false, search: "" });
-									document.getElementById("sessions-search-toggle")?.focus();
-								}}
-								placeholder="Search sessions"
-								aria-label="Search sessions"
-								className={`h-full min-w-0 flex-1 bg-transparent text-fg outline-none placeholder:text-fg-dim ${touch ? "text-base" : "text-[13px]"}`}
-							/>
-							{search && (
-								<button
-									type="button"
-									aria-label="Clear session search"
-									className={`-mr-1 flex shrink-0 items-center justify-center rounded hover:bg-bg-hover hover:text-fg ${touch ? "h-10 w-8" : "size-6"}`}
-									onClick={() => {
-										setSearch("");
-										searchInput.current?.focus();
-									}}
-								>
-									<X size={14} />
-								</button>
-							)}
-						</div>
-					) : (
-						<div className="flex-1" />
-					)}
-					{touch && <SessionsToolbar touch />}
+			{touch && onSearch && (
+				<div className="flex min-h-12 shrink-0 items-center justify-end gap-1 px-2 pb-1.5">
+					<SessionsToolbar touch onSearch={onSearch} />
 				</div>
 			)}
 			{(filter !== "all" || provider) && (
@@ -483,9 +430,7 @@ export function SessionsPanel({
 							<button
 								type="button"
 								className="mt-2 block w-full text-fg-muted underline-offset-2 hover:underline"
-								onClick={() =>
-									setView({ filter: "all", provider: "", search: "" })
-								}
+								onClick={() => setView({ filter: "all", provider: "" })}
 							>
 								Show all sessions
 							</button>

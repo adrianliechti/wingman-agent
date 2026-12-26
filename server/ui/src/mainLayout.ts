@@ -1,3 +1,4 @@
+import type { FileSearch } from "./api/search";
 import type { CompareMode, DiffLayer } from "./types/protocol";
 import type { TabDisposition } from "./types/tabs";
 
@@ -28,6 +29,7 @@ export interface WorkspaceTab {
 	line?: number;
 	column?: number;
 	navigationKey?: number;
+	find?: FileSearch;
 
 	sessionId?: string;
 	terminalId?: string;

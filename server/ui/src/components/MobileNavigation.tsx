@@ -15,6 +15,7 @@ interface Props {
 	opening?: string;
 	/** Sessions that wait for the user, counted on the menu button. */
 	needsInput: number;
+	onSearch: () => void;
 	onSelectBackend: (id: string) => void;
 	onSelectSession: (id: string) => void;
 	onResumeDraft: (target: SessionTarget) => void;
@@ -145,6 +146,10 @@ export function MobileNavigation(props: Props) {
 					className="h-[60dvh] min-h-0 w-full overflow-hidden"
 				>
 					<SessionsPanel
+						onSearch={() => {
+							close();
+							props.onSearch();
+						}}
 						touch
 						opening={props.opening}
 						currentSessionId={props.currentSessionId}

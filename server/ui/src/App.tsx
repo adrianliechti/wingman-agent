@@ -1,3 +1,4 @@
+import { useFileSettings } from "./hooks/useFileSettings";
 import type { MessageAttachment } from "@microsoft/agent-host-protocol";
 import { gitStatusQuery } from "./api/git";
 import { useMobileLayout } from "./hooks/useMobileLayout.ts";
@@ -101,10 +102,11 @@ import {
 } from "./mainLayout";
 import { formatAgentName } from "./utils/agents";
 import {
-	CommandPalette,
-	type PaletteAction,
-	type PaletteSkill,
-} from "./components/CommandPalette";
+	SearchDialog,
+	type SearchAction,
+	type SearchType,
+	type SearchSkill,
+} from "./components/SearchDialog";
 import { DiffsPanel } from "./components/DiffsPanel";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -120,6 +122,7 @@ import { Dialog, dialogButtonClass, useToast } from "./components/ui/Feedback";
 import { PanelEmptyState } from "./components/ui/EmptyState";
 import { FloatingMenu, FloatingSurface } from "./components/ui/Floating";
 import { SquareDiff } from "./components/ui/icons";
+import { useSessionsPreview } from "./hooks/useSessionsPreview";
 import { SessionsPanel, SessionsToolbar } from "./components/SessionsPanel";
 import {
 	currentFleet,
@@ -134,6 +137,7 @@ import {
 import { nextAttention } from "./state/fleet.ts";
 import { useWorkspaceInfo } from "./hooks/useWorkspaceInfo";
 import { isAbsolutePath, workspaceFileTarget } from "./utils/workspacePath";
+import { useColorScheme } from "./hooks/useColorScheme";
 import { useAutoHidingScrollbars } from "./hooks/useAutoHidingScrollbars";
 import { useServerQueryInvalidation } from "./hooks/useServerQueryInvalidation";
 import { useSessions } from "./hooks/useSessions";
@@ -260,7 +264,9 @@ export default function App({
 	changeProject: ChangeProject;
 }) {
 	useAutoHidingScrollbars();
+	useColorScheme(); // Follow system changes even when no previews are mounted.
 	const mobile = useMobileLayout();
+	const { previewTabs } = useFileSettings();
 	const {
 		backend: agentId,
 		selectBackend,
@@ -293,8 +299,6 @@ export default function App({
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const workspace = useWorkspaceInfo();
-	const [workspaceSearching, setWorkspaceSearching] = useState(false);
-	const [searchFocusKey, setSearchFocusKey] = useState(0);
 	const fileTree = useRef<FileTreeHandle>(null);
 	const [fileTools, setFileTools] = useState<HTMLDivElement | null>(null);
 	const sidebarPosition = workspace?.["window.sidebar.position"] ?? "right";
@@ -316,6 +320,12 @@ export default function App({
 	const terminalCreatingRef = useRef(false);
 
 	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
+	// Disabling preview keeps the current preview open, even after re-enabling it.
+	if (!previewTabs && tabs.some((tab) => tab.preview)) {
+		setTabs(
+			tabs.map((tab) => (tab.preview ? { ...tab, preview: undefined } : tab)),
+		);
+	}
 	const [selectedId, setSelectedId] = useState("");
 	const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("closed");
 	const activeTab = tabs.find((tab) => tab.id === selectedId) ?? tabs[0];
@@ -337,16 +347,19 @@ export default function App({
 		setWorkspaceMode(fullscreen ? "split" : "fullscreen");
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
 	const [worktrees, setWorktrees] = useState<string | null>(null);
-	const [paletteOpen, setPaletteOpen] = useState(false);
+	const [searchType, setSearchType] = useState<SearchType | null>(null);
+	const preview = useSessionsPreview(!mobile && !sessionsOpen && !searchType);
+	const searchSessions = () => setSearchType("Sessions");
+	const searchCode = () => setSearchType("Code");
 	const gitState = useQuery({
 		...gitStatusQuery,
-		enabled: paletteOpen || worktrees !== null || activeTab?.type === "task",
+		enabled:
+			searchType !== null || worktrees !== null || activeTab?.type === "task",
 	});
 	const [composerSeed, setComposerSeed] = useState<{
 		text: string;
 		attachments?: MessageAttachment[];
 		files?: string[];
-		append?: boolean;
 		nonce: number;
 	} | null>(null);
 	const [closeRequest, setCloseRequest] = useState<WorkspaceTab | null>(null);
@@ -515,7 +528,11 @@ export default function App({
 		candidate: WorkspaceTab,
 		disposition: TabDisposition,
 	) => {
-		const placement = placeWorkspaceTab(tabs, candidate, disposition);
+		const placement = placeWorkspaceTab(
+			tabs,
+			candidate,
+			previewTabs ? disposition : "keep",
+		);
 		if (placement.replaced) {
 			setFileViews((current) => {
 				if (!(placement.replaced!.id in current)) return current;
@@ -533,6 +550,7 @@ export default function App({
 		line?: number,
 		column?: number,
 		disposition: TabDisposition = "preview",
+		find?: WorkspaceTab["find"],
 	) => {
 		// Tool locations and links carry absolute paths even inside the workspace.
 		if (workspace?.path && isAbsolutePath(path)) {
@@ -556,13 +574,14 @@ export default function App({
 									...t,
 									line,
 									column,
+									find,
 									navigationKey: (t.navigationKey ?? 0) + 1,
 								}
 							: t,
 					),
 				);
 			}
-			if (disposition === "keep") keepTab(existing.id);
+			if (!previewTabs || disposition === "keep") keepTab(existing.id);
 			setTabs((prev) => prev.filter((t) => t.type !== "files"));
 			activateTab(existing);
 			return;
@@ -575,6 +594,7 @@ export default function App({
 			path,
 			line,
 			column,
+			find,
 			navigationKey: line ? 1 : undefined,
 		};
 		showWorkspaceTab(tab, disposition);
@@ -628,7 +648,7 @@ export default function App({
 			(t) => t.type === "diff" && t.path === path && t.diffLayer === layer,
 		);
 		if (existing) {
-			if (disposition === "keep") keepTab(existing.id);
+			if (!previewTabs || disposition === "keep") keepTab(existing.id);
 			activateTab(existing);
 			return;
 		}
@@ -1122,7 +1142,7 @@ export default function App({
 		setComposerSeed((current) => (current?.nonce === nonce ? null : current));
 	};
 
-	const runSkill = (skill: PaletteSkill) => {
+	const runSkill = (skill: SearchSkill) => {
 		showSession();
 		if (skill.input_hint) {
 			setComposerSeed({
@@ -1180,6 +1200,7 @@ export default function App({
 		writeStored("local", SESSIONS_LAYOUT_KEY, JSON.stringify(layout));
 	};
 	const toggleSessions = () => {
+		preview.close();
 		const panel = sessionsPanelRef.current;
 		if (!panel) return;
 		const open = panel.isCollapsed();
@@ -1209,7 +1230,6 @@ export default function App({
 		type: NavigatorView,
 		changes?: WorkspaceTab["changes"],
 	) => {
-		if (type === "files") setWorkspaceSearching(false);
 		const tab: WorkspaceTab = {
 			id: type,
 			type,
@@ -1222,19 +1242,6 @@ export default function App({
 				: [...current, tab],
 		);
 		activateTab(tab);
-	};
-	const focusFileSearch = () => {
-		setWorkspaceSearching(true);
-		setSearchFocusKey((value) => value + 1);
-	};
-	const showWorkspaceSearch = () => {
-		if (
-			!appRef.current
-				?.querySelector('[data-workspace-list="files"]')
-				?.getClientRects().length
-		)
-			showNavigator("files");
-		focusFileSearch();
 	};
 	const showTasks = () =>
 		showWorkspaceTab(
@@ -1271,18 +1278,23 @@ export default function App({
 		{ label: "Background tasks", icon: Bot, run: showTasks },
 	];
 	const handleShortcutKey = useEffectEvent((e: KeyboardEvent) => {
-		// Ctrl/Cmd+P matches the TUI command center (and suppresses the
-		// browser print dialog); Cmd+K stays as the web-app convention.
-		if ((e.metaKey || e.ctrlKey) && ["k", "p"].includes(e.key.toLowerCase())) {
-			e.preventDefault();
-			e.stopPropagation();
-			if (paletteOpen) {
-				setPaletteOpen(false);
-			} else {
-				setPaletteOpen(true);
+		if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.isComposing) {
+			const key = e.key.toLowerCase();
+			if (key === "f" && e.shiftKey) {
+				e.preventDefault();
+				e.stopPropagation();
+				searchCode();
+				return;
 			}
-			return;
+			if (key === "k" || key === "p") {
+				e.preventDefault();
+				e.stopPropagation();
+				const next = key === "p" ? "Files" : "All";
+				if (!e.repeat) setSearchType(searchType === next ? null : next);
+				return;
+			}
 		}
+		if (searchType) return;
 		// Match on e.code: with Alt held macOS reports the composed character
 		// in e.key, and Backquote sits on a dead key in several EU layouts.
 		if (
@@ -1314,25 +1326,10 @@ export default function App({
 		return () => window.removeEventListener("keydown", onKey, true);
 	}, []);
 
-	const handleSearchKey = useEffectEvent((event: KeyboardEvent) => {
-		if (
-			!(event.metaKey || event.ctrlKey) ||
-			!event.shiftKey ||
-			event.key.toLowerCase() !== "f"
-		)
-			return;
-		event.preventDefault();
-		showWorkspaceSearch();
-	});
-	useEffect(() => {
-		const onKey = (event: KeyboardEvent) => handleSearchKey(event);
-		window.addEventListener("keydown", onKey);
-		return () => window.removeEventListener("keydown", onKey);
-	}, []);
-
-	// The drafts store is not reactive; read it each time the palette opens.
-	const closedDrafts = paletteOpen ? composerDrafts.inactiveDrafts() : [];
-	const paletteActions: PaletteAction[] = [
+	// The drafts store is not reactive; read it each time search opens.
+	const closedDrafts =
+		searchType !== null ? composerDrafts.inactiveDrafts() : [];
+	const searchActions: SearchAction[] = [
 		...closedDrafts.map(({ tab, preview }) => ({
 			id: `recover-draft:${tab.id}`,
 			label: `Recover draft: ${preview}`,
@@ -1467,7 +1464,7 @@ export default function App({
 			alias: "Find in files",
 			hint: IS_MAC ? "⇧⌘F" : "Ctrl+Shift+F",
 			icon: <Search size={12} className="text-fg-dim shrink-0" />,
-			run: showWorkspaceSearch,
+			run: searchCode,
 		},
 		{
 			id: "show-files",
@@ -1643,6 +1640,7 @@ export default function App({
 					line={tab.line}
 					column={tab.column}
 					navigationKey={tab.navigationKey}
+					find={tab.find}
 					view={fileViews[tab.id] ?? defaultFileView(tab.path)}
 				/>
 			);
@@ -1730,18 +1728,15 @@ export default function App({
 		<WorkspaceFilesPanel
 			treeRef={fileTree}
 			currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
-			searching={workspaceSearching}
-			searchFocusKey={searchFocusKey}
-			onCloseSearch={() => setWorkspaceSearching(false)}
+			subscribe={subscribe}
+			onSearchResult={(path, line, column, find, disposition) =>
+				openFile(path, line, column, disposition, find)
+			}
 			onFileSelect={(path, disposition) =>
 				openFile(path, undefined, undefined, disposition)
 			}
 			onFileMove={handleFileMove}
-			onOpenSearchResult={(path, line, column, disposition) =>
-				openFile(path, line, column, disposition)
-			}
 			platform={workspace?.platform}
-			subscribe={subscribe}
 		/>
 	);
 	const changesPanel = tabs.some(
@@ -1812,11 +1807,8 @@ export default function App({
 							files={filesPanel}
 							changes={changesPanel}
 							documentActions={documentActions}
-							searching={workspaceSearching}
-							onSearch={(open) => {
-								if (open) focusFileSearch();
-								else setWorkspaceSearching(false);
-							}}
+							onSearch={() => setSearchType("Files")}
+							onMove={toggleSidebarPlacement}
 							onBrowse={showNavigator}
 							onCollapseFolders={() => fileTree.current?.collapseAll()}
 						>
@@ -1834,6 +1826,9 @@ export default function App({
 			data-window-interactive
 			className="toolbar-button relative"
 			onClick={toggleSessions}
+			onPointerEnter={preview.enter}
+			onPointerLeave={preview.visible ? preview.leave : undefined}
+			aria-expanded={sessionsDocked || preview.visible}
 			aria-pressed={sessionsDocked}
 			aria-busy={(!!opening && !sessionsDocked) || undefined}
 			title={
@@ -1878,7 +1873,7 @@ export default function App({
 			{sessionsDocked && (
 				<>
 					<div className="min-w-0 flex-1" />
-					<SessionsToolbar />
+					<SessionsToolbar onSearch={searchSessions} />
 				</>
 			)}
 		</div>
@@ -1992,6 +1987,35 @@ export default function App({
 		</div>
 	);
 
+	const sessionsList = (
+		<aside
+			data-sessions-panel
+			aria-label="Session list"
+			className="flex h-full flex-col overflow-hidden border-r border-border bg-bg-surface"
+		>
+			<div className="min-h-0 flex-1">
+				<SessionsPanel
+					preview={preview.visible}
+					currentSessionId={sessionId}
+					opening={opening}
+					onSessionSelect={(id) => {
+						preview.close();
+						openSession(id);
+					}}
+					onResumeDraft={(target) => {
+						preview.close();
+						selectSession(target);
+					}}
+					onSessionDelete={(id, title) => {
+						preview.close();
+						setSessionDelete({ id, title });
+					}}
+					onSessionFork={(id) => void handleSessionFork(id)}
+					onOpenProject={(uri, name) => void switchProject(uri, name)}
+				/>
+			</div>
+		</aside>
+	);
 	const sessionsPanelElement = (
 		<Panel
 			key="sessions-panel"
@@ -2008,25 +2032,7 @@ export default function App({
 			inert={!sessionsDocked}
 			className="h-full overflow-hidden"
 		>
-			{sessionsDocked && (
-				<aside
-					data-sessions-panel
-					aria-label="Session list"
-					className="flex h-full flex-col overflow-hidden border-r border-border bg-bg-surface"
-				>
-					<div className="min-h-0 flex-1">
-						<SessionsPanel
-							currentSessionId={sessionId}
-							opening={opening}
-							onSessionSelect={openSession}
-							onResumeDraft={selectSession}
-							onSessionDelete={(id, title) => setSessionDelete({ id, title })}
-							onSessionFork={(id) => void handleSessionFork(id)}
-							onOpenProject={(uri, name) => void switchProject(uri, name)}
-						/>
-					</div>
-				</aside>
-			)}
+			{sessionsDocked && sessionsList}
 		</Panel>
 	);
 	const sessionsResizeHandle = (
@@ -2057,15 +2063,8 @@ export default function App({
 					activeTab?.changes?.id,
 					worktrees,
 				]),
-				attach(text) {
-					showSession();
-					setComposerSeed({ text, append: true, nonce: Date.now() });
-				},
-				async send(text) {
-					const sent = await handleSend(text);
-					if (sent) showSession();
-					return sent;
-				},
+				composer,
+				showSession,
 			}}
 		>
 			<div
@@ -2083,9 +2082,13 @@ export default function App({
 				<FleetWatch shown={shownChats} onOpen={(id) => openSession(id)} />
 				{mobile && (
 					<MobileNavigation
+						onSearch={searchSessions}
 						opening={opening}
 						title={sessionTitle}
-						onResumeDraft={selectSession}
+						onResumeDraft={(target) => {
+							preview.close();
+							selectSession(target);
+						}}
 						connected={connected}
 						running={phase !== "idle"}
 						currentSessionId={sessionId}
@@ -2156,6 +2159,21 @@ export default function App({
 					{centerPanelElement}
 				</Group>
 
+				{preview.visible && (
+					<div
+						data-sessions-preview
+						onPointerEnter={preview.cancel}
+						onPointerLeave={preview.leave}
+						className="absolute bottom-0 left-0 z-40 flex w-(--sessions-panel-width) max-w-full flex-col overflow-hidden rounded-br-xl bg-bg-surface shadow-2xl"
+						style={{ top: "var(--shell-titlebar-height, 48px)" }}
+					>
+						<div className="flex h-10 shrink-0 items-center gap-1 border-r border-border pr-2 pl-4 text-[13px] font-medium">
+							<span className="flex-1">Sessions</span>
+							<SessionsToolbar onSearch={searchSessions} />
+						</div>
+						<div className="min-h-0 flex-1">{sessionsList}</div>
+					</div>
+				)}
 				{worktrees !== null && (
 					<WorktreesDialog
 						initialName={worktrees}
@@ -2167,18 +2185,24 @@ export default function App({
 						}}
 					/>
 				)}
-				{paletteOpen && (
-					<CommandPalette
+				{searchType !== null && (
+					<SearchDialog
 						settings={activeSettings}
 						setSettings={setActiveSettings}
 						sessionId={sessionId}
-						onClose={() => {
-							setPaletteOpen(false);
-						}}
-						actions={paletteActions}
+						type={searchType}
+						onTypeChange={setSearchType}
+						onClose={() => setSearchType(null)}
+						subscribe={subscribe}
+						actions={searchActions}
 						onRunSkill={runSkill}
 						onSelectSession={(id) => openSession(id)}
-						onOpenFile={openFile}
+						openFiles={tabs.flatMap((tab) =>
+							tab.type === "file" && tab.path ? [tab.path] : [],
+						)}
+						onOpenFile={(path, line, column, find) =>
+							openFile(path, line, column, "preview", find)
+						}
 					/>
 				)}
 

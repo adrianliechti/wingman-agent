@@ -887,3 +887,22 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 		background: transparent;
 	}
 }
+
+[data-line-text] {
+	position: relative;
+}
+.code-spaces {
+	background: radial-gradient(
+			circle,
+			var(--color-fg-dim) 0.75px,
+			transparent 1px
+		)
+		0 50% / 1ch 100%;
+}
+.code-tab::before {
+	position: absolute;
+	content: "→";
+	color: var(--color-fg-dim);
+	pointer-events: none;
+	user-select: none;
+}

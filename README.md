@@ -137,8 +137,14 @@ This opens the web UI at `http://localhost:9000` or another available port.
 Use `--port 9001` to choose a port.
 
 **Session** shows one conversation at a time. Start a new session or switch
-between conversations in the list on the left. Unsent messages and attachments
-stay with their session.
+between conversations in the list on the left. Hover over **Show sessions**
+to peek at the list, or click to keep it open. Drafts and attachments stay
+with their session.
+
+Open **Search** with `Ctrl+K` (`⌘K` on macOS) to find sessions, files, code
+and actions. Use `Ctrl+P` (`⌘P`) to search filenames or `Ctrl+Shift+F`
+(`⇧⌘F`) to search file contents. Use the arrow keys to pick a result and
+Enter to open it.
 
 Select **+** in the session header to open the **Workspace** alongside your
 conversation. Choose **Files**, **Changes**, **Terminal**, **Browser** or
@@ -149,19 +155,26 @@ Drag the divider to resize the split, or choose **Enter fullscreen** to hide
 the conversation. **Hide workspace** keeps the tabs open. On phones, use
 **Back to session** to return to the conversation.
 
-In **Files**, choose **Search in files** to find text across the project.
-You can also use `Ctrl+Shift+F` (`⇧⌘F` on macOS). Markdown opens as a
-preview. Choose **Show source** to see numbered lines.
+In **Files**, type a filename in the tree filter, or start with `?` to
+search file contents. For example, `? debug/elf` groups matching lines by
+file. Select a filename to open its first match, or a line to jump to that
+occurrence. Press Escape in the filter to return to the tree. Use `Ctrl+F`
+(`⌘F`) to find text in the open file. Markdown opens as a preview.
+Choose **Show source** to see numbered lines. The **File view settings**
+menu controls word wrap, tab size, preview tabs, indent guides, whitespace
+and scrolling past the end.
 
 In source files and diffs, hover over a line or select several lines and
-choose **+**. Describe the change and press Enter to send the request to the
-current chat with the file path, line numbers and code. To create a new
-file, ask the agent in chat and include the desired path.
+choose **+**. Describe the change and press Enter to add a comment card to
+the chat draft. You can collect several comments, remove individual cards
+or add a message before sending. The agent receives each comment with its
+file path, line numbers and selected code. To create a file, ask the agent
+in chat and include the desired path.
 
 After a turn edits files, select the [change summary](docs/reviewing-changes.md)
 to inspect that turn in **Changes**. Select a file to jump to its diff.
 
-Choose **Browser** in the workspace or **New Browser** in the command palette to open
+Choose **Browser** in the workspace or **New Browser** in **Search** to open
 [Scout](https://github.com/adrianliechti/scout) for the current chat. Enter an
 HTTP or HTTPS address, including a local development server such as
 `localhost:3000`. Scout runs in the desktop window or on the Wingman server
@@ -289,7 +302,7 @@ See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 
 Start a session in a Git worktree of its own with `wingman --worktree NAME`.
 In the web or desktop app, choose **Changes → Worktrees** or
-**Manage worktrees** in the command palette to open a branch or review saved agent changes.
+**Manage worktrees** in **Search** to open a branch or review saved agent changes.
 [Agents, worktrees and monitoring](docs/agents.md) explains this, parallel
 agents, and how to have Wingman watch a command.
 

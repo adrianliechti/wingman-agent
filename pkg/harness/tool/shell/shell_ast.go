@@ -1,15 +1,8 @@
 package shell
 
 import (
-	"bytes"
 	"runtime"
-	"slices"
 	"strings"
-	"sync"
-
-	"github.com/odvcencio/gotreesitter"
-	"github.com/odvcencio/gotreesitter/grammars/bash"
-	"github.com/odvcencio/gotreesitter/grammars/powershell"
 )
 
 type shellDialect uint8
@@ -19,9 +12,11 @@ const (
 	dialectPowerShell
 )
 
-type shellStatement struct {
-	text       string
-	start, end uint32
+func platformShellDialect() shellDialect {
+	if runtime.GOOS == "windows" {
+		return dialectPowerShell
+	}
+	return dialectBash
 }
 
 type shellSyntax struct {
@@ -36,594 +31,396 @@ type shellSyntax struct {
 	uncertain        bool
 }
 
-var (
-	bashLanguage = sync.OnceValue(bash.Language)
-	bashParsers  = sync.Pool{New: func() any { return gotreesitter.NewParser(bashLanguage()) }}
-
-	powerShellLanguage = sync.OnceValue(powershell.Language)
-	powerShellParsers  = sync.Pool{New: func() any { return gotreesitter.NewParser(powerShellLanguage()) }}
-)
-
-func platformShellDialect() shellDialect {
-	if runtime.GOOS == "windows" {
-		return dialectPowerShell
-	}
-	return dialectBash
+// This tree only describes what the approval checks need. A node is a
+// command, with child commands for groups, script blocks and substitutions.
+// A pipeline connects consecutive siblings, never unrelated statements.
+type shellCommand struct {
+	words     []string
+	children  []*shellCommand
+	redirects []shellRedirect
+	piped     bool
 }
 
-func languageForDialect(dialect shellDialect) *gotreesitter.Language {
-	switch dialect {
-	case dialectPowerShell:
-		return powerShellLanguage()
-	default:
-		return bashLanguage()
-	}
+type shellRedirect struct {
+	op, target string
 }
 
-func parserPoolForDialect(dialect shellDialect) *sync.Pool {
-	if dialect == dialectPowerShell {
-		return &powerShellParsers
-	}
-	return &bashParsers
+type shellParser struct {
+	source     string
+	pos        int
+	dialect    shellDialect
+	syntax     shellSyntax
+	executable []byte // allocated only when blanking heredoc data
 }
 
-func parseShellSyntax(source string, dialect shellDialect) (result shellSyntax) {
-	result.executableSource = source
-	if strings.TrimSpace(source) == "" {
-		return result
+func parseShellSyntax(source string, dialect shellDialect) shellSyntax {
+	p := shellParser{source: source, dialect: dialect}
+	commands := p.list(0, 0)
+	p.syntax.executableSource = source
+	if p.executable != nil {
+		p.syntax.executableSource = string(p.executable)
 	}
-	defer func() {
-		if recover() != nil {
-			result = shellSyntax{executableSource: source, statements: []string{source}, uncertain: true}
-		}
-	}()
-
-	lang := languageForDialect(dialect)
-	pool := parserPoolForDialect(dialect)
-	parser := pool.Get().(*gotreesitter.Parser)
-	parserReusable := false
-	defer func() {
-		if parserReusable {
-			pool.Put(parser)
-		}
-	}()
-
-	sourceBytes := []byte(source)
-	parsed := sourceBytes
-	if dialect == dialectPowerShell {
-		parsed = maskPowerShellArgumentWords(sourceBytes)
-	}
-	// Node offsets are shared; all text below comes from the original source.
-	tree, err := parser.Parse(parsed)
-	parserReusable = true
-	if err != nil || tree == nil || tree.RootNode() == nil {
-		result.statements = []string{source}
-		result.uncertain = true
-		return result
-	}
-	// Restoring a token may change the context of later tokens. Validate
-	// again after each reparse; every pass only restores original bytes.
-	for dialect == dialectPowerShell && restorePowerShellNonArguments(tree.RootNode(), lang, sourceBytes, parsed) {
-		tree.Release()
-		tree, err = parser.Parse(parsed)
-		if err != nil || tree == nil || tree.RootNode() == nil {
-			result.statements = []string{source}
-			result.uncertain = true
-			return result
-		}
-	}
-	defer tree.Release()
-	result.uncertain = tree.RootNode().HasErrorOrMissing() && !shellParseErrorsHandled(tree.RootNode(), lang, sourceBytes)
-	// A recovering parser can stop early without leaving an error node; the unread rest must not pass as understood.
-	if int(tree.RootNode().EndByte()) < len(bytes.TrimRight(sourceBytes, " \t\r\n")) {
-		result.uncertain = true
-	}
-
-	executable := slices.Clone(sourceBytes)
-	var statements []shellStatement
-	sanitizeHeredocBodies(tree.RootNode(), lang, sourceBytes, executable, false, &result, &statements)
-	result.executableSource = string(executable)
-
-	walkShellAST(tree.RootNode(), lang, executable, dialect, &result, &statements)
-	for _, tail := range recoverMalformedHeredocTails(tree.RootNode(), lang, sourceBytes) {
-		tailSyntax := parseShellSyntax(tail.text, dialect)
-		result.hasSubstitution = result.hasSubstitution || tailSyntax.hasSubstitution
-		result.hasRedirection = result.hasRedirection || tailSyntax.hasRedirection
-		result.definesFunction = result.definesFunction || tailSyntax.definesFunction
-		result.protectedWrite = result.protectedWrite || tailSyntax.protectedWrite
-		result.credentialRead = result.credentialRead || tailSyntax.credentialRead
-		result.downloadToShell = result.downloadToShell || tailSyntax.downloadToShell
-		result.uncertain = result.uncertain || tailSyntax.uncertain
-		for _, statement := range tailSyntax.statements {
-			statements = append(statements, shellStatement{text: statement, start: tail.start, end: tail.end})
-		}
-	}
-	slices.SortStableFunc(statements, func(a, b shellStatement) int {
-		if a.start != b.start {
-			return int(a.start) - int(b.start)
-		}
-		return int(b.end) - int(a.end)
-	})
-	for _, statement := range statements {
-		text := strings.TrimSpace(statement.text)
-		if text == "" || slices.Contains(result.statements, text) {
-			continue
-		}
-		result.statements = append(result.statements, text)
-	}
-	if len(result.statements) == 0 && strings.TrimSpace(source) != "" && tree.RootNode().HasErrorOrMissing() {
-		result.statements = []string{source}
-		result.uncertain = true
-	}
-	return result
+	p.collect(commands, make(map[string]bool), false)
+	return p.syntax
 }
 
-func walkShellAST(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte, dialect shellDialect, result *shellSyntax, statements *[]shellStatement) {
-	typeName := node.Type(lang)
-	switch typeName {
-	case "command", "declaration_command", "unset_command", "redirected_statement":
-		*statements = append(*statements, shellStatement{text: node.Text(source), start: node.StartByte(), end: node.EndByte()})
-		if typeName == "command" && commandContainsDownloadSubstitution(node, lang, source) {
-			result.downloadToShell = true
+// collect returns whether this subtree produces downloaded content. Walk
+// parents before children so the classifier also sees each enclosing call.
+func (p *shellParser) collect(commands []*shellCommand, seen map[string]bool, inPipe bool) (downloads bool) {
+	for i, cmd := range commands {
+		if i > 0 && !cmd.piped {
+			inPipe = false
 		}
-	case "variable_assignment":
-		if parent := node.Parent(); parent == nil || parent.Type(lang) != "command" {
-			*statements = append(*statements, shellStatement{text: node.Text(source), start: node.StartByte(), end: node.EndByte()})
-		}
-	case "test_command":
-		*statements = append(*statements, shellStatement{text: node.Text(source), start: node.StartByte(), end: node.EndByte()})
-	case "function_definition", "function_statement":
-		result.definesFunction = true
-	case "command_substitution", "process_substitution", "sub_expression":
-		result.hasSubstitution = true
-	case "heredoc_start":
-		// The Bash grammar recovers mixed-quoted delimiters under ERROR rather
-		// than a heredoc_redirect, but this is still shell redirection.
-		result.hasRedirection = true
-	case "file_redirect", "herestring_redirect", "heredoc_redirect", "redirection":
-		result.hasRedirection = true
-		if target := redirectTarget(node, lang, source); target != "" {
-			if redirectWrites(node.Text(source), target) {
-				result.protectedWrite = result.protectedWrite || isProtectedRedirectTarget(target)
-			} else if typeName == "file_redirect" || typeName == "redirection" {
-				result.credentialRead = result.credentialRead || isSensitiveCredentialPath(target)
+		for _, r := range cmd.redirects {
+			p.syntax.hasRedirection = true
+			if strings.Contains(r.op, ">") && isProtectedRedirectTarget(r.target) {
+				p.syntax.protectedWrite = true
 			}
-		}
-	case "pipeline":
-		if directPipelineIsDangerous(node, lang, source, dialect) {
-			result.downloadToShell = true
-		}
-	case "command_parameter":
-		// The grammar may lex quotes, variables and operators into the parameter, hiding what they run.
-		if dialect == dialectPowerShell && !isPlainPowerShellParameter(source[node.StartByte():node.EndByte()]) {
-			result.uncertain = true
-		}
-	case "comment":
-		// PowerShell reads `#` inside a word as text, so the rest of the line still runs.
-		if start := node.StartByte(); dialect == dialectPowerShell && start > 0 && !strings.ContainsRune(" \t\r\n", rune(source[start-1])) {
-			result.uncertain = true
-		}
-	case "stop_parsing", "verbatim_command_argument", "--%":
-		// After `--%` the native program reads the line itself; the grammar loses a following pipe or line.
-		result.uncertain = true
-	case "invokation_expression", "argument_list":
-		// A .NET method call runs code that no command statement shows.
-		if dialect == dialectPowerShell {
-			result.hasSubstitution = true
-		}
-	case "generic_token":
-		// PowerShell redirections written without a space, such as `>out.txt`, arrive as arguments.
-		if target, writes, ok := powerShellInlineRedirection(node.Text(source)); ok && dialect == dialectPowerShell {
-			result.hasRedirection = true
-			if writes {
-				result.protectedWrite = result.protectedWrite || isProtectedRedirectTarget(target)
-			} else {
-				result.credentialRead = result.credentialRead || isSensitiveCredentialPath(target)
-			}
-		}
-	}
-
-	for _, child := range node.Children() {
-		walkShellAST(child, lang, source, dialect, result, statements)
-	}
-}
-
-func sanitizeHeredocBodies(
-	node *gotreesitter.Node,
-	lang *gotreesitter.Language,
-	source, executable []byte,
-	quotedHeredoc bool,
-	result *shellSyntax,
-	statements *[]shellStatement,
-) {
-	children := node.Children()
-	for _, child := range children {
-		switch child.Type(lang) {
-		case "heredoc_start":
-			quotedHeredoc = strings.ContainsAny(child.Text(source), `'"\`)
-			continue
-		case "heredoc_body":
-			blankRangePreservingLines(executable, child.StartByte(), child.EndByte())
-			if quotedHeredoc {
-				continue
-			}
-			for _, expansion := range child.Children() {
-				if expansion.Type(lang) == "heredoc_content" {
-					continue
+			if strings.HasPrefix(r.op, "<") && !strings.HasPrefix(r.op, "<<") {
+				target := r.target
+				if words, ok := splitShellWords(target); ok && len(words) == 1 {
+					target = words[0]
 				}
-				copy(executable[expansion.StartByte():expansion.EndByte()], source[expansion.StartByte():expansion.EndByte()])
-			}
-			restoreHeredocBackticks(source, executable, child.StartByte(), child.EndByte(), result, statements)
-			continue
-		}
-		sanitizeHeredocBodies(child, lang, source, executable, quotedHeredoc, result, statements)
-	}
-}
-
-func restoreHeredocBackticks(
-	source, executable []byte,
-	start, end uint32,
-	result *shellSyntax,
-	statements *[]shellStatement,
-) {
-	sourceText := string(source)
-	for i := int(start); i < int(end) && i < len(source); i++ {
-		if source[i] == '\\' {
-			i++
-			continue
-		}
-		if source[i] != '`' {
-			continue
-		}
-		substitution, close, ok := readBacktickSubstitution(sourceText, i+1)
-		if !ok || close >= int(end) {
-			continue
-		}
-		copy(executable[i:close+1], source[i:close+1])
-		*statements = append(*statements, shellStatement{text: substitution, start: uint32(i + 1), end: uint32(close)})
-		result.hasSubstitution = true
-		i = close
-	}
-}
-
-func recoverMalformedHeredocTails(root *gotreesitter.Node, lang *gotreesitter.Language, source []byte) []shellStatement {
-	var tails []shellStatement
-	var visit func(*gotreesitter.Node)
-	visit = func(node *gotreesitter.Node) {
-		if node.Type(lang) == "ERROR" {
-			children := node.Children()
-			for _, child := range children {
-				if child.Type(lang) != "heredoc_start" {
-					continue
-				}
-				rawDelimiter := child.Text(source)
-				if !strings.ContainsAny(rawDelimiter, `'"\`) {
-					continue
-				}
-				delimiter := unquoteHeredocDelimiter(rawDelimiter)
-				if delimiter == "" {
-					continue
-				}
-				if tailStart, found := heredocTailStart(source, child.EndByte(), delimiter); found && tailStart < node.EndByte() {
-					tails = append(tails, shellStatement{text: string(source[tailStart:node.EndByte()]), start: tailStart, end: node.EndByte()})
+				if isSensitiveCredentialPath(target) || isSensitiveCredentialPath(r.target) ||
+					isSensitiveEnvironmentPath(target) || isSensitiveEnvironmentPath(r.target) {
+					p.syntax.credentialRead = true
 				}
 			}
 		}
-		for _, child := range node.Children() {
-			visit(child)
+		text := strings.Join(cmd.words, " ")
+		if text != "" && !seen[text] {
+			seen[text] = true
+			p.syntax.statements = append(p.syntax.statements, text)
 		}
-	}
-	visit(root)
-	return tails
-}
-
-func unquoteHeredocDelimiter(value string) string {
-	var delimiter strings.Builder
-	inSingle := false
-	inDouble := false
-	for i := 0; i < len(value); i++ {
-		switch value[i] {
-		case '\'':
-			if !inDouble {
-				inSingle = !inSingle
-				continue
-			}
-		case '"':
-			if !inSingle {
-				inDouble = !inDouble
-				continue
-			}
-		case '\\':
-			if !inSingle && i+1 < len(value) {
-				i++
+		// A subshell or command group inherits stdin from its pipeline.
+		childDownload := p.collect(cmd.children, seen, inPipe && len(cmd.words) == 0)
+		if childDownload && len(cmd.words) > 0 {
+			switch commandBase(cmd.words[0]) {
+			case "source", ".", "eval":
+				p.syntax.downloadToShell = true
 			}
 		}
-		delimiter.WriteByte(value[i])
-	}
-	return delimiter.String()
-}
-
-func heredocTailStart(source []byte, start uint32, delimiter string) (uint32, bool) {
-	for lineStart := int(start); lineStart < len(source); {
-		if source[lineStart] == '\r' || source[lineStart] == '\n' {
-			lineStart++
-			continue
-		}
-		lineEnd := lineStart
-		for lineEnd < len(source) && source[lineEnd] != '\r' && source[lineEnd] != '\n' {
-			lineEnd++
-		}
-		if strings.TrimLeft(string(source[lineStart:lineEnd]), "\t") == delimiter {
-			for lineEnd < len(source) && (source[lineEnd] == '\r' || source[lineEnd] == '\n') {
-				lineEnd++
+		if inPipe || childDownload {
+			if isShellInterpreter(text) {
+				p.syntax.downloadToShell = true
 			}
-			return uint32(lineEnd), true
-		}
-		lineStart = lineEnd
-	}
-	return uint32(len(source)), false
-}
-
-// maskPowerShellArgumentWords works around grammar gaps for native-command
-// arguments such as -j8, -count=1, --pretty=oneline, -O2, and a bare --,
-// which PowerShell's argument mode passes through as literal text. Inside
-// such a dash word, characters the grammar trips over become letters of the
-// same length, so the word stays one bareword. Words with any character that
-// is meaningful to PowerShell (variables, subexpressions, quotes, operators,
-// splatting, escapes, or the --% stop-parsing token) are left untouched and
-// still fail closed. These are provisional replacements: after parsing,
-// restorePowerShellNonArguments restores anything outside a complete command
-// argument before the tree is used for classification.
-func maskPowerShellArgumentWords(source []byte) []byte {
-	var masked []byte
-	for start := 0; start < len(source); {
-		if source[start] != '-' || start == 0 || !isPowerShellArgumentSeparator(source[start-1]) || !followsPowerShellWord(source[:start]) {
-			start++
-			continue
-		}
-		end := start
-		for end < len(source) && !isPowerShellArgumentEnd(source[end]) {
-			end++
-		}
-		word := source[start:end]
-		if needsPowerShellArgumentMask(word) {
-			if masked == nil {
-				masked = slices.Clone(source)
-			}
-			for i := start; i < end; i++ {
-				if c := masked[i]; c != '-' && !isASCIILetter(c) {
-					masked[i] = 'x'
-				}
-			}
-			if strings.Trim(string(word), "-") == "" {
-				masked[start] = 'x' // a bare -- (end of parameters) becomes a plain word
-			}
-		}
-		start = end
-	}
-	if masked == nil {
-		return source
-	}
-	return masked
-}
-
-// Only a complete parameter or bareword directly in command_elements may
-// retain a replacement. In particular, quoted text, comments, command names,
-// expressions and dynamic arguments must retain their original parse.
-func restorePowerShellNonArguments(root *gotreesitter.Node, lang *gotreesitter.Language, original, parsed []byte) bool {
-	if slices.Equal(original, parsed) {
-		return false
-	}
-	allowed := make([]bool, len(parsed))
-	var visit func(*gotreesitter.Node)
-	visit = func(node *gotreesitter.Node) {
-		parent := node.Parent()
-		if (node.Type(lang) == "command_parameter" || node.Type(lang) == "generic_token") && parent != nil && parent.Type(lang) == "command_elements" {
-			start, end := int(node.StartByte()), int(node.EndByte())
-			if start > 0 && isPowerShellArgumentSeparator(original[start-1]) && (end == len(original) || isPowerShellArgumentEnd(original[end])) && needsPowerShellArgumentMask(original[start:end]) {
-				for i := start; i < end; i++ {
-					allowed[i] = true
+			if p.dialect == dialectPowerShell && len(cmd.words) != 0 {
+				switch commandBase(cmd.words[0]) {
+				case "iex", "invoke-expression", "pwsh", "powershell":
+					p.syntax.downloadToShell = true
 				}
 			}
 		}
-		for _, child := range node.Children() {
-			visit(child)
+		if p.dialect == dialectPowerShell {
+			inPipe = inPipe || childDownload || isPowerShellDownloadCommand(text)
+		} else {
+			inPipe = inPipe || childDownload || isDownloadCommand(text)
 		}
+		downloads = downloads || inPipe
 	}
-	visit(root)
-	restored := false
-	for i := range parsed {
-		if parsed[i] != original[i] && !allowed[i] {
-			parsed[i] = original[i]
-			restored = true
-		}
-	}
-	return restored
+	return downloads
 }
 
-func needsPowerShellArgumentMask(word []byte) bool {
-	if string(word) == "--%" {
-		return false
-	}
-	rest := strings.TrimLeft(string(word), "-")
-	if rest == "" {
-		return len(word) == 2
-	}
-	needs := false
-	for _, c := range []byte(rest) {
+func (p *shellParser) at(s string) bool {
+	return strings.HasPrefix(p.source[p.pos:], s)
+}
+
+func (p *shellParser) spaces() {
+	for p.pos < len(p.source) {
 		switch {
-		case isASCIILetter(c), c == '-', c == '_':
-		case c >= '0' && c <= '9', strings.IndexByte(powerShellLiteralArgumentChars, c) >= 0:
-			needs = true
+		case p.source[p.pos] == ' ' || p.source[p.pos] == '\t':
+			p.pos++
+		case p.dialect == dialectBash && p.at("\\\n"):
+			p.pos += 2
 		default:
-			return false
+			return
 		}
 	}
-	return needs
 }
 
-// Besides letters, digits, - and _, the only characters a dash word may hold and still be read as literal text.
-const powerShellLiteralArgumentChars = "=:.%+/~"
+// Give unsupported or deeply nested input to the existing review path.
+// In particular, recursion must be bounded even on malformed input.
+func (p *shellParser) tooDeep(depth int) bool {
+	if depth <= 32 {
+		return false
+	}
+	p.syntax.uncertain = true
+	p.pos = len(p.source)
+	return true
+}
 
-func isPlainPowerShellParameter(word []byte) bool {
-	for _, c := range word {
-		if !isASCIILetter(c) && c != '-' && c != '_' && (c < '0' || c > '9') && strings.IndexByte(powerShellLiteralArgumentChars, c) < 0 {
+func (p *shellParser) list(stop byte, depth int) []*shellCommand {
+	if p.tooDeep(depth) {
+		return nil
+	}
+	ps := p.dialect == dialectPowerShell
+	var list []*shellCommand
+	var docs []hereDocument
+	var piped, needCommand bool
+	for {
+		p.spaces()
+		if p.pos >= len(p.source) {
+			if stop != 0 || needCommand || len(docs) > 0 {
+				p.syntax.uncertain = true
+			}
+			break
+		}
+		c := p.source[p.pos]
+		if c == stop && stop != 0 {
+			if needCommand || len(docs) > 0 {
+				p.syntax.uncertain = true
+			}
+			p.pos++
+			break
+		}
+		if c == '\n' {
+			p.pos++
+			for _, doc := range docs {
+				p.heredoc(doc, depth)
+			}
+			docs = nil
+			continue
+		}
+		if p.comment() {
+			continue
+		}
+		if strings.IndexByte(";|)", c) >= 0 || (c == '&' && !ps && !p.at("&>")) || c == '}' && ps {
+			p.syntax.uncertain = true
+			p.pos++
+			continue
+		}
+		cmd := &shellCommand{piped: piped}
+		start := p.pos
+		p.command(cmd, stop, depth, &docs)
+		if p.pos == start {
+			// An unexpected delimiter must not truncate the rest of a script.
+			p.syntax.uncertain = true
+			p.pos++
+			continue
+		}
+		list = append(list, cmd)
+		piped, needCommand = false, false
+		switch {
+		case p.at("&&"), p.at("||"):
+			needCommand = true
+			p.pos += 2
+		case p.at("|"):
+			piped, needCommand = true, true
+			p.pos++
+			if !ps && p.at("&") {
+				p.pos++
+			}
+		case p.at(";"), p.at("&"):
+			p.pos++
+		}
+	}
+	return list
+}
+
+// A # inside an argument is literal. Only call at token boundaries.
+func (p *shellParser) comment() bool {
+	if p.at("#") {
+		for p.pos < len(p.source) && p.source[p.pos] != '\n' {
+			p.pos++
+		}
+		return true
+	}
+	if p.dialect == dialectPowerShell && p.at("<#") {
+		end := strings.Index(p.source[p.pos+2:], "#>")
+		if end < 0 {
+			p.syntax.uncertain = true
+			p.pos = len(p.source)
+		} else {
+			p.pos += end + 4
+		}
+		return true
+	}
+	return false
+}
+
+func (p *shellParser) command(cmd *shellCommand, stop byte, depth int, docs *[]hereDocument) {
+	ps := p.dialect == dialectPowerShell
+	var grouped bool
+	invoke := ps && p.at("&")
+	if invoke {
+		p.pos++
+	}
+	for {
+		p.spaces()
+		if p.pos == len(p.source) {
+			break
+		}
+		if p.comment() {
+			continue
+		}
+		c := p.source[p.pos]
+		if c == stop && stop != 0 || strings.IndexByte("\n;|)", c) >= 0 || ps && c == '}' {
+			break
+		}
+		if op := p.redirect(); op != "" {
+			p.redirectTarget(cmd, op, stop, depth, docs)
+			continue
+		}
+		if c == '&' {
+			break
+		}
+		if grouped {
+			// Only redirects or a separator may follow a Bash group.
+			p.syntax.uncertain = true
+		}
+		start := p.pos
+		if !ps && c == '(' && !p.at("((") {
+			// A subshell, or the empty parameter list in name() { ... }.
+			if len(cmd.words) == 1 && p.at("()") {
+				p.syntax.definesFunction = true
+				p.pos += 2
+				cmd.words = nil
+				continue
+			}
+			if len(cmd.words) > 0 {
+				p.syntax.uncertain = true
+			}
+			p.pos++
+			grouped = true
+			cmd.children = append(cmd.children, p.list(')', depth+1)...)
+			continue
+		}
+		if !ps && len(cmd.words) == 0 && c == '{' && p.delimited(1) {
+			p.pos++
+			grouped = true
+			cmd.children = append(cmd.children, p.list('}', depth+1)...)
+			continue
+		}
+		if !ps && len(cmd.words) == 0 && p.at("[[") && p.delimited(2) {
+			p.pos += 2
+			p.enclosed(cmd, "]]", depth+1)
+		} else if !ps && p.at("((") {
+			p.pos += 2
+			p.enclosed(cmd, "))", depth+1)
+		} else {
+			p.word(cmd, stop, depth)
+		}
+		if p.pos == start {
+			p.syntax.uncertain = true
+			p.pos++
+			continue
+		}
+		word := p.source[start:p.pos]
+		if p.executable != nil && strings.Contains(word, "\n") {
+			// A substitution inside this word may contain a heredoc.
+			word = string(p.executable[start:p.pos])
+		}
+		if !ps && len(cmd.words) == 0 {
+			switch {
+			case shellKeywords[word], word == "!":
+				continue
+			case word == "function":
+				p.syntax.definesFunction = true
+				continue
+			case word == "case", word == "coproc":
+				p.syntax.uncertain = true
+			}
+		}
+		if ps && (strings.HasPrefix(word, "-") && !plainParameter(word) || strings.HasPrefix(word, "@") && !strings.HasPrefix(word, "@(")) {
+			// Never take an opaque parameter or stop-parsing token for a literal flag.
+			p.syntax.uncertain = true
+		}
+		cmd.words = append(cmd.words, word)
+	}
+	if ps {
+		p.powerShellCommand(cmd, invoke)
+	}
+}
+
+func (p *shellParser) delimited(n int) bool {
+	return p.pos+n >= len(p.source) || strings.IndexByte(" \t\n;|&()", p.source[p.pos+n]) >= 0
+}
+
+// Keep ordinary native flags (-j8, --pretty=oneline, -p:Version=1.2.3)
+// and literal parameter values. A dynamic flag can change the command.
+func plainParameter(word string) bool {
+	if strings.Contains(word, "--%") {
+		return false
+	}
+	name, value, colon := strings.Cut(word, ":")
+	if colon && (strings.EqualFold(value, "$false") || strings.EqualFold(value, "$true")) {
+		word = name
+	}
+	for _, c := range []byte(word) {
+		if !isASCIILetter(c) && (c < '0' || c > '9') && strings.IndexByte("-_=:.%+/~", c) < 0 && !(colon && c == '\\') {
 			return false
 		}
 	}
 	return true
 }
 
-// PowerShell reads an operator only at the start of a word: `2>err.txt` redirects, `a>b` is one literal argument.
-func powerShellInlineRedirection(word string) (target string, writes, ok bool) {
-	if len(word) > 1 && (word[0] == '*' || word[0] >= '1' && word[0] <= '6') && word[1] == '>' {
-		word = word[1:]
+// Distinguish an expression from a command in PowerShell. A script block
+// or parenthesized expression has already contributed its own children.
+func (p *shellParser) powerShellCommand(cmd *shellCommand, invoke bool) {
+	if len(cmd.words) == 0 {
+		if invoke {
+			p.syntax.uncertain = true
+		}
+		return
 	}
-	if word == "" || word[0] != '<' && word[0] != '>' {
-		return "", false, false
+	head := cmd.words[0]
+	if strings.Contains(head, ",") || strings.HasPrefix(head, "-") {
+		p.syntax.uncertain = true
 	}
-	return strings.TrimLeft(word, "<>"), word[0] == '>', true
-}
-
-func isPowerShellArgumentSeparator(c byte) bool { return c == ' ' || c == '\t' }
-
-func isPowerShellArgumentEnd(c byte) bool {
-	return isPowerShellArgumentSeparator(c) || strings.IndexByte("\r\n;|)}", c) >= 0
+	if !invoke && len(cmd.words) > 1 && (head[0] == '\'' || head[0] == '"' || head[0] >= '0' && head[0] <= '9' && !strings.HasPrefix(cmd.words[1], "-")) {
+		p.syntax.uncertain = true
+	}
+	if invoke {
+		if strings.ContainsAny(head, "($") {
+			p.syntax.uncertain = true
+		}
+		return
+	}
+	switch strings.ToLower(head) {
+	case "function", "filter":
+		p.syntax.definesFunction = true
+	case "if", "elseif", "else", "foreach", "while", "switch", "for", "try", "catch", "finally":
+		if len(cmd.children) == 0 {
+			p.syntax.uncertain = true
+		}
+		p.syntax.hasSubstitution = true
+		cmd.words = nil
+	case ".":
+		cmd.words = cmd.words[1:]
+		p.syntax.uncertain = true
+	case "return", "throw", "exit":
+		cmd.words = cmd.words[1:]
+		p.syntax.hasSubstitution = true
+	default:
+		if head[0] == '$' {
+			if len(cmd.words) > 2 && strings.EqualFold(cmd.words[1], "in") {
+				// The source of a foreach loop can be a command pipeline.
+				cmd.words = cmd.words[2:]
+				return
+			}
+			// Keep the command on the right side of an assignment. A
+			// subexpression there already contributed its own children.
+			for i, word := range cmd.words[:min(2, len(cmd.words))] {
+				if _, rhs, ok := strings.Cut(word, "="); ok {
+					p.syntax.hasSubstitution = true
+					cmd.words = cmd.words[i+1:]
+					if rhs != "" {
+						cmd.words = append([]string{rhs}, cmd.words...)
+					}
+					if len(cmd.words) > 0 && strings.HasPrefix(cmd.words[0], "$") {
+						cmd.words = nil
+					}
+					return
+				}
+			}
+			if len(cmd.words) > 1 {
+				p.syntax.uncertain = true
+			}
+			cmd.words = nil
+		} else if head[0] == '(' || head[0] == '{' {
+			cmd.words = nil
+		}
+	}
 }
 
 func isASCIILetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
-
-// followsPowerShellWord reports whether the dash word continues a command:
-// the previous non-blank character on its line must end another word.
-func followsPowerShellWord(before []byte) bool {
-	for _, b := range slices.Backward(before) {
-		if !isPowerShellArgumentSeparator(b) {
-			return strings.IndexByte(";|&({}\n\r=,", b) < 0
-		}
-	}
-	return false
-}
-
-func shellParseErrorsHandled(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) bool {
-	if node.IsMissing() {
-		return false
-	}
-	if node.IsError() {
-		for _, child := range node.Children() {
-			if child.Type(lang) != "heredoc_start" {
-				continue
-			}
-			rawDelimiter := child.Text(source)
-			if !strings.ContainsAny(rawDelimiter, `'"\`) {
-				continue
-			}
-			delimiter := unquoteHeredocDelimiter(rawDelimiter)
-			if delimiter != "" {
-				_, found := heredocTailStart(source, child.EndByte(), delimiter)
-				return found
-			}
-		}
-		return false
-	}
-	for _, child := range node.Children() {
-		if !shellParseErrorsHandled(child, lang, source) {
-			return false
-		}
-	}
-	return true
-}
-
-func blankRangePreservingLines(value []byte, start, end uint32) {
-	for i := int(start); i < int(end) && i < len(value); i++ {
-		if value[i] != '\n' && value[i] != '\r' {
-			value[i] = ' '
-		}
-	}
-}
-
-func redirectTarget(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) string {
-	children := node.Children()
-	for _, child := range slices.Backward(children) {
-		typeName := child.Type(lang)
-		if !child.IsNamed() || typeName == "heredoc_body" || typeName == "heredoc_end" || typeName == "heredoc_start" {
-			continue
-		}
-		return strings.TrimSpace(child.Text(source))
-	}
-	return ""
-}
-
-func redirectWrites(source, target string) bool {
-	// Inspect only the operator region, not a quoted filename containing >.
-	if end := strings.LastIndex(source, target); end >= 0 {
-		return strings.Contains(source[:end], ">")
-	}
-	return true
-}
-
-func directPipelineIsDangerous(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte, dialect shellDialect) bool {
-	var commands []string
-	collectDirectPipelineCommands(node, lang, source, node, &commands)
-	downloadSeen := false
-	for _, command := range commands {
-		if dialect == dialectPowerShell {
-			words, ok := splitShellWords(command)
-			if ok && len(words) > 0 {
-				cmd := commandBase(strings.Trim(words[0], `(){}[]`))
-				if downloadSeen && (cmd == "invoke-expression" || cmd == "iex" || cmd == "pwsh" || cmd == "powershell") {
-					return true
-				}
-			}
-			// Git for Windows and MSYS put POSIX shells on PATH.
-			if downloadSeen && isShellInterpreter(command) {
-				return true
-			}
-			downloadSeen = downloadSeen || isPowerShellDownloadCommand(command)
-			continue
-		}
-		if downloadSeen && isShellInterpreter(command) {
-			return true
-		}
-		downloadSeen = downloadSeen || isDownloadCommand(command)
-	}
-	return false
-}
-
-func collectDirectPipelineCommands(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte, root *gotreesitter.Node, commands *[]string) {
-	if node != root {
-		switch node.Type(lang) {
-		case "command":
-			*commands = append(*commands, node.Text(source))
-			return
-		case "pipeline":
-			return
-		}
-	}
-	for _, child := range node.Children() {
-		collectDirectPipelineCommands(child, lang, source, root, commands)
-	}
-}
-
-func commandContainsDownloadSubstitution(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte) bool {
-	words, ok := splitShellWords(strings.TrimSpace(node.Text(source)))
-	if !ok || len(words) == 0 {
-		return false
-	}
-	_, cmd, unresolved := unwrapCommandWords(words)
-	if unresolved || !slices.Contains([]string{"sh", "bash", "zsh", "fish", "dash", "ksh"}, cmd) {
-		return false
-	}
-	return descendantCommandMatches(node, lang, source, func(command string) bool { return isDownloadCommand(command) })
-}
-
-func descendantCommandMatches(node *gotreesitter.Node, lang *gotreesitter.Language, source []byte, match func(string) bool) bool {
-	for _, child := range node.Children() {
-		if child.Type(lang) == "command" && match(child.Text(source)) {
-			return true
-		}
-		if descendantCommandMatches(child, lang, source, match) {
-			return true
-		}
-	}
-	return false
-}

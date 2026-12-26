@@ -1,12 +1,14 @@
+import type { MessageAttachment } from "@microsoft/agent-host-protocol";
 import { LineRequestContext, type Draft } from "../state/lineRequestContext";
 import { LineForm } from "./LineForm";
-import { Plus } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { useContext, useState, useRef, type MouseEvent } from "react";
 import {
-	lineMessage,
+	lineAttachment,
+	lineCard,
+	lineLabel,
 	locateTarget,
 	lineTarget,
-	lineContext,
 	type LineTarget,
 } from "../state/lineRequest";
 import type { ReviewLine } from "../state/reviewLines";
@@ -46,9 +48,8 @@ export function useLineRequest(
 	const focusNextRef = useRef(false);
 	const id = JSON.stringify([chat?.scope, source, path]);
 	const active = chat?.drafts.get(id);
-	function setDraft(draft: Draft | null, expected?: Draft) {
+	function setDraft(draft: Draft | null) {
 		chat?.setDrafts((current) => {
-			if (expected && current.get(id) !== expected) return current;
 			const next = new Map(current);
 			if (draft) next.set(id, draft);
 			else next.delete(id);
@@ -82,7 +83,7 @@ export function useLineRequest(
 	function open(index: number, target: LineTarget, suggestion = false) {
 		if (!chat) return;
 		setMenu(null);
-		if (active && (active.pending || active.text.trim())) {
+		if (active?.text.trim()) {
 			toast({ title: "Finish or cancel the open comment first." });
 			return;
 		}
@@ -110,14 +111,77 @@ export function useLineRequest(
 			copy: selectedRows(event.currentTarget, index)?.text ?? target.text,
 		});
 	}
-	async function submit() {
-		if (!active || !chat || active.pending || !active.text.trim()) return;
-		const sending = { ...active, pending: true, failed: false };
-		setDraft(sending);
-		const ok = await chat.send(
-			lineMessage(active.target, active.text, active.suggestion),
+	function attach(attachment: MessageAttachment) {
+		if (!chat) return;
+		const current = chat.composer.getSnapshot();
+		if (current.submitting) {
+			toast({ title: "Wait for the current message to finish sending." });
+			return;
+		}
+		chat.composer.update({
+			attachments: [...(current.attachments ?? []), attachment],
+		});
+		chat.showSession();
+		return true;
+	}
+	function submit() {
+		if (!active?.text.trim()) return;
+		if (
+			attach(
+				lineAttachment(
+					active.target,
+					active.anchor,
+					active.suggestion ? "Suggestion" : "Comment",
+					active.text,
+				),
+			)
+		)
+			setDraft(null);
+	}
+	// Track the original side of a diff. A new version of the same line may
+	// contain unrelated text, in which case the snapshot stays on the card.
+	const added = new Map<number, React.ReactNode[]>();
+	for (const attachment of chat?.attachments ?? []) {
+		const card = lineCard(attachment);
+		if (!card || card.path !== path || card.source !== source) continue;
+		const located = locateTarget(card, card.anchor, 0, row, count, rows);
+		if (located.changed) continue;
+		const items = added.get(located.index) ?? [];
+		items.push(
+			<div
+				key={items.length}
+				data-line-added
+				className="my-2 mr-3 ml-8 rounded-lg border border-border bg-bg px-3 py-2 font-sans text-[13px] text-fg"
+			>
+				<div className="flex items-center justify-between gap-2 text-xs text-fg-dim">
+					{lineLabel(card)} · Added to prompt
+					<button
+						type="button"
+						aria-label={
+							"Remove " +
+							card.kind.toLowerCase() +
+							" on " +
+							lineLabel(card).toLowerCase()
+						}
+						className="rounded p-1 hover:bg-bg-hover hover:text-fg"
+						onClick={() => {
+							if (chat)
+								chat.composer.update({
+									attachments: chat.composer
+										.getSnapshot()
+										.attachments?.filter((a) => a !== attachment),
+								});
+						}}
+					>
+						<X size={13} />
+					</button>
+				</div>
+				<div className="max-h-32 overflow-auto whitespace-pre-wrap wrap-anywhere">
+					{card.body || card.kind}
+				</div>
+			</div>,
 		);
-		setDraft(ok ? null : { ...active, failed: true }, sending);
+		added.set(located.index, items);
 	}
 	return {
 		contextMenu,
@@ -140,17 +204,20 @@ export function useLineRequest(
 			);
 		},
 		form(index: number) {
-			if (!active || position?.index !== index) return null;
+			if (!active || position?.index !== index) return added.get(index);
 			return (
-				<LineForm
-					key={index}
-					draft={active}
-					focusNextRef={focusNextRef}
-					changed={position.changed}
-					onChange={(text) => setDraft({ ...active, text, failed: false })}
-					onCancel={() => setDraft(null)}
-					onSend={() => void submit()}
-				/>
+				<>
+					{added.get(index)}
+					<LineForm
+						key={index}
+						draft={active}
+						focusNextRef={focusNextRef}
+						changed={position.changed}
+						onChange={(text) => setDraft({ ...active, text })}
+						onCancel={() => setDraft(null)}
+						onSend={submit}
+					/>
+				</>
 			);
 		},
 		menu: menu && chat && (
@@ -175,7 +242,18 @@ export function useLineRequest(
 								setMenu(null);
 								switch (label) {
 									case "Attach as context":
-										chat.attach(lineContext(menu.target));
+										{
+											const line = row(menu.index);
+											if (line.kind !== "gap")
+												attach(
+													lineAttachment(
+														menu.target,
+														(menu.target.removed ? line.old : line.next) ??
+															menu.target.start,
+														"Context",
+													),
+												);
+										}
 										break;
 									case "Copy":
 										void navigator.clipboard.writeText(menu.copy).catch(() =>

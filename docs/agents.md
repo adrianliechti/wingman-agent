@@ -42,8 +42,7 @@ front matter.
 
 ### Recover agent changes
 
-Open **Worktrees** from **Changes**, or choose **Manage worktrees** in the
-command palette.
+Open **Worktrees** from **Changes**, or choose **Manage worktrees** in **Search**.
 A finished agent with saved edits also has a **Review worktree changes**
 button in its task tab.
 
