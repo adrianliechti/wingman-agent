@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
@@ -184,6 +185,47 @@ func TestCollectKeepsCommittedAndUncommittedWork(t *testing.T) {
 	write(t, again.Dir, "a.txt", lines)
 	if got := summary(collect(t, again)); got != "A added.txt" {
 		t.Errorf("changes are relative to the first start: %q", got)
+	}
+}
+
+func TestSnapshotRechecksSameSizeEdit(t *testing.T) {
+	dir := testRepo(t)
+	testenv.Git(t, dir, "config", "core.trustctime", "false")
+	repo, err := openRepository(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate two writes in a single filesystem clock tick. The snapshot
+	// happens later, when a newly written index would look newer than both.
+	stamp := time.Unix(1_700_000_000, 0)
+	touch := func(path string) {
+		t.Helper()
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := filepath.Join(dir, "a.txt")
+	index := filepath.Join(repo.state.GitDir, "index")
+	write(t, dir, "a.txt", "staged\n")
+	touch(path)
+	testenv.Git(t, dir, "add", "a.txt")
+	touch(index)
+	write(t, dir, "a.txt", "edited\n")
+	touch(path)
+
+	tree, err := repo.snapshotTree(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := testenv.Git(t, dir, "show", tree+":a.txt"); got != "edited" {
+		t.Errorf("snapshotted %q, want the edit on disk", got)
+	}
+	if got := testenv.Git(t, dir, "show", ":a.txt"); got != "staged" {
+		t.Errorf("source index changed to %q", got)
+	}
+	if info, err := os.Stat(index); err != nil || !info.ModTime().Equal(stamp) {
+		t.Errorf("source index timestamp changed: %v, %v", info, err)
 	}
 }
 

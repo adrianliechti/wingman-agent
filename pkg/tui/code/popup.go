@@ -6,8 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sahilm/fuzzy"
-
+	"github.com/adrianliechti/go-cli/fuzzy"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
@@ -61,6 +60,7 @@ type Popup struct {
 	header []string
 
 	items    []PopupItem
+	search   *fuzzy.Index
 	filtered []int
 	index    int
 	offset   int
@@ -96,19 +96,12 @@ func newPopup(kind popupKind, title string, items []PopupItem, onAccept func(ids
 	return p
 }
 
-type popupSource struct {
-	items     []PopupItem
-	labelOnly bool
-}
-
-func (s popupSource) String(i int) string {
-	item := s.items[i]
-	if s.labelOnly {
-		return strings.Join([]string{item.Label, item.Keywords}, " ")
+func (p *Popup) searchText(item PopupItem) string {
+	if p.labelOnly {
+		return strings.TrimSpace(item.Label + " " + item.Keywords)
 	}
-	return strings.Join([]string{item.Label, item.Detail, item.Keywords, item.Group}, " ")
+	return strings.TrimSpace(item.Label + " " + item.Detail + " " + item.Keywords + " " + item.Group)
 }
-func (s popupSource) Len() int { return len(s.items) }
 
 func (p *Popup) SetQuery(query string) {
 	previous, hadPrevious := p.Current()
@@ -129,9 +122,11 @@ func (p *Popup) SetQuery(query string) {
 			}
 		}
 	default:
-		for _, m := range fuzzy.FindFrom(query, popupSource{items: p.items, labelOnly: p.labelOnly}) {
-			p.filtered = append(p.filtered, m.Index)
+		// labelOnly is configured after construction, before the first search.
+		if p.search == nil {
+			p.search = fuzzy.NewFunc(p.items, p.searchText)
 		}
+		p.filtered = p.search.Find(query)
 		if p.kind == popupPalette {
 			// Search filters the catalog in place, keeping familiar commands
 			// in their original order as the query grows.

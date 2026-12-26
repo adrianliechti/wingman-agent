@@ -13,11 +13,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/shlex"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing/client"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
-	"github.com/kballard/go-shellquote"
 
 	"github.com/adrianliechti/wingman-agent/internal/process"
 )
@@ -244,7 +244,7 @@ func runCredentialHelper(ctx context.Context, helper, input string) ([]byte, err
 		args := []string{helper}
 		if info, err := os.Stat(helper); !filepath.IsAbs(helper) || err != nil || info.IsDir() {
 			// Git uses sh quoting for helper arguments even on Windows.
-			args, err = shellquote.Split(helper)
+			args, err = shlex.Split(helper, true)
 			if err != nil || len(args) == 0 || args[0] == "" {
 				return nil, errors.New("invalid Git credential helper")
 			}

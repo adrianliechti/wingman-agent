@@ -4,19 +4,21 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/adrianliechti/go-cli/tty"
 )
 
 func TestResizeWatcherTracksQueuedChanges(t *testing.T) {
-	actualWidth, actualHeight := 80, 24
-	terminal := NewTerminal(WithIO(strings.NewReader(""), io.Discard, func() (int, int) {
-		return actualWidth, actualHeight
-	}))
+	terminal := NewTerminal(WithIO(strings.NewReader(""), io.Discard, func() (int, int) { return 80, 24 }))
 	terminal.Resized(80, 24)
-	width, height := terminal.Size()
-	for _, size := range [][2]int{{80, 24}, {100, 30}, {100, 30}, {80, 24}} {
-		actualWidth, actualHeight = size[0], size[1]
-		width, height = terminal.checkResize(width, height)
+	first := tty.Size{Width: 80, Height: 24}
+	second := tty.Size{Width: 100, Height: 30}
+	sizes := make(chan tty.Size, 4)
+	for _, size := range []tty.Size{first, second, second, first} {
+		sizes <- size
 	}
+	close(sizes)
+	terminal.watchResize(sizes, first)
 	if width, height := terminal.Size(); width != 80 || height != 24 {
 		t.Fatal("watcher changed rendering dimensions before the UI handled its events")
 	}

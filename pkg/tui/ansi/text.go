@@ -85,106 +85,15 @@ func readEscape(text string) (string, string) {
 func Strip(text string) string { return termtext.Strip(text) }
 func Width(text string) int    { return termtext.Width(text) }
 
-// Wrap word-wraps styled text to width. Each returned line is self-contained:
-// it restores the SGR state active at its start and ends reset-free (callers
-// append Reset when writing lines).
+// Wrap reopens styles and links on each row. Our renderers write the final
+// SGR reset themselves, after any padding or other inline content.
 func Wrap(text string, width int) []string {
-	if width <= 0 {
-		return []string{text}
-	}
-
-	var lines []string
-	p := &parser{}
-	for raw := range strings.SplitSeq(text, "\n") {
-		p.segments = nil
-		p.feed(raw)
-		lines = append(lines, wrapSegments(p.segments, width)...)
-	}
-
-	return lines
-}
-
-func wrapSegments(segments []segment, width int) []string {
-	if len(segments) == 0 {
-		return []string{""}
-	}
-
-	var lines []string
-	start := 0
-	curWidth := 0
-	lastBreak := -1
-
-	emit := func(from, to int) {
-		var sb strings.Builder
-		if from < len(segments) {
-			if segments[from].state != "" {
-				sb.WriteString(segments[from].state)
-			}
+	lines := termtext.Wrap(text, width)
+	if width > 0 {
+		for i, line := range lines {
+			lines[i] = strings.TrimSuffix(line, Reset)
 		}
-		prevState := ""
-		prevLink := ""
-		if from < len(segments) {
-			prevState = segments[from].state
-		}
-		for i := from; i < to; i++ {
-			changeHyperlink(&sb, &prevLink, segments[i].link)
-			if segments[i].state != prevState {
-				if segments[i].state == "" {
-					sb.WriteString(Reset)
-				} else {
-					sb.WriteString(Reset)
-					sb.WriteString(segments[i].state)
-				}
-				prevState = segments[i].state
-			}
-			sb.WriteString(segments[i].text)
-		}
-		changeHyperlink(&sb, &prevLink, "")
-		lines = append(lines, strings.TrimRight(sb.String(), " "))
 	}
-
-	for i := 0; i < len(segments); i++ {
-		seg := segments[i]
-
-		if seg.text == " " {
-			lastBreak = i
-		}
-
-		if curWidth+seg.width > width && curWidth > 0 {
-			if lastBreak >= start {
-				emit(start, lastBreak)
-				// Consume the whole space run at the break so a continuation
-				// line neither starts with one nor wraps into a blank line.
-				start = lastBreak + 1
-				for start < len(segments) && segments[start].text == " " {
-					start++
-				}
-			} else {
-				emit(start, i)
-				start = i
-			}
-			curWidth = 0
-			for j := start; j <= i; j++ {
-				curWidth += segments[j].width
-			}
-			lastBreak = -1
-			if start > i {
-				i = start - 1
-			}
-			continue
-		}
-
-		curWidth += seg.width
-	}
-
-	if start < len(segments) {
-		emit(start, len(segments))
-	}
-
-	if len(lines) == 0 {
-		lines = append(lines, "")
-	}
-
 	return lines
 }
 

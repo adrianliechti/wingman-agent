@@ -248,3 +248,20 @@ func TestLabelOnlySearchIgnoresDetail(t *testing.T) {
 		t.Fatalf("label match = %+v, %v", item, ok)
 	}
 }
+
+func TestPopupSearchRanksLabelsAndInitials(t *testing.T) {
+	p := newPopup(popupList, "actions", []PopupItem{
+		{ID: "gap", Label: "Magic"},
+		{ID: "initials", Label: "Go CLI"},
+		{ID: "prefix", Label: "GC settings", Keywords: "memory"},
+		{ID: "exact", Label: "\x1b[32mGC\x1b[0m"},
+	}, nil)
+	for _, tc := range []struct{ query, id string }{
+		{"gc", "exact"}, {"memory", "prefix"}, {"gcl", "initials"}, {"gc", "exact"},
+	} {
+		p.SetQuery(tc.query)
+		if item, ok := p.Current(); !ok || item.ID != tc.id {
+			t.Errorf("query %q selected %+v, want %s", tc.query, item, tc.id)
+		}
+	}
+}
