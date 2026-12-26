@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
@@ -103,6 +104,38 @@ func (a *App) contextLeftPercent() (int, bool) {
 
 	left := max(0, (window-a.lastInputTokens)*100/window)
 	return int(left), true
+}
+
+const branchInterval = 2 * time.Second
+
+// refreshBranch follows checkouts by the agent, the user and other programs.
+func (a *App) refreshBranch(now time.Time) {
+	if now.Sub(a.branchAt) < branchInterval {
+		return
+	}
+	workspace := a.agent.Workspace()
+	if workspace == nil {
+		return
+	}
+	a.branchAt = now
+	branch := ""
+	if state, err := changes.ReadState(workspace.RootPath); err == nil {
+		switch {
+		case state.Rebasing != "":
+			branch = state.Rebasing
+		case state.Branch != "":
+			branch = state.Branch
+		case state.Head != "":
+			branch = state.Head[:7]
+		}
+		if state.Operation != "" {
+			branch += " (" + state.Operation + ")"
+		}
+	}
+	if branch != a.branch {
+		a.branch = branch
+		a.invalidate()
+	}
 }
 
 // footerLine renders key hints left and session facts right, dropping hints
@@ -213,6 +246,21 @@ func (a *App) footerLine(width int) string {
 
 	sep := dim("  ")
 	rightWidth := ansi.Width(rightText)
+
+	// The branch is worth showing only beside every hint.
+	if a.branch != "" {
+		text := dim("⎇ " + ansi.Truncate(a.branch, 32, "…"))
+		if rightText != "" {
+			text = rightText + dim(" · ") + text
+		}
+		full := 0
+		for _, hint := range hints {
+			full += ansi.Width(hint.text) + ansi.Width(sep)
+		}
+		if width-2*len(cellIndent)-full-ansi.Width(text) >= 2 {
+			rightText, rightWidth = text, ansi.Width(text)
+		}
+	}
 
 	for n := len(hints); n >= 0; n-- {
 		parts := make([]string, n)

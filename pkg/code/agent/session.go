@@ -174,6 +174,7 @@ func (s *sessionState) configureTools() error {
 		s.resources.tasks.Publish(execExitEvent(e))
 	})
 	s.freshness = fs.NewFreshness(ws.Root)
+	s.git.start(ws.RootPath)
 	s.schedules = schedule.NewFileStore(filepath.Join(artifactDir, "schedules"))
 
 	shellOpts := &shell.Options{
@@ -199,7 +200,7 @@ func (s *sessionState) configureTools() error {
 	})
 	if !a.cfg.DisableShell {
 		execTools := shell.ExecTools(s.resources.execManager, ws.RootPath, elicit, shellOpts)
-		tools = append(tools, fs.WrapWithWorkspaceSnapshot(ws.Root, execTools)...)
+		tools = append(tools, s.git.wrap(fs.WrapWithWorkspaceSnapshot(ws.Root, execTools))...)
 	}
 	tools = ws.WithLanguageSync(tools)
 	tools = append(tools, schedule.Tools(s.schedules, s.scriptOptions)...)

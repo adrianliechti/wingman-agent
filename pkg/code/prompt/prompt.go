@@ -139,6 +139,9 @@ func hasVariantPrefix(id, prefix string) bool {
 //go:embed section_environment.txt
 var sectionEnvironment string
 
+//go:embed section_git.txt
+var sectionGit string
+
 //go:embed section_memory.txt
 var sectionMemory string
 
@@ -175,11 +178,23 @@ var (
 	tmplSkills      = namedTemplate{"Skills", template.Must(template.New("skills").Parse(sectionSkills))}
 	tmplMemory      = namedTemplate{"Memory", template.Must(template.New("memory").Parse(sectionMemory))}
 	tmplEnvironment = namedTemplate{"Environment", template.Must(template.New("environment").Parse(sectionEnvironment))}
+	tmplGit         = namedTemplate{"Git", template.Must(template.New("git").Parse(sectionGit))}
 )
 
 var staticTemplates = []namedTemplate{tmplProject, tmplSkills, tmplMemory}
 
-var dynamicTemplates = []namedTemplate{tmplEnvironment}
+// Git is apart from the environment so that a new branch resends only itself.
+var dynamicTemplates = []namedTemplate{tmplEnvironment, tmplGit}
+
+// GitState is where the checkout stands, without anything that changes on
+// every commit.
+type GitState struct {
+	Branch    string // Empty while HEAD is detached.
+	Rebasing  string // Branch a rebase will move.
+	Operation string
+	Linked    bool   // A linked worktree of another checkout.
+	MainRoot  string // That checkout, when it is known.
+}
 
 type SectionData struct {
 	Model model.Model
@@ -202,6 +217,7 @@ type SectionData struct {
 	FileReadRoots    []string
 	FileWriteRoots   []string
 	ShellContext     string
+	Git              *GitState
 	MemoryDir        string
 	MemoryContent    string
 	Skills           string
@@ -245,7 +261,7 @@ func BuildAgentContext(data SectionData) string {
 	// result and that the workspace is shared; role prompts do not repeat it.
 	sections := []Section{{Title: "Working as a subagent", Content: renderBase(sectionSubagent, data)}}
 	sections = append(sections, sharedRuntimeSections(data)...)
-	sections = append(sections, renderSections([]namedTemplate{tmplProject, tmplEnvironment}, data)...)
+	sections = append(sections, renderSections([]namedTemplate{tmplProject, tmplEnvironment, tmplGit}, data)...)
 	sections = append(sections, Section{Content: renderBase(data.ModeInstructions, data)})
 	return composeSections(sections)
 }

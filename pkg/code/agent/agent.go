@@ -87,6 +87,8 @@ type sessionState struct {
 	changedMu    sync.Mutex
 	changedPaths []string
 
+	git gitWatch
+
 	hookContextMu sync.Mutex
 	hookContext   []string
 
@@ -844,10 +846,11 @@ func (s *sessionState) close() error {
 	return nil
 }
 
-// watchFileChanges announces external file modifications mid-turn: while a
-// turn runs, tracked files that changed outside the session's file tools are
-// reported to the model as hidden context at the next model boundary. Idle
-// periods are swept lazily by the UserPromptSubmit hook instead.
+// watchFileChanges announces external modifications mid-turn: while a turn
+// runs, tracked files that changed outside the session's file tools and moves
+// of the repository outside its Git commands are reported to the model as
+// hidden context at the next model boundary. Idle periods are swept lazily by
+// the UserPromptSubmit hook instead.
 func (s *sessionState) watchFileChanges(ctx context.Context) {
 	ticker := time.NewTicker(fileChangeInterval)
 	defer ticker.Stop()
@@ -858,6 +861,9 @@ func (s *sessionState) watchFileChanges(ctx context.Context) {
 		case <-ticker.C:
 			if !s.harness.Running() {
 				continue
+			}
+			if notices := s.git.settled(ctx); len(notices) > 0 && !s.harness.QueueContext(strings.Join(notices, "\n\n")) {
+				s.git.stash(notices)
 			}
 			s.sweepFileChanges()
 			paths := s.takeFileChanges()
@@ -1130,6 +1136,7 @@ func (s *sessionState) instructionsData() prompt.SectionData {
 		FileReadRoots:  readRoots,
 		FileWriteRoots: promptRoots(append([]string{ws.RootPath}, s.fileWriteRoots...)),
 		ShellContext:   shellContext,
+		Git:            promptGitState(ws.RootPath),
 		MemoryDir:      ws.MemoryPath,
 		MemoryContent:  ws.MemoryContent(),
 		Skills:         ws.SkillsPrompt(),

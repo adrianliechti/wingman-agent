@@ -1,0 +1,15 @@
+{{- with .Git}}
+{{- if .Branch}}
+- Branch: `{{.Branch}}`
+{{- else if .Rebasing}}
+- HEAD is detached while `{{.Rebasing}}` is rebased.
+{{- else}}
+- HEAD is detached. New commits belong to no branch until one is created.
+{{- end}}
+{{- if .Operation}}
+- A {{.Operation}} is in progress.
+{{- end}}
+{{- if .Linked}}
+- This is a linked worktree{{if .MainRoot}} of `{{.MainRoot}}`{{end}}. Files, index and HEAD are its own; branches, stashes and configuration are shared. A branch that another worktree uses cannot be checked out here.
+{{- end}}
+{{- end}}

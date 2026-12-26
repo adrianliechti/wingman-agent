@@ -64,6 +64,9 @@ type App struct {
 	footerHint string
 	toast      *toast
 
+	branch   string
+	branchAt time.Time
+
 	showWelcome bool
 
 	editor  *Editor
@@ -703,6 +706,7 @@ func (a *App) Run() error {
 	}
 
 	a.startTaskPump()
+	a.refreshBranch(time.Now())
 
 	a.invalidate()
 	a.render()
@@ -757,6 +761,7 @@ func (a *App) Run() error {
 			a.expireQuitGate(now)
 			a.expireToast(now)
 			a.expireUsage(now)
+			a.refreshBranch(now)
 			a.pollDiffPanel(false)
 			a.flushDraftWhenIdle(now)
 			if a.getPhase() != PhaseIdle {

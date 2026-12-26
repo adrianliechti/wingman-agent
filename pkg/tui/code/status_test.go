@@ -70,3 +70,18 @@ func TestFooterUsageAppearsOnlyWhenFreshOrLow(t *testing.T) {
 		t.Fatalf("active footer mixed stale usage with activity: %q", working)
 	}
 }
+
+// The branch gives way to the hints on a narrow terminal.
+func TestFooterShowsBranchWhenThereIsRoom(t *testing.T) {
+	a := &App{agent: newUITestAgent(nil), sessionID: "session", branch: "feature/login"}
+	if wide := ansi.Strip(a.footerLine(120)); !strings.HasSuffix(wide, "⎇ feature/login") || !strings.Contains(wide, "transcript") {
+		t.Fatalf("wide footer = %q", wide)
+	}
+	if narrow := ansi.Strip(a.footerLine(70)); strings.Contains(narrow, "feature") || !strings.Contains(narrow, "transcript") {
+		t.Fatalf("narrow footer = %q", narrow)
+	}
+	a.setPhase(PhaseThinking)
+	if working := ansi.Strip(a.footerLine(120)); strings.Contains(working, "feature") {
+		t.Fatalf("active footer = %q", working)
+	}
+}

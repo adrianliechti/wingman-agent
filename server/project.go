@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
@@ -41,8 +42,10 @@ type Project struct {
 
 	fileMonitor     *watch.Monitor
 	skillFiles      *watch.Monitor
+	gitFiles        *watch.Monitor
 	prevGit         bool
 	prevFingerprint uint64
+	gitStamp        string
 
 	host             *Host
 	dir              string    // the project's identity: its directory with links resolved
@@ -118,6 +121,15 @@ func (h *Host) newProject(workDir string) (_ *Project, err error) {
 	}, s.refreshSkills)
 	s.background.Go(func() {
 		s.skillFiles.Run(serverCtx)
+	})
+
+	s.gitStamp = changes.Stamp(ws.RootPath)
+	s.gitFiles = watch.New(watch.Options{
+		Fallback: 2 * time.Second,
+		Active:   s.hasClients,
+	}, s.checkGit)
+	s.background.Go(func() {
+		s.gitFiles.Run(serverCtx)
 	})
 
 	ws.SetMCPChangedHandler(func() { s.workspaceChanged(Frame{Type: EvtMCPChanged}) })

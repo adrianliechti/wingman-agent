@@ -40,7 +40,6 @@ The pin is upstream `d7a5579b` (Go module, vendored TS SDK, `scripts/vendor-ahp.
 - **Approvals are answered once.** The confirm callback has no session-wide scope, so the host offers only Allow and Deny.
 - **Chat URLs are long.** Web UI routes carry the encoded chat URI, e.g. `/wingman/ahp-chat%3A%2Fwingman%2F…`.
 - **No refresh on window focus.** `x-wingman/focus` is gone; file changes appear on the next workspace check (at most 2 s after activity, otherwise 30 s).
-- **Branch-only changes can show late.** Git status is refreshed from changeset updates and the UI's own Git actions, so an external checkout that changes no files shows when Git status is next fetched.
 - **Agent pickers start empty.** Providers come from the AHP root, so they appear once the connection is up.
 
 ## Simplifications

@@ -97,9 +97,9 @@ func (s *sessionState) configureHooks() {
 	)
 
 	sessionCfg.Hooks.UserPromptSubmit = append(sessionCfg.Hooks.UserPromptSubmit,
-		func(context.Context, string) (hook.Outcome, error) {
+		func(ctx context.Context, _ string) (hook.Outcome, error) {
 			s.sweepFileChanges()
-			parts := s.takeHookContext()
+			parts := append(s.takeHookContext(), s.git.current(ctx)...)
 			if notice := formatFileChangeNotice(s.takeFileChanges()); notice != "" {
 				parts = append(parts, notice)
 			}
