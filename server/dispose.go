@@ -75,12 +75,22 @@ func (h *Host) disposeUnopened(resource string) (bool, error) {
 	if err != nil {
 		return true, err
 	}
+	// Claim the folder before deleting any journal or alias. Another host
+	// may be using it even though this host has only the saved session.
+	if IsSessionFolder(alias.Project) {
+		if _, err := h.projectAt(alias.Project); err != nil {
+			return true, err
+		}
+	}
 	for _, native := range append(forks, alias) {
 		if err := h.deleteNative(native); err != nil {
 			return true, err
 		}
 	}
-	return true, h.forgetSession(resource)
+	if err := h.forgetSession(resource); err != nil {
+		return true, err
+	}
+	return true, h.removeSessionFolder(alias.Project)
 }
 
 // listedSession finds a native session of a folder as its agent lists it.

@@ -53,6 +53,16 @@ export class SessionCatalog {
 		this.ahp = ahp;
 		this.onSummary = onSummary;
 	}
+	/** A second window on the same host already knows the list. Use it while
+	 * establishing this connection's own stream of updates. */
+	seed(previous: CatalogState) {
+		if (this.started || !previous.loaded) return;
+		this.state = { ...EMPTY, loaded: true, sessions: previous.sessions };
+		for (const summary of previous.sessions) {
+			this.sessions.set(summary.resource, summary);
+			this.onSummary(summary);
+		}
+	}
 	readonly getSnapshot = () => this.state;
 	readonly subscribe = (listener: () => void) => {
 		this.listeners.add(listener);

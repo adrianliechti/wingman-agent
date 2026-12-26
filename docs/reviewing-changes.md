@@ -1,12 +1,42 @@
 # Reviewing changes
 
-Use `/diff` in the terminal UI or the browser's changes view to inspect working
-tree changes. In the browser, expand **Review changes** below a built-in agent
-turn to see its tracked edits and validation commands.
+Use `/diff` in the terminal UI or **Changes** in the browser workspace to
+inspect the working tree. In a Git repository, the **…** menu in the
+**Changes** toolbar holds **Pull**, **Push** and **Worktrees**, and collapses or
+expands all files.
+
+Files open expanded in one scrolling diff. The file list follows as you
+scroll. Select a file to jump to it, or select an unchanged line count to
+see the surrounding code. Use **Show change list** to open the list in a
+narrow workspace. **Commits** below the list lets you inspect a commit in the
+same view; choose **Uncommitted changes** to return to the working tree.
+
+If a file has both staged and unstaged edits, it appears twice. **Staged
+Changes** shows what the next commit will include. **Changes** shows the
+edits still in your working tree.
+
+After a built-in agent turn edits files, the conversation shows the number of
+files changed and the lines added and removed. Select the summary to open
+that turn in **Changes**, or select a file to open its diff directly. **Show
+more** expands the list. The diff uses the versions recorded during the turn,
+so later edits do not change it. Choose **All changes** to return to the
+working tree.
+
+## Ask for a change
+
+In a diff or source view, choose **+** beside a line. To include a range,
+select the code first and use **+** on a selected line. Press Enter to send
+the request to the current chat, Shift+Enter for a new line or Escape to
+cancel. Sending a comment leaves any draft in the main composer intact.
+
+Right-click a line for **Attach as context**, **Add comment**, **Suggest
+change** or **Copy**. Attaching adds the snippet to your draft. A suggestion
+goes to the agent for application. A removed line refers to the original
+version of the file.
 
 ## Check the result
 
-The turn review shows file diffs, recorded validation commands, and their exit
+Expand the validation result below a turn to see commands and their exit
 codes. Checks that ran before the latest edits are marked outdated. Run the
 relevant checks again after changing the code.
 
@@ -18,7 +48,7 @@ the commit box to draft a commit message. Review the message before committing.
 
 ## Undo tracked edits
 
-Choose **Undo tracked edits** on a turn to restore files to their pre-turn
+Choose **Undo** on the change summary to restore files to their pre-turn
 contents, including uncommitted changes that existed before the turn.
 
 Undo checks all affected files first. If a file has changed again or the edit

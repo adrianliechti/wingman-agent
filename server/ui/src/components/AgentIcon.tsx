@@ -1,5 +1,4 @@
 import { Bot, Pi } from "lucide-react";
-import { useColorScheme } from "../hooks/useColorScheme";
 import { ModelProviderIcon } from "./ModelProviderIcon";
 
 const agentProviders: Record<string, string> = {
@@ -16,12 +15,11 @@ interface Props {
 }
 
 export function AgentIcon({ id, size = 14, className }: Props) {
-	const scheme = useColorScheme();
 	const agent = id.trim().toLowerCase();
 	if (agent === "wingman") {
 		return (
 			<img
-				src={scheme === "light" ? "/icon_light.svg" : "/icon_dark.svg"}
+				src="/wingman.png"
 				width={size}
 				height={size}
 				className={className}

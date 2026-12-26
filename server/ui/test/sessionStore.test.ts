@@ -11,7 +11,7 @@ import {
 	migrateSessionKey,
 } from "../src/state/sessionStore.ts";
 import { migrateTab } from "../src/state/composerDrafts.ts";
-import { chatTabId } from "../src/mainLayout.ts";
+import { sessionDraftId } from "../src/mainLayout.ts";
 
 test("presentation cache disconnects without losing history and accepts fresh snapshots", () => {
 	const store = new SessionStore(),
@@ -88,14 +88,14 @@ test("saved chat tabs migrate their key and default tab id", () => {
 	const uri = canonicalChatURI("wingman", "saved");
 	assert.deepEqual(
 		migrateTab({
-			id: chatTabId(legacy),
+			id: sessionDraftId(legacy),
 			type: "chat",
 			label: "Session",
 			backendId: "wingman",
 			sessionId: legacy,
 		}),
 		{
-			id: chatTabId(uri),
+			id: sessionDraftId(uri),
 			type: "chat",
 			label: "Session",
 			backendId: "wingman",

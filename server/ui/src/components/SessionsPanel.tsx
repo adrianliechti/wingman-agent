@@ -30,15 +30,18 @@ import {
 	type ReactNode,
 	useCallback,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { useAgents } from "../hooks/useAgents.ts";
 import {
 	keepUnread,
 	useFleet,
 	useFleetView,
+	useListAgents,
 	useHere,
 	useNotificationSetting,
 	useNow,
@@ -61,7 +64,7 @@ import {
 } from "../state/fleet.ts";
 import { useWorkspace } from "../state/workspaceContext.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
-import type { TabDisposition } from "../types/tabs";
+import type { SessionTarget } from "../mainLayout";
 import { formatAgentName } from "../utils/agents";
 import { AgentIcon } from "./AgentIcon";
 import { useToast } from "./ui/Feedback";
@@ -70,13 +73,17 @@ import { FloatingMenu } from "./ui/Floating";
 interface Props {
 	/** The chat on screen, which the list marks as current. */
 	currentSessionId: string;
-	onSessionSelect: (id: string, disposition?: TabDisposition) => void;
+	opening?: string;
+	onSessionSelect: (id: string) => void;
+	onResumeDraft: (draft: SessionTarget) => void;
 	onSessionDelete?: (id: string, title: string) => void;
 	onSessionFork?: (id: string) => void;
 	/** Shows another project in the window, by its URI. */
 	onOpenProject?: (uri: string, name: string) => void;
 	/** Larger targets and a menu button for phones. */
 	touch?: boolean;
+	preview?: boolean;
+	onSearch?: () => void;
 }
 
 const FILTERS: { id: FleetFilter; label: string; empty: string }[] = [
@@ -91,11 +98,7 @@ const GROUP_ROWS = 8;
 const MORE_ROWS = 25;
 /** How many other projects the list shows before it asks. */
 const PROJECT_GROUPS = 8;
-/** A heading stays in view while the list scrolls through its group. It
- * covers the rows that pass under it with the colour the side panels show:
- * the surface that lies, part see-through, on the window's background. */
-const stickyHeading =
-	"sticky top-0 z-[1] bg-[color-mix(in_srgb,var(--color-bg-surface)_40%,var(--color-bg))]";
+const stickyHeading = "sticky top-0 z-[1] bg-bg-surface";
 const moreButton =
 	"block rounded px-2 py-1 text-left text-[11px] text-fg-muted hover:bg-bg-hover hover:text-fg";
 
@@ -117,19 +120,25 @@ function useAgentName(agents: ReturnType<typeof useAgents>) {
 
 /** The list's search, filter and notification switches. They sit in the
  * window's toolbar above the list, and beside the list on a phone. */
-export function SessionsToolbar({ touch = false }: { touch?: boolean }) {
+export function SessionsToolbar({
+	touch = false,
+	onSearch,
+}: {
+	touch?: boolean;
+	onSearch: () => void;
+}) {
 	const toast = useToast();
 	const agents = useAgents();
 	const agentName = useAgentName(agents);
 	const { loaded, starting, counts } = useFleet();
 	const notifications = useNotificationSetting();
 	const [view, setView] = useFleetView();
-	const { filter, provider, searching } = view;
+	const { filter, provider } = view;
 	const [filterButton, setFilterButton] = useState<HTMLButtonElement | null>(
 		null,
 	);
 	const [filterOpen, setFilterOpen] = useState(false);
-	const iconButton = `flex shrink-0 items-center justify-center rounded text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg ${touch ? "size-11" : "size-6"}`;
+	const iconButton = `flex shrink-0 items-center justify-center rounded text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg ${touch ? "size-11" : "size-7"}`;
 
 	return (
 		<>
@@ -144,17 +153,12 @@ export function SessionsToolbar({ touch = false }: { touch?: boolean }) {
 			<button
 				type="button"
 				className={iconButton}
-				onClick={() => {
-					setView({ searching: !searching, search: "" });
-				}}
-				title={searching ? "Close search" : "Search sessions"}
-				aria-label={searching ? "Close search" : "Search sessions"}
+				aria-haspopup="dialog"
+				onClick={onSearch}
+				title="Search sessions"
+				aria-label="Search sessions"
 			>
-				{searching ? (
-					<X size={touch ? 18 : 12} />
-				) : (
-					<Search size={touch ? 18 : 12} />
-				)}
+				<Search size={touch ? 18 : 15} />
 			</button>
 			<button
 				ref={setFilterButton}
@@ -166,7 +170,7 @@ export function SessionsToolbar({ touch = false }: { touch?: boolean }) {
 				aria-haspopup="menu"
 				aria-expanded={filterOpen}
 			>
-				<ListFilter size={touch ? 18 : 12} />
+				<ListFilter size={touch ? 18 : 14} />
 			</button>
 			{notifications.supported && (
 				<button
@@ -196,9 +200,9 @@ export function SessionsToolbar({ touch = false }: { touch?: boolean }) {
 					aria-pressed={notifications.enabled}
 				>
 					{notifications.enabled ? (
-						<Bell size={touch ? 18 : 12} />
+						<Bell size={touch ? 18 : 14} />
 					) : (
-						<BellOff size={touch ? 18 : 12} />
+						<BellOff size={touch ? 18 : 14} />
 					)}
 				</button>
 			)}
@@ -260,71 +264,73 @@ export function SessionsToolbar({ touch = false }: { touch?: boolean }) {
 /** Every session of every agent: what waits for the user first, then what works, then the rest by day. */
 export function SessionsPanel({
 	currentSessionId,
+	opening,
 	onSessionSelect,
+	onResumeDraft,
 	onSessionDelete,
 	onSessionFork,
 	onOpenProject,
 	touch = false,
+	preview = false,
+	onSearch,
 }: Props) {
 	const client = workspaceClient();
 	const act = useSessionAction();
-	const { backend } = useWorkspace();
+	const { backend, composerDrafts: drafts } = useWorkspace();
 	const agents = useAgents();
 	const { sessions, loaded, error } = useFleet();
 	const now = useNow();
 	const here = useHere();
 	const [view, setView] = useFleetView();
-	const { filter, provider, search, searching } = view;
+	const { filter, provider } = view;
 	const setFilter = (next: FleetFilter) => setView({ filter: next });
 	const setProvider = (next: string) => setView({ provider: next });
-	const setSearch = (next: string) => setView({ search: next });
 	const [menu, setMenu] = useState<Menu | null>(null);
-	/** The sessions each group shows beyond its first ones. */
-	const [more, setMore] = useState<Readonly<Record<string, number>>>({});
-	const [allProjects, setAllProjects] = useState(false);
-	const searchInput = useRef<HTMLInputElement>(null);
-	useEffect(() => {
-		if (searching) searchInput.current?.focus();
-	}, [searching]);
+	const { fleetView } = client;
+	const list = useRef<HTMLDivElement>(null);
+	const [more, setMore] = useState(fleetView.position.more);
+	const [allProjects, setAllProjects] = useState(
+		fleetView.position.allProjects,
+	);
+	useLayoutEffect(() => {
+		fleetView.rememberPosition({ more, allProjects });
+	}, [fleetView, more, allProjects]);
+	// When a project changes, the old list releases its scroll position
+	// before the new one is painted. Long groups stay expanded throughout.
+	useLayoutEffect(() => {
+		const node = list.current;
+		if (!node) return;
+		node.scrollTop = fleetView.position.top;
+		return () => {
+			fleetView.rememberPosition({ top: node.scrollTop });
+		};
+	}, [fleetView]);
 	const agentName = useAgentName(agents);
-	// An agent lists the sessions of its own CLI only once it runs, so the list
-	// starts the agents it shows: every agent, or the one it is filtered to.
-	const agentIds = agents.map((agent) => agent.id).join("\n");
-	useEffect(() => {
-		const shown = provider ? [provider] : agentIds.split("\n");
-		for (const id of new Set([backend, ...shown]))
-			if (id) void client.catalog.include(id).catch(() => {});
-	}, [client, backend, provider, agentIds]);
+	useListAgents(backend, agents, provider, preview);
 	const groups = useMemo(
 		() =>
 			groupFleet(sessions, {
 				filter,
-				search,
 				provider,
-				providerName: agentName,
 				here,
 				ownProject: client.scope.project,
 				now,
 			}),
-		[sessions, filter, search, provider, agentName, here, client, now],
+		[sessions, filter, provider, here, client, now],
 	);
 	const otherProject = (session: FleetSession) =>
-		here(session) ? undefined : session.project?.displayName;
-	// A search shows what it found in every project; the groups return to how
-	// the user left them when it ends.
+		here(session) || session.sessionFolder
+			? undefined
+			: session.project?.displayName;
 	const expanded = (group: FleetGroup) =>
-		!!search.trim() || (view.expanded[group.id] ?? group.project?.here ?? true);
+		view.expanded[group.id] ?? group.project?.here ?? true;
 	// A row renders again only when its session changes, so what the rows
 	// call keeps its identity while the panel renders.
 	const select = useRef(onSessionSelect);
 	useEffect(() => {
 		select.current = onSessionSelect;
 	});
-	const openChat = useCallback(
-		(id: string, disposition?: TabDisposition) =>
-			select.current(id, disposition),
-		[],
-	);
+	const openChat = useCallback((id: string) => select.current(id), []);
 	const openMenu = useCallback(
 		(
 			event: { clientX: number; clientY: number },
@@ -334,39 +340,31 @@ export function SessionsPanel({
 		[],
 	);
 	const menuFork = !!menu && menu.chat.id !== menu.session.id;
-	// The projects used last come first; the others wait behind one line. A
-	// search shows every project that holds what it found.
 	const { groups: listedGroups, hidden: hiddenProjects } = shownGroups(
 		groups,
-		allProjects || search.trim() ? Infinity : PROJECT_GROUPS,
+		allProjects ? Infinity : PROJECT_GROUPS,
 	);
-	const filtered = filter !== "all" || !!provider || !!search.trim();
-	const emptyText = search.trim()
-		? "No matching sessions"
-		: (FILTERS.find((item) => item.id === filter)?.empty ?? "");
+	const filtered = filter !== "all" || !!provider;
+	const inactive = useSyncExternalStore(
+		drafts.subscribe,
+		drafts.inactiveDrafts,
+	);
+	const pending = useMemo(() => {
+		const listed = new Set(
+			sessions.flatMap((s) => [s.id, ...s.forks.map((f) => f.id)]),
+		);
+		return inactive.filter(
+			({ tab }) => !tab.sessionId || !listed.has(tab.sessionId),
+		);
+	}, [inactive, sessions]);
+	const showDrafts = !filtered && pending.length > 0;
+	const emptyText = FILTERS.find((item) => item.id === filter)?.empty ?? "";
 
 	return (
 		<nav className="flex h-full w-full flex-col" aria-label="Sessions">
-			{(touch || searching) && (
-				<div className="flex h-9 shrink-0 items-center gap-0.5 px-1.5">
-					{searching ? (
-						<input
-							ref={searchInput}
-							value={search}
-							onChange={(event) => setSearch(event.target.value)}
-							onKeyDown={(event) => {
-								if (event.key !== "Escape") return;
-								event.stopPropagation();
-								setView({ searching: false, search: "" });
-							}}
-							placeholder="Search sessions"
-							aria-label="Search sessions"
-							className={`min-w-0 flex-1 rounded-md border border-border bg-bg-input px-2 text-[12px] text-fg outline-none placeholder:text-fg-dim focus:border-border-strong ${touch ? "mr-1 h-9" : "h-6"}`}
-						/>
-					) : (
-						<div className="flex-1" />
-					)}
-					{touch && <SessionsToolbar touch />}
+			{touch && onSearch && (
+				<div className="flex min-h-12 shrink-0 items-center justify-end gap-1 px-2 pb-1.5">
+					<SessionsToolbar touch onSearch={onSearch} />
 				</div>
 			)}
 			{(filter !== "all" || provider) && (
@@ -385,7 +383,26 @@ export function SessionsPanel({
 					)}
 				</div>
 			)}
-			<div className="min-h-0 flex-1 overflow-y-auto pb-2">
+			<div ref={list} className="min-h-0 flex-1 overflow-y-auto pb-2">
+				{showDrafts && (
+					<section aria-label="Drafts" className="mb-3 px-2">
+						<h2 className="px-2 py-1.5 text-[12px] font-medium text-fg-dim">
+							Drafts
+						</h2>
+						{pending.map(({ tab, preview }) => (
+							<button
+								key={tab.id}
+								type="button"
+								title={preview}
+								className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[13px] text-fg-muted hover:bg-bg-hover hover:text-fg ${touch ? "min-h-11" : ""}`}
+								onClick={() => onResumeDraft(tab)}
+							>
+								<MessageSquare size={14} className="shrink-0 text-fg-dim" />
+								<span className="truncate">{preview}</span>
+							</button>
+						))}
+					</section>
+				)}
 				{!loaded && !error && (
 					<div className="flex h-full items-center justify-center">
 						<Loader2 size={14} className="animate-spin text-fg-dim" />
@@ -406,16 +423,14 @@ export function SessionsPanel({
 						</button>
 					</div>
 				)}
-				{loaded && groups.length === 0 && (
+				{loaded && !showDrafts && groups.length === 0 && (
 					<div className="px-3 py-8 text-center text-[11px] text-fg-dim">
 						{emptyText}
 						{filtered && (
 							<button
 								type="button"
 								className="mt-2 block w-full text-fg-muted underline-offset-2 hover:underline"
-								onClick={() =>
-									setView({ filter: "all", provider: "", search: "" })
-								}
+								onClick={() => setView({ filter: "all", provider: "" })}
 							>
 								Show all sessions
 							</button>
@@ -468,7 +483,8 @@ export function SessionsPanel({
 									<SessionRow
 										key={session.session}
 										session={session}
-										current={currentSessionId}
+										current={rowChat(session, currentSessionId)}
+										opening={rowChat(session, opening)}
 										touch={touch}
 										now={now}
 										agent={
@@ -525,7 +541,7 @@ export function SessionsPanel({
 						icon={<MessageSquare size={12} />}
 						label={menuFork ? "Open fork" : "Open session"}
 						onSelect={() => {
-							onSessionSelect(menu.chat.id, "keep");
+							onSessionSelect(menu.chat.id);
 							setMenu(null);
 						}}
 					/>
@@ -622,7 +638,7 @@ function ProjectHeading({
 		>
 			<button
 				type="button"
-				className={`flex min-w-0 flex-1 items-center gap-1.5 rounded py-1 text-left text-[12px] hover:text-fg ${group.project?.here ? "font-medium text-fg" : "text-fg-muted"} ${touch ? "min-h-11" : ""}`}
+				className={`flex min-w-0 flex-1 items-center gap-1.5 rounded py-1.5 text-left text-[13px] hover:text-fg ${group.project?.here ? "font-medium text-fg" : "text-fg-muted"} ${touch ? "min-h-11" : ""}`}
 				onClick={onToggle}
 				aria-expanded={expanded}
 				title={group.project?.uri ? decodeURI(group.project.uri) : group.label}
@@ -654,7 +670,7 @@ function ProjectHeading({
 					aria-label={`Open project ${group.label}`}
 					title={`Open ${group.label} in this window`}
 				>
-					<FolderOpen size={touch ? 18 : 12} aria-hidden="true" />
+					<FolderOpen size={touch ? 18 : 14} aria-hidden="true" />
 				</button>
 			)}
 		</div>
@@ -809,11 +825,20 @@ function ChangeCount({ changes }: { changes?: FleetChanges }) {
 	);
 }
 
+// Changing the active or loading chat should only rerender its own row.
+function rowChat(session: FleetSession, id?: string) {
+	return id &&
+		(session.id === id || session.forks.some((fork) => fork.id === id))
+		? id
+		: undefined;
+}
+
 /** A session with its forks. The list holds thousands and the host reports
  * every step of those that work: a row renders again when its own changes. */
 const SessionRow = memo(function SessionRow({
 	session,
 	current,
+	opening,
 	touch,
 	now,
 	agent,
@@ -822,12 +847,13 @@ const SessionRow = memo(function SessionRow({
 	onMenu,
 }: {
 	session: FleetSession;
-	current: string;
+	current?: string;
+	opening?: string;
 	touch: boolean;
 	now: Date;
 	agent?: string;
 	project?: string;
-	onOpen: (id: string, disposition?: TabDisposition) => void;
+	onOpen: (id: string) => void;
 	onMenu: (
 		event: { clientX: number; clientY: number },
 		session: FleetSession,
@@ -853,13 +879,14 @@ const SessionRow = memo(function SessionRow({
 				session={session}
 				agent={agent ? { id: session.provider, name: agent } : undefined}
 				active={session.id === current}
+				opening={session.id === opening}
 				touch={touch}
 				onOpen={onOpen}
 				onMenu={onMenu}
 			>
 				<div className="flex min-w-0 items-baseline gap-2">
 					<span
-						className={`min-w-0 flex-1 truncate text-[12px] leading-snug ${session.unread && !busy ? "font-semibold text-fg" : ""}`}
+						className={`min-w-0 flex-1 truncate text-[13px] leading-snug ${session.unread && !busy ? "font-semibold text-fg" : ""}`}
 					>
 						{session.title}
 					</span>
@@ -906,13 +933,14 @@ const SessionRow = memo(function SessionRow({
 					session={session}
 					fork
 					active={fork.id === current}
+					opening={fork.id === opening}
 					touch={touch}
 					onOpen={onOpen}
 					onMenu={onMenu}
 				>
 					<div className="flex min-w-0 items-center gap-2">
 						<span
-							className={`min-w-0 flex-1 truncate text-[12px] leading-snug ${fork.unread && fork.state === "idle" ? "font-semibold text-fg" : ""}`}
+							className={`min-w-0 flex-1 truncate text-[13px] leading-snug ${fork.unread && fork.state === "idle" ? "font-semibold text-fg" : ""}`}
 						>
 							{fork.title}
 						</span>
@@ -932,6 +960,7 @@ function ChatRow({
 	fork,
 	agent,
 	active,
+	opening,
 	touch,
 	onOpen,
 	onMenu,
@@ -942,8 +971,9 @@ function ChatRow({
 	fork?: boolean;
 	agent?: { id: string; name: string };
 	active: boolean;
+	opening: boolean;
 	touch: boolean;
-	onOpen: (id: string, disposition?: TabDisposition) => void;
+	onOpen: (id: string) => void;
 	onMenu: (
 		event: { clientX: number; clientY: number },
 		session: FleetSession,
@@ -963,14 +993,10 @@ function ChatRow({
 		>
 			<button
 				type="button"
-				className={`flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 text-left ${touch ? "min-h-11 py-2" : "py-1"}`}
-				onClick={() => onOpen(chat.id, touch ? "keep" : "preview")}
-				onDoubleClick={() => onOpen(chat.id, "keep")}
+				className={`flex min-w-0 flex-1 items-start gap-2 rounded-md px-2 text-left ${touch ? "min-h-11 py-2" : "py-1.5"}`}
+				onClick={() => onOpen(chat.id)}
 				onKeyDown={(event) => {
-					if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-						event.preventDefault();
-						onOpen(chat.id, "keep");
-					} else if (
+					if (
 						event.key === "ContextMenu" ||
 						(event.key === "F10" && event.shiftKey)
 					) {
@@ -985,14 +1011,24 @@ function ChatRow({
 				}}
 				title={agent ? `${chat.title} · ${agent.name}` : chat.title}
 				aria-current={active ? "page" : undefined}
+				aria-busy={opening || undefined}
 			>
 				<span className="mt-[3px] flex">
-					<StatusIcon
-						state={chat.state}
-						unread={chat.unread}
-						fork={fork}
-						agent={agent}
-					/>
+					{opening ? (
+						<span role="status">
+							<Loader2 size={12} className="animate-spin" aria-hidden="true" />
+							<span className="sr-only">
+								Opening {session.project?.displayName || chat.title}…
+							</span>
+						</span>
+					) : (
+						<StatusIcon
+							state={chat.state}
+							unread={chat.unread}
+							fork={fork}
+							agent={agent}
+						/>
+					)}
 				</span>
 				<div className="min-w-0 flex-1">{children}</div>
 			</button>
@@ -1024,7 +1060,7 @@ function SessionRequests({
 	onOpen,
 }: {
 	session: FleetSession;
-	onOpen: (id: string, disposition?: TabDisposition) => void;
+	onOpen: (id: string) => void;
 }) {
 	const act = useSessionAction();
 	const requests = useSessionInputNeeded(session.session).filter(answerable);
@@ -1095,7 +1131,7 @@ function SessionRequests({
 					<button
 						type="button"
 						className={`${button} border-border text-fg-muted hover:bg-bg-hover hover:text-fg`}
-						onClick={() => onOpen(request.chat, "keep")}
+						onClick={() => onOpen(request.chat)}
 					>
 						Answer…
 					</button>
@@ -1104,7 +1140,7 @@ function SessionRequests({
 					<button
 						type="button"
 						className="text-[11px] text-fg-dim hover:text-fg"
-						onClick={() => onOpen(request.chat, "keep")}
+						onClick={() => onOpen(request.chat)}
 					>
 						+{requests.length - 1} more
 					</button>

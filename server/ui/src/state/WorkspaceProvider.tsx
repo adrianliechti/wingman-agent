@@ -1,4 +1,10 @@
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+	useEffect,
+	useState,
+	useSyncExternalStore,
+	type ReactNode,
+} from "react";
+import { protectComposerDrafts, type ComposerDrafts } from "./composerDrafts";
 import { WorkspaceContext, type SettingsPatch } from "./workspaceContext.ts";
 import {
 	projectHref,
@@ -7,7 +13,14 @@ import {
 } from "./workspaceClient.ts";
 import { useRootAgents } from "../hooks/useAgents.ts";
 
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
+export function WorkspaceProvider({
+	children,
+	composerDrafts,
+}: {
+	children: ReactNode;
+	composerDrafts: ComposerDrafts;
+}) {
+	useEffect(() => protectComposerDrafts(composerDrafts), [composerDrafts]);
 	const client = workspaceClient();
 	const replaced = useSyncExternalStore(
 		client.subscribeConnection,
@@ -30,9 +43,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 			...current,
 			[key]: { ...current[key], ...patch },
 		}));
-	// initializeWorkspace owns the connection. Stopping it on unmount would let
-	// StrictMode's remount fail in-flight reads.
-	const value = { backend, selectBackend, drafts, setDraft };
+	const value = { backend, selectBackend, drafts, setDraft, composerDrafts };
 	return (
 		<WorkspaceContext value={value}>
 			{children}
@@ -42,7 +53,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 					className="fixed bottom-4 left-1/2 z-[150] flex max-w-lg -translate-x-1/2 items-center gap-4 rounded-lg border border-border bg-bg-elevated p-4 text-sm text-fg shadow-xl"
 				>
 					<span>
-						This workspace was reopened. Copy any unsaved edits before
+						This workspace was reopened. Copy any unsent messages before
 						reloading.
 					</span>
 					<button

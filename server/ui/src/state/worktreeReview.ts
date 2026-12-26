@@ -11,12 +11,7 @@ export function worktreeState(item: Worktree): string {
 	return item.changes ? "Modified" : "Clean";
 }
 
-export function blockedReason(
-	file: WorktreeFile,
-	dirtyPaths: ReadonlySet<string>,
-): string {
-	if (dirtyPaths.has(file.path))
-		return "Save your editor changes before applying this file.";
+export function blockedReason(file: WorktreeFile): string {
 	return file.conflict ?? "";
 }
 
@@ -24,11 +19,11 @@ export function blockedReason(
 // already applied by hand can still be cleared from an agent's pending set.
 export function selectableFiles(
 	files: WorktreeFile[],
-	dirtyPaths: ReadonlySet<string>,
+
 	agent: boolean,
 ): WorktreeFile[] {
 	return files.filter(
-		(file) => !blockedReason(file, dirtyPaths) && (agent || !file.identical),
+		(file) => !blockedReason(file) && (agent || !file.identical),
 	);
 }
 

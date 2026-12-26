@@ -21,12 +21,6 @@ function applyScheme(scheme: ColorScheme) {
 	root.dataset.theme = scheme;
 	root.style.colorScheme = scheme;
 	root.classList.toggle("dark", scheme === "dark");
-	const favicon = document.querySelector<HTMLLinkElement>(
-		"link[data-wingman-favicon]",
-	);
-	if (favicon) {
-		favicon.href = scheme === "dark" ? "/icon_dark.svg" : "/icon_light.svg";
-	}
 }
 
 function notify() {

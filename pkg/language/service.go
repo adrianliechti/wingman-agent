@@ -6,15 +6,12 @@ import (
 	"sync"
 
 	"github.com/adrianliechti/wingman-agent/pkg/lsp"
-	"github.com/adrianliechti/wingman-agent/pkg/treesitter"
 )
 
-// Service owns the code-intelligence backends for one workspace. It is the
-// only layer that chooses between language-server and structural results.
+// Service shares language servers between agent tools and edit diagnostics.
 type Service struct {
 	root    string
 	manager *lsp.Manager
-	syntax  *treesitter.Workspace
 
 	lifeMu sync.RWMutex
 	closed bool
@@ -24,7 +21,6 @@ func New(root string, servers ...lsp.Server) *Service {
 	return &Service{
 		root:    root,
 		manager: lsp.NewManager(root, servers...),
-		syntax:  treesitter.NewWorkspace(root),
 	}
 }
 

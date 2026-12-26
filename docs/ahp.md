@@ -53,7 +53,7 @@ on both `127.0.0.1` and `::1`, so `localhost` works whichever address a client
 resolves it to, and validates the request Host. It accepts clients that send no `Origin`
 (native clients), the same-origin Web UI, and desktop web views with their own
 URL schemes such as `vscode-file://`. Other websites, including sandboxed
-`Origin: null` frames, are rejected. `/lsp` accepts only the same-origin Web UI.
+`Origin: null` frames, are rejected.
 
 ## One host for every project
 
@@ -100,7 +100,7 @@ changesets, and is the directory its sessions work in. Sessions carry it as
 the protocol's `project` (`uri` and `displayName`), with links in the
 directory resolved; a directory reached through a link opens the project it
 leads to. On `wingman server` each browser window shows one project, and its
-web UI, `/lsp` and REST routes describe that project. The project of
+web UI and REST routes describe that project. The project of
 the start directory stays open; others open when a window or a session names
 them and close like any project once idle. A window's REST routes refuse the
 chats of other projects.
@@ -157,7 +157,7 @@ preferences belong to the server and apply to all windows. In the desktop app,
 there.
 
 Every launch of the desktop app is a process of its own, but all of them share
-one host. The first window that opens a folder starts the host in the
+one host. The first window starts the host in the
 background, from the same executable (`--background-host`), and the host
 announces its loopback address and a random token in
 `WINGMAN_HOME/app/host.json` (0600). A window forwards its page, API and
@@ -170,15 +170,18 @@ removes its state under the same lock, so it never stops while a window
 connects. A window of another build stops an unused host and starts its own,
 and uses a host in use as it is. A window whose host died starts another, and
 its page reloads its project there. **New Window** opens another window in the
-same process on macOS and Windows. Each window has its own renderer. A window
-whose address names no `project` shows the start page.
+same process on macOS and Windows. Each window has its own renderer. A new
+desktop window loads the embedded UI, requests its own session folder with
+`POST /app/workspaces/new` and puts that folder in the `project` parameter before
+connecting. Reloading the window keeps the same project. The workspace response
+marks managed folders with `sessionFolder`, and AHP lists their sessions with
+`_meta["wingman.sessionFolder"]` so clients can explain what deletion removes.
 
 In the server package, `Host` owns connections, ordered publication, saved
 session identities, and the project registry. `Project` owns the workspace,
 agents, controllers, terminals, watches, and changesets. `Server` is the web
 adapter: HTTP routing, browser preferences, preview hosting, and the embedded
-UI. Its editor state owns browser LSP document ownership and external-source
-permissions. Language servers remain workspace resources.
+UI. Language servers remain workspace resources.
 The standalone host opens projects without constructing a web server.
 
 Both `Server` and each backend hold an explicit `Project` reference. HTTP
@@ -247,13 +250,8 @@ an agent or automatically replay uncertain terminal input.
 | Endpoint | Browser responsibilities | Host responsibilities |
 | --- | --- | --- |
 | `/ahp` | Render sessions/chat/terminals and changes; submit actions | Own agents, queues, approvals, PTYs, watches, and changesets |
-| `/lsp?instance=…` | Synchronize open buffers; request language features; review/apply edits | Route LSP requests to the language servers on `PATH` and structural fallbacks |
 
-Each WebSocket text frame contains one complete UTF-8 JSON message. AHP and LSP
-use JSON-RPC 2.0. Native language servers retain their Content-Length framing
-on stdio. The `instance` value comes from
-`/api/workspace`; it prevents an old browser from sending operations to a
-replacement workspace. It is an identity check, not an authentication token.
+Each WebSocket text frame contains one complete UTF-8 JSON-RPC 2.0 message.
 
 The former session-command/event, terminal, LSP-operation, file, diff, and AI
 editor HTTP routes are removed. HTTP still serves the UI, workspace discovery,
@@ -495,8 +493,9 @@ files remain available through the streaming content URL. The file tree derives
 paths and directory flags, applies its UI filtering locally, and no longer
 transfers unused entry sizes. Language and text sizes are derived locally.
 
-The former batch-save API had no UI callers and has been deleted. Multi-file
-editor changes remain unsaved buffers; each save retains its own conflict check.
+The browser displays read-only source and diff views. Inline requests use
+the ordinary chat path with the file name, line range and a snapshot of the
+selected text. Removed lines use the original file's numbering.
 File picker, text search and reveal use the REST routes above; upstream
 `completions` targets chat input and attachments, not workspace search.
 
@@ -560,46 +559,13 @@ preserves those attachments through draft recovery
 and delivery. Draft chats use the workspace catalogue until a session exists.
 `/compact` is offered as a command when the backend can compact.
 
-## LSP scope
+## Language servers
 
-A language server is one of the definitions in the README's language server
-table or of a personal plugin's `.lsp.json`, chosen by file extension and run
-from `PATH` in the project directory. It starts with the first request for a
-file it handles from the editor or after an agent edit. Opening a project
-alone does not start a server.
-
-LSP uses full-document synchronization with increasing versions and UTF-16
-positions. Unsaved buffers are restored after reconnect. Editor buffers are
-kept current in order; a request never pushes its own, possibly older, copy to
-the language server. When several connections edit one file, each request is
-answered for its own connection's buffer, closing one restores another's, and
-an edit computed while another connection's buffer took over answers -32801.
-Each language-server session subscribes to filesystem notifications for its
-registered `workspace/didChangeWatchedFiles` patterns and documents it opens
-from disk. External edits refresh those documents, and deletion closes them.
-Editor-owned buffers continue to follow their editor connection. File watching
-works in the terminal and web clients and ends when the language server exits.
-Supported requests cover
-completion/resolve, hover, definitions, implementations, references, signatures,
-symbols, highlights, folding, semantic tokens, rename, code actions/resolve,
-commands, formatting, inlay hints, and pull diagnostics of an open document.
-Workspace diagnostics (`workspace/diagnostic` and its refresh) are not
-offered. Type-aware methods
-return their empty result for files that no language server covers; structural
-methods use tree-sitter fallbacks. Cancellation uses `$/cancelRequest` and
-answers -32800; timeouts answer -32803, and language-server error codes pass
-through. The gateway also implements LSP 3.18 `workspace/textDocumentContent`
-for read-only external source files explicitly returned by language servers;
-this does not require those servers to implement 3.18.
-
-`workspace/executeCommand` accepts only commands the language server provides
-and carries `textDocument` to select the underlying language service. A
-`workspace/applyEdit` the server sends while the command runs is forwarded to the
-browser for review, and the server receives the user's decision; the command's
-two-minute limit pauses during the review. Edit metadata retains revision checks
-and multi-file review, and document versions in edits are the editor's.
-`wingman/documentCapabilities` reports the selected file's capabilities. Edit
-results carry optional `_wingman` metadata.
+Wingman uses the project's language servers for diagnostics after agent
+edits. It chooses a server by file extension from the
+[configured definitions](../README.md#language-servers) or a personal
+plugin's `.lsp.json`. The first agent edit to a file the server handles starts
+it. Native language servers use Content-Length framing on stdio.
 
 ## SDK provenance
 
@@ -688,8 +654,7 @@ session timed out. [Conformance suite revision](https://github.com/microsoft/age
 Tests exercise the official pinned TypeScript SDK and the released 1.0 npm SDK
 against the Go host, including shared sessions, actions, typed questions,
 queues, compatibility, terminals, resource watches, and real Git changesets.
-LSP tests cover real WebSockets, unsaved buffer versions, cancellation, and
-workspace confinement. Browser tests cover the complete UI flows.
+Browser tests cover the complete UI flows.
 
 ```bash
 go test -race ./server ./pkg/lsp ./pkg/terminal

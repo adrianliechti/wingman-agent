@@ -372,6 +372,11 @@ func TestGitAPIHistoryAndCompare(t *testing.T) {
 	if len(history) != 3 || !foundFeature || !foundUnreferenced || initialHash == "" {
 		t.Fatalf("history = %+v", history)
 	}
+	insights := workspaceAPI(t, app, http.MethodGet, "/api/workspace/insights", "")
+	if insights.Code != http.StatusNotFound {
+		t.Fatalf("removed insights route returned %d: %s", insights.Code, insights.Body)
+	}
+
 	rootComparison := getGitComparison(t, web.URL, ":empty", initialHash, "direct")
 	if len(rootComparison.Files) != 1 || rootComparison.Files[0].Path != "base.txt" || rootComparison.Files[0].Status != "added" {
 		t.Fatalf("root comparison = %+v", rootComparison)

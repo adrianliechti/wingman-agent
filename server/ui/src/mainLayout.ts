@@ -1,17 +1,25 @@
+import type { FileSearch } from "./api/search";
 import type { CompareMode, DiffLayer } from "./types/protocol";
 import type { TabDisposition } from "./types/tabs";
 
-export interface CenterTab {
+export interface TurnReference {
+	sessionId: string;
+	id: string;
+	path?: string;
+}
+
+export interface WorkspaceTab {
 	id: string;
 	type:
-		| "chat"
+		| "files"
+		| "changes"
+		| "tasks"
 		| "file"
 		| "diff"
 		| "compare"
 		| "terminal"
 		| "browser"
-		| "task"
-		| "connections";
+		| "task";
 	label: string;
 	path?: string;
 	diffLayer?: DiffLayer;
@@ -21,42 +29,51 @@ export interface CenterTab {
 	line?: number;
 	column?: number;
 	navigationKey?: number;
-	external?: boolean;
+	find?: FileSearch;
+
 	sessionId?: string;
-	backendId?: string;
 	terminalId?: string;
 	taskId?: string;
+	changes?: TurnReference;
 	preview?: boolean;
-	pane?: "right";
 }
 
-export type PaneSide = "left" | "right";
-
-export function paneOf(tab: CenterTab): PaneSide {
-	return tab.pane === "right" ? "right" : "left";
+export function tabSession(tab: WorkspaceTab) {
+	return tab.changes?.sessionId ?? tab.sessionId;
 }
 
-export const chatTabId = (sessionId: string) => `chat:${sessionId}`;
+export type WorkspaceMode = "closed" | "split" | "fullscreen";
 
-export function draftChatTab(
+// Keep the original draft record shape and IDs for existing IndexedDB entries.
+// The composer keeps this identity when the server allocates a session ID.
+export interface SessionTarget {
+	id: string;
+	type: "chat";
+	label: string;
+	backendId?: string;
+	sessionId?: string;
+}
+
+export const sessionDraftId = (sessionId: string) => `chat:${sessionId}`;
+
+export function draftSession(
 	backendId = "wingman",
 	nonce: string = crypto.randomUUID(),
-): CenterTab {
+): SessionTarget {
 	return {
 		id: `draft:${backendId}:${nonce}`,
 		type: "chat",
-		label: "Agent",
+		label: "New session",
 		backendId,
 		sessionId: "",
 	};
 }
 
-export function placeCenterTab(
-	current: CenterTab[],
-	candidate: CenterTab,
+export function placeWorkspaceTab(
+	current: WorkspaceTab[],
+	candidate: WorkspaceTab,
 	disposition: TabDisposition,
-	dirtyPaths: ReadonlySet<string>,
-): { tabs: CenterTab[]; replaced?: CenterTab } {
+): { tabs: WorkspaceTab[]; replaced?: WorkspaceTab } {
 	const existingIndex = current.findIndex((tab) => tab.id === candidate.id);
 	if (existingIndex >= 0) {
 		const existing = current[existingIndex];
@@ -66,39 +83,34 @@ export function placeCenterTab(
 		return { tabs };
 	}
 
-	const placed: CenterTab = {
+	const placed: WorkspaceTab = {
 		...candidate,
 		preview: disposition === "preview" || undefined,
 	};
-	if (disposition === "keep") return { tabs: [...current, placed] };
+	// Files stands in for a document until one opens, which takes its place.
+	const standsIn = (tab: WorkspaceTab) =>
+		candidate.type === "file" && tab.type === "files";
+	const add = (tabs: WorkspaceTab[]) =>
+		tabs.some(standsIn)
+			? tabs.map((tab) => (standsIn(tab) ? placed : tab))
+			: [...tabs, placed];
+	if (disposition === "keep") return { tabs: add(current) };
 
-	const previewIndex = current.findIndex(
-		(tab) => tab.preview && paneOf(tab) === paneOf(placed),
-	);
-	if (previewIndex < 0) return { tabs: [...current, placed] };
+	const previewIndex = current.findIndex((tab) => tab.preview);
+	if (previewIndex < 0) return { tabs: add(current) };
 	const previous = current[previewIndex];
-	if (
-		previous.type === "file" &&
-		previous.path &&
-		dirtyPaths.has(previous.path)
-	) {
-		const tabs = current.map((tab, index) =>
-			index === previewIndex ? { ...tab, preview: undefined } : tab,
-		);
-		return { tabs: [...tabs, placed] };
-	}
 	const tabs = [...current];
 	tabs[previewIndex] = placed;
-	return { tabs, replaced: previous };
+	return { tabs: tabs.filter((tab) => !standsIn(tab)), replaced: previous };
 }
 
 // Reorders a tab to the given strip position; the target index is expressed
 // against the pre-removal list, as drop indicators report it.
 export function moveTab(
-	current: CenterTab[],
+	current: WorkspaceTab[],
 	tabId: string,
 	index: number,
-): CenterTab[] {
+): WorkspaceTab[] {
 	const from = current.findIndex((tab) => tab.id === tabId);
 	if (from < 0) return current;
 	let to = Math.max(0, Math.min(index, current.length));
@@ -107,80 +119,5 @@ export function moveTab(
 	const next = [...current];
 	const [tab] = next.splice(from, 1);
 	next.splice(to, 0, tab);
-	return next;
-}
-
-export type LayoutState = {
-	tabs: CenterTab[];
-	activeTabId: string;
-	leftActiveId: string;
-	rightActiveId: string;
-	currentSessionId: string;
-};
-export type LayoutAction =
-	| {
-			type: "tabs";
-			value: CenterTab[] | ((previous: CenterTab[]) => CenterTab[]);
-	  }
-	| { type: "activate"; id: string }
-	| { type: "mapTabs"; transform: (tab: CenterTab) => CenterTab };
-
-export function layoutReducer(
-	state: LayoutState,
-	action: LayoutAction,
-): LayoutState {
-	const next = { ...state };
-	switch (action.type) {
-		case "tabs":
-			next.tabs =
-				typeof action.value === "function"
-					? action.value(state.tabs)
-					: action.value;
-			if (next.tabs === state.tabs) return state;
-			break;
-		case "activate":
-			if (action.id === state.activeTabId) return state;
-			next.activeTabId = action.id;
-			break;
-		case "mapTabs": {
-			next.tabs = state.tabs.map(action.transform);
-			// Tab IDs can change when files move or an untitled file is saved.
-			// Remap every selection before repairing the layout.
-			const ids = new Map(
-				state.tabs.map((tab, i) => [tab.id, next.tabs[i].id]),
-			);
-			next.activeTabId = ids.get(state.activeTabId) ?? state.activeTabId;
-			next.leftActiveId = ids.get(state.leftActiveId) ?? state.leftActiveId;
-			next.rightActiveId = ids.get(state.rightActiveId) ?? state.rightActiveId;
-			break;
-		}
-	}
-	if (!next.tabs.some((tab) => paneOf(tab) === "left"))
-		next.tabs = next.tabs.map((tab) => ({ ...tab, pane: undefined }));
-	const active =
-		next.tabs.find((tab) => tab.id === next.activeTabId) ?? next.tabs[0];
-	next.activeTabId = active?.id ?? "";
-	const left = next.tabs.filter((tab) => paneOf(tab) === "left");
-	const right = next.tabs.filter((tab) => paneOf(tab) === "right");
-	next.leftActiveId =
-		active && paneOf(active) === "left"
-			? active.id
-			: (left.find((tab) => tab.id === next.leftActiveId)?.id ??
-				left[0]?.id ??
-				"");
-	next.rightActiveId =
-		active && paneOf(active) === "right"
-			? active.id
-			: (right.find((tab) => tab.id === next.rightActiveId)?.id ??
-				right[0]?.id ??
-				"");
-	if (active?.type === "chat") next.currentSessionId = active.sessionId ?? "";
-	else if (
-		!next.tabs.some(
-			(tab) => tab.type === "chat" && tab.sessionId === next.currentSessionId,
-		)
-	)
-		next.currentSessionId =
-			next.tabs.find((tab) => tab.type === "chat")?.sessionId ?? "";
 	return next;
 }

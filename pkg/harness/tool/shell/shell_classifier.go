@@ -83,7 +83,7 @@ func isDangerousShellAnalysis(analysis shellAnalysis, dialect shellDialect) bool
 	}
 	command := analysis.command
 	syntax := analysis.syntax
-	// Tree-sitter blanks literal heredoc data while retaining line boundaries
+	// The parser blanks literal heredoc data while retaining line boundaries
 	// and executable expansions from unquoted bodies.
 	statements := syntax.statements
 	if hasVulnerableWindowsPath(command) || hasDangerousZshSyntax(command) ||

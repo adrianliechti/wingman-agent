@@ -25,9 +25,7 @@ const (
 
 var ErrUnsupported = errors.New("terminal sessions are not supported on this platform")
 
-// Terminal is a running command attached to a pseudo-terminal. Each platform
-// builds one its own way — Unix over creack/pty and an exec.Cmd, Windows over
-// ConPTY — but Session only needs this platform-neutral surface.
+// Terminal is a running command attached to a Unix PTY or Windows ConPTY.
 type Terminal interface {
 	// Read and Write move terminal I/O. Read returns io.EOF (or another error)
 	// once the process exits and the master side drains.

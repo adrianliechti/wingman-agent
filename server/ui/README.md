@@ -21,9 +21,14 @@ Vite uses Oxc for React transforms, including automatic memoization through
 `oxc-transform-react`. This native React Compiler integration is experimental;
 keep its version compatible with `@vitejs/plugin-react` when updating dependencies.
 
-Mermaid 13 previews use `@mermaid-js/mermaid-max` to load diagram renderers
-and layout engines on demand. Flowcharts default to ELK, and light and dark
-color themes follow the app.
+File previews and chat use TanStack Markdown. TanStack Highlight colors
+code fences, source files and unified diffs. Mermaid diagrams display as
+source. Files and diffs share virtualized line rendering. Line comments
+join the current chat draft as cards with a snapshot of the selected code.
+
+Search and the file tree's `?` filter stream workspace matches from the same
+endpoint. The file viewer runs regular expressions and large searches in a
+worker so they can be cancelled without blocking the UI.
 
 ## Frontend development
 
@@ -53,5 +58,5 @@ npm run build
 
 For browser tests, install Chromium with `npx playwright install chromium`,
 then run `npm run test:web` after building the assets. The browser fixture uses
-a local fake model and needs no model account. Some editor checks also need
-`gopls` installed. `E2E_GREP` selects tests by name.
+a local fake model and needs no model account.
+`E2E_GREP` selects tests by name.

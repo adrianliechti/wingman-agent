@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { ChevronDown, RefreshCw } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { SettingsPatch } from "../state/workspaceContext.ts";
 import type { SessionSettings } from "../state/sessionStore.ts";
@@ -8,12 +8,18 @@ import { useToast } from "./ui/Feedback";
 import { FloatingSurface } from "./ui/Floating";
 
 interface Props {
+	disabled?: boolean;
 	settings: SessionSettings;
 	setSettings: (patch: SettingsPatch) => Promise<void>;
 	retryModels: () => Promise<void>;
 }
 
-export function ModelPicker({ settings, setSettings, retryModels }: Props) {
+export function ModelPicker({
+	settings,
+	setSettings,
+	retryModels,
+	disabled,
+}: Props) {
 	const toast = useToast();
 	const models = settings.models;
 	const model = settings.model;
@@ -120,12 +126,13 @@ export function ModelPicker({ settings, setSettings, retryModels }: Props) {
 	if (!model) return null;
 
 	return (
-		<div data-composer-model className="relative min-w-0 max-w-[260px]">
+		<div data-composer-model className="relative ml-auto min-w-0 max-w-[260px]">
 			<button
 				ref={setButton}
 				type="button"
+				disabled={disabled}
 				onClick={toggle}
-				className="picker-control flex items-center gap-1 px-2 h-7 rounded text-[11.5px] text-fg-muted hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors max-w-full"
+				className="picker-control flex items-center gap-1.5 px-2 h-7 rounded-md text-[12px] text-fg-muted hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors max-w-full"
 				title={`${model} · ${effort}`}
 				aria-haspopup="dialog"
 				aria-expanded={open}
@@ -137,9 +144,10 @@ export function ModelPicker({ settings, setSettings, retryModels }: Props) {
 						<span className="capitalize text-fg-dim">{effort}</span>
 					</>
 				)}
+				<ChevronDown size={13} className="shrink-0 text-fg-dim" />
 			</button>
 			<FloatingSurface
-				open={open}
+				open={open && !disabled}
 				onOpenChange={setOpen}
 				reference={button}
 				placement="top-start"

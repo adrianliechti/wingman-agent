@@ -122,6 +122,9 @@ func parseSessionTime(stamp string) time.Time {
 
 func (a *Session) summary() types.SessionSummary {
 	summary := types.SessionSummary{Resource: a.resource, Provider: a.state.Provider, Title: a.state.Title, Status: a.state.Status, Activity: a.state.Activity, CreatedAt: a.created, ModifiedAt: a.modified, Project: a.state.Project, WorkingDirectories: a.state.WorkingDirectories, DefaultChat: a.state.DefaultChat, Chats: []types.SessionChatSummary{}}
+	if a.project != nil {
+		summary.Meta = sessionFolderMeta(a.project.sessionFolder != nil)
+	}
 	modified := parseSessionTime(a.modified)
 	for i, ch := range a.chats {
 		status := ch.chat.Status

@@ -42,8 +42,7 @@ front matter.
 
 ### Recover agent changes
 
-Open **Worktrees** from **Changes**, or choose **Manage worktrees** in the
-command palette. On a phone, open **Worktrees** from the sessions menu.
+Open **Worktrees** from **Changes**, or choose **Manage worktrees** in **Search**.
 A finished agent with saved edits also has a **Review worktree changes**
 button in its task tab.
 
@@ -51,8 +50,8 @@ button in its task tab.
    interrupted checkout and removes its temporary copy. Running agents keep
    their checkout locked.
 2. Review how each file would change in this workspace. For a conflict,
-   the diff shows the agent's original edit. Conflicts, protected files and
-   unsaved editor buffers are skipped. Binary and large files need an
+   the diff shows the agent's original edit. Conflicts and protected files
+   are skipped. Binary and large files need an
    explicit selection.
 3. Apply the selected files as uncommitted edits. Rerun your checks on the
    combined result. If a reviewed file changed, refresh and review it again.
@@ -95,8 +94,8 @@ already held elsewhere. Otherwise Wingman prints where your work is and how
 to continue it. Sessions of all worktrees of a
 repository share one list, so you can resume them from any of them.
 
-In the web and desktop apps choose **New → Worktree**, give it a name and
-choose **Create and open**. Use **Original workspace** to go back. Named
+In the web and desktop apps, choose **Changes → Worktrees** in the workspace.
+Give it a name and choose **Create and open**. Use **Original workspace** to go back. Named
 worktrees stay available until you remove them. Choose **Review** from the
 destination workspace to copy selected changes since the common ancestor,
 including commits and work in progress. The source files and branch stay

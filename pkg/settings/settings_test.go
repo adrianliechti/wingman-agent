@@ -20,15 +20,11 @@ func TestSettingsDefaultAndUpdate(t *testing.T) {
 	if len(initial.Workspaces) != 0 {
 		t.Fatalf("initial workspaces = %q, want none", initial.Workspaces)
 	}
-	if initial.WindowTerminalPosition != WindowTerminalPositionTab {
-		t.Fatalf("window.terminal.position = %q, want tab", initial.WindowTerminalPosition)
-	}
 	if initial.WindowSidebarPosition != WindowSidebarPositionRight {
 		t.Fatalf("window.sidebar.position = %q, want right", initial.WindowSidebarPosition)
 	}
 
 	updated, err := Update(func(value *Settings) {
-		value.WindowTerminalPosition = WindowTerminalPositionBottom
 		value.WindowSidebarPosition = WindowSidebarPositionLeft
 		value.AddWorkspace("first")
 	})
@@ -41,12 +37,6 @@ func TestSettingsDefaultAndUpdate(t *testing.T) {
 	loaded, err := Load()
 	if err != nil {
 		t.Fatal(err)
-	}
-	if loaded.WindowTerminalPosition != WindowTerminalPositionBottom {
-		t.Fatalf(
-			"window.terminal.position = %q, want bottom",
-			loaded.WindowTerminalPosition,
-		)
 	}
 	if loaded.WindowSidebarPosition != WindowSidebarPositionLeft {
 		t.Fatalf("window.sidebar.position = %q, want left", loaded.WindowSidebarPosition)
@@ -64,9 +54,6 @@ func TestSettingsDefaultAndUpdate(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !strings.Contains(string(data), `"window.terminal.position": "bottom"`) {
-		t.Fatalf("window.terminal.position was omitted from %s", data)
 	}
 	if !strings.Contains(string(data), `"window.sidebar.position": "left"`) {
 		t.Fatalf("window.sidebar.position was omitted from %s", data)
@@ -86,9 +73,6 @@ func TestSettingsMissingWindowPreferencesUseDefaults(t *testing.T) {
 	loaded, err := Load()
 	if err != nil {
 		t.Fatal(err)
-	}
-	if loaded.WindowTerminalPosition != WindowTerminalPositionTab {
-		t.Fatal("missing window.terminal.position did not default to tab")
 	}
 	if loaded.WindowSidebarPosition != WindowSidebarPositionRight {
 		t.Fatal("missing window.sidebar.position did not default to right")
@@ -114,22 +98,24 @@ func TestSettingsInvalidSidebarPositionDefaultsToRight(t *testing.T) {
 	}
 }
 
-func TestSettingsInvalidTerminalPositionDefaultsToTab(t *testing.T) {
+func TestSettingsIgnoreRetiredTerminalPosition(t *testing.T) {
 	home := testenv.WingmanHome(t)
-	if err := os.WriteFile(
-		filepath.Join(home, "config.json"),
-		[]byte(`{"window.terminal.position":"side"}`),
-		0o600,
-	); err != nil {
+	path := filepath.Join(home, "config.json")
+	if err := os.WriteFile(path, []byte(`{"window.terminal.position":"bottom","workspaces":["first"],"window.sidebar.position":"left"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	loaded, err := Load()
+	updated, err := Update(func(value *Settings) {
+		value.AddWorkspace("second")
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.WindowTerminalPosition != WindowTerminalPositionTab {
-		t.Fatalf("invalid position defaulted to %q, want tab", loaded.WindowTerminalPosition)
+	if updated.WindowSidebarPosition != WindowSidebarPositionLeft || len(updated.Workspaces) != 2 || updated.Workspaces[1] != "first" {
+		t.Fatalf("lost existing preferences: %+v", updated)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || strings.Contains(string(data), "window.terminal.position") {
+		t.Fatalf("retired position was retained: %s, %v", data, err)
 	}
 }
 

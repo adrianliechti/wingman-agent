@@ -24,7 +24,7 @@ test("worktree names stay a single component", () => {
 		assert.equal(validWorktreeName(name), false, name);
 });
 
-test("conflicts and unsaved editors cannot be applied, identical agent changes can be retired", () => {
+test("conflicts cannot be applied, identical agent changes can be retired", () => {
 	const file = {
 		path: "normal.txt",
 		status: "M",
@@ -33,18 +33,15 @@ test("conflicts and unsaved editors cannot be applied, identical agent changes c
 	} as const;
 	const files: WorktreeFile[] = [
 		file,
-		{ ...file, path: "unsaved.txt" },
 		{ ...file, path: "conflict.txt", conflict: "same lines" },
 		{ ...file, path: "same.txt", identical: true },
 	];
-	const dirty = new Set(["unsaved.txt"]);
 	assert.deepEqual(
-		selectableFiles(files, dirty, true).map((f) => f.path),
+		selectableFiles(files, true).map((f) => f.path),
 		["normal.txt", "same.txt"],
 	);
-	assert.deepEqual(selectableFiles(files, dirty, false), [file]);
-	assert.equal(blockedReason(files[2], dirty), "same lines");
-	assert.match(blockedReason(files[1], dirty), /Save/);
+	assert.deepEqual(selectableFiles(files, false), [file]);
+	assert.equal(blockedReason(files[1]), "same lines");
 });
 
 test("agent changes remain distinguishable after the private checkout disappears", () => {

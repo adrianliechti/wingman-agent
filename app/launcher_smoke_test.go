@@ -98,13 +98,11 @@ func (h *testHosts) start(dir string) (hostInfo, error) {
 }
 
 func newTestApp(hosts *testHosts) *App {
-	app := &App{
-		start: hosts.start,
-		openWindow: func(shell.WindowOptions) (*shell.Window, error) {
-			return nil, errors.New("no windows in tests")
-		},
+	app := newApp()
+	app.start = hosts.start
+	app.openWindow = func(shell.WindowOptions) (*shell.Window, error) {
+		return nil, errors.New("no windows in tests")
 	}
-	app.launcher = app.newLauncher()
 	return app
 }
 
@@ -201,16 +199,19 @@ func TestLauncherSmoke(t *testing.T) {
 
 	app := newTestApp(newTestHosts(t, hostsThatStay))
 
-	if rec := serve(app, "GET", "/", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Wingman Agent") {
-		t.Fatalf("start page: %d", rec.Code)
-	} else if !strings.Contains(rec.Body.String(), "--shell-window-drag: drag") {
-		t.Fatal("start page has no window drag region")
-	} else if !strings.Contains(rec.Body.String(), `data-window-chrome="windows-overlay"`) {
-		t.Fatal("start page has no app-owned Windows menu")
-	} else if !strings.Contains(rec.Body.String(), "window.shell?.platform") {
-		t.Fatal("start page does not consume the injected shell environment")
-	} else if strings.Contains(rec.Body.String(), "shell_chrome") {
-		t.Fatal("start page still depends on URL-based shell detection")
+	checkUI := func(path string) {
+		t.Helper()
+		rec := serve(app, "GET", path, "")
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="root"`) || !strings.Contains(rec.Body.String(), `src="/assets/index.js"`) {
+			t.Fatalf("window %s did not load the session UI: %d", path, rec.Code)
+		}
+	}
+	checkUI("/")
+	if rec := serve(app, "GET", "/assets/index.js", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") {
+		t.Fatalf("application bundle: %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if app.host.Load() != nil {
+		t.Fatal("loading the UI started a host before the window requested a chat")
 	}
 
 	if rec := serve(app, "GET", "/app/workspaces", ""); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "null" {
@@ -254,17 +255,8 @@ func TestLauncherSmoke(t *testing.T) {
 		t.Fatalf("the window of the other folder shows %q", got)
 	}
 
-	// A window that names its project shows it; one that names none, as a new
-	// window opens, shows the start page with its icons.
-	if rec := serve(app, "GET", "/?project="+url.QueryEscape(other), ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="root"`) {
-		t.Fatalf("the window of a project: %d", rec.Code)
-	}
-	if rec := serve(app, "GET", "/", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<title>Wingman Agent</title>") {
-		t.Fatalf("a window without a project does not show the start page: %d", rec.Code)
-	}
-	if rec := serve(app, "GET", "/app/icon_dark.svg", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<svg") {
-		t.Fatalf("start page icon: %d", rec.Code)
-	}
+	checkUI("/?project=" + url.QueryEscape(other))
+	checkUI("/?window=1")
 
 	if rec := serve(app, "GET", "/__wingman/host", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("launcher exposed a private host endpoint: %d", rec.Code)
@@ -272,8 +264,7 @@ func TestLauncherSmoke(t *testing.T) {
 }
 
 func TestLauncherRejectsRebindingAndCrossOriginCommands(t *testing.T) {
-	app := &App{}
-	handler := app.newLauncher()
+	handler := newApp()
 	for _, path := range []string{"/", "/app/workspaces", "/app/workspaces/open"} {
 		request := httptest.NewRequest("POST", "http://attacker.example"+path, nil)
 		request.Header.Set("Origin", "http://attacker.example")
@@ -551,7 +542,8 @@ func TestWindowStartsTheHostInTheBackground(t *testing.T) {
 			}
 		}
 	})
-	app := &App{start: func(dir string) (hostInfo, error) {
+	app := newApp()
+	app.start = func(dir string) (hostInfo, error) {
 		info, err := spawnHost(dir)
 		if err != nil {
 			output, _ := os.ReadFile(filepath.Join(home, "app", "host.log"))
@@ -561,8 +553,7 @@ func TestWindowStartsTheHostInTheBackground(t *testing.T) {
 		pids = append(pids, info.PID)
 		mu.Unlock()
 		return info, nil
-	}}
-	app.launcher = app.newLauncher()
+	}
 	dir := t.TempDir()
 	openFolder(t, app, dir)
 	first := app.host.Load().info
@@ -591,20 +582,25 @@ func TestWindowStartsTheHostInTheBackground(t *testing.T) {
 	}
 }
 
-func TestNewWindowOpensTheStartPage(t *testing.T) {
+func TestNewWindowHasItsOwnRenderer(t *testing.T) {
 	var opened []shell.WindowOptions
-	app := &App{
-		openWindow: func(opts shell.WindowOptions) (*shell.Window, error) {
-			opened = append(opened, opts)
-			return new(shell.Window), nil
-		},
+	app := newApp()
+	app.openWindow = func(opts shell.WindowOptions) (*shell.Window, error) {
+		opened = append(opened, opts)
+		return new(shell.Window), nil
 	}
-	app.launcher = app.newLauncher()
 	if rec := serve(app, "POST", "/app/window", "{}"); rec.Code != http.StatusNoContent {
 		t.Fatalf("new window: %d %q", rec.Code, rec.Body.String())
 	}
 	if len(opened) != 1 {
 		t.Fatalf("opened %v", opened)
+	}
+	want := "#ffffff"
+	if shell.DarkMode() {
+		want = "#191919"
+	}
+	if got := opened[0].BackgroundColor; got != want {
+		t.Fatalf("window background before first paint = %q, want %q", got, want)
 	}
 	id := opened[0].Params["window"]
 	if id == "" || app.rendererOf(id) == nil || app.rendererOf(id) != opened[0].Renderer || app.rendererOf(id) == app.renderer {
@@ -627,40 +623,42 @@ func TestNewWindowOpensTheStartPage(t *testing.T) {
 	}
 }
 
-// The start page opens a temporary chat on the shared host, starting it when
-// none runs. It is not a recent workspace.
-func TestStartPageOpensTemporaryChat(t *testing.T) {
+// Each new desktop window starts with its own session folder on one shared host.
+func TestWindowsOpenSeparateSessionFolders(t *testing.T) {
 	testenv.UserHome(t)
-	testenv.WingmanHome(t)
+	home := testenv.WingmanHome(t)
 	testGateway(t)
-	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
-		t.Setenv(name, t.TempDir())
+	hosts := newTestHosts(t, hostsThatStay)
+	app := newTestApp(hosts)
+	openChat := func() string {
+		t.Helper()
+		rec := serve(app, "POST", "/app/workspaces/new", "{}")
+		var created struct {
+			Path string `json:"path"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &created) != nil || created.Path == "" {
+			t.Fatalf("session folder: %d %q", rec.Code, rec.Body.String())
+		}
+		root, err := filepath.EvalSymlinks(filepath.Join(home, "chats"))
+		if err != nil || filepath.Dir(created.Path) != root {
+			t.Fatalf("unexpected session folder %s: %v", created.Path, err)
+		}
+		window := serve(app, "GET", "/api/workspace?project="+url.QueryEscape(created.Path), "")
+		var shown struct {
+			Name          string `json:"name"`
+			SessionFolder bool   `json:"sessionFolder"`
+		}
+		if window.Code != http.StatusOK || json.Unmarshal(window.Body.Bytes(), &shown) != nil || !shown.SessionFolder || shown.Name != "Session files" {
+			t.Fatalf("session folder's window: %d %s", window.Code, window.Body.String())
+		}
+		return created.Path
 	}
-	app := newTestApp(newTestHosts(t, hostsThatStay))
-
-	if rec := serve(app, "GET", "/", ""); !strings.Contains(rec.Body.String(), `id="temporary-dropzone"`) {
-		t.Fatal("start page offers no temporary chat")
-	}
-	rec := serve(app, "POST", "/app/temporary", "{}")
-	var created struct {
-		Path string `json:"path"`
-	}
-	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &created) != nil || created.Path == "" {
-		t.Fatalf("temporary chat: %d %q", rec.Code, rec.Body.String())
-	}
-	if _, err := os.Stat(created.Path); err != nil {
-		t.Fatalf("temporary chat has no folder: %v", err)
-	}
-	window := serve(app, "GET", "/api/workspace?project="+url.QueryEscape(created.Path), "")
-	var shown struct {
-		Name      string `json:"name"`
-		Temporary bool   `json:"temporary"`
-	}
-	if window.Code != http.StatusOK || json.Unmarshal(window.Body.Bytes(), &shown) != nil || !shown.Temporary || shown.Name != "Temporary Chat" {
-		t.Fatalf("temporary chat's window: %d %s", window.Code, window.Body.String())
+	first, second := openChat(), openChat()
+	if first == second || hosts.started.Load() != 1 {
+		t.Fatalf("opened %s and %s on %d hosts", first, second, hosts.started.Load())
 	}
 	if rec := serve(app, "GET", "/app/workspaces", ""); strings.TrimSpace(rec.Body.String()) != "null" {
-		t.Fatalf("temporary chat became a recent workspace: %s", rec.Body.String())
+		t.Fatalf("session folder became a recent workspace: %s", rec.Body.String())
 	}
 }
 

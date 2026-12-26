@@ -1,35 +1,35 @@
 import {
 	Bot,
-	FileText,
+	File,
+	Folder,
 	GitCompare,
-	Globe2,
-	Loader2,
-	MessageSquare,
-	Plug,
-	SquareTerminal,
+	Globe,
+	Terminal,
 	X,
 } from "lucide-react";
 
-export type TabKind =
-	| "chat"
-	| "file"
-	| "diff"
-	| "compare"
-	| "terminal"
-	| "browser"
-	| "task"
-	| "connections";
+import type { WorkspaceTab } from "../mainLayout";
+import { SquareDiff } from "./ui/icons";
+
+const icons = {
+	file: File,
+	files: Folder,
+	changes: SquareDiff,
+	diff: SquareDiff,
+	compare: GitCompare,
+	browser: Globe,
+	terminal: Terminal,
+	tasks: Bot,
+	task: Bot,
+};
 
 export function Tab({
 	id,
 	kind,
 	label,
-	status,
 	active,
 	preview,
-	closable,
-	dirty,
-	running,
+
 	position,
 	count,
 	onActivate,
@@ -40,14 +40,11 @@ export function Tab({
 	onDragEnd,
 }: {
 	id: string;
-	kind: TabKind;
+	kind: WorkspaceTab["type"];
 	label: string;
-	status?: "Needs input" | "Completed";
 	active: boolean;
 	preview: boolean;
-	closable: boolean;
-	dirty: boolean;
-	running: boolean;
+
 	position: number;
 	count: number;
 	onActivate: () => void;
@@ -57,20 +54,7 @@ export function Tab({
 	onDragStart?: () => void;
 	onDragEnd?: () => void;
 }) {
-	const Icon =
-		kind === "chat"
-			? MessageSquare
-			: kind === "browser"
-				? Globe2
-				: kind === "terminal"
-					? SquareTerminal
-					: kind === "diff" || kind === "compare"
-						? GitCompare
-						: kind === "task"
-							? Bot
-							: kind === "connections"
-								? Plug
-								: FileText;
+	const Icon = icons[kind];
 
 	return (
 		<button
@@ -87,9 +71,13 @@ export function Tab({
 				onDragStart?.();
 			}}
 			onDragEnd={onDragEnd}
-			className={`group relative flex shrink-0 items-center gap-1.5 px-3 py-0 text-[12px] transition-colors ${
-				active ? "text-fg" : "text-fg-dim hover:text-fg-muted"
-			} ${active ? "bg-bg-surface/50" : ""} ${preview ? "italic" : ""}`}
+			className={
+				"group relative flex h-8 max-w-full shrink-0 items-center gap-1.5 rounded-lg border pl-2.5 pr-1.5 text-[13px] transition-colors " +
+				(active
+					? "border-border-strong bg-bg-elevated text-fg"
+					: "border-transparent text-fg-dim hover:bg-bg-surface hover:text-fg") +
+				(preview ? " italic" : "")
+			}
 			onClick={(event) => {
 				if ((event.target as Element).closest("[data-tab-close]")) {
 					onClose();
@@ -103,7 +91,7 @@ export function Tab({
 				else if (event.key === "ArrowRight") next = (position + 1) % count;
 				else if (event.key === "Home") next = 0;
 				else if (event.key === "End") next = count - 1;
-				else if (event.key === "Delete" && closable) {
+				else if (event.key === "Delete") {
 					event.preventDefault();
 					onClose();
 					return;
@@ -113,47 +101,18 @@ export function Tab({
 			}}
 			onDoubleClick={onKeepOpen}
 			title={label}
-			aria-label={`${label}${status ? `, ${status}` : ""}${preview ? ", preview" : ""}${dirty ? ", unsaved changes" : ""}${closable ? ". Press Delete to close." : ""}`}
+			aria-label={`${label}${preview ? ", preview" : ""}. Press Delete to close.`}
 		>
-			{active && (
-				<span className="absolute inset-x-2 bottom-0 h-[2px] rounded-full bg-accent" />
-			)}
-			<span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-				{running ? (
-					<Loader2
-						size={13}
-						className={`${closable ? "group-hover:hidden" : ""} text-accent animate-spin`}
-					/>
-				) : dirty ? (
-					<span
-						className={`${closable ? "group-hover:hidden" : ""} h-2 w-2 rounded-full ${active ? "bg-fg-muted" : "bg-fg-dim"}`}
-					/>
-				) : (
-					<Icon
-						size={13}
-						className={`${closable ? "group-hover:hidden" : ""} ${active ? "text-fg-muted" : "text-fg-dim"}`}
-					/>
-				)}
-				{closable && (
-					<span
-						data-tab-close
-						aria-hidden="true"
-						title={`Close ${label}`}
-						className="hidden h-3.5 w-3.5 items-center justify-center rounded text-fg-dim transition-colors hover:text-fg group-hover:flex"
-					>
-						<X size={11} />
-					</span>
-				)}
+			<Icon size={15} className="shrink-0" />
+			<span className="max-w-[220px] truncate">{label}</span>
+			<span
+				data-tab-close
+				aria-hidden="true"
+				title={"Close " + label}
+				className="flex size-[19px] shrink-0 items-center justify-center rounded-md text-fg-dim transition-colors hover:bg-bg-active hover:text-fg"
+			>
+				<X size={13} />
 			</span>
-			<span className="max-w-[200px] truncate">{label}</span>
-			{status && (
-				<span
-					data-tab-status={status}
-					className={`text-[10px] ${status === "Needs input" ? "text-warning" : "text-success"}`}
-				>
-					{status === "Needs input" ? "Needs input" : "✓"}
-				</span>
-			)}
 		</button>
 	);
 }

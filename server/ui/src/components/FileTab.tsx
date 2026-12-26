@@ -1,345 +1,41 @@
-import { documentModelURI, retainDocumentModel } from "../state/documentModels";
-import Editor, { type Monaco, type OnMount } from "@monaco-editor/react";
-import { AlertTriangle, FileDigit, Loader2 } from "lucide-react";
-import {
-	type Ref,
-	useEffect,
-	useImperativeHandle,
-	useLayoutEffect,
-	useRef,
-	useState,
-	useCallback,
-} from "react";
+import { createPortal } from "react-dom";
+import { CopyFileButton } from "./WorkspaceViews";
+import { useQuery } from "@tanstack/react-query";
+import { FileDigit, Loader2 } from "lucide-react";
 import {
 	workspaceFileDownloadURL,
 	workspaceFilePreviewURL,
 } from "../api/files";
-import { registerEditorSaveParticipant } from "../editorSaveParticipants";
+import { queryKeys } from "../api/query";
+import { workspaceClient } from "../state/workspaceClient";
 import { useColorScheme } from "../hooks/useColorScheme";
-import type { OpenDocument } from "../hooks/useOpenDocuments";
-import {
-	createMonacoLSPBridge,
-	type MonacoLSPBridge,
-	revealEditorPosition,
-} from "../monacoLsp";
-import { defineWingmanThemes, wingmanThemeName } from "../monacoThemes";
-import type { WorkspaceEditEnvelope } from "../workspaceEdit";
-import { textPreviewKind } from "../utils/filePreview";
+import { textPreviewKind, type FileView } from "../utils/filePreview";
 import { DataPreview } from "./DataPreview";
-import { EditorContextMenu } from "./EditorContextMenu";
 import { MarkdownContent } from "./MarkdownContent";
-import { MermaidPreview } from "./MermaidPreview";
-import { useToast } from "./ui/Feedback";
-
-interface Props {
-	ref?: Ref<FileTabHandle>;
-	document: OpenDocument;
-	line?: number;
-	column?: number;
-	navigationKey?: number;
-	onChange: (value: string) => void;
-	onReload: () => void;
-	onOpenFile?: (
-		path: string,
-		line: number,
-		column: number,
-		external?: boolean,
-	) => void;
-	onApplyWorkspaceEdit?: (
-		envelope: WorkspaceEditEnvelope,
-		label: string,
-	) => Promise<boolean>;
-	onAskSelection?: (selection: EditorSelectionContext) => void;
-	view?: "code" | "preview";
-}
-
-export interface EditorSelectionContext {
-	path: string;
-	language: string;
-	range: {
-		start_line: number;
-		start_column: number;
-		end_line: number;
-		end_column: number;
-	};
-	text: string;
-}
-
-export interface FileTabHandle {
-	hasSelection: () => boolean;
-	chatAboutSelection: () => boolean;
-}
-
-type CodeEditor = Parameters<OnMount>[0];
-
-function synchronizeEditorDraft(editor: CodeEditor, next: string) {
-	const model = editor.getModel();
-	if (!model) return;
-	const current = model.getValue();
-	if (current === next) return;
-
-	let prefix = 0;
-	while (
-		prefix < current.length &&
-		prefix < next.length &&
-		current.charCodeAt(prefix) === next.charCodeAt(prefix)
-	) {
-		prefix++;
-	}
-	let suffix = 0;
-	while (
-		suffix < current.length - prefix &&
-		suffix < next.length - prefix &&
-		current.charCodeAt(current.length - suffix - 1) ===
-			next.charCodeAt(next.length - suffix - 1)
-	) {
-		suffix++;
-	}
-
-	const oldEnd = current.length - suffix;
-	const replacement = next.slice(prefix, next.length - suffix);
-	const newEnd = prefix + replacement.length;
-	const startPosition = model.getPositionAt(prefix);
-	const endPosition = model.getPositionAt(oldEnd);
-	const selections = editor.getSelections()?.map((selection) => ({
-		anchor: model.getOffsetAt({
-			lineNumber: selection.selectionStartLineNumber,
-			column: selection.selectionStartColumn,
-		}),
-		position: model.getOffsetAt({
-			lineNumber: selection.positionLineNumber,
-			column: selection.positionColumn,
-		}),
-	}));
-	const scrollTop = editor.getScrollTop();
-	const scrollLeft = editor.getScrollLeft();
-	const mapOffset = (offset: number) => {
-		if (offset <= prefix) return offset;
-		if (offset >= oldEnd) return newEnd + offset - oldEnd;
-		return prefix + Math.min(offset - prefix, replacement.length);
-	};
-
-	editor.pushUndoStop();
-	editor.executeEdits("wingman.workspaceEdit", [
-		{
-			range: {
-				startLineNumber: startPosition.lineNumber,
-				startColumn: startPosition.column,
-				endLineNumber: endPosition.lineNumber,
-				endColumn: endPosition.column,
-			},
-			text: replacement,
-			forceMoveMarkers: true,
-		},
-	]);
-	editor.pushUndoStop();
-	if (selections) {
-		editor.setSelections(
-			selections.map((selection) => {
-				const anchor = model.getPositionAt(mapOffset(selection.anchor));
-				const position = model.getPositionAt(mapOffset(selection.position));
-				return {
-					selectionStartLineNumber: anchor.lineNumber,
-					selectionStartColumn: anchor.column,
-					positionLineNumber: position.lineNumber,
-					positionColumn: position.column,
-				};
-			}),
-		);
-	}
-	editor.setScrollPosition({ scrollTop, scrollLeft });
-}
-
-function synchronizeEditorDraftQuietly(
-	editor: CodeEditor,
-	next: string,
-	syncing: { current: boolean },
-) {
-	syncing.current = true;
-	try {
-		synchronizeEditorDraft(editor, next);
-	} finally {
-		syncing.current = false;
-	}
-}
+import { SourceView, type SourceLocation } from "./SourceView";
 
 export function FileTab({
-	ref,
-	document,
-	line,
-	column,
-	navigationKey,
-	onChange,
-	onReload,
-	onOpenFile,
-	onApplyWorkspaceEdit,
-	onAskSelection,
-	view = "code",
-}: Props) {
-	const retainedModelRef = useRef<ReturnType<
-		typeof retainDocumentModel
-	> | null>(null);
-	const editorRef = useRef<Parameters<OnMount>[0] | null>(null);
-	const monacoRef = useRef<Monaco | null>(null);
-	const contextMenuListenerRef = useRef<{ dispose(): void } | null>(null);
-	const saveParticipantDisposeRef = useRef<(() => void) | null>(null);
-	const lspBridgeRef = useRef<MonacoLSPBridge | null>(null);
-	const onOpenFileRef = useRef(onOpenFile);
-	const onApplyWorkspaceEditRef = useRef(onApplyWorkspaceEdit);
-	const onAskSelectionRef = useRef(onAskSelection);
-	const syncingEditorRef = useRef(false);
+	path,
+	view,
+	toolbar,
+	...location
+}: SourceLocation & {
+	path: string;
+	view: FileView;
+	toolbar: HTMLDivElement | null;
+}) {
 	const scheme = useColorScheme();
-	const toast = useToast();
-	const [contextMenu, setContextMenu] = useState<{
-		x: number;
-		y: number;
-		altKey: boolean;
-		editor: Parameters<OnMount>[0];
-	} | null>(null);
-	const [, setLanguageFeaturesRevision] = useState(0);
-
-	useEffect(() => {
-		onOpenFileRef.current = onOpenFile;
-		onApplyWorkspaceEditRef.current = onApplyWorkspaceEdit;
-		onAskSelectionRef.current = onAskSelection;
-	}, [onApplyWorkspaceEdit, onAskSelection, onOpenFile]);
-
-	const dirty = document.draft !== document.savedContent;
-	const file = document.file;
-	const disposeLSPIntegration = useCallback(() => {
-		saveParticipantDisposeRef.current?.();
-		saveParticipantDisposeRef.current = null;
-		lspBridgeRef.current?.dispose();
-		lspBridgeRef.current = null;
-	}, []);
-	const disposeEditorIntegration = useCallback(() => {
-		contextMenuListenerRef.current?.dispose();
-		contextMenuListenerRef.current = null;
-		disposeLSPIntegration();
-		if (retainedModelRef.current) {
-			retainedModelRef.current.release(
-				editorRef.current?.saveViewState() ?? null,
-			);
-			retainedModelRef.current = null;
-		}
-		editorRef.current = null;
-		monacoRef.current = null;
-	}, [disposeLSPIntegration]);
-	const selectionContext = (
-		editor: CodeEditor,
-	): EditorSelectionContext | null => {
-		if (document.external || document.untitled || !file) return null;
-		const model = editor.getModel();
-		const selection = editor.getSelection();
-		if (!model || !selection || selection.isEmpty()) return null;
-		return {
-			path: file.path,
-			language: file.language ?? "",
-			range: {
-				start_line: selection.startLineNumber,
-				start_column: selection.startColumn,
-				end_line: selection.endLineNumber,
-				end_column: selection.endColumn,
-			},
-			text: model.getValueInRange(selection),
-		};
-	};
-
-	const askAboutSelection = (editor: CodeEditor | null) => {
-		const selection = editor && selectionContext(editor);
-		if (!selection) return false;
-		onAskSelectionRef.current?.(selection);
-		setContextMenu(null);
-		return true;
-	};
-
-	useImperativeHandle(ref, () => ({
-		hasSelection: () => {
-			if (document.external || document.untitled || !file || view !== "code")
-				return false;
-			const selection = editorRef.current?.getSelection();
-			return !!selection && !selection.isEmpty();
-		},
-		chatAboutSelection: () => askAboutSelection(editorRef.current),
-	}));
-
-	useEffect(() => {
-		const editor = editorRef.current;
-		if (!editor || !line || line < 1) return;
-		revealEditorPosition(editor, line, column);
-	}, [line, column, navigationKey]);
-
-	useEffect(() => {
-		return () => {
-			disposeEditorIntegration();
-		};
-	}, [disposeEditorIntegration]);
-
-	useEffect(() => {
-		if (view !== "code") {
-			disposeEditorIntegration();
-		}
-	}, [disposeEditorIntegration, view]);
-
-	const loadDiagnostics = useCallback(async () => {
-		await lspBridgeRef.current?.refreshDiagnostics();
-	}, []);
-	const refreshLSPIntegration = useCallback(() => {
-		disposeLSPIntegration();
-		const editor = editorRef.current;
-		const monaco = monacoRef.current;
-		if (document.external || document.untitled || !file || !editor || !monaco)
-			return;
-
-		const bridge = createMonacoLSPBridge({
-			monaco,
-			editor,
-			file,
-			onCapabilitiesChanged: () =>
-				setLanguageFeaturesRevision((revision) => revision + 1),
-			onOpenFile: (path, row, col, external) =>
-				onOpenFileRef.current?.(path, row, col, external),
-			onApplyWorkspaceEdit: (envelope, label) =>
-				onApplyWorkspaceEditRef.current?.(envelope, label) ??
-				Promise.resolve(false),
-			onCommandError: (label, error) =>
-				toast({
-					title: `${label} failed`,
-					description: error instanceof Error ? error.message : String(error),
-					tone: "error",
-				}),
-		});
-		lspBridgeRef.current = bridge;
-		saveParticipantDisposeRef.current = registerEditorSaveParticipant(
-			file.path,
-			() => bridge.organizeImports(),
-		);
-		void bridge.refreshDiagnostics();
-	}, [
-		disposeLSPIntegration,
-		document.external,
-		document.untitled,
-		file,
-		toast,
-		setLanguageFeaturesRevision,
-	]);
-
-	useEffect(() => {
-		if (!file || file.binary || !editorRef.current) return;
-		const timer = window.setTimeout(
-			() => void loadDiagnostics(),
-			dirty ? 600 : 0,
-		);
-		return () => window.clearTimeout(timer);
-	}, [dirty, document.draft, file, loadDiagnostics]);
-
-	useLayoutEffect(() => {
-		const editor = editorRef.current;
-		if (!editor || view !== "code") return;
-		synchronizeEditorDraftQuietly(editor, document.draft, syncingEditorRef);
-	}, [document.draft, view]);
-
-	if (document.loading && !file) {
+	const query = useQuery({
+		queryKey: queryKeys.files.content(path),
+		queryFn: ({ signal, client, queryKey }) =>
+			workspaceClient().files.read(path, signal, client.getQueryData(queryKey)),
+		staleTime: 0,
+		gcTime: 30_000,
+		// The workspace can miss external edits. Unchanged revisions only need a metadata check.
+		refetchInterval: 2000,
+	});
+	const file = query.data;
+	if (query.isPending && !file) {
 		return (
 			<div className="flex h-full items-center justify-center text-fg-dim">
 				<Loader2 size={15} className="animate-spin" aria-label="Loading file" />
@@ -351,11 +47,11 @@ export function FileTab({
 		return (
 			<div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
 				<div className="max-w-md text-[12px] text-danger">
-					{document.error || "Failed to load file."}
+					{query.error?.message || "Failed to load file."}
 				</div>
 				<button
 					type="button"
-					onClick={onReload}
+					onClick={() => void query.refetch()}
 					className="h-8 rounded-md border border-border px-3 text-[12px] text-fg-muted hover:bg-bg-hover hover:text-fg"
 				>
 					Retry
@@ -379,30 +75,12 @@ export function FileTab({
 	const previewSrc = workspaceFilePreviewURL(file.path);
 	return (
 		<div className="flex h-full min-h-0 flex-col">
-			{document.conflict && (
-				<div className="flex shrink-0 items-center gap-2 border-b border-warning/30 bg-warning/5 px-3 py-2 text-[11px] text-warning">
-					<AlertTriangle size={13} className="shrink-0" />
-					<span className="min-w-0 flex-1">
-						This file changed on disk while you had unsaved edits.
-					</span>
-					<button
-						type="button"
-						onClick={onReload}
-						className="rounded px-2 py-1 hover:bg-warning/10"
-					>
-						Reload from disk
-					</button>
-				</div>
-			)}
-			{document.saveError && (
-				<div className="shrink-0 border-b border-danger/30 bg-danger/5 px-3 py-2 text-[11px] text-danger">
-					{document.saveError}
-				</div>
-			)}
+			{toolbar &&
+				createPortal(<CopyFileButton text={file.content ?? ""} />, toolbar)}
 			<div className="min-h-0 flex-1">
 				{previewKind === "html" && view === "preview" ? (
 					<iframe
-						key={document.revision}
+						key={file.revision}
 						src={previewSrc}
 						title={`Preview of ${file.path}`}
 						sandbox="allow-scripts allow-same-origin"
@@ -419,127 +97,25 @@ export function FileTab({
 							aria-label={`Preview of ${file.path}`}
 							className="mx-auto max-w-4xl px-8 py-7 text-[13px] leading-relaxed select-text"
 						>
-							<MarkdownContent text={document.draft} />
+							<MarkdownContent text={file.content ?? ""} />
 						</article>
 					</div>
-				) : previewKind === "mermaid" && view === "preview" ? (
-					<MermaidPreview text={document.draft} path={file.path} />
 				) : dataFormat && view === "preview" ? (
 					<DataPreview
-						text={document.draft}
+						text={file.content ?? ""}
 						format={dataFormat}
 						path={file.path}
 					/>
 				) : (
-					<Editor
-						height="100%"
-						path={documentModelURI(document.path)}
-						keepCurrentModel
-						saveViewState={false}
-						language={file.language || undefined}
-						defaultValue={document.draft}
-						theme={wingmanThemeName(scheme)}
-						beforeMount={defineWingmanThemes}
-						onMount={(editor, monaco) => {
-							disposeEditorIntegration();
-							setContextMenu(null);
-							editorRef.current = editor;
-							monacoRef.current = monaco;
-							const model = editor.getModel();
-							if (model) {
-								const retained = retainDocumentModel(document.path, model);
-								retainedModelRef.current = retained;
-								if (retained.view) editor.restoreViewState(retained.view);
-							}
-							synchronizeEditorDraftQuietly(
-								editor,
-								document.draft,
-								syncingEditorRef,
-							);
-							// Wingman owns the command surface; keep Monaco's standalone
-							// palette shortcuts from opening a second command UI.
-							editor.addCommand(monaco.KeyCode.F1, () => {});
-							editor.addCommand(
-								monaco.KeyMod.CtrlCmd |
-									monaco.KeyMod.Shift |
-									monaco.KeyCode.KeyP,
-								() => {},
-							);
-							contextMenuListenerRef.current = editor.onContextMenu((event) => {
-								const position = event.target.position;
-								if (!position) return;
-								event.event.preventDefault();
-								event.event.stopPropagation();
-								const selection = editor.getSelection();
-								if (!selection?.containsPosition(position)) {
-									editor.setPosition(position);
-								}
-								editor.focus();
-								setContextMenu({
-									x: event.event.posx,
-									y: event.event.posy,
-									altKey: event.event.altKey,
-									editor,
-								});
-							});
-							editor.addCommand(
-								monaco.KeyMod.Shift | monaco.KeyCode.F10,
-								() => {
-									editor.focus();
-									const position = editor.getPosition();
-									const visible =
-										position && editor.getScrolledVisiblePosition(position);
-									const bounds = editor.getDomNode()?.getBoundingClientRect();
-									if (!bounds) return;
-									setContextMenu({
-										x: bounds.left + (visible?.left ?? 8),
-										y:
-											bounds.top +
-											(visible?.top ?? 8) +
-											(visible?.height ?? 16),
-										altKey: false,
-										editor,
-									});
-								},
-							);
-							if (!document.external && !document.untitled) {
-								refreshLSPIntegration();
-							}
-							revealEditorPosition(editor, line, column);
-						}}
-						onChange={(value) => {
-							if (!syncingEditorRef.current) onChange(value ?? "");
-						}}
-						options={{
-							contextmenu: false,
-							find: { addExtraSpaceOnTop: false },
-							minimap: { enabled: false },
-							fontSize: 12,
-							lineNumbers: "on",
-							scrollBeyondLastLine: false,
-							wordWrap: "on",
-							renderWhitespace: "none",
-							padding: { top: 8 },
-							suggestOnTriggerCharacters: true,
-							parameterHints: { enabled: true },
-							readOnly: document.external,
-						}}
+					<SourceView
+						key={location.navigationKey}
+						toolbar={toolbar}
+						path={path}
+						text={file.content ?? ""}
+						{...location}
 					/>
 				)}
 			</div>
-			{view === "code" && contextMenu && (
-				<EditorContextMenu
-					editor={contextMenu.editor}
-					openAt={contextMenu}
-					readOnly={document.external}
-					initialAltKey={contextMenu.altKey}
-					supportsLanguageFeature={(feature) =>
-						lspBridgeRef.current?.supports(feature) ?? false
-					}
-					onAskSelection={() => askAboutSelection(contextMenu.editor)}
-					onClose={() => setContextMenu(null)}
-				/>
-			)}
 		</div>
 	);
 }

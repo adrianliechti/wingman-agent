@@ -27,7 +27,7 @@ import (
 
 func reviewWorkspaceApp(t *testing.T, files map[string]string) (*Server, string) {
 	t.Helper()
-	app, root := newLSPTestApp(t, nil)
+	app, root := newWorkspaceTestApp(t, nil)
 	for name, content := range files {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -91,7 +91,7 @@ func reviewWorkspaceStalledSearch(t *testing.T, address, instance string) net.Co
 func TestReviewWorkspaceEntryPointsRejectHostileHost(t *testing.T) {
 	app, _ := reviewWorkspaceApp(t, map[string]string{"a.txt": "a", "index.html": "<p>x</p>"})
 	for _, route := range []string{
-		"GET /ahp", "GET /lsp", "GET /dap", "GET /content?path=a.txt", "GET /preview?path=index.html",
+		"GET /ahp", "GET /dap", "GET /content?path=a.txt", "GET /preview?path=index.html",
 		"GET /api/workspace", "GET /api/workspace/git", "GET /api/workspace/files?query=a", "POST /api/workspace/search",
 		"GET /api/v2/backends", "GET /api/workspace/terminals/x/status",
 	} {
@@ -109,7 +109,7 @@ func TestReviewWorkspaceProtectedRoutesCheckInstance(t *testing.T) {
 	app, _ := reviewWorkspaceApp(t, map[string]string{"a.txt": "a", "index.html": "<p>x</p>"})
 	chat := chatAPIPath(app, "wingman", "missing")
 	routes := []string{
-		"GET /lsp", "GET /dap", "GET /content?path=a.txt", "GET /preview?path=index.html",
+		"GET /dap", "GET /content?path=a.txt", "GET /preview?path=index.html",
 		"GET /api/workspace/git", "GET /api/workspace/files?query=a", "POST /api/workspace/search",
 		"POST /api/workspace/reveal", "GET /api/workspace/terminals/x/status", "GET " + chat + "/reviews",
 		"POST /api/workspace/git/init", "GET /api/v2/backends", "GET /%61pi/workspace/files",
@@ -178,12 +178,9 @@ func TestReviewWorkspaceAHPNeedsNoInstanceAndRejectsForeignPages(t *testing.T) {
 		if err := dial("/ahp", origin); err == nil {
 			t.Fatalf("AHP accepted origin %s", origin)
 		}
-		if err := dial("/lsp?instance="+app.Project.scope.InstanceID, origin); err == nil {
-			t.Fatalf("LSP accepted origin %s", origin)
-		}
 	}
-	if err := dial("/lsp", "http://"+host); err == nil {
-		t.Fatal("LSP accepted a socket without an instance")
+	if err := dial("/lsp?instance="+app.Project.scope.InstanceID, "http://"+host); err == nil {
+		t.Fatal("retired editor route accepted a socket")
 	}
 }
 
@@ -694,11 +691,8 @@ func TestReviewWorkspaceRelayKeepsOriginAndInstanceChecks(t *testing.T) {
 	if err := dial("/ahp", web.URL); err != nil {
 		t.Fatalf("same-origin relay AHP: %v", err)
 	}
-	if err := dial("/lsp?instance="+app.Project.scope.InstanceID, web.URL); err != nil {
-		t.Fatalf("same-origin relay LSP: %v", err)
-	}
 	// A same-site page carries the pairing cookie but not the relay's origin.
-	for _, path := range []string{"/ahp", "/lsp?instance=" + app.Project.scope.InstanceID, "/dap?instance=" + app.Project.scope.InstanceID} {
+	for _, path := range []string{"/ahp", "/dap?instance=" + app.Project.scope.InstanceID} {
 		if err := dial(path, sibling); err == nil {
 			t.Fatalf("relay %s accepted sibling origin", path)
 		}

@@ -1,17 +1,13 @@
 package main
 
 import (
-	"embed"
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"log"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -22,18 +18,15 @@ import (
 	"github.com/adrianliechti/wingman-agent/server"
 )
 
-//go:embed all:public
-var publicFS embed.FS
-
 // App serves the native windows in this process. Each window names its own
 // folder and shares the background host with other windows and processes.
 type App struct {
+	http.Handler
 	host         atomic.Pointer[hostClient]
 	openMu       sync.Mutex // one open or reconnect at a time
 	projects     []string   // folders opened in this process, which a reconnect shows again; guarded by openMu
 	reconnecting atomic.Bool
 
-	launcher http.Handler
 	renderer *shell.Renderer // the first window's
 	// renderers holds the renderer of each further window by its ID.
 	renderers  sync.Map
@@ -60,15 +53,15 @@ func main() {
 	// ~/.local/bin CLIs like codex and copilot.
 	ensureShellPath()
 
-	app := &App{start: spawnHost, openWindow: shell.NewWindow}
-	app.renderer = new(shell.Renderer)
-	app.launcher = app.newLauncher()
+	app := newApp()
 
 	err := shell.Run(shell.Options{
 		Title: "Wingman Agent",
 
 		Handler:  app,
 		Renderer: app.renderer,
+
+		BackgroundColor: windowBackground(),
 
 		Width:  1280,
 		Height: 800,
@@ -85,13 +78,8 @@ func main() {
 		// go-shell installs this menu natively on macOS. The Windows title bar
 		// renders the same commands in the web UI and owns their Ctrl shortcuts.
 		FileMenu: []shell.MenuItem{
-			{Title: "New File...", Command: "new-file", Key: "n", Disabled: true},
 			{Title: "New Window", Command: "new-window", Key: "n", Shift: true},
 			{Title: "Open Folder...", Command: "open-folder", Key: "o"},
-			{Separator: true},
-			{Title: "Save", Command: "save", Key: "s", Disabled: true},
-			{Title: "Save As...", Command: "save-as", Key: "s", Shift: true, Disabled: true},
-			{Separator: true},
 		},
 
 		Debug: os.Getenv("WINGMAN_DEBUG") != "",
@@ -102,68 +90,53 @@ func main() {
 	}
 }
 
-// ServeHTTP hands everything to the shared host once the window opened a
-// folder; until then the launcher (start page + its API) answers. Both share
-// the window's origin — go-shell opens any other origin in the default
-// browser — and the host answers only windows that know its token.
-func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// App-level commands stay available after a workspace is mounted so the
-	// native menu can select and switch folders without restarting the shell.
-	// A window shows its project by naming it; without one, as a new window
-	// opens, it shows the start page.
-	if strings.HasPrefix(r.URL.Path, "/app/") || r.URL.Path == "/" && !r.URL.Query().Has("project") {
-		a.launcher.ServeHTTP(w, r)
-		return
+// Match the first paint in server/ui/index.html while the web view starts.
+// Check each window separately in case the system appearance has changed.
+func windowBackground() string {
+	if shell.DarkMode() {
+		return "#191919"
 	}
-
-	if host := a.host.Load(); host != nil {
-		host.ServeHTTP(w, r)
-		return
-	}
-
-	a.launcher.ServeHTTP(w, r)
+	return "#ffffff"
 }
 
-func (a *App) newLauncher() http.Handler {
-	public, _ := fs.Sub(publicFS, "public")
-	files := http.FileServer(http.FS(public))
-
+func newApp() *App {
+	a := &App{renderer: new(shell.Renderer), start: spawnHost, openWindow: shell.NewWindow}
 	mux := http.NewServeMux()
-	mux.Handle("/", files)
-	// The start page's own files, which stay its once a folder opened.
-	mux.Handle("GET /app/", http.StripPrefix("/app", files))
-
+	mux.Handle("/app/", http.NotFoundHandler())
 	mux.HandleFunc("GET /app/browser/{chat}", a.handleBrowser)
 	mux.HandleFunc("GET /app/workspaces", a.handleWorkspaces)
 	mux.HandleFunc("POST /app/workspaces/remove", a.handleRemoveWorkspace)
 	mux.HandleFunc("POST /app/workspaces/open", a.handleOpenWorkspace)
-	mux.HandleFunc("POST /app/temporary", a.handleTemporaryChat)
+	mux.HandleFunc("POST /app/workspaces/new", a.handleSessionFolder)
 	mux.HandleFunc("POST /app/folder", a.handleSelectFolder)
 	mux.HandleFunc("POST /app/window", a.handleNewWindow)
 
-	return server.LocalHostOnly(http.NewCrossOriginProtection().Handler(mux))
+	// The first window loads the same UI before there is a host. Once
+	// connected, only the native commands above stay in this process.
+	files := http.FileServerFS(server.StaticFS)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if host := a.host.Load(); host != nil {
+			host.ServeHTTP(w, r)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
+	a.Handler = server.LocalHostOnly(http.NewCrossOriginProtection().Handler(mux))
+	return a
 }
 
 func (a *App) handleWorkspaces(w http.ResponseWriter, r *http.Request) {
 	s, err := settings.Load()
-
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	workspaces := s.Workspaces
-
-	if len(workspaces) > settings.MaxWorkspaces {
-		workspaces = workspaces[:settings.MaxWorkspaces]
-	}
-
-	writeJSON(w, workspaces)
+	writeJSON(w, s.Workspaces[:min(len(s.Workspaces), settings.MaxWorkspaces)])
 }
 
 func (a *App) handleRemoveWorkspace(w http.ResponseWriter, r *http.Request) {
 	path, ok := readPath(w, r)
-
 	if !ok {
 		return
 	}
@@ -193,21 +166,18 @@ func (a *App) handleOpenWorkspace(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if !slices.Contains(a.projects, path) {
-		a.projects = append(a.projects, path)
+	if !server.IsSessionFolder(path) {
+		_, _ = settings.Update(func(settings *settings.Settings) {
+			settings.AddWorkspace(path)
+		})
 	}
-
-	_, _ = settings.Update(func(settings *settings.Settings) {
-		settings.AddWorkspace(path)
-	})
 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleTemporaryChat opens a temporary chat on the shared host, which
-// removes it once no window shows it. It is not a recent workspace.
-func (a *App) handleTemporaryChat(w http.ResponseWriter, r *http.Request) {
-	dir, err := server.NewTemporaryFolder()
+// Session files reopen with their chat and stay out of Recent folders.
+func (a *App) handleSessionFolder(w http.ResponseWriter, r *http.Request) {
+	dir, err := server.NewSessionFolder()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -221,15 +191,16 @@ func (a *App) handleTemporaryChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"path": dir})
 }
 
-// handleNewWindow opens the start page with its own renderer in this process.
+// handleNewWindow gives the new window its own renderer in this process.
 func (a *App) handleNewWindow(w http.ResponseWriter, r *http.Request) {
 	id := strconv.FormatUint(a.lastWindow.Add(1), 10)
 	renderer := new(shell.Renderer)
 	a.renderers.Store(id, renderer)
 	_, err := a.openWindow(shell.WindowOptions{
-		Params:   map[string]string{"window": id},
-		Renderer: renderer,
-		OnClose:  func() { a.renderers.Delete(id) },
+		BackgroundColor: windowBackground(),
+		Params:          map[string]string{"window": id},
+		Renderer:        renderer,
+		OnClose:         func() { a.renderers.Delete(id) },
 	})
 	if err != nil {
 		a.renderers.Delete(id)

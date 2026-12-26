@@ -32,6 +32,7 @@ export interface FleetSession extends FleetChat {
 	/** `modifiedAt` as the list sorts by it: milliseconds, 0 for no date. */
 	modified: number;
 	project?: { uri: string; displayName: string };
+	sessionFolder?: boolean;
 	forks: FleetChat[];
 }
 
@@ -118,6 +119,7 @@ export const fleetSession = once((summary: SessionSummary): FleetSession => {
 		modifiedAt: summary.modifiedAt,
 		modified: new Date(summary.modifiedAt).getTime() || 0,
 		project: summary.project,
+		sessionFolder: summary._meta?.["wingman.sessionFolder"] === true,
 		changes: changesOf(summary.changes ?? own?.changes),
 		forks,
 	};
@@ -166,20 +168,16 @@ const FLEET_FILTERS: readonly FleetFilter[] = [
 	"running",
 	"archived",
 ];
-/** What a session list shows of the sessions: its filter, its search, and the
+/** What a session list shows of the sessions: its filters and the
  * project groups the user opened or closed, by group id. */
 export type FleetView = {
 	filter: FleetFilter;
 	provider: string;
-	search: string;
-	searching: boolean;
 	expanded: Readonly<Record<string, boolean>>;
 };
 export const DEFAULT_FLEET_VIEW: FleetView = {
 	filter: "all",
 	provider: "",
-	search: "",
-	searching: false,
 	expanded: {},
 };
 /** A project's group is named by the project's URI, in every window alike. */
@@ -210,12 +208,9 @@ export function restoreFleetView(stored: string | null): FleetView {
 	if (saved.expanded && typeof saved.expanded === "object")
 		for (const [group, open] of Object.entries(saved.expanded))
 			if (typeof open === "boolean") expanded[group] = open;
-	const search = typeof saved.search === "string" ? saved.search : "";
 	return {
 		filter: FLEET_FILTERS.find((filter) => filter === saved.filter) ?? "all",
 		provider: typeof saved.provider === "string" ? saved.provider : "",
-		search,
-		searching: saved.searching === true || !!search,
 		expanded,
 	};
 }
@@ -226,10 +221,18 @@ export interface FleetViewStorage {
 	write(view: string): void;
 }
 
-/** The session list's view, shared by every place that shows the list. The
- * list moves to each chat it opens, and the window to each project: the view
- * travels with it, through the reload that shows the project. */
+/** The session list's view travels with the window across projects. */
 export class FleetViewStore {
+	// A position is useful only in this live window. A full reload starts at
+	// the top, even when the window remembers its filters.
+	position = {
+		top: 0,
+		more: {} as Readonly<Record<string, number>>,
+		allProjects: false,
+	};
+	rememberPosition(patch: Partial<typeof this.position>) {
+		Object.assign(this.position, patch);
+	}
 	private view?: FleetView;
 	private listeners = new Set<() => void>();
 	private readonly storage: FleetViewStorage;
@@ -258,6 +261,13 @@ export class FleetViewStore {
 	keep() {
 		this.storage.write(storeFleetView(this.getSnapshot(), this.project));
 	}
+	inherit(previous: FleetViewStore) {
+		this.view = restoreFleetView(
+			storeFleetView(previous.getSnapshot(), previous.project),
+		);
+		this.position = previous.position;
+		this.keep();
+	}
 }
 
 export interface FleetGroup {
@@ -269,10 +279,7 @@ export interface FleetGroup {
 }
 export type FleetQuery = {
 	filter: FleetFilter;
-	search?: string;
 	provider?: string;
-	/** The provider names a search also matches. */
-	providerName?: (provider: string) => string;
 	/** Whether a session belongs to the window's project. */
 	here?: (session: FleetSession) => boolean;
 	/** The URI of the window's project, which names the group of its sessions. */
@@ -280,18 +287,40 @@ export type FleetQuery = {
 	now?: Date;
 };
 
-function matches(session: FleetSession, query: FleetQuery): boolean {
-	if (query.provider && session.provider !== query.provider) return false;
-	const search = query.search?.trim().toLowerCase();
-	if (!search) return true;
-	const names = [
-		session.title,
-		session.activity ?? "",
-		session.project?.displayName ?? "",
-		query.providerName?.(session.provider) ?? session.provider,
-		...session.forks.map((fork) => fork.title),
-	];
-	return names.some((name) => name.toLowerCase().includes(search));
+/** Search all projects and include individual forks so a hit opens the right chat. */
+export function searchChats(
+	sessions: readonly FleetSession[],
+	query: string,
+	providerName: (provider: string) => string,
+) {
+	const q = query.trim().toLowerCase();
+	const attention: { chat: FleetChat; session: FleetSession }[] = [];
+	const recent: typeof attention = [];
+	const matches = (value?: string) => value?.toLowerCase().includes(q);
+	for (const session of newestSessions(sessions)) {
+		if (!q && session.archived && session.sessionState !== "needs-input")
+			continue;
+		const projectMatch =
+			!q ||
+			matches(session.project?.displayName) ||
+			matches(session.provider) ||
+			matches(providerName(session.provider));
+		for (const chat of [session, ...session.forks]) {
+			if (session.archived && !q && chat.state !== "needs-input") continue;
+			if (
+				!projectMatch &&
+				!matches(chat.title) &&
+				!matches(chat.id) &&
+				!(chat === session && matches(session.activity))
+			)
+				continue;
+			(chat.state === "needs-input" ? attention : recent).push({
+				chat,
+				session,
+			});
+		}
+	}
+	return { attention, recent };
 }
 
 /** Sessions that need the user come first, then those that work, then the rest by day. */
@@ -308,7 +337,7 @@ export function groupFleet(
 	const projects = new Set<string>();
 	// One pass over the list newest first, so each part of it is too.
 	for (const session of newestSessions(sessions)) {
-		if (!matches(session, query)) continue;
+		if (query.provider && session.provider !== query.provider) continue;
 		projects.add(projectKey(session, here, own));
 		if (session.archived) archived.push(session);
 		// Archived sessions that need input also stay visible in the main list.
@@ -390,6 +419,7 @@ function projectKey(
 	here: (session: FleetSession) => boolean,
 	own: string,
 ): string {
+	if (session.sessionFolder) return "session-folders";
 	return here(session) ? own : (session.project?.uri ?? "");
 }
 
@@ -404,19 +434,23 @@ function byProject(
 		const key = projectKey(session, here, own);
 		let group = groups.get(key);
 		if (!group) {
-			group = {
-				id: projectGroup(key),
-				label: session.project?.displayName ?? "Other",
-				sessions: [],
-				project: { uri: session.project?.uri ?? "", here: key === own },
-			};
+			// Session folders are distinct working directories, but they
+			// belong together in the list and have no shared project to open.
+			group = session.sessionFolder
+				? { id: key, label: "Sessions", sessions: [] }
+				: {
+						id: projectGroup(key),
+						label: session.project?.displayName ?? "Other",
+						sessions: [],
+						project: { uri: session.project?.uri ?? "", here: key === own },
+					};
 			groups.set(key, group);
 		}
 		group.sessions.push(session);
 	}
 	// The window's project comes first; a stable sort keeps the others' order.
 	return [...groups.values()].sort(
-		(a, b) => Number(b.project?.here) - Number(a.project?.here),
+		(a, b) => Number(!!b.project?.here) - Number(!!a.project?.here),
 	);
 }
 

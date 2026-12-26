@@ -1,7 +1,7 @@
 import { fetchOK } from "./http.ts";
 export interface WorkspaceSearchRequest {
 	query: string;
-	replacement: string;
+
 	regex: boolean;
 	case_sensitive: boolean;
 	whole_word: boolean;
@@ -17,7 +17,6 @@ export interface WorkspaceSearchMatch {
 	before: string;
 	text: string;
 	after: string;
-	replacement: string;
 }
 
 export interface WorkspaceSearchFile {
@@ -66,3 +65,19 @@ export async function streamWorkspaceSearch(
 		if (done) throw new Error("Search ended without a summary");
 	}
 }
+
+export type FindOptions = Pick<
+	WorkspaceSearchRequest,
+	"case_sensitive" | "whole_word" | "regex"
+>;
+export type FileSearch = FindOptions & {
+	query: string;
+	/** Exact end of the workspace match, in 1-based UTF-16 columns. */
+	endColumn?: number;
+};
+
+export const defaultFindOptions: FindOptions = {
+	case_sensitive: false,
+	whole_word: false,
+	regex: false,
+};

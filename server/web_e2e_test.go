@@ -31,7 +31,6 @@ type webE2EModel struct {
 
 	requests      atomic.Int32
 	voiceActive   atomic.Int32
-	toolRequests  atomic.Int32
 	steerRequests atomic.Int32
 
 	steerStarted chan struct{}
@@ -68,10 +67,10 @@ func emitE2ETextResponse(w http.ResponseWriter, id, text string) {
 	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
-func (m *webE2EModel) handleTool(w http.ResponseWriter) {
-	if m.toolRequests.Add(1) == 1 {
+func emitE2EEditResponse(w http.ResponseWriter, path string, body []byte) {
+	if !strings.Contains(string(body), "call_write") {
 		args, _ := json.Marshal(map[string]any{
-			"edits": []map[string]any{{"file_path": m.filePath, "old_string": "", "new_string": "created by the browser e2e test\n"}},
+			"edits": []map[string]any{{"file_path": path, "old_string": "", "new_string": "created by the browser e2e test\n"}},
 		})
 		emitE2EEvent(w, map[string]any{
 			"type": "response.output_item.done", "sequence_number": 1, "output_index": 0,
@@ -271,7 +270,9 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 				},
 			})
 		case strings.Contains(string(body), "create e2e-result.txt"):
-			m.handleTool(w)
+			emitE2EEditResponse(w, m.filePath, body)
+		case strings.Contains(string(body), "create saved-with-session.txt"):
+			emitE2EEditResponse(w, "saved-with-session.txt", body)
 		case strings.Contains(string(body), "cancel this request"):
 			emitE2EEvent(w, map[string]any{
 				"type": "response.output_text.delta", "sequence_number": 1,
@@ -286,6 +287,8 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 			m.handleSteer(w, r)
 		case strings.Contains(string(body), "pick a color"):
 			m.handleElicit(w, body)
+		case strings.Contains(string(body), "explain this selected line") && strings.Contains(string(body), "editable.txt:1") && strings.Contains(string(body), "original"):
+			emitE2ETextResponse(w, "msg_line", "Received line context.")
 		case strings.Contains(string(body), "render markdown"):
 			emitE2ETextResponse(w, "msg_markdown", "# Migration result\n\n- [x] Streaming\n\n| Language | Status |\n| --- | --- |\n| Go | ready |\n\n```go\npackage main\n\nfunc main() { println(\"ok\") }\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\n```mermaid\nC4Context\n    Person(dev, \"Developer\", \"Uses the app\")\n    System(app, \"Application\", \"Does useful work\")\n    Rel(dev, app, \"Uses\")\n```\n\nMath stays literal: $x^2$.\n\n[Documentation](https://example.com/docs)")
 		default:
@@ -405,7 +408,6 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 		StaticFS = os.DirFS(dir)
 		t.Cleanup(func() { StaticFS = previous })
 	}
-	useInstalledGopls(t)
 	workDir := t.TempDir()
 	if err := os.WriteFile(
 		filepath.Join(workDir, "theme-preview.html"),
@@ -459,20 +461,6 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	if err := os.WriteFile(
 		filepath.Join(workDir, "completion.go"),
 		[]byte("package main\n"),
-		0o644,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(workDir, "organize-imports.go"),
-		[]byte("package main\n"),
-		0o644,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(workDir, "standalone-diagnostics.tsx"),
-		[]byte("import { createRoot } from \"react-dom/client\";\nconst view = <main>Hello</main>;\ncreateRoot(document.body).render(view);\n"),
 		0o644,
 	); err != nil {
 		t.Fatal(err)
@@ -556,12 +544,18 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	}
 	cmd := exec.CommandContext(ctx, "npx", playwrightArgs...)
 	cmd.Dir = filepath.Join("ui")
+	// The native app creates one managed directory for each new session.
+	sessionFolders, err := json.Marshal([]string{testSessionFolder(t), testSessionFolder(t), testSessionFolder(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd.Env = append(os.Environ(),
 		"E2E_BASE_URL="+web.URL,
 		"E2E_INSTANCE="+app.InstanceID(),
 		"E2E_CONTROL_URL="+modelServer.URL,
 		"E2E_WORKSPACE="+workDir,
 		"E2E_OTHER_PROJECT="+otherProject,
+		"E2E_SESSION_FOLDERS="+string(sessionFolders),
 		"E2E_WORKTREE_PROJECT="+worktreeProject,
 		"E2E_RELAY_URL="+relayWeb.URL,
 		"E2E_PAIR_URL="+pairURL,

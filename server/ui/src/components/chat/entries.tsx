@@ -1,3 +1,4 @@
+import { lineCard, lineLocation } from "../../state/lineRequest";
 import { VirtualOutput } from "./VirtualOutput";
 import {
 	Brain,
@@ -56,9 +57,9 @@ export const EntryView = memo(function EntryView({
 		return (
 			<div
 				data-entry-id={entry.id}
-				className="mb-5 flex justify-end select-text"
+				className="mb-7 flex justify-end select-text"
 			>
-				<div className="min-w-0 max-w-[85%] rounded-lg border border-border-subtle bg-bg-surface px-3 py-2 text-[13px] leading-relaxed break-words text-fg">
+				<div className="min-w-0 max-w-[min(80%,32rem)] rounded-[14px] bg-bg-surface px-4 py-3 text-[14px] leading-[1.55] break-words text-fg">
 					{entry.content && (
 						<div className="whitespace-pre-wrap">{entry.content}</div>
 					)}
@@ -92,7 +93,7 @@ export const EntryView = memo(function EntryView({
 	return (
 		<div
 			data-entry-id={entry.id}
-			className="mb-4 min-w-0 select-text text-[13px] leading-[1.65] break-words"
+			className="mb-5 min-w-0 select-text text-[14px] leading-[1.6] break-words"
 		>
 			<MarkdownContent text={entry.content} streaming={isStreaming} />
 			<EntryImages entry={entry} spaced={!!entry.content} />
@@ -107,6 +108,49 @@ export function AttachmentChip({
 	attachment: MessageAttachment;
 	children?: ReactNode;
 }) {
+	const card = lineCard(attachment);
+	if (card) {
+		const filename = card.path.split("/").pop() || card.path;
+		const location = lineLocation({ ...card, path: filename });
+		return (
+			<div
+				data-line-card={card.kind}
+				className="relative flex min-w-0 max-w-full items-start rounded-xl bg-bg-active/60 text-[13px] text-fg"
+			>
+				<details className="group min-w-0 max-w-full open:w-full">
+					<summary
+						className="cursor-pointer list-none px-3 py-2"
+						title={lineLocation(card) + " · Show selection"}
+					>
+						<span className="line-clamp-2 max-w-72 whitespace-pre-wrap wrap-anywhere group-open:line-clamp-none">
+							{card.body || "Selected code"}
+						</span>
+						<span className="mt-1 block max-w-72 truncate text-xs text-fg-dim">
+							{card.kind} · {location}
+							{card.removed ? " · removed" : ""}
+						</span>
+					</summary>
+					<div className="border-t border-border-strong px-3 py-2">
+						<span
+							className="block truncate text-xs text-fg-muted"
+							title={lineLocation(card)}
+						>
+							{lineLocation(card)}
+							{card.source && " · " + card.source}
+						</span>
+						<pre className="mt-1 max-h-40 max-w-full overflow-auto text-xs select-text">
+							{card.text}
+						</pre>
+					</div>
+				</details>
+				{children && (
+					<div className="mt-1 mr-1 shrink-0 [&>button]:flex [&>button]:size-5 [&>button]:items-center [&>button]:justify-center [&>button]:rounded-full [&>button]:hover:bg-bg-active">
+						{children}
+					</div>
+				)}
+			</div>
+		);
+	}
 	const Icon = attachment.type === "chat" ? MessageSquare : Paperclip;
 	return (
 		<span

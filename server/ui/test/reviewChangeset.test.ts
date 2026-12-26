@@ -304,3 +304,36 @@ test("resource operations carry each file's nonce; stale requests are refused lo
 	);
 	assert.equal(sent("invokeChangesetOperation").length, 2);
 });
+
+test("the change list reads only metadata until a file is requested", async (t) => {
+	const channel = workspaceChangeset("staged");
+	const files = Array.from({ length: 1500 }, (_, index) => {
+		const path = `file-${index}.ts`;
+		return {
+			id: `${reviewRoot}/${path}`,
+			edit: {
+				before: reviewSide(path, "old\n"),
+				after: reviewSide(path, "after\n"),
+				diff: { added: 1, removed: 1 },
+			},
+		};
+	});
+	const { changesets, sent } = await reviewChangesets(
+		t,
+		{ [channel]: { status: "ready", files } },
+		{
+			"ahp-content:/file-827.ts:4": { data: "old\n" },
+			"ahp-content:/file-827.ts:6": { data: "after\n" },
+		},
+	);
+	const summary = await changesets.summary(channel);
+	assert.equal(summary.length, 1500);
+	assert.equal(summary[827].added, 1);
+	assert.equal(summary[827].removed, 1);
+	assert.equal(sent("resourceRead").length, 0);
+	assert.deepEqual(await changesets.files(channel, "gone.ts"), []);
+	const [diff] = await changesets.files(channel, "file-827.ts");
+	assert.equal(diff.original, "old\n");
+	assert.equal(diff.modified, "after\n");
+	assert.equal(sent("resourceRead").length, 2);
+});

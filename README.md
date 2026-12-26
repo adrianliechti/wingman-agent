@@ -4,10 +4,10 @@ An AI coding assistant for your terminal and browser. Ask Wingman to explain a
 codebase, fix bugs, write tests, or implement features. It can read and edit files,
 run commands, and help you review changes.
 
-- Work in a terminal UI or a browser with an editor, Git diffs, and terminals.
+- Work in a terminal UI or a browser with file previews, Git diffs, and terminals.
 - Use an OpenAI-compatible API, OpenRouter, Ollama, or a Wingman gateway.
 - Connect the installed Claude, Codex, and Pi CLIs, or an external agent that speaks ACP v2.
-- Get code navigation from the language servers you have installed.
+- Let the agent look up symbols with your installed language servers.
 - Extend your workflow with skills, plugins, and MCP servers.
 
 ## Install
@@ -133,20 +133,57 @@ in Bash or `source <(wingman completion zsh)` in Zsh after `compinit`.
 wingman server
 ```
 
-Opens the web UI at `http://localhost:9000`, or another available port. Use
-`--port 9001` to choose a port. The UI includes chat, an agent picker, a file
-editor, changes, and terminals. Select code to chat about it or preview an AI
-edit.
+This opens the web UI at `http://localhost:9000` or another available port.
+Use `--port 9001` to choose a port.
 
-Select **New → Browser** or **New Browser** in the command palette to open
+**Session** shows one conversation at a time. Start a new session or switch
+between conversations in the list on the left. Hover over **Show sessions**
+to peek at the list, or click to keep it open. Drafts and attachments stay
+with their session.
+
+Open **Search** with `Ctrl+K` (`⌘K` on macOS) to find sessions, files, code
+and actions. Use `Ctrl+P` (`⌘P`) to search filenames or `Ctrl+Shift+F`
+(`⇧⌘F`) to search file contents. Use the arrow keys to pick a result and
+Enter to open it.
+
+Select **+** in the session header to open the **Workspace** alongside your
+conversation. Choose **Files**, **Changes**, **Terminal**, **Browser** or
+**Background tasks**. The **+** beside the tabs opens another view. Each
+terminal opens in its own tab.
+
+Drag the divider to resize the split, or choose **Enter fullscreen** to hide
+the conversation. **Hide workspace** keeps the tabs open. On phones, use
+**Back to session** to return to the conversation.
+
+In **Files**, type a filename in the tree filter, or start with `?` to
+search file contents. For example, `? debug/elf` groups matching lines by
+file. Select a filename to open its first match, or a line to jump to that
+occurrence. Press Escape in the filter to return to the tree. Use `Ctrl+F`
+(`⌘F`) to find text in the open file. Markdown opens as a preview.
+Choose **Show source** to see numbered lines. The **File view settings**
+menu controls word wrap, tab size, preview tabs, indent guides, whitespace
+and scrolling past the end.
+
+In source files and diffs, hover over a line or select several lines and
+choose **+**. Describe the change and press Enter to add a comment card to
+the chat draft. You can collect several comments, remove individual cards
+or add a message before sending. The agent receives each comment with its
+file path, line numbers and selected code. To create a file, ask the agent
+in chat and include the desired path.
+
+After a turn edits files, select the [change summary](docs/reviewing-changes.md)
+to inspect that turn in **Changes**. Select a file to jump to its diff.
+
+Choose **Browser** in the workspace or **New Browser** in **Search** to open
 [Scout](https://github.com/adrianliechti/scout) for the current chat. Enter an
 HTTP or HTTPS address, including a local development server such as
 `localhost:3000`. Scout runs in the desktop window or on the Wingman server
 when using the web UI. File URLs are disabled in both.
 The **Shared** button returns to the chat that can read and control this tab.
 The built-in agent gets the `browser` tool on its next turn and can inspect the
-page, take screenshots, navigate, scroll, click and fill forms. Closing the tab
-or disconnecting ends access and discards the browser session.
+page, take screenshots, navigate, scroll, click and fill forms. Hiding the workspace
+keeps the browser connected. Closing the tab or disconnecting ends access
+and discards the browser session.
 
 The desktop app uses native file and folder pickers, a Save dialog for
 downloads, and the system clipboard for copy, cut and paste. The first
@@ -169,9 +206,6 @@ needs you first. In the desktop app it holds the sessions of every project, and
 opening a session of another project moves the window there while all agents
 keep running; see [sessions and recovery](docs/sessions.md#resume-a-conversation).
 
-Code navigation in the editor comes from the
-[language servers](#language-servers) on your `PATH`.
-
 For access from a phone or another computer, see [remote web access](docs/remote-control.md).
 
 To use Wingman in VS Code's Agents window, connect to the server's
@@ -181,10 +215,9 @@ directory, at `ws://localhost:9100/ahp`.
 
 ## Language servers
 
-Wingman uses language servers for editor navigation and automatic diagnostics
-after agent edits. It does not install them. A server starts the first time
-a file with one of its extensions is opened in the editor or edited
-by the agent, and only if its command is on your `PATH` or in a usual tool
+Wingman uses installed language servers to report diagnostics after agent
+edits. A server starts when the agent first edits a file it handles, and
+only if its command is on your `PATH` or in a usual tool
 directory such as `~/go/bin`, `~/.cargo/bin`, or Homebrew's. After an agent
 edit, the errors and warnings the server reports for the file within two
 seconds are added to the edit result.
@@ -263,8 +296,8 @@ See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 [reviewing changes](docs/reviewing-changes.md) for validation and undo.
 
 Start a session in a Git worktree of its own with `wingman --worktree NAME`.
-In the web or desktop app, use **New → Worktree** or **Manage worktrees**
-in the command palette to open a branch or review saved agent changes.
+In the web or desktop app, choose **Changes → Worktrees** or
+**Manage worktrees** in **Search** to open a branch or review saved agent changes.
 [Agents, worktrees and monitoring](docs/agents.md) explains this, parallel
 agents, and how to have Wingman watch a command.
 
@@ -400,10 +433,8 @@ servers are stored in `~/.wingman/mcp.json`. Servers that require OAuth open a
 browser for sign-in.
 
 To see which servers are connected and the tools each one offers, run `/mcp`
-in the terminal UI or choose **Show connections** from the browser's command
-palette. A server that failed to start is listed with its error. The browser
-page also lists the installed plugins and the available skills; in the
-terminal UI, `/plugins` and `/skills` show them.
+in the terminal UI. A server that failed to start is listed with its error.
+Use `/plugins` and `/skills` to see installed plugins and available skills.
 
 See [configuration examples](examples/README.md) for ready-to-copy skills,
 plugins, custom agents, and MCP settings. Wingman stores its settings and sessions

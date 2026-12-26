@@ -21,11 +21,33 @@ import {
 } from "../state/fleet.ts";
 import { readStored, writeStored } from "../utils/storage.ts";
 
-/** The session list's filter and search, shared by every place that shows the list. */
+/** The session list's filters, shared by every place that shows the list. */
 export function useFleetView() {
 	const store = workspaceClient().fleetView;
 	const view = useSyncExternalStore(store.subscribe, store.getSnapshot);
 	return [view, store.set] as const;
+}
+
+/** CLI agents expose their sessions once the host starts them. */
+export function useListAgents(
+	backend: string,
+	agents: { id: string }[],
+	provider?: string,
+	preview = false,
+) {
+	const { catalog } = workspaceClient();
+	const ids = provider || agents.map((agent) => agent.id).join("\n");
+	useEffect(() => {
+		function include() {
+			for (const id of new Set([backend, ...ids.split("\n")]))
+				if (id) void catalog.include(id).catch(() => {});
+		}
+		if (!preview) return include();
+		// Render cached sessions immediately. Passing over the trigger on
+		// the way to another control should not launch the installed CLIs.
+		const timer = window.setTimeout(include, 400);
+		return () => window.clearTimeout(timer);
+	}, [catalog, backend, ids, preview]);
 }
 
 /** The host's sessions as the session list shows them. */
@@ -46,6 +68,19 @@ export function useFleet() {
 /** The listed sessions as they are now, for what looks one up when it runs. */
 export function currentFleet(): readonly FleetSession[] {
 	return fleetSessions(workspaceClient().catalog.getSnapshot().sessions);
+}
+
+/** Keep the title in sync with the list even when the list is collapsed. */
+export function useSessionTitle(id?: string) {
+	const catalog = workspaceClient().catalog;
+	return useSyncExternalStore(catalog.subscribe, () => {
+		if (!id) return;
+		for (const session of currentFleet()) {
+			if (session.id === id) return session.title;
+			const fork = session.forks.find((chat) => chat.id === id);
+			if (fork) return fork.title;
+		}
+	});
 }
 
 /** How many sessions wait for the user. Its caller renders again when the
@@ -165,20 +200,13 @@ export function useMarkShownRead(
 	}, [client, onScreen, pending]);
 }
 
-/** The page title names the window's project, since tabs may show several,
- * and counts the sessions that wait for the user. */
+const appTitle = typeof document === "undefined" ? "" : document.title;
+/** The page title names the window's project and counts the sessions that wait for the user. */
 export function useTitleCount(count: number, project?: string) {
-	const base = useRef(document.title);
 	useEffect(() => {
-		const title = project ? `${project} – ${base.current}` : base.current;
+		const title = project ? `${project} – ${appTitle}` : appTitle;
 		document.title = count > 0 ? `(${count}) ${title}` : title;
 	}, [count, project]);
-	useEffect(() => {
-		const title = base.current;
-		return () => {
-			document.title = title;
-		};
-	}, []);
 }
 
 const NOTIFICATIONS = "wingman.notifications";

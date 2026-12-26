@@ -1,21 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { CenterTab } from "../mainLayout";
+import type { WorkspaceTab } from "../mainLayout";
 import { Tab } from "./Tab";
 
-export interface TabStripItem {
-	tab: CenterTab;
-	label: string;
-	dirty: boolean;
-	running: boolean;
-	closable: boolean;
-	status?: "Needs input" | "Completed";
-}
-
 export function TabStrip({
-	items,
+	tabs,
 	activeTabId,
 	dragTabId,
-	ariaLabel = "Open tabs",
 	onActivate,
 	onClose,
 	onKeepOpen,
@@ -24,12 +14,11 @@ export function TabStrip({
 	onDragEnd,
 	onDropTab,
 }: {
-	items: TabStripItem[];
+	tabs: WorkspaceTab[];
 	activeTabId: string;
 	dragTabId: string | null;
-	ariaLabel?: string;
-	onActivate: (tab: CenterTab) => void;
-	onClose: (tab: CenterTab) => void;
+	onActivate: (tab: WorkspaceTab) => void;
+	onClose: (tab: WorkspaceTab) => void;
 	onKeepOpen: (id: string) => void;
 	onContextMenu: (x: number, y: number, tabId: string | undefined) => void;
 	onDragStart: (tabId: string) => void;
@@ -43,12 +32,12 @@ export function TabStrip({
 	} | null>(null);
 
 	useEffect(() => {
-		const frame = requestAnimationFrame(() => {
-			const list = listRef.current;
-			const tab = list?.querySelector<HTMLElement>(
-				`[data-center-tab="${CSS.escape(activeTabId)}"]`,
-			);
-			if (!list || !tab) return;
+		const list = listRef.current;
+		const tab = list?.querySelector<HTMLElement>(
+			`[data-center-tab="${CSS.escape(activeTabId)}"]`,
+		);
+		if (!list || !tab) return;
+		const observer = new ResizeObserver(() => {
 			const listRect = list.getBoundingClientRect();
 			const tabRect = tab.getBoundingClientRect();
 			if (tabRect.left < listRect.left) {
@@ -57,8 +46,10 @@ export function TabStrip({
 				list.scrollLeft += tabRect.right - listRect.right;
 			}
 		});
-		return () => cancelAnimationFrame(frame);
-	}, [activeTabId, items.length]);
+		observer.observe(list);
+		observer.observe(tab);
+		return () => observer.disconnect();
+	}, [activeTabId, tabs.length]);
 
 	const dropPosition = (clientX: number) => {
 		const list = listRef.current;
@@ -84,9 +75,9 @@ export function TabStrip({
 	return (
 		<div
 			ref={listRef}
-			className="tab-strip relative flex min-w-[80px] flex-1 items-stretch overflow-x-auto overscroll-x-contain scrollbar-none"
+			className="tab-strip relative flex min-w-0 items-center gap-1 overflow-x-auto overscroll-x-contain scrollbar-none"
 			role="tablist"
-			aria-label={ariaLabel}
+			aria-label="Workspace tabs"
 			onContextMenu={(event) => {
 				event.preventDefault();
 				const tabElement = (event.target as Element).closest<HTMLElement>(
@@ -116,31 +107,26 @@ export function TabStrip({
 				if (position) onDropTab(position.index);
 			}}
 		>
-			{items.map((item, index) => {
-				const { tab } = item;
+			{tabs.map((tab, index) => {
 				return (
 					<Tab
 						key={tab.id}
 						id={tab.id}
 						kind={tab.type}
-						label={item.label}
-						status={item.status}
+						label={tab.label}
 						active={tab.id === activeTabId}
 						preview={!!tab.preview}
-						closable={item.closable}
-						dirty={item.dirty}
-						running={item.running}
 						position={index}
-						count={items.length}
+						count={tabs.length}
 						onActivate={() => onActivate(tab)}
 						onNavigate={(next) => {
-							const target = items[next];
+							const target = tabs[next];
 							if (!target) return;
-							onActivate(target.tab);
+							onActivate(target);
 							requestAnimationFrame(() =>
 								listRef.current
 									?.querySelector<HTMLElement>(
-										`[data-center-tab="${CSS.escape(target.tab.id)}"]`,
+										`[data-center-tab="${CSS.escape(target.id)}"]`,
 									)
 									?.focus(),
 							);
@@ -160,65 +146,6 @@ export function TabStrip({
 					aria-hidden="true"
 					className="pointer-events-none absolute top-1 bottom-1 w-[2px] rounded-full bg-accent"
 					style={{ left: `${indicator.x}px` }}
-				/>
-			)}
-		</div>
-	);
-}
-
-export type PaneZone = "left" | "right";
-
-export function PaneDropZones({
-	allowLeft,
-	allowRight,
-	onDrop,
-}: {
-	allowLeft: boolean;
-	allowRight: boolean;
-	onDrop: (zone: PaneZone) => void;
-}) {
-	const [zone, setZone] = useState<PaneZone | null>(null);
-	const hostRef = useRef<HTMLDivElement>(null);
-
-	const zoneAt = (clientX: number): PaneZone | null => {
-		const rect = hostRef.current?.getBoundingClientRect();
-		if (!rect || rect.width === 0) return null;
-		if ((clientX - rect.left) / rect.width >= 0.75) {
-			return allowRight ? "right" : null;
-		}
-		return allowLeft ? "left" : null;
-	};
-
-	const highlight: Record<PaneZone, string> = {
-		right: "inset-y-0 right-0 w-1/2",
-		left: "inset-y-0 left-0 w-1/2",
-	};
-
-	return (
-		<div
-			ref={hostRef}
-			className="absolute inset-0 z-30"
-			onDragOver={(event) => {
-				event.preventDefault();
-				const next = zoneAt(event.clientX);
-				event.dataTransfer.dropEffect = next ? "move" : "none";
-				setZone(next);
-			}}
-			onDragLeave={(event) => {
-				if (event.currentTarget.contains(event.relatedTarget as Node)) return;
-				setZone(null);
-			}}
-			onDrop={(event) => {
-				event.preventDefault();
-				const target = zoneAt(event.clientX);
-				setZone(null);
-				if (target) onDrop(target);
-			}}
-		>
-			{zone && (
-				<div
-					aria-hidden="true"
-					className={`pointer-events-none absolute rounded-sm border border-accent/60 bg-accent/15 transition-all duration-75 ${highlight[zone]}`}
 				/>
 			)}
 		</div>

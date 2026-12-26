@@ -686,7 +686,7 @@ func (c *connection) request(req ahp.Request) (any, error) {
 				return nil, err
 			}
 		}
-		return nil, nil
+		return nil, h.removeSessionFolder(a.project.dir)
 	case "resourceList", "resourceRead", "resourceResolve", "resourceRequest", "resourceWrite", "resourceCopy", "resourceMove", "resourceDelete", "resourceMkdir":
 		result, err := h.resource(req)
 		return result, resourceError(err)

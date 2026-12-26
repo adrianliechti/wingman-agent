@@ -66,10 +66,16 @@ export interface FileContent {
 	size: number;
 }
 
-export interface DiffEntry {
+export interface DiffSummary {
 	path: string;
 	original_path?: string;
 	status: "added" | "modified" | "deleted";
+	added?: number;
+	removed?: number;
+	binary?: boolean;
+}
+
+export interface DiffEntry extends DiffSummary {
 	patch: string;
 	original?: string;
 	modified?: string;
@@ -125,7 +131,8 @@ export interface GitCompare {
 	base_hash: string;
 	head_hash: string;
 	merge_base_hash?: string;
-	files: DiffEntry[];
+	channel: string;
+	files: DiffSummary[];
 }
 
 export interface TaskEntry {
@@ -163,11 +170,6 @@ export interface TerminalEntry {
 	cols: number;
 	rows: number;
 	busy: boolean;
-}
-
-export interface ShellEntry {
-	id: string;
-	name: string;
 }
 
 export interface DiagnosticEntry {

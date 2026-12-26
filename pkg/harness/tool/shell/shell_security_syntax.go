@@ -544,7 +544,7 @@ func findUnescapedByte(value string, start int, want byte) int {
 
 // hasUnquotedBraceExpansion detects Bash's comma and sequence expansion forms.
 // A quoted brace is literal. This intentionally fails closed on nested forms;
-// bounded expansion belongs in the future AST-based classifier.
+// the shell parser does not evaluate these expressions.
 func hasUnquotedBraceExpansion(command string) bool {
 	if hasQuotedBraceInsideUnquotedBrace(command) {
 		return true
@@ -938,19 +938,18 @@ func hasSensitiveEnvironmentRead(statements []string) bool {
 		if !sensitiveContentReaders[cmd] {
 			continue
 		}
-		normalizedSegment := strings.ToLower(strings.ReplaceAll(segment, `\`, "/"))
-		if strings.Contains(normalizedSegment, "/windows/system32/config/sam") ||
-			strings.Contains(normalizedSegment, "/windows/system32/config/security") {
+		if isSensitiveEnvironmentPath(segment) || slices.ContainsFunc(resolved[1:], isSensitiveEnvironmentPath) {
 			return true
-		}
-		for _, arg := range resolved[1:] {
-			path := strings.ToLower(strings.ReplaceAll(strings.Trim(arg, `"'`), `\`, "/"))
-			if strings.HasPrefix(path, "/proc/") && strings.HasSuffix(path, "/environ") {
-				return true
-			}
 		}
 	}
 	return false
+}
+
+func isSensitiveEnvironmentPath(value string) bool {
+	path := strings.ToLower(strings.ReplaceAll(strings.Trim(value, `"'`), `\`, "/"))
+	return strings.Contains(path, "/windows/system32/config/sam") ||
+		strings.Contains(path, "/windows/system32/config/security") ||
+		strings.HasPrefix(path, "/proc/") && strings.HasSuffix(path, "/environ")
 }
 
 // sensitiveContentReaders are commands whose normal output can disclose file

@@ -6,7 +6,6 @@ export type TextPreviewKind =
 	| "yaml"
 	| "toml"
 	| "xml"
-	| "mermaid"
 	| "csv"
 	| "tsv";
 
@@ -31,9 +30,6 @@ export function textPreviewKind(path: string): TextPreviewKind | null {
 		case "yaml":
 		case "yml":
 			return "yaml";
-		case "mmd":
-		case "mermaid":
-			return "mermaid";
 		default:
 			return null;
 	}
@@ -42,7 +38,7 @@ export function textPreviewKind(path: string): TextPreviewKind | null {
 export function defaultFileView(path: string): FileView {
 	const kind = textPreviewKind(path);
 	return kind === "svg" ||
-		kind === "mermaid" ||
+		kind === "markdown" ||
 		kind === "csv" ||
 		kind === "tsv"
 		? "preview"

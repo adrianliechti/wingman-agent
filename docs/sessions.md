@@ -13,11 +13,13 @@ wingman --resume <session-id>
 wingman --agent codex --continue
 ```
 
-In the browser, open the session list with the panel button at the left of the
-title bar, or **Show sessions** in the command palette, and select a
-conversation. The list stays at the left whatever the window shows, resizes
-like the side panel, and the window remembers it open and how wide. It holds
-the sessions of every agent, including
+In the browser, select a conversation in the list on the left. If the list is
+hidden, hover over **Show sessions** to preview it or click to keep it open.
+Each window shows one session at a time. Switching
+sessions in the same project keeps your workspace tabs open. You can drag the
+list's edge to resize it. The window remembers its width and whether it was open.
+
+The list holds sessions from every agent, including
 those made in an agent's own CLI: opening the list starts each installed agent
 so that it can list them. Agents that know the sessions of every folder
 (Claude, Codex, Copilot and Pi) list all of them, each under its folder, as
@@ -44,6 +46,10 @@ A group shows its eight latest sessions; **Show more** lists the rest, and the
 session you have open always shows. Headings stay in view while you scroll
 through their group.
 
+When you select a session, the current chat stays visible until the next one
+is ready. If it takes a moment, a spinner appears beside the session you
+picked. Choosing another session cancels the pending switch.
+
 `wingman server` shows the folder it started in: its list holds that folder's
 sessions and its window opens no other folder. The desktop app shows every
 project. Its list holds the sessions of all of them, in any folder on any
@@ -54,10 +60,14 @@ The eight projects used last are listed; **Show more projects** lists the
 others, and a search looks through all of them. Opening a session of another
 project moves the window there, with its files, changes and terminals; the
 agents of both projects keep running, and approvals in the list work for any
-project. The list keeps its filter, search and open groups through the move,
-and the project you left stays open in it. A project that cannot open, such as
-a folder that is gone, leaves the window where it is and says why. Searching
-the list opens the groups that hold what it found.
+project. The list keeps its filter, expanded groups and scroll position
+through the move. The project you left stays open in it. If a folder is gone,
+the window stays where it is and tells you why.
+
+Choose **Search** in the session list to search titles, projects and agents.
+The **Sessions** tab includes forks and can find archived conversations.
+Use **All** to search sessions, files, code and actions together.
+
 A window shows one project at a time, named in its address; **Open Folder**
 moves it to any folder.
 
@@ -65,20 +75,21 @@ All desktop app windows share one Wingman that runs in the background, so a
 session started in one window shows up in the lists of all, and closing a
 window stops no agent. Once the last window is closed, Wingman lets running
 turns and commands finish and stops a minute later.
-**File › New Window** (`⇧⌘N`, `Ctrl+Shift+N` on Windows) opens another window
-on the start page.
 
-**Temporary Chat** on the start page opens a chat in a new, empty folder of
-its own. Its window works like any other, with files, changes and terminals,
-and the folder is not added to the start page's workspaces. Once no window has
-shown the chat for a minute and its turns, commands and tasks are done,
-Wingman ends its terminals and schedules, deletes its sessions, including
-those other agents such as Claude or Codex keep, and removes the folder and
-what Wingman kept of it. A chat that started Wingman's background host, as one
-does when no window has a folder open, lasts until that host stops, a minute
-after the last window closes. Wingman also removes temporary chats as it
-stops, without asking other agents, and any left behind by a Wingman that did
-not stop cleanly the next time it starts.
+Each desktop window starts in a new session, including windows opened
+with **File › New Window** (`⇧⌘N`, `Ctrl+Shift+N` on Windows). Before sending
+your first message, choose **Open a folder** below the composer to browse or
+pick a recent folder. Once the chat is underway, the folder button opens its
+files. Use the session list to return to another chat.
+
+If you skip the folder picker, Wingman saves your files with the session in
+its own directory under `~/.wingman/chats` (or `$WINGMAN_HOME/chats`). Reopen
+the session to return to those files, even after restarting the app. A new
+session gets a fresh folder. These folders stay out of **Recent folders**.
+
+Forks share their parent session’s folder. Deleting a fork keeps the files.
+Deleting the session removes its private folder when no other session uses it.
+Wingman leaves folders you opened yourself untouched.
 
 Right-click a session to mark it read or unread, archive it, fork it or delete
 it. Archived sessions leave the list until they need you again; the filter
@@ -87,7 +98,7 @@ read for every browser and for VS Code.
 
 The list's button and the page title count the sessions that need you. Press
 `Ctrl+Alt+N` (`⌃⌥N` on macOS), or search for **Go to next session that needs
-you** in the command palette, to open the next one; after those it visits
+you** in **Search**, to open the next one. After those it visits
 sessions that finished unseen. In a browser, the bell in the list turns on
 system notifications for when a session needs you, finishes or fails while the
 page is in the background; the desktop app's window cannot show them.
@@ -114,7 +125,7 @@ wingman --resume <session-id> --fork
 ```
 
 In the browser, right-click a session in the session list and choose **Fork
-session**, or search for **Fork Session** in the command palette.
+session**, or choose **Fork Session** in **Search**.
 
 ## Steer work or queue a follow-up
 
@@ -164,8 +175,9 @@ these modes.
 ## Recover a draft
 
 Drafts and attachments are saved separately from sent messages. Switching
-sessions preserves each draft. In the browser command palette, search for
-**Recover draft** to reopen a closed draft.
+sessions preserves each draft. Select the session to resume a message. A draft
+without a listed session appears under **Drafts** in the session list. You
+can also choose **Recover draft** in **Search**.
 
 If saving fails, keep the page open and use the retry action. Pending text stays
 in memory while the page is open. Resolve storage errors before closing it.
@@ -183,7 +195,7 @@ After a server restart, inspect the saved conversation before resending an
 uncertain request. Retry records do not survive a process restart.
 
 If Wingman asks you to reload after the workspace changes or the server
-restarts, preserve unsent drafts and editor buffers before reloading.
+restarts, preserve unsent drafts before reloading.
 
 ## Approvals and questions
 

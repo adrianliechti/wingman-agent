@@ -115,3 +115,15 @@ test("reconnect invalidation covers every server query family", () => {
 		assert.equal(client.getQueryState(key)?.isInvalidated, true);
 	}
 });
+
+test("working tree events refresh the file tree", () => {
+	const client = new QueryClient();
+	client.setQueryData(queryKeys.files.tree(""), []);
+
+	invalidateForServerMessage(client, { type: "files_changed" });
+
+	assert.equal(
+		client.getQueryState(queryKeys.files.tree(""))?.isInvalidated,
+		true,
+	);
+});

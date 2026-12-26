@@ -10,13 +10,11 @@ import {
 	type MarkdownComponentProps,
 	type MarkdownComponents,
 } from "@tanstack/markdown/react";
-import { Check, Code2, Copy, Image } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import {
 	Children,
-	createContext,
 	isValidElement,
 	memo,
-	useContext,
 	useEffect,
 	useRef,
 	useState,
@@ -29,10 +27,12 @@ import {
 	findUrls,
 	type UrlMatch,
 } from "../utils/markdownAutolink";
-import { MermaidPreview } from "./MermaidPreview";
 
-const MARKDOWN_EXTENSIONS = [streamingMarkdownExtension(), autolinkExtension()];
-const MarkdownStreamingContext = createContext(false);
+const MARKDOWN_EXTENSIONS = [autolinkExtension()];
+const STREAMING_EXTENSIONS = [
+	streamingMarkdownExtension(),
+	...MARKDOWN_EXTENSIONS,
+];
 
 // Code links only open on Ctrl/Cmd+click, like in an editor, so a plain click
 // still selects text.
@@ -142,10 +142,7 @@ function MarkdownCodeBlock({ children, ...props }: CodePreProps) {
 		fence.title ??
 		language;
 	const [copied, setCopied] = useState(false);
-	const [showMermaidSource, setShowMermaidSource] = useState(false);
 	const copyTimer = useRef<number | undefined>(undefined);
-	const mermaid = language.trim().toLowerCase() === "mermaid";
-	const streaming = useContext(MarkdownStreamingContext);
 
 	useEffect(
 		() => () => {
@@ -162,69 +159,6 @@ function MarkdownCodeBlock({ children, ...props }: CodePreProps) {
 				window.clearTimeout(copyTimer.current);
 			copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
 		});
-	}
-
-	if (mermaid) {
-		return (
-			<div data-markdown-code data-language={language}>
-				<div data-markdown-code-header>
-					<span>
-						{label === "mermaid" ? "diagram" : label}
-						{streaming ? " · generating…" : ""}
-					</span>
-					<span className="flex items-center gap-0.5">
-						<button
-							type="button"
-							disabled={streaming}
-							onClick={() => setShowMermaidSource((show) => !show)}
-							aria-label={
-								streaming
-									? "Diagram available when generation finishes"
-									: showMermaidSource
-										? "Show diagram"
-										: "Show Mermaid source"
-							}
-							title={
-								streaming
-									? "Diagram available when complete"
-									: showMermaidSource
-										? "Show diagram"
-										: "Show source"
-							}
-						>
-							{showMermaidSource ? (
-								<Image aria-hidden="true" />
-							) : (
-								<Code2 aria-hidden="true" />
-							)}
-						</button>
-						<button
-							type="button"
-							onClick={copyCode}
-							aria-label={
-								copied ? "Diagram source copied" : "Copy diagram source"
-							}
-							title={copied ? "Copied" : "Copy source"}
-						>
-							{copied ? (
-								<Check aria-hidden="true" />
-							) : (
-								<Copy aria-hidden="true" />
-							)}
-						</button>
-					</span>
-				</div>
-				{streaming || showMermaidSource ? (
-					<pre {...props}>
-						<code className="language-mermaid">{code}</code>
-					</pre>
-				) : (
-					<div className="h-96 min-h-72 overflow-hidden rounded border border-border-subtle bg-bg">
-						<MermaidPreview text={code} path={label} />
-					</div>
-				)}
-			</div>
-		);
 	}
 
 	return (
@@ -360,17 +294,15 @@ export const MarkdownContent = memo(function MarkdownContent({
 	if (!text?.trim()) return null;
 
 	return (
-		<MarkdownStreamingContext value={streaming}>
-			<div data-markdown-content data-streaming={streaming || undefined}>
-				<Markdown
-					components={components}
-					extensions={MARKDOWN_EXTENSIONS}
-					frontmatter={false}
-					headingIds={false}
-				>
-					{text}
-				</Markdown>
-			</div>
-		</MarkdownStreamingContext>
+		<div data-markdown-content data-streaming={streaming || undefined}>
+			<Markdown
+				components={components}
+				extensions={streaming ? STREAMING_EXTENSIONS : MARKDOWN_EXTENSIONS}
+				frontmatter={false}
+				headingIds={false}
+			>
+				{text}
+			</Markdown>
+		</div>
 	);
 });

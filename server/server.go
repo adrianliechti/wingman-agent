@@ -49,16 +49,14 @@ type ServerOptions struct {
 // server New returns shows the project it started in and, when it shows every
 // project, fronts a window server for each other project a window opens.
 type Server struct {
-	Project          *Project
-	editor           editorState
-	searches         atomic.Int32
-	noBrowser        bool
-	mux              chi.Router
-	handler          http.Handler
-	preview          *filePreviewServer
-	settingsMu       sync.Mutex
-	terminalPosition atomic.Value
-	sidebarPosition  atomic.Value
+	Project         *Project
+	searches        atomic.Int32
+	noBrowser       bool
+	mux             chi.Router
+	handler         http.Handler
+	preview         *filePreviewServer
+	settingsMu      sync.Mutex
+	sidebarPosition atomic.Value
 
 	front *Server // the server whose host and preferences a window server shares
 }
@@ -96,10 +94,8 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 
 // startWeb adds what only the web UI uses; a host's projects go without it.
 func (s *Server) startWeb(opts *ServerOptions) (err error) {
-	s.terminalPosition.Store(settings.WindowTerminalPositionTab)
 	s.sidebarPosition.Store(settings.WindowSidebarPositionRight)
 	if userSettings, loadErr := settings.Load(); loadErr == nil {
-		s.terminalPosition.Store(userSettings.WindowTerminalPosition)
 		s.sidebarPosition.Store(userSettings.WindowSidebarPosition)
 	}
 	if err := s.startWindow(); err != nil {
@@ -120,14 +116,17 @@ func (s *Server) startWindow() (err error) {
 	s.mux = chi.NewRouter()
 	s.mux.Use(s.checkInstance)
 	s.registerRoutes(s.mux)
+	// A session can delete even the first project while the host continues
+	// serving other windows. Its preview server has the project's lifetime.
+	h := s.Project.host
+	h.mu.Lock()
+	s.Project.window = s
+	h.mu.Unlock()
 	return nil
 }
 
 // window is the server of a window that shows a project of the front's host.
 func (s *Server) window(p *Project) (*Server, error) {
-	if p == s.Project {
-		return s, nil
-	}
 	h := p.host
 	// Serialize with project teardown, including a close between projectAt and window.
 	h.projectMu.Lock()
@@ -142,9 +141,6 @@ func (s *Server) window(p *Project) (*Server, error) {
 	if err := w.startWindow(); err != nil {
 		return nil, err
 	}
-	h.mu.Lock()
-	p.window = w
-	h.mu.Unlock()
 	return w, nil
 }
 
@@ -163,9 +159,6 @@ func (s *Server) windowOf(instance string) *Server {
 
 // Close stops the web adapter and the host it owns.
 func (s *Server) Close() {
-	if s.preview != nil {
-		s.preview.Close()
-	}
 	if s.Project == nil {
 		return
 	}
@@ -272,16 +265,12 @@ func (s *Server) Run(ctx context.Context, port int) error {
 
 func (s *Server) registerRoutes(r chi.Router) {
 	r.Get("/ahp", s.Project.host.handleAHP)
-	r.Get("/lsp", s.handleLSP)
 	r.Get("/content", s.handleFileDownload)
 	r.Get("/preview", s.handleFilePreview)
 	r.Route("/api", func(r chi.Router) {
 
 		s.registerSessionRoutes(r)
 
-		// Workspace setup and external source retrieval are host services; editor
-		// operations use the LSP WebSocket gateway.
-		r.Post("/settings/window.terminal.position", s.handleWindowTerminalSettings)
 		r.Post("/settings/window.sidebar.position", s.handleWindowSidebarSettings)
 		r.Get("/workspace/skills", s.handleSkills)
 		r.Get("/workspace/mcp", s.handleMCPServers)
@@ -328,35 +317,33 @@ func (s *Server) registerRoutes(r chi.Router) {
 
 type workspaceResponse struct {
 	WorkspaceScope
-	Namespace              string                          `json:"namespace"` // of the project's channels
-	Protocol               int                             `json:"protocol"`
-	Host                   string                          `json:"host"`      // the host process the window connects to
-	Directory              string                          `json:"directory"` // the project's file URI, where its sessions work
-	ProjectURI             string                          `json:"project"`   // the project's URI as saved sessions name it, with its links resolved
-	Name                   string                          `json:"name"`
-	Path                   string                          `json:"path"`
-	Shells                 []terminal.Shell                `json:"shells"`
-	WindowTerminalPosition settings.WindowTerminalPosition `json:"window.terminal.position"`
-	WindowSidebarPosition  settings.WindowSidebarPosition  `json:"window.sidebar.position"`
-	Platform               string                          `json:"platform"`
-	Temporary              bool                            `json:"temporary,omitempty"` // a temporary chat's, removed once no window shows it
+	Namespace             string                         `json:"namespace"` // of the project's channels
+	Protocol              int                            `json:"protocol"`
+	Host                  string                         `json:"host"`      // the host process the window connects to
+	Directory             string                         `json:"directory"` // the project's file URI, where its sessions work
+	ProjectURI            string                         `json:"project"`   // the project's URI as saved sessions name it, with its links resolved
+	Name                  string                         `json:"name"`
+	Path                  string                         `json:"path"`
+	Shells                []terminal.Shell               `json:"shells"`
+	WindowSidebarPosition settings.WindowSidebarPosition `json:"window.sidebar.position"`
+	Platform              string                         `json:"platform"`
+	SessionFolder         bool                           `json:"sessionFolder,omitempty"` // the working directory follows the session
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	ws := s.Project.workspace
 	info := workspaceResponse{
-		WorkspaceScope:         s.Project.scope,
-		Namespace:              s.Project.namespace,
-		Protocol:               2,
-		Directory:              s.Project.directoryURI(),
-		ProjectURI:             projectInfo(s.Project.dir).Uri,
-		Name:                   projectName(ws.RootPath),
-		Path:                   ws.RootPath,
-		Shells:                 append([]terminal.Shell{}, terminal.Shells()...),
-		WindowTerminalPosition: s.windowTerminalPosition(),
-		WindowSidebarPosition:  s.windowSidebarPosition(),
-		Platform:               runtime.GOOS,
-		Temporary:              s.Project.temporary != nil,
+		WorkspaceScope:        s.Project.scope,
+		Namespace:             s.Project.namespace,
+		Protocol:              2,
+		Directory:             s.Project.directoryURI(),
+		ProjectURI:            projectInfo(s.Project.dir).Uri,
+		Name:                  projectName(ws.RootPath),
+		Path:                  ws.RootPath,
+		Shells:                append([]terminal.Shell{}, terminal.Shells()...),
+		WindowSidebarPosition: s.windowSidebarPosition(),
+		Platform:              runtime.GOOS,
+		SessionFolder:         s.Project.sessionFolder != nil,
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id
@@ -370,14 +357,6 @@ func (s *Server) preferences() *Server {
 		return s.front
 	}
 	return s
-}
-
-func (s *Server) windowTerminalPosition() settings.WindowTerminalPosition {
-	position, ok := s.preferences().terminalPosition.Load().(settings.WindowTerminalPosition)
-	if !ok || !position.Valid() {
-		return settings.WindowTerminalPositionTab
-	}
-	return position
 }
 
 func (s *Server) windowSidebarPosition() settings.WindowSidebarPosition {

@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/adrianliechti/go-cli/shlex"
 )
 
 // Exercise the installed CLI with synthetic data, isolated settings, and a
@@ -76,7 +78,6 @@ func TestLiveGatewayPrivacyAndAutoMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
 	settings := map[string]any{
 		"env": map[string]string{
 			"DISABLE_TELEMETRY": "", "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
@@ -86,7 +87,7 @@ func TestLiveGatewayPrivacyAndAutoMode(t *testing.T) {
 		},
 		"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{"hooks": []any{map[string]any{
 			"type":    "command",
-			"command": "env WINGMAN_CLAUDE_PRIVACY_HOOK=1 " + quote(testBinary) + " -test.run=^TestClaudePrivacyHookHelper$ -- " + quote(record),
+			"command": "env WINGMAN_CLAUDE_PRIVACY_HOOK=1 " + shlex.Quote(testBinary) + " -test.run=^TestClaudePrivacyHookHelper$ -- " + shlex.Quote(record),
 		}}}}},
 	}
 	data, _ := json.Marshal(settings)

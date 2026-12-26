@@ -6,7 +6,7 @@ import type {
 } from "@microsoft/agent-host-protocol";
 import type { AHPConnection } from "./ahpConnection.ts";
 import { languageForPath, resourceErrorCode } from "./fileClient.ts";
-import type { DiffEntry, DiffLayer } from "../types/protocol.ts";
+import type { DiffEntry, DiffLayer, DiffSummary } from "../types/protocol.ts";
 import { unifiedDiff } from "./unifiedDiff.ts";
 
 function isTextType(type: string): boolean {
@@ -20,6 +20,7 @@ export class ChangesetClient {
 	readonly ahp: AHPConnection;
 	private readonly namespace: string;
 	private subscriptions = new Map<string, () => void>();
+	private indexes = new WeakMap<ChangesetState, Map<string, ChangesetFile>>();
 	constructor(ahp: AHPConnection, namespace: string) {
 		this.ahp = ahp;
 		this.namespace = namespace;
@@ -53,6 +54,42 @@ export class ChangesetClient {
 		if (!uri.startsWith(root))
 			throw new Error("Changeset contains a path outside the workspace");
 		return decodeURIComponent(uri.slice(root.length));
+	}
+	// The AHP reducer replaces the state on each update. Reuse its path
+	// index as individual files scroll into view within the same snapshot.
+	private index(state: ChangesetState) {
+		let files = this.indexes.get(state);
+		if (!files) {
+			files = new Map();
+			for (const file of state.files) {
+				const { before, after } = file.edit;
+				files.set(
+					this.relativePath(after?.uri ?? before?.uri ?? file.id),
+					file,
+				);
+			}
+			this.indexes.set(state, files);
+		}
+		return files;
+	}
+	/** File names and counts are part of the snapshot. No resource reads here. */
+	async summary(channel: string): Promise<DiffSummary[]> {
+		const files = this.index(await this.state(channel));
+		return Array.from(files, ([path, file]) => {
+			const { before, after, diff } = file.edit;
+			const original = before ? this.relativePath(before.uri) : path;
+			return {
+				path,
+				original_path: original !== path ? original : undefined,
+				status: !before ? "added" : !after ? "deleted" : "modified",
+				added: diff?.added,
+				removed: diff?.removed,
+				binary: [before, after].some(
+					(side) =>
+						side?.content.contentType && !isTextType(side.content.contentType),
+				),
+			};
+		});
 	}
 	private async text(
 		ref: ContentRef | undefined,
@@ -128,13 +165,8 @@ export class ChangesetClient {
 			for (let attempt = 0; ; attempt++) {
 				signal?.throwIfAborted();
 				const state = await this.state(channel);
-				const files = state.files.filter(
-					(file) =>
-						!path ||
-						this.relativePath(
-							file.edit.after?.uri ?? file.edit.before?.uri ?? file.id,
-						) === path,
-				);
+				const selected = path && this.index(state).get(path);
+				const files = !path ? state.files : selected ? [selected] : [];
 				const result: DiffEntry[] = new Array(files.length);
 				let index = 0;
 				try {

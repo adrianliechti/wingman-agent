@@ -1,6 +1,7 @@
 package inline
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -8,8 +9,8 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/adrianliechti/go-cli/tty"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"golang.org/x/term"
 )
 
 type Pos struct {
@@ -37,7 +38,6 @@ type Terminal struct {
 
 	mouse bool
 
-	oldState       *term.State
 	restoreConsole func()
 	sizeFn         func() (int, int)
 }
@@ -91,28 +91,26 @@ func (t *Terminal) Size() (int, int) {
 }
 
 func (t *Terminal) Start() error {
-	if t.in != nil {
-		state, err := term.MakeRaw(int(t.in.Fd()))
-		if err != nil {
-			return err
-		}
-		t.oldState = state
-
-		t.restoreConsole, err = setupConsole()
-		if err != nil {
-			term.Restore(int(t.in.Fd()), t.oldState)
-			return err
-		}
-	}
-
 	t.width, t.height = t.querySize()
+	if t.in != nil {
+		out, _ := t.out.(*os.File)
+		restore, err := tty.MakeRaw(t.in, out)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		t.restoreConsole = func() {
+			cancel()
+			_ = restore()
+		}
+		go t.watchResize(tty.WatchSize(ctx, out, t.in), tty.Size{Width: t.width, Height: t.height})
+	}
 
 	// Bracketed paste keeps pasted newlines from being interpreted as submits;
 	// focus reporting lets the app notify only when it is in the background.
 	fmt.Fprint(t.out, saveWindowTitle+enableBracketedPaste+enableFocusReporting)
 
 	startInput(t.reader, t.events, t.done)
-	t.watchResize()
 
 	return nil
 }
@@ -149,10 +147,6 @@ func (t *Terminal) Stop() {
 		if t.restoreConsole != nil {
 			t.restoreConsole()
 		}
-
-		if t.in != nil && t.oldState != nil {
-			term.Restore(int(t.in.Fd()), t.oldState)
-		}
 	})
 }
 
@@ -160,33 +154,27 @@ func (t *Terminal) querySize() (int, int) {
 	if t.sizeFn != nil {
 		return t.sizeFn()
 	}
-	// Windows can only report the size on the output handle
-	// (GetConsoleScreenBufferInfo); stdin works everywhere else.
-	if f, ok := t.out.(*os.File); ok {
-		if w, h, err := term.GetSize(int(f.Fd())); err == nil && w > 0 {
-			return w, h
-		}
-	}
-	if t.in != nil {
-		if w, h, err := term.GetSize(int(t.in.Fd())); err == nil && w > 0 {
-			return w, h
-		}
+	out, _ := t.out.(*os.File)
+	if size, ok := tty.GetSize(out, t.in); ok {
+		return size.Width, size.Height
 	}
 	return 80, 24
 }
 
-// checkResize re-queries the terminal size and posts a ResizeEvent when it
-// changed. The watcher owns its last observed size; only the app updates the
-// dimensions used for rendering, after receiving the event.
-func (t *Terminal) checkResize(width, height int) (int, int) {
-	w, h := t.querySize()
-	if w != width || h != height {
+// Only the UI updates the render dimensions. Track the last observed size
+// separately so a resize and its reversal can both queue before a redraw.
+func (t *Terminal) watchResize(sizes <-chan tty.Size, last tty.Size) {
+	for size := range sizes {
+		if size == last {
+			continue
+		}
 		select {
-		case t.events <- ResizeEvent{Width: w, Height: h}:
+		case t.events <- ResizeEvent{Width: size.Width, Height: size.Height}:
+			last = size
 		case <-t.done:
+			return
 		}
 	}
-	return w, h
 }
 
 // Resized must be called by the app when it receives a ResizeEvent, before

@@ -13,7 +13,7 @@ import (
 
 // Compares the classifier with PowerShell's own parser over generated command shapes; nothing is executed.
 // WINGMAN_PWSH=docker go test ./pkg/harness/tool/shell -run '^TestPowerShellParserOracle$' -count=1
-// WINGMAN_PWSH may also be docker:IMAGE or the path of a pwsh binary. Run it after updating gotreesitter.
+// WINGMAN_PWSH may also be docker:IMAGE or the path of a pwsh binary. Run it after changing the shell parser.
 func TestPowerShellParserOracle(t *testing.T) {
 	runner := os.Getenv("WINGMAN_PWSH")
 	if runner == "" {

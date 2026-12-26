@@ -1,16 +1,7 @@
 import { mockWorkspace } from "./workspaceFixture.ts";
-import {
-	readSavedFile,
-	writeSavedFile,
-	createSavedFile,
-} from "./fileFixture.ts";
+import { readSavedFile } from "./fileFixture.ts";
 import { loseFirstInputReceipt } from "./ahpFaults.ts";
 import { mockGit } from "./gitFixture.ts";
-import {
-	mockLanguage,
-	waitLanguageResult,
-	probeLanguageCapabilities,
-} from "./lspFixture.ts";
 import { ahpFixture, mockResource, waitResource } from "./ahpFixture.ts";
 import { canonicalChatURI, emptySession } from "../src/state/sessionStore.ts";
 import type {
@@ -18,15 +9,8 @@ import type {
 	PendingPrompt,
 	PendingTurnInput,
 } from "../src/types/session.ts";
-import {
-	expect,
-	test,
-	type APIRequestContext,
-	type Locator,
-	type Page,
-} from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { createHash } from "node:crypto";
 import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -150,7 +134,9 @@ test("session command picker preserves completion metadata through reload and se
 	await input.fill("/rep");
 	let picker = page.getByRole("listbox", { name: "Commands and skills" });
 	await picker.getByRole("option", { name: /\/reports:shared/ }).click();
-	await input.fill("/reports:shared topic");
+	await expect(input).toHaveValue("/reports:shared ");
+	await input.press("End");
+	await page.keyboard.insertText("topic");
 	await page.reload();
 	input = page.getByPlaceholder("Message Wingman…").filter({ visible: true });
 	await expect(input).toHaveValue("/reports:shared topic");
@@ -247,10 +233,15 @@ test("renders read and fetch image attachments in restored transcripts", async (
 	await page.keyboard.press("Escape");
 	await expect(viewer).toBeHidden();
 });
-function sessionTab(page: Page, id: string) {
-	return page.locator(
-		`[data-center-tab=${JSON.stringify(`chat:${canonicalChatURI("wingman", id)}`)}]`,
-	);
+async function expectSession(page: Page, id: string) {
+	await expect
+		.poll(() =>
+			decodeURIComponent(new URL(page.url()).pathname.split("/")[2] ?? ""),
+		)
+		.toBe(canonicalChatURI("wingman", id));
+	await expect(
+		page.getByRole("region", { name: "Session", exact: true }),
+	).toBeVisible();
 }
 
 function controlURL(): string {
@@ -274,21 +265,48 @@ async function composer(page: Page) {
 	return input;
 }
 
-async function openNewMenu(page: Page) {
-	await page.getByRole("button", { name: "New", exact: true }).click();
-	const menu = page.getByRole("menu", { name: "New", exact: true });
+function workspacePanel(page: Page) {
+	return page.getByRole("region", { name: "Workspace", exact: true });
+}
+async function openWorkspace(page: Page) {
+	if (!(await workspacePanel(page).isVisible()))
+		await page
+			.getByRole("button", { name: "Open workspace", exact: true })
+			.click();
+	await expect(workspacePanel(page)).toBeVisible();
+}
+async function openWorkspaceMenuViews(page: Page) {
+	await openWorkspace(page);
+	await page
+		.getByRole("button", { name: "Add workspace view", exact: true })
+		.click();
+	const menu = page.getByRole("menu", { name: "Workspace views", exact: true });
 	await expect(menu).toBeVisible();
 	return menu;
 }
-
-async function openNewTerminal(page: Page) {
-	const menu = await openNewMenu(page);
-	await menu.getByRole("menuitem", { name: "Terminal", exact: true }).click();
+async function openView(page: Page, name: string) {
+	await openWorkspace(page);
+	const launcher = page.getByRole("group", { name: "Open a workspace view" });
+	if (await launcher.isVisible())
+		await launcher.getByRole("button", { name, exact: true }).click();
+	else
+		await (
+			await openWorkspaceMenuViews(page)
+		)
+			.getByRole("menuitem", { name, exact: true })
+			.click();
 }
-
+async function openFiles(page: Page) {
+	await openView(page, "Files");
+	await expect(
+		page.getByRole("tree", { name: "Workspace files" }),
+	).toBeVisible();
+}
+async function openNewTerminal(page: Page) {
+	await openView(page, "Terminal");
+}
 async function openNewChat(page: Page) {
-	const menu = await openNewMenu(page);
-	await menu.getByRole("menuitem", { name: "Chat", exact: true }).click();
+	await page.getByRole("button", { name: "New session", exact: true }).click();
 }
 
 async function mockACPBackend(
@@ -376,17 +394,6 @@ async function openSessions(page: Page) {
 	await expect(sessionsPanel(page)).toBeVisible();
 }
 
-async function resetCompletionFile(_request: APIRequestContext) {
-	// Browser contexts are isolated, but these tests share the saved workspace.
-	const original = await readSavedFile("completion.go");
-	expect(original.ok()).toBeTruthy();
-	const { revision } = await original.json();
-	const reset = await writeSavedFile({
-		data: { path: "completion.go", content: "package main\n", revision },
-	});
-	expect(reset.ok()).toBeTruthy();
-}
-
 async function openWorkspaceMenu(page: Page) {
 	await page
 		.getByRole("tree", { name: "Workspace files" })
@@ -452,14 +459,16 @@ test("focuses the composer surface without outlining its textarea", async ({
 		.poll(() =>
 			input.evaluate(
 				(element) =>
-					getComputedStyle(element.closest("[data-chat-composer]")!)
+					getComputedStyle(element.closest("[data-composer-surface]")!)
 						.borderColor,
 			),
 		)
-		.toBe("rgb(64, 64, 64)");
+		.toBe("rgb(73, 73, 73)");
 	const styles = await input.evaluate((element) => {
 		const textarea = getComputedStyle(element);
-		const surface = getComputedStyle(element.closest("[data-chat-composer]")!);
+		const surface = getComputedStyle(
+			element.closest("[data-composer-surface]")!,
+		);
 		return {
 			textareaBorder: textarea.borderWidth,
 			textareaFieldSizing: textarea.getPropertyValue("field-sizing"),
@@ -478,15 +487,32 @@ test("focuses the composer surface without outlining its textarea", async ({
 		textareaOutline: "none",
 		textareaShadow: "none",
 		surfaceBorder: "1px",
-		surfaceBorderColor: "rgb(64, 64, 64)",
-		surfaceBackground: "rgb(24, 24, 24)",
+		surfaceBorderColor: "rgb(73, 73, 73)",
+		surfaceBackground: "rgb(47, 47, 47)",
 		surfaceOutline: "none",
 		surfaceShadow: "none",
 	});
 });
 
 test("reveals scrollbars only for direct user scrolling", async ({ page }) => {
-	await composer(page);
+	await mockSavedSessions(
+		page,
+		[
+			{
+				id: "short",
+				title: "Short session",
+				updated_at: new Date().toISOString(),
+			},
+		],
+		[],
+		"wingman",
+		[
+			{ id: "q", type: "user", content: "Hello" },
+			{ id: "a", type: "assistant", content: "Ready." },
+		],
+	);
+	await page.goto("/wingman/short");
+	await expect(page.getByText("Ready.", { exact: true })).toBeVisible();
 	const history = page.locator("[data-chat-history]").filter({ visible: true });
 	expect(
 		await history.evaluate(
@@ -506,7 +532,7 @@ test("reveals scrollbars only for direct user scrolling", async ({ page }) => {
 	await expect(history).not.toHaveClass(/scrollbar-active/, { timeout: 2_000 });
 });
 
-test("keeps diagrams and their follow-up answer visible in a finished turn", async ({
+test("keeps diagram source and their follow-up answer visible in a finished turn", async ({
 	page,
 }) => {
 	const id = "multipart-answer";
@@ -541,14 +567,9 @@ test("keeps diagrams and their follow-up answer visible in a finished turn", asy
 	await sessionRow(page, id).click();
 	for (const entryId of ["flowchart-answer", "sequence-answer"]) {
 		const diagram = page.locator(
-			`[data-entry-id="${entryId}"] [data-mermaid-preview] img`,
+			`[data-entry-id="${entryId}"] [data-language="mermaid"] code`,
 		);
 		await expect(diagram).toBeVisible();
-		await expect
-			.poll(() =>
-				diagram.evaluate((image: HTMLImageElement) => image.naturalWidth),
-			)
-			.toBeGreaterThan(0);
 	}
 	await expect(page.locator('[data-entry-id="summary-answer"]')).toContainText(
 		"The flowchart and sequence diagram are shown above.",
@@ -641,7 +662,7 @@ test("keeps the active tab visible as the tab strip fills", async ({
 }) => {
 	await composer(page);
 	const tabs = page
-		.getByRole("tablist", { name: "Open tabs" })
+		.getByRole("tablist", { name: "Workspace tabs" })
 		.getByRole("tab");
 	const initialCount = await tabs.count();
 	for (let index = 0; index < 6; index++) {
@@ -651,7 +672,7 @@ test("keeps the active tab visible as the tab strip fills", async ({
 
 	await expect
 		.poll(async () => {
-			const tabStrip = page.getByRole("tablist", { name: "Open tabs" });
+			const tabStrip = page.getByRole("tablist", { name: "Workspace tabs" });
 			const strip = await tabStrip.boundingBox();
 			const active = await tabStrip
 				.locator('[role="tab"][aria-selected="true"]')
@@ -672,97 +693,52 @@ test("keeps the active tab visible as the tab strip fills", async ({
 	}
 });
 
-test("allows the last chat to close into an empty workspace", async ({
+test("the session is always present and workspace tabs close independently", async ({
 	page,
 }) => {
-	await composer(page);
-	const tabs = page
-		.getByRole("tablist", { name: "Open tabs" })
-		.getByRole("tab");
-	const draft = tabs.first();
-	const draftId = await draft.getAttribute("data-center-tab");
-	expect(draftId).toBeTruthy();
-
-	await expect(draft).toHaveAttribute("aria-label", /Agent/);
-	await expect(
-		page.getByRole("button", { name: /background tasks/i }),
-	).toHaveCount(0);
-	await draft.hover();
-	await draft.locator("[data-tab-close]").click();
-	await expect(page.locator(`[data-center-tab="${draftId}"]`)).toHaveCount(0);
-	const empty = page.locator("[data-empty-workspace]");
-	await expect(empty).toBeVisible();
-	await expect(empty.locator("img")).toHaveCSS("opacity", "1");
-	await expect(empty.locator("picture")).toHaveCSS("opacity", "0.2");
-
-	const newMenu = await openNewMenu(page);
-	await expect(
-		newMenu.getByRole("menuitem", { name: "Text File", exact: true }),
-	).toBeVisible();
-	await newMenu.getByRole("menuitem", { name: "Chat", exact: true }).click();
-	await expect(tabs).toHaveCount(1);
-	await expect(
-		page.getByPlaceholder("Message Wingman…").filter({ visible: true }),
-	).toBeVisible();
-});
-
-test("moves tabs between the left and right pane groups", async ({ page }) => {
 	const input = await composer(page);
+	const newSession = page.getByRole("button", {
+		name: "New session",
+		exact: true,
+	});
+	await expect(newSession).toHaveCount(0);
+	await input.fill("Preserve this draft");
+	await expect(page.locator("[data-session-title]")).toHaveCount(0);
+	await expect(newSession).toBeVisible();
+	await expect(page.getByRole("tablist")).toHaveCount(0);
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	const fileTab = page.locator('[data-center-tab="file:editable.txt"]');
-	await expect(fileTab).toBeVisible();
-	await expect(input).toBeHidden();
-
-	await fileTab.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Move Right" }).click();
-	const leftStrip = page.getByRole("tablist", { name: "Open tabs" });
-	const rightStrip = page.getByRole("tablist", { name: "Right pane tabs" });
-	await expect(
-		rightStrip.locator('[data-center-tab="file:editable.txt"]'),
-	).toBeVisible();
-	await expect(
-		leftStrip.locator('[data-center-tab="file:editable.txt"]'),
-	).toHaveCount(0);
+	const tabs = page.getByRole("tablist", { name: "Workspace tabs" });
+	const file = tabs.getByRole("tab", { name: /^editable\.txt/ });
+	await expect(file).toBeVisible();
 	await expect(input).toBeVisible();
-	const editorBox = await page.locator(".monaco-editor").first().boundingBox();
-	const inputBox = await input.boundingBox();
-	expect(editorBox && inputBox && editorBox.x > inputBox.x).toBe(true);
-	const movedBox = await fileTab.boundingBox();
-	expect(
-		movedBox && editorBox ? Math.abs(movedBox.x - editorBox.x) : 999,
-	).toBeLessThanOrEqual(32);
-
-	// files opened while the right pane has focus join the right group
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	const completionTab = rightStrip.locator(
-		'[data-center-tab="file:completion.go"]',
+	const viewer = page.locator("[data-source-view]").first();
+	await expect(viewer).toBeVisible();
+	expect((await viewer.boundingBox())!.x).toBeGreaterThan(
+		(await input.boundingBox())!.x,
 	);
-	await expect(completionTab).toBeVisible();
-	await expect(
-		leftStrip.locator('[data-center-tab="file:completion.go"]'),
-	).toHaveCount(0);
-
-	await completionTab.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Close", exact: true }).click();
-	await expect(completionTab).toHaveCount(0);
-
-	await fileTab.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Move Left" }).click();
-	await expect(rightStrip).toHaveCount(0);
-	await expect(
-		leftStrip.locator('[data-center-tab="file:editable.txt"]'),
-	).toBeVisible();
-	await expect(input).toBeHidden();
+	await expect(tabs.getByRole("tab")).toHaveCount(1);
+	await openView(page, "Changes");
+	await expect(tabs.getByRole("tab")).toHaveCount(2);
+	await file.click({ button: "right" });
+	await page
+		.getByRole("menuitem", { name: "Close Others", exact: true })
+		.click();
+	await expect(tabs.getByRole("tab")).toHaveCount(1);
+	await file.press("Delete");
+	await expect(tabs).toHaveCount(0);
+	await expect(page.locator("[data-workspace-launcher]")).toBeVisible();
+	await expect(input).toHaveValue("Preserve this draft");
 });
-
 test("reuses and promotes preview tabs while browsing files", async ({
 	page,
 }) => {
 	await composer(page);
 	const tabs = page
-		.getByRole("tablist", { name: "Open tabs" })
+		.getByRole("tablist", { name: "Workspace tabs" })
 		.locator('[role="tab"][data-center-tab^="file:"]');
 	const initialTabs = await tabs.count();
+	await openFiles(page);
 	const editableFile = page.getByRole("treeitem", { name: /editable\.txt/ });
 	const completionFile = page.getByRole("treeitem", { name: /completion\.go/ });
 	const themeFile = page.getByRole("treeitem", { name: /theme-preview\.html/ });
@@ -779,9 +755,9 @@ test("reuses and promotes preview tabs while browsing files", async ({
 	await expect(completionTab).toHaveAttribute("data-tab-preview", "true");
 	await expect(tabs).toHaveCount(initialTabs + 1);
 
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
+	const viewer = page.locator("[data-source-view]");
+	await expect(viewer).toBeVisible();
+	await completionTab.dblclick();
 	await expect(completionTab).not.toHaveAttribute("data-tab-preview", "true");
 
 	await themeFile.click();
@@ -804,7 +780,7 @@ test("reuses and promotes preview tabs while browsing files", async ({
 	await expect(themeTab).not.toHaveAttribute("data-tab-preview", "true");
 });
 
-test("reuses and promotes preview tabs while browsing sessions", async ({
+test("switches a single session from the list while keeping the workspace", async ({
 	page,
 }) => {
 	const savedSessions = [
@@ -829,87 +805,107 @@ test("reuses and promotes preview tabs while browsing sessions", async ({
 
 	const input = await composer(page);
 	await openSessions(page);
-	const tabs = page
-		.getByRole("tablist", { name: "Open tabs" })
-		.getByRole("tab");
-	const initialTabs = await tabs.count();
-	const draftTab = page.locator('[data-center-tab^="draft:"]');
-	const firstSession = sessionRow(page, "preview-session-one");
-	const secondSession = sessionRow(page, "preview-session-two");
-	const thirdSession = sessionRow(page, "preview-session-three");
-	const firstTab = sessionTab(page, "preview-session-one");
-	const secondTab = sessionTab(page, "preview-session-two");
-	const thirdTab = sessionTab(page, "preview-session-three");
-
-	await firstSession.click();
-	await expect(firstTab).toHaveAttribute("data-tab-preview", "true");
-	await expect(draftTab).toHaveCount(1);
-	await expect(tabs).toHaveCount(initialTabs + 1);
-
-	await secondSession.click();
-	await expect(firstTab).toHaveCount(0);
-	await expect(secondTab).toHaveAttribute("data-tab-preview", "true");
-	await expect(tabs).toHaveCount(initialTabs + 1);
-
-	await input.click();
-	await expect(secondTab).not.toHaveAttribute("data-tab-preview", "true");
-	await thirdSession.dblclick();
-	await expect(thirdTab).not.toHaveAttribute("data-tab-preview", "true");
-	await expect(tabs).toHaveCount(initialTabs + 2);
-
-	await firstSession.click({ button: "right" });
-	await page
-		.getByRole("menu", { name: "Actions for Preview session one" })
-		.getByRole("menuitem", { name: "Open session" })
-		.click();
-	await expect(firstTab).not.toHaveAttribute("data-tab-preview", "true");
-	await expect(tabs).toHaveCount(initialTabs + 3);
+	const searchButton = page.getByRole("button", { name: "Search sessions" });
+	await searchButton.click();
+	const dialog = page.getByRole("dialog", { name: "Search" });
+	const search = dialog.getByRole("combobox", { name: "Search" });
+	await expect(search).toBeFocused();
+	await expect(dialog.getByRole("tab", { name: "Sessions" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await search.fill("session two");
+	await expect(
+		dialog.getByRole("option", { name: /Preview session two/ }),
+	).toBeVisible();
+	await expect(
+		dialog.getByRole("option", { name: /Preview session one/ }),
+	).toHaveCount(0);
+	await search.fill("");
+	await expect(dialog.getByRole("option")).toHaveCount(3);
+	await search.press("Escape");
+	await expect(search).toHaveCount(0);
+	await expect(searchButton).toBeFocused();
+	await input.fill("An unsent draft");
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "editable.txt" }).click();
+	for (const saved of savedSessions) {
+		await sessionRow(page, saved.id).click();
+		await expectSession(page, saved.id);
+		await expect(page.locator("[data-session-title]")).toHaveText(saved.title);
+		await expect(page.locator("[data-chat-composer]")).toHaveCount(1);
+		await expect(
+			page.getByRole("tab", { name: /^editable\.txt/ }),
+		).toHaveAttribute("aria-selected", "true");
+		await expect(input).toHaveValue("");
+		await input.fill(saved.title + " draft");
+	}
 	await expect.poll(() => loadRequests.length).toBe(3);
+	await sessionRow(page, savedSessions[0].id).click();
+	await expect(input).toHaveValue("Preview session one draft");
+	await page.getByRole("button", { name: "An unsent draft" }).click();
+	await expect(input).toHaveValue("An unsent draft");
+	await expect(page.locator("[data-session-title]")).toHaveCount(0);
+	await expect(page.getByRole("tab")).toHaveCount(1);
 });
-
-test("does not restore a chat when the last session preview is replaced", async ({
+test("a slow session switch keeps the current chat and a later choice wins", async ({
 	page,
 }) => {
-	await mockSavedSessions(page, [
-		{
-			id: "sole-session-preview",
-			title: "Sole session preview",
-			updated_at: "2026-08-14T10:00:00Z",
-		},
-	]);
-
+	const fixture = await ahpFixture(page);
+	const gate = Promise.withResolvers<void>();
+	for (const id of ["current", "slow", "fast"]) {
+		fixture.add(
+			"wingman",
+			{
+				id,
+				title: "Session " + id,
+				updated_at: new Date().toISOString(),
+			},
+			[{ type: "user", id: id + "-first", content: "Message in " + id }],
+		);
+	}
+	fixture.beforeChat = async (session) => {
+		if (session.id === "slow") await gate.promise;
+	};
 	const input = await composer(page);
-	await input.fill("render markdown");
-	await input.press("Enter");
-	const initialSession = page.locator('[data-center-tab^="draft:"]');
-	await expect(initialSession).toBeVisible();
 	await openSessions(page);
-	const previewRow = sessionRow(page, "sole-session-preview");
-	const previewTab = sessionTab(page, "sole-session-preview");
-	await previewRow.click();
-	await expect(previewTab).toHaveAttribute("data-tab-preview", "true");
-
-	await initialSession.hover();
-	await initialSession.locator("[data-tab-close]").click();
-	await expect(initialSession).toHaveCount(0);
-	await expect(previewTab).toHaveCount(1);
-
-	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	await expect(previewTab).toHaveCount(0);
+	await sessionRow(page, "current").click();
 	await expect(
-		page
-			.getByRole("tablist", { name: "Open tabs" })
-			.getByRole("tab", { name: "Agent", exact: true }),
-	).toHaveCount(0);
+		page.getByText("Message in current", { exact: true }),
+	).toBeVisible();
+	await input.fill("Unsent while switching");
+	const bounds = await input.boundingBox();
+	try {
+		await sessionRow(page, "slow").click();
+		await expect(
+			sessionRow(page, "slow").locator('[aria-busy="true"]'),
+		).toBeVisible();
+		await expect(
+			page.getByText("Message in current", { exact: true }),
+		).toBeVisible();
+		await expect(input).toHaveValue("Unsent while switching");
+		expect(await input.boundingBox()).toEqual(bounds);
+		await expectSession(page, "current");
+		await sessionRow(page, "fast").click();
+		await expect(
+			page.getByText("Message in fast", { exact: true }),
+		).toBeVisible();
+		await expect(input).toHaveValue("");
+	} finally {
+		gate.resolve();
+	}
+	await expectSession(page, "fast");
+	await sessionRow(page, "current").click();
+	await expect(input).toHaveValue("Unsent while switching");
 });
 
-test("command palette arrow keys remain stable while scrolling under the pointer", async ({
+test("search dialog arrow keys remain stable while scrolling under the pointer", async ({
 	page,
 }) => {
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	const input = palette.getByRole("combobox", { name: "Search commands" });
+	const palette = page.getByRole("dialog", { name: "Search" });
+	const input = palette.getByRole("combobox", { name: "Search" });
 	const options = palette.getByRole("option");
 	await expect(options.nth(15)).toBeAttached();
 	await options.nth(3).hover();
@@ -929,15 +925,15 @@ test("command palette arrow keys remain stable while scrolling under the pointer
 	await expect(options.first()).toHaveAttribute("aria-selected", "true");
 });
 
-test("the command palette waits for file results matching its current query", async ({
+test("the search dialog waits for file results matching its current query", async ({
 	page,
 }) => {
 	await writeFile(workspacePath("review-palette-alpha.txt"), "alpha\n");
 	await writeFile(workspacePath("review-palette-beta.txt"), "beta\n");
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	const input = palette.getByRole("combobox", { name: "Search commands" });
+	const palette = page.getByRole("dialog", { name: "Search" });
+	const input = palette.getByRole("combobox", { name: "Search" });
 	await input.fill("review-palette-alpha");
 	await expect(
 		palette.getByRole("option", { name: /review-palette-alpha/ }),
@@ -955,94 +951,6 @@ test("the command palette waits for file results matching its current query", as
 	await expect(
 		page.getByRole("tab", { name: /review-palette-beta/ }),
 	).toBeVisible();
-});
-
-test("the command palette opens the connections: MCP servers, plugins and skills", async ({
-	page,
-}) => {
-	await page.route("**/api/workspace/mcp", (route) =>
-		route.fulfill({
-			json: [
-				{
-					name: "docs",
-					transport: "http",
-					scope: "global",
-					target: "https://mcp.example.com/mcp",
-					state: "connected",
-					tools: [{ name: "search", description: "Search the documentation" }],
-				},
-				{
-					name: "local",
-					transport: "stdio",
-					scope: "project",
-					target: "npx -y server",
-					state: "failed",
-					error: "no such file or directory",
-					tools: [],
-				},
-			],
-		}),
-	);
-	await page.route("**/api/workspace/plugins", (route) =>
-		route.fulfill({
-			json: [
-				{
-					name: "release-tools",
-					version: "1.0.0",
-					description: "Release checklist",
-					scope: "project",
-					skills: 1,
-					mcp_servers: 3,
-					language_servers: 0,
-					hooks: true,
-				},
-			],
-		}),
-	);
-	await page.route("**/api/workspace/skills", (route) =>
-		route.fulfill({
-			json: [
-				{ name: "commit", description: "Create a commit", scope: "builtin" },
-				{ name: "deploy", description: "Deploy a preview", scope: "project" },
-			],
-		}),
-	);
-	await composer(page);
-	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	await palette
-		.getByRole("combobox", { name: "Search commands" })
-		.fill("connections");
-	await palette.getByRole("option", { name: /Show connections/ }).click();
-	await expect(
-		page
-			.getByRole("tablist", { name: "Open tabs" })
-			.getByRole("tab", { name: "Connections" }),
-	).toHaveAttribute("aria-selected", "true");
-	await expect(page.getByText("1 of 2 connected · 1 tool")).toBeVisible();
-
-	const docs = page.getByRole("region", { name: "docs" });
-	await expect(docs).toContainText("Connected · 1 tool");
-	await expect(docs).toContainText("https://mcp.example.com/mcp");
-	const tool = docs.getByRole("button", { name: /search/ });
-	await expect(tool).toContainText("Search the documentation");
-	await tool.click();
-	await expect(tool).toHaveAttribute("aria-expanded", "true");
-
-	const local = page.getByRole("region", { name: "local" });
-	await expect(local).toContainText("Failed");
-	await expect(local).toContainText("no such file or directory");
-
-	const plugin = page.locator('[data-plugin="release-tools"]');
-	await expect(plugin).toContainText("1.0.0");
-	await expect(plugin).toContainText("1 skill · 3 MCP servers · hooks");
-
-	// A project's own skills come before the built-in ones.
-	const skills = page.locator("[data-skill]");
-	await expect(skills).toHaveCount(2);
-	await expect(skills.first()).toContainText("/deploy");
-	await expect(skills.first()).toContainText("project");
-	await expect(skills.last()).toContainText("built-in");
 });
 
 test("prompt history arrows preserve drafts, selection, and multiline editing", async ({
@@ -1066,9 +974,9 @@ test("prompt history arrows preserve drafts, selection, and multiline editing", 
 	);
 	const input = await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const palette = page.getByRole("dialog", { name: "Search" });
 	await palette
-		.getByRole("combobox", { name: "Search commands" })
+		.getByRole("combobox", { name: "Search" })
 		.fill("History arrows");
 	await palette.getByRole("option", { name: "History arrows" }).click();
 	await expect(page.getByText("second prompt", { exact: true })).toBeVisible();
@@ -1115,9 +1023,9 @@ test("composition keys do not submit prompts or run palette commands", async ({
 	await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
 	await expect(input).toHaveValue("未確定の入力");
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	const search = palette.getByRole("combobox", { name: "Search commands" });
-	await search.fill("New Chat");
+	const palette = page.getByRole("dialog", { name: "Search" });
+	const search = palette.getByRole("combobox", { name: "Search" });
+	await search.fill("New session");
 	await expect(palette.getByRole("option").first()).toBeVisible();
 	await search.dispatchEvent("keydown", { key: "Enter", isComposing: true });
 	await expect(palette).toBeVisible();
@@ -1134,9 +1042,7 @@ test("composer harness selector preserves drafts when switching before the first
 	await input.evaluate((element) =>
 		element.setAttribute("data-original-composer", "yes"),
 	);
-	const tabs = page
-		.getByRole("tablist", { name: "Open tabs" })
-		.getByRole("tab");
+	const composers = page.locator("[data-chat-composer]");
 	const picker = page.locator("[data-composer-harness] button");
 	await expect(picker).toHaveAccessibleName("Harness: Wingman");
 	await picker.click();
@@ -1150,7 +1056,7 @@ test("composer harness selector preserves drafts when switching before the first
 	await menu
 		.getByRole("menuitemradio", { name: "Wingman", exact: true })
 		.click();
-	await expect(tabs).toHaveCount(1);
+	await expect(composers).toHaveCount(1);
 	expect(backend.creations).toHaveLength(0);
 	await picker.click();
 	await expect(
@@ -1174,7 +1080,7 @@ test("composer harness selector preserves drafts when switching before the first
 		const currentInput = page.getByPlaceholder(`Message ${name}…`);
 		await expect(currentInput).toHaveValue("Keep this draft across harnesses");
 		await expect(currentInput).toHaveAttribute("data-original-composer", "yes");
-		await expect(tabs).toHaveCount(1);
+		await expect(composers).toHaveCount(1);
 		await expect(picker).toHaveAccessibleName(`Harness: ${name}`);
 	}
 	await expect(
@@ -1183,10 +1089,11 @@ test("composer harness selector preserves drafts when switching before the first
 	expect(backend.creations).toHaveLength(1);
 	expect(backend.commands).toEqual([]);
 	const harness = await page.locator("[data-composer-harness]").boundingBox();
-	const mode = await page.locator("[data-composer-mode]").boundingBox();
+	const folder = await page.locator(".composer-project").boundingBox();
+	await expect(page.locator("[data-composer-mode]")).toHaveCount(0);
 	const model = await page.locator("[data-composer-model]").boundingBox();
-	expect(harness!.x + harness!.width).toBeLessThanOrEqual(mode!.x);
-	expect(mode!.x + mode!.width).toBeLessThanOrEqual(model!.x);
+	expect(harness!.x + harness!.width).toBeLessThanOrEqual(folder!.x);
+	expect(folder!.x + folder!.width).toBeLessThanOrEqual(model!.x);
 });
 
 test("composer harness switching preserves existing conversations and their drafts", async ({
@@ -1204,20 +1111,16 @@ test("composer harness switching preserves existing conversations and their draf
 		page.getByText("The existing answer", { exact: true }),
 	).toBeVisible();
 	await input.fill("An unsent follow-up");
-	const tabs = page
-		.getByRole("tablist", { name: "Open tabs" })
-		.getByRole("tab");
-	const original = tabs.first();
-	const originalId = await original.getAttribute("data-center-tab");
+	const originalURL = page.url();
 	await page
 		.getByRole("button", { name: "Harness: Codex", exact: true })
 		.click();
 	const menu = page.getByRole("menu", { name: "Harness", exact: true });
 	await expect(
-		menu.getByText("Switching harness opens a new chat."),
+		menu.getByText("Switching harness opens a new session."),
 	).toBeVisible();
 	await menu.getByRole("menuitemradio", { name: "Codex", exact: true }).click();
-	await expect(tabs).toHaveCount(1);
+	await expect(page).toHaveURL(originalURL);
 	await page
 		.getByRole("button", { name: "Harness: Codex", exact: true })
 		.click();
@@ -1227,9 +1130,12 @@ test("composer harness switching preserves existing conversations and their draf
 	await expect(
 		page.getByPlaceholder("Message Wingman…").filter({ visible: true }),
 	).toHaveValue("");
-	await expect(tabs).toHaveCount(2);
-	await original.click();
-	await expect(original).toHaveAttribute("data-center-tab", originalId!);
+	await expect(page.locator("[data-chat-composer]")).toHaveCount(1);
+	await page.keyboard.press("Control+k");
+	await page
+		.getByRole("option", { name: /Recover draft: An unsent follow-up/ })
+		.click();
+	await expect(page).toHaveURL(originalURL);
 	await expect(input).toHaveValue("An unsent follow-up");
 	await expect(
 		page.getByText("The existing answer", { exact: true }),
@@ -1239,25 +1145,304 @@ test("composer harness switching preserves existing conversations and their draf
 	).toBeVisible();
 });
 
+test.describe("desktop windows", () => {
+	// The window chooses its project and receives its own instance from the host.
+	test.use({ extraHTTPHeaders: {} });
+	test.beforeEach(async ({ page }) => {
+		await page.addInitScript(() => {
+			Object.defineProperty(window, "shell", { value: { platform: "macos" } });
+		});
+	});
+
+	for (const colorScheme of ["dark", "light"] as const) {
+		test(`the ${colorScheme} startup background matches the session before the host is ready`, async ({
+			page,
+		}) => {
+			await page.emulateMedia({ colorScheme });
+			const color =
+				colorScheme === "dark" ? "rgb(25, 25, 25)" : "rgb(255, 255, 255)";
+			const gate = Promise.withResolvers<void>();
+			await page.route("**/app/workspaces/new", async (route) => {
+				await gate.promise;
+				await route.fulfill({ json: { path: workspacePath(".") } });
+			});
+			try {
+				await page.goto("/");
+				await expect(page.locator("main")).toHaveCount(0);
+				await expect(page.locator("html")).toHaveCSS("background-color", color);
+				await expect(page.locator("body")).toHaveCSS("background-color", color);
+			} finally {
+				gate.resolve();
+			}
+			await expect(page.locator("main")).toHaveCSS("background-color", color);
+		});
+	}
+
+	test("a new window opens the composer directly and reloads the same session folder", async ({
+		page,
+	}) => {
+		const original = await realpath(workspacePath("."));
+		const other = await realpath(process.env.E2E_OTHER_PROJECT ?? "");
+		let opened = 0;
+		await page.route("**/app/workspaces/new", (route) => {
+			expect(route.request().method()).toBe("POST");
+			opened++;
+			return route.fulfill({ json: { path: original } });
+		});
+		await page.route(/\/api\/workspace\?project=/, async (route) => {
+			if (
+				new URL(route.request().url()).searchParams.get("project") !== original
+			)
+				return route.continue();
+			const scope = await (await route.fetch()).json();
+			await route.fulfill({
+				json: { ...scope, sessionFolder: true, name: "Session files" },
+			});
+		});
+		let recent = ["/old/folder", other];
+		await page.route("**/app/workspaces", (route) =>
+			route.fulfill({ json: recent }),
+		);
+		await page.route("**/app/workspaces/remove", (route) => {
+			const { path } = route.request().postDataJSON();
+			recent = recent.filter((dir) => dir !== path);
+			return route.fulfill({ json: recent });
+		});
+		await page.route("**/app/folder", (route) =>
+			route.fulfill({ json: { path: "" } }),
+		);
+		await page.route("**/app/workspaces/open", (route) =>
+			route.fulfill({ status: 204 }),
+		);
+
+		await page.goto("/?window=2");
+		const picker = page.getByRole("button", {
+			name: "Open a folder",
+			exact: true,
+		});
+		await expect(picker).toBeVisible();
+		await expect(page.getByPlaceholder("Message Wingman…")).toBeVisible();
+		await expect(
+			page.getByText(/Files are saved with this session/),
+		).toHaveCount(0);
+		expect(new URL(page.url()).searchParams.get("project")).toBe(original);
+		const greeting = page.getByRole("heading", {
+			name: "WINGMAN",
+		});
+		const position = await greeting.boundingBox();
+		await page.reload();
+		await expect(picker).toBeVisible();
+		expect(opened).toBe(1);
+		expect(
+			await page.evaluate(() => sessionStorage.getItem("wingman.window")),
+		).toBe("2");
+		await picker.click();
+		const menu = page.getByRole("menu", { name: "Chat folder" });
+		await expect(
+			menu.getByText(/Files are saved with this session/),
+		).toBeVisible();
+		await menu
+			.getByRole("menuitem", { name: "Remove folder from recent folders" })
+			.click();
+		await expect(
+			menu.getByRole("menuitemradio", { name: "folder", exact: true }),
+		).toHaveCount(0);
+		await menu.getByRole("menuitem", { name: "Open folder…" }).click();
+		await expect(picker).toBeVisible();
+		expect(new URL(page.url()).searchParams.get("project")).toBe(original);
+
+		await picker.click();
+		const open = page.waitForRequest("**/app/workspaces/open");
+		await menu.getByRole("menuitemradio", { name: "fleet-other" }).click();
+		expect((await open).postDataJSON()).toEqual({ path: other });
+		await expect(
+			page.getByRole("button", { name: "Folder: fleet-other" }),
+		).toBeVisible();
+		expect(new URL(page.url()).searchParams.get("project")).toBe(other);
+		expect(await greeting.boundingBox()).toEqual(position);
+		expect(opened).toBe(1);
+	});
+
+	test("session files follow the conversation across windows and are removed on deletion", async ({
+		page,
+	}) => {
+		const folders: string[] = JSON.parse(process.env.E2E_SESSION_FOLDERS!);
+		let opened = 0;
+		await page.route("**/app/workspaces/new", (route) =>
+			route.fulfill({ json: { path: folders[opened++] } }),
+		);
+		const input = await composer(page);
+		const file = join(folders[0], "saved-with-session.txt");
+		await input.fill("create saved-with-session.txt");
+		await input.press("Enter");
+		const result = page.getByText("Created the requested file", {
+			exact: true,
+		});
+		await expect(result).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: /Changed 1 file.*\+1/ }),
+		).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: "Browse files in Session files" }),
+		).toBeVisible();
+		await openNewChat(page);
+		await expect
+			.poll(() => new URL(page.url()).searchParams.get("project"))
+			.toBe(folders[1]);
+		await expect(
+			page.getByRole("button", { name: "Open a folder", exact: true }),
+		).toBeVisible();
+		await openSessions(page);
+		const row = sessionsPanel(page)
+			.locator("[data-session-id]")
+			.filter({
+				hasText: /saved-with-session|Created the requested file/i,
+			});
+		await expect(row).toHaveCount(1);
+		await row.click();
+		await expect(result).toBeVisible();
+		expect(new URL(page.url()).searchParams.get("project")).toBe(
+			pathToFileURL(folders[0]).href,
+		);
+		await page.getByRole("button", { name: /Changed 1 file.*\+1/ }).click();
+		await expect(
+			page
+				.getByRole("region", { name: "Turn changes" })
+				.locator('[data-diff-line="add"]'),
+		).toContainText("created by the browser e2e test");
+		await page
+			.getByRole("button", { name: "Browse files in Session files" })
+			.click();
+		await expect(
+			page.getByRole("treeitem", { name: "saved-with-session.txt" }),
+		).toBeVisible();
+		expect(await readFile(file, "utf8")).toBe(
+			"created by the browser e2e test\n",
+		);
+		await openSessions(page);
+		await row.click({ button: "right" });
+		await page.getByRole("menuitem", { name: "Delete session" }).click();
+		const dialog = page.getByRole("dialog", { name: "Delete session?" });
+		await expect(dialog).toContainText(
+			"session files will be permanently deleted",
+		);
+		await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+		await expect
+			.poll(() => new URL(page.url()).searchParams.get("project"))
+			.toBe(folders[2]);
+		await expect(
+			page.getByRole("button", { name: "Open a folder", exact: true }),
+		).toBeVisible();
+		await expect(realpath(folders[0])).rejects.toMatchObject({
+			code: "ENOENT",
+		});
+		await expect(realpath(folders[1])).resolves.toBe(folders[1]);
+		await openSessions(page);
+		await expect(row).toHaveCount(0);
+		expect(opened).toBe(3);
+	});
+
+	test("a failed desktop launch can be retried", async ({ page }) => {
+		const path = await realpath(workspacePath("."));
+		let attempts = 0;
+		await page.route("**/app/workspaces/new", (route) =>
+			++attempts === 1
+				? route.fulfill({ status: 500, body: "Host did not start" })
+				: route.fulfill({ json: { path } }),
+		);
+		await page.goto("/");
+		await expect(page.getByRole("alert")).toContainText("Host did not start");
+		await page.getByRole("button", { name: "Try again" }).click();
+		await expect(page.getByPlaceholder("Message Wingman…")).toBeVisible();
+		expect(attempts).toBe(2);
+	});
+
+	test("the composer keeps an existing chat in its folder", async ({
+		page,
+	}) => {
+		await mockSavedSessions(
+			page,
+			[
+				{
+					id: "folder-locked",
+					title: "Folder locked",
+					updated_at: new Date().toISOString(),
+				},
+			],
+			[],
+			"wingman",
+			[{ id: "prompt", type: "user", content: "Stay in this project" }],
+		);
+		await page.goto("/wingman/folder-locked");
+		await expect(
+			page.getByText("Stay in this project", { exact: true }),
+		).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: /^Folder:|^Open a folder$/ }),
+		).toHaveCount(0);
+		await page.getByRole("button", { name: /^Browse files in / }).click();
+		await expect(
+			page.getByRole("tree", { name: "Workspace files" }),
+		).toBeVisible();
+	});
+});
+
+test("switching agents keeps the empty composer centered while the agent starts", async ({
+	page,
+}) => {
+	const backend = await mockACPBackend(page);
+	const gate = Promise.withResolvers<void>();
+	backend.beforeCreate = () => gate.promise;
+	try {
+		const input = await composer(page);
+		await input.fill("Keep this draft");
+		const greeting = page.getByRole("heading", {
+			name: "WINGMAN",
+		});
+		const top = (await input.boundingBox())!.y;
+		const wingman = page.getByRole("button", { name: "Harness: Wingman" });
+		await expect(wingman).toHaveText("Agent");
+		const folder = page.locator(".composer-project");
+		const folderBox = await folder.boundingBox();
+		await wingman.click();
+		await page
+			.getByRole("menuitemradio", { name: "Codex", exact: true })
+			.click();
+		const current = page.getByRole("button", { name: "Harness: Codex" });
+		await expect(current).toHaveAttribute("aria-busy", "true");
+		await expect(current).toHaveText("Agent");
+		expect(await folder.boundingBox()).toEqual(folderBox);
+		await expect(current.locator(".animate-spin")).toBeVisible();
+		await expect(greeting).toBeVisible();
+		const codex = page.getByPlaceholder("Message Codex…");
+		await expect(codex).toHaveValue("Keep this draft");
+		expect((await codex.boundingBox())!.y).toBe(top);
+		gate.resolve();
+		await expect(page.getByTitle("codex-test · default")).toBeVisible();
+		await expect(current.locator(".animate-spin")).toHaveCount(0);
+		expect((await codex.boundingBox())!.y).toBe(top);
+	} finally {
+		gate.resolve();
+	}
+});
+
 test("new ACP chats load mode and model before the first message", async ({
 	page,
 }) => {
 	const backend = await mockACPBackend(page);
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const palette = page.getByRole("dialog", { name: "Search" });
+	await palette.getByRole("combobox", { name: "Search" }).fill("new chat");
 	await palette
-		.getByRole("combobox", { name: "Search commands" })
-		.fill("new chat");
-	await palette
-		.getByRole("option", { name: "New Chat (Codex)", exact: true })
+		.getByRole("option", { name: "New session (Codex)", exact: true })
 		.click();
 	const input = page
 		.getByPlaceholder("Message Codex…")
 		.filter({ visible: true });
 	await expect(input).toBeVisible();
 	await expect(
-		page.getByTitle("Mode: Agent").filter({ visible: true }),
+		page.getByTitle(/Mode: Agent/).filter({ visible: true }),
 	).toBeVisible();
 	await expect(
 		page.getByTitle("codex-test · default").filter({ visible: true }),
@@ -1266,10 +1451,13 @@ test("new ACP chats load mode and model before the first message", async ({
 	expect(backend.creations).toHaveLength(1);
 	expect(backend.commands).toEqual([]);
 
-	await page.getByTitle("Mode: Agent").filter({ visible: true }).click();
+	await page
+		.getByTitle(/Mode: Agent/)
+		.filter({ visible: true })
+		.click();
 	await page.getByRole("menuitemradio", { name: "Plan", exact: true }).click();
 	await expect(
-		page.getByTitle("Mode: Plan").filter({ visible: true }),
+		page.getByTitle(/Mode: Plan/).filter({ visible: true }),
 	).toBeVisible();
 	await page
 		.getByTitle("codex-test · default")
@@ -1289,8 +1477,8 @@ test("new ACP chats load mode and model before the first message", async ({
 
 for (const action of [
 	"keep composing",
-	"switch tab",
-	"close chat",
+	"open a file",
+	"switch session",
 	"send early",
 ] as const) {
 	test(`ACP chat initialization handles ${action}`, async ({ page }) => {
@@ -1311,8 +1499,6 @@ for (const action of [
 				.filter({ visible: true });
 			await expect(input).toBeVisible();
 			await expect.poll(() => started).toBe(true);
-			const chatTab = page.locator('[data-center-tab^="draft:codex:"]');
-			const tabID = await chatTab.getAttribute("data-center-tab");
 			await input.fill("Keep this while Codex starts");
 			await input.evaluate((element) =>
 				element.setAttribute("data-original-composer", "true"),
@@ -1320,10 +1506,13 @@ for (const action of [
 			if (action === "send early") {
 				await input.press("Enter");
 			} else if (action !== "keep composing") {
+				await openFiles(page);
 				await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-				if (action === "close chat") {
-					await chatTab.hover();
-					await chatTab.locator("[data-tab-close]").click();
+				if (action === "switch session") {
+					await page.keyboard.press("Control+k");
+					await page
+						.getByRole("option", { name: "New session (Wingman)", exact: true })
+						.click();
 				}
 			}
 			release();
@@ -1342,38 +1531,26 @@ for (const action of [
 				await expect(
 					page.getByTitle("codex-test · default").filter({ visible: true }),
 				).toBeVisible();
-				await expect(chatTab).toHaveAttribute("data-center-tab", tabID!);
+				await expect(page).toHaveURL(/\/codex\/.+/);
 				await expect(input).toHaveAttribute("data-original-composer", "true");
 				await expect(input).toHaveValue("Keep this while Codex starts");
 				expect(backend.commands).toEqual([]);
 			} else {
-				if (action === "switch tab") {
-					await expect(chatTab).toHaveAttribute("aria-label", /^Session\./);
-				} else {
-					// Let React apply the creation response before checking that a
-					// closed draft stays closed.
-					await page.evaluate(
-						() =>
-							new Promise<void>((resolve) => {
-								requestAnimationFrame(() =>
-									requestAnimationFrame(() => resolve()),
-								);
-							}),
-					);
-				}
 				await expect(
 					page.getByRole("tab", { name: /^editable\.txt/ }),
 				).toHaveAttribute("aria-selected", "true");
-				if (action === "close chat") {
-					await expect(chatTab).toHaveCount(0);
-				} else {
-					await chatTab.click();
-					await expect(
-						page.getByTitle("codex-test · default").filter({ visible: true }),
-					).toBeVisible();
-					await expect(chatTab).toHaveAttribute("data-center-tab", tabID!);
-					await expect(input).toHaveValue("Keep this while Codex starts");
+				if (action === "switch session") {
+					await expect(page.getByPlaceholder("Message Wingman…")).toBeVisible();
+					await expect(page).toHaveURL(/\/wingman$/);
+					await page.keyboard.press("Control+k");
+					await page
+						.getByRole("option", {
+							name: /Recover draft: Keep this while Codex starts/,
+						})
+						.click();
 				}
+				await expect(page.getByTitle("codex-test · default")).toBeVisible();
+				await expect(input).toHaveValue("Keep this while Codex starts");
 				expect(backend.commands).toEqual([]);
 			}
 			expect(backend.creations).toHaveLength(1);
@@ -1383,7 +1560,7 @@ for (const action of [
 	});
 }
 
-test("chat drafts keep their own content and settings across tab switches", async ({
+test("session drafts keep their own content and settings across switches", async ({
 	page,
 }) => {
 	const fixture = await ahpFixture(page);
@@ -1407,8 +1584,7 @@ test("chat drafts keep their own content and settings across tab switches", asyn
 		values: { model: "first", effort: "default", mode: "agent" },
 	});
 	const input = await composer(page);
-	const firstTab = page.locator('[data-center-tab^="draft:wingman:"]').first();
-	await input.fill("Draft in the first tab");
+	await input.fill("First unsent draft");
 	await page.locator('input[type="file"][accept="image/*"]').setInputFiles({
 		name: "context.gif",
 		mimeType: "image/gif",
@@ -1420,7 +1596,10 @@ test("chat drafts keep their own content and settings across tab switches", asyn
 	await expect(
 		page.getByTitle("context.gif").filter({ visible: true }),
 	).toBeVisible();
-	await page.getByTitle("Mode: Agent").filter({ visible: true }).click();
+	await page
+		.getByTitle(/Mode: Agent/)
+		.filter({ visible: true })
+		.click();
 	await page.getByRole("menuitemradio", { name: "Plan", exact: true }).click();
 	await page.getByTitle("first · default").filter({ visible: true }).click();
 	await page.getByRole("option", { name: "Second model", exact: true }).click();
@@ -1428,7 +1607,7 @@ test("chat drafts keep their own content and settings across tab switches", asyn
 	await openNewChat(page);
 	await expect(input).toHaveValue("");
 	await expect(
-		page.getByTitle("Mode: Agent").filter({ visible: true }),
+		page.getByTitle(/Mode: Agent/).filter({ visible: true }),
 	).toBeVisible();
 	await expect(
 		page.getByTitle("first · default").filter({ visible: true }),
@@ -1436,11 +1615,12 @@ test("chat drafts keep their own content and settings across tab switches", asyn
 	await expect(
 		page.getByTitle("context.gif").filter({ visible: true }),
 	).toHaveCount(0);
-	await input.fill("Draft in the second tab");
-	await firstTab.click();
-	await expect(input).toHaveValue("Draft in the first tab");
+	await input.fill("Second unsent draft");
+	await openSessions(page);
+	await page.getByRole("button", { name: "First unsent draft" }).click();
+	await expect(input).toHaveValue("First unsent draft");
 	await expect(
-		page.getByTitle("Mode: Plan").filter({ visible: true }),
+		page.getByTitle(/Mode: Plan/).filter({ visible: true }),
 	).toBeVisible();
 	await expect(
 		page.getByTitle("second · auto").filter({ visible: true }),
@@ -1448,28 +1628,26 @@ test("chat drafts keep their own content and settings across tab switches", asyn
 	await expect(
 		page.getByTitle("context.gif").filter({ visible: true }),
 	).toBeVisible();
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
 	for (const action of ["Switch to First model", "Switch to Agent mode"]) {
 		await page.keyboard.press("Control+k");
-		const palette = page.getByRole("dialog", { name: "Command palette" });
-		await palette
-			.getByRole("combobox", { name: "Search commands" })
-			.fill(action);
+		const palette = page.getByRole("dialog", { name: "Search" });
+		await palette.getByRole("combobox", { name: "Search" }).fill(action);
 		await palette.getByRole("option", { name: action, exact: true }).click();
 	}
-	await firstTab.click();
 	await expect(
-		page.getByTitle("Mode: Agent").filter({ visible: true }),
+		page.getByTitle(/Mode: Agent/).filter({ visible: true }),
 	).toBeVisible();
 	await expect(
 		page.getByTitle("first · auto").filter({ visible: true }),
 	).toBeVisible();
-	await expect(input).toHaveValue("Draft in the first tab");
-	await page.locator('[data-center-tab^="draft:wingman:"]').last().click();
-	await expect(input).toHaveValue("Draft in the second tab");
+	await expect(input).toHaveValue("First unsent draft");
+	await page.getByRole("button", { name: "Second unsent draft" }).click();
+	await expect(input).toHaveValue("Second unsent draft");
 });
 
-test("ACP chat delivery preserves newer edits and stays pending across tab switches", async ({
+test("ACP chat delivery preserves newer edits and stays pending across fullscreen changes", async ({
 	page,
 }) => {
 	const backend = await mockACPBackend(page);
@@ -1493,8 +1671,11 @@ test("ACP chat delivery preserves newer edits and stays pending across tab switc
 		await input.press("Enter");
 		await expect.poll(() => attempts).toBe(1);
 		await input.fill("A newer draft");
+		await openFiles(page);
 		await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-		await page.locator('[data-center-tab^="draft:codex:"]').click();
+		await page.getByRole("button", { name: "Enter fullscreen" }).click();
+		await expect(input).toBeHidden();
+		await page.getByRole("button", { name: "Exit fullscreen" }).click();
 		await expect(input).toHaveValue("A newer draft");
 		await expect(
 			page.getByTitle("Send (Enter)", { exact: true }),
@@ -1554,28 +1735,320 @@ test("uses canonical product names for agents", async ({ page }) => {
 		fixture.agents.set(id, id);
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const palette = page.getByRole("dialog", { name: "Search" });
 	await expect(palette).toBeVisible();
-	await palette
-		.getByRole("combobox", { name: "Search commands" })
-		.fill("new chat");
+	await palette.getByRole("combobox", { name: "Search" }).fill("new chat");
 	for (const name of ["Claude", "Codex", "Copilot", "OpenCode", "Pi"]) {
 		await expect(
-			palette.getByRole("option", { name: `New Chat (${name})`, exact: true }),
+			palette.getByRole("option", {
+				name: `New session (${name})`,
+				exact: true,
+			}),
 		).toBeVisible();
 	}
 	await palette
-		.getByRole("option", { name: "New Chat (Claude)", exact: true })
+		.getByRole("option", { name: "New session (Claude)", exact: true })
 		.click();
 	await expect(
 		page.getByPlaceholder("Message Claude…").filter({ visible: true }),
 	).toBeVisible();
 	await expect(
-		page.getByTitle("Mode: Agent").filter({ visible: true }),
+		page.getByTitle(/Mode: Agent/).filter({ visible: true }),
 	).toBeVisible();
 	await expect(
 		page.getByTitle("claude-test · default").filter({ visible: true }),
 	).toBeVisible();
+});
+
+test("continuous changes load visible files and follow the diff across large staged and unstaged layers", async ({
+	page,
+}) => {
+	const shared = "src/both.ts",
+		last = "src/part-499.ts";
+	const paths = [
+		shared,
+		...Array.from(
+			{ length: 500 },
+			(_, i) => `src/part-${String(i).padStart(3, "0")}.ts`,
+		),
+	];
+	await page.route("**/api/workspace/git", (route) =>
+		route.fulfill({
+			json: {
+				branch: "main",
+				head: "1",
+				ahead: 0,
+				behind: 0,
+				has_remote: false,
+				files: paths.map((path) => ({
+					path,
+					index_status: path === shared ? "M" : "",
+					worktree_status: path === shared ? "M" : "?",
+					staged: path === shared,
+					changed: true,
+				})),
+			},
+		}),
+	);
+	const reads: string[] = [];
+	const content = new Map<string, string>();
+	const long = Array.from(
+		{ length: 3000 },
+		(_, i) => `export const line${i} = ${i};\n`,
+	).join("");
+	await mockResource(page, "subscribe", async (route) => {
+		const channel = route.params.channel;
+		if (!/^ahp-changeset:.*\/(un)?staged$/.test(channel))
+			return route.continue();
+		const staged = channel.endsWith("/staged");
+		const files = (staged ? [shared] : paths).map((path, i) => {
+			const id = pathToFileURL(join(process.env.E2E_WORKSPACE!, path)).href;
+			const side = (text: string) => {
+				const uri = "ahp-content:/virtual-" + content.size;
+				content.set(uri, text);
+				return { uri: id, content: { uri } };
+			};
+			return {
+				id,
+				edit: {
+					before:
+						i === 0 ? side(staged ? "original\n" : "in index\n") : undefined,
+					after: side(
+						i === 0
+							? staged
+								? "in index\n"
+								: "working copy\n"
+							: i === 1
+								? long
+								: `// ${path}\n`,
+					),
+					diff: { added: i === 1 ? 3000 : 1, removed: i === 0 ? 1 : 0 },
+				},
+			};
+		});
+		await route.fulfill({
+			json: {
+				snapshot: {
+					resource: channel,
+					fromSeq: 0,
+					state: { status: "ready", files },
+				},
+			},
+		});
+	});
+	await mockResource(page, "resourceRead", async (route) => {
+		const uri = route.params.uri;
+		if (!content.has(uri)) return route.continue();
+		reads.push(uri);
+		await route.fulfill({
+			json: { data: content.get(uri), encoding: "utf-8" },
+		});
+	});
+	await composer(page);
+	await openView(page, "Changes");
+	const viewer = page.locator("[data-virtual-compare-list]");
+	const selector = page.locator("[data-change-list]");
+	const current = viewer.locator("[data-active-file-header]");
+	const selected = selector.locator(
+		'[data-change-content][aria-current="true"]',
+	);
+	const side = (layer: string) =>
+		viewer.locator(
+			`section[data-index]:has([data-compare-file="${shared}"][data-layer="${layer}"])`,
+		);
+	await expect(side("staged").locator('[data-diff-line="add"]')).toContainText(
+		"in index",
+	);
+	await expect(
+		side("unstaged").locator('[data-diff-line="add"]'),
+	).toContainText("working copy");
+	await expect(current).toHaveAttribute("data-layer", "staged");
+	await expect(selected).toHaveAttribute("title", shared);
+	await selector
+		.locator(
+			`[data-change-row="${shared}"][data-layer="unstaged"] [data-change-content]`,
+		)
+		.click();
+	await expect(current).toHaveAttribute("data-layer", "unstaged");
+	await expect(selected.locator("..")).toHaveAttribute(
+		"data-layer",
+		"unstaged",
+	);
+
+	const large = "src/part-000.ts";
+	const row = (path: string) =>
+		selector.locator(`[data-change-row="${path}"] [data-change-content]`);
+	await row(large).click();
+	await expect(current).toHaveAttribute("data-compare-file", large);
+	await expect(viewer.locator("[data-virtual-lines]")).toBeVisible();
+	await viewer.evaluate((el) => (el.scrollTop += 30000));
+	await expect(
+		viewer.locator("[data-diff-line]").filter({ hasText: "line1505 =" }),
+	).toBeInViewport();
+	await expect(selected).toHaveAttribute("title", large);
+	expect(await viewer.locator("[data-diff-line]").count()).toBeLessThan(200);
+	expect(await selector.locator("[data-change-row]").count()).toBeLessThan(50);
+	expect(reads.length).toBeLessThan(25);
+
+	// Scroll normally across a file boundary without using the selector.
+	await viewer.evaluate((el) => {
+		const file = el
+			.querySelector("[data-active-file-header]")!
+			.closest("section")!;
+		el.scrollTop = file.offsetTop + file.offsetHeight + 1;
+	});
+	await expect(selected).toHaveAttribute("title", "src/part-001.ts");
+	await expect(current).toHaveAttribute("data-compare-file", "src/part-001.ts");
+	await viewer.evaluate((el) => (el.scrollTop = el.scrollHeight));
+	await expect(current).toHaveAttribute("data-compare-file", last);
+	await expect(row(last)).toHaveAttribute("aria-current", "true");
+	await expect(row(last)).toBeInViewport();
+	await expect(
+		viewer.locator("[data-diff-line]").filter({ hasText: "// " + last }),
+	).toBeInViewport();
+	await row(last).press("Home");
+	const first = selector.locator(
+		`[data-change-row="${shared}"][data-layer="staged"] [data-change-content]`,
+	);
+	await expect(first).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(current).toHaveAttribute("data-layer", "staged");
+	await first.press("End");
+	await expect(row(last)).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(current).toHaveAttribute("data-compare-file", last);
+	await expect
+		.poll(() =>
+			viewer.evaluate((el) =>
+				Math.abs(
+					el.getBoundingClientRect().top -
+						el
+							.querySelector("[data-active-file-header]")!
+							.getBoundingClientRect().top,
+				),
+			),
+		)
+		.toBeLessThanOrEqual(1);
+	expect(reads.length).toBeLessThan(65);
+	await page.setViewportSize({ width: 820, height: 690 });
+	await expect(selector).toBeHidden();
+	await page.getByRole("button", { name: "Show change list" }).click();
+	await expect(row(last)).toBeInViewport();
+	await page.keyboard.press("Escape");
+	await expect(
+		page.getByRole("button", { name: "Show change list" }),
+	).toBeFocused();
+	await page.keyboard.press("Enter");
+	await row(last).click();
+	await expect(selector).toBeHidden();
+});
+
+test("stages and unstages the whole list once and keeps the header flush while scrolling", async ({
+	page,
+}) => {
+	const paths = Array.from(
+		{ length: 81 },
+		(_, index) => "src/file-" + index + ".ts",
+	);
+	let staged = true;
+	const calls: unknown[] = [];
+	await page.route("**/api/workspace/git", (route) =>
+		route.fulfill({
+			json: {
+				branch: "main",
+				head: "head1",
+				ahead: 0,
+				behind: 0,
+				has_remote: true,
+				files: paths.map((path) => ({
+					path,
+					index_status: staged ? "M" : "",
+					worktree_status: staged ? "" : "M",
+					staged,
+					changed: !staged,
+				})),
+			},
+		}),
+	);
+	await mockResource(page, "subscribe", async (route) => {
+		const channel = route.params.channel;
+		if (!/^ahp-changeset:.*\/(un)?staged$/.test(channel))
+			return route.continue();
+		const id = channel.endsWith("/staged") ? "unstage" : "stage";
+		await route.fulfill({
+			json: {
+				snapshot: {
+					resource: channel,
+					fromSeq: 0,
+					state: {
+						status: "ready",
+						files: paths.map((path) => {
+							const id = pathToFileURL(
+								join(process.env.E2E_WORKSPACE!, path),
+							).href;
+							return {
+								id,
+								edit: {
+									after: { uri: id, content: { uri: "ahp-content:/empty" } },
+								},
+							};
+						}),
+						operations: [
+							{
+								id,
+								label: id,
+								scopes: ["changeset", "resource"],
+								status: "idle",
+							},
+						],
+					},
+				},
+			},
+		});
+	});
+	await mockResource(page, "resourceRead", async (route) => {
+		if (route.params.uri !== "ahp-content:/empty") return route.continue();
+		await route.fulfill({ json: { data: "", encoding: "utf-8" } });
+	});
+	await mockResource(page, "invokeChangesetOperation", async (route) => {
+		calls.push(route.params);
+		staged = route.params.operationId === "stage";
+		await route.fulfill({ json: {} });
+	});
+	await composer(page);
+	await openView(page, "Changes");
+	const list = page.locator("[data-change-list]");
+	const header = list.locator("[data-change-header]");
+	await expect(header).toContainText("Staged Changes");
+	await expect(header).toContainText("81");
+	await list.evaluate((el) => (el.scrollTop = 577));
+	await expect
+		.poll(async () => await list.evaluate((el) => el.scrollTop))
+		.toBe(577);
+	await expect
+		.poll(
+			async () =>
+				(await header.boundingBox())!.y - (await list.boundingBox())!.y,
+		)
+		.toBe(0);
+	await expect(header).toHaveCSS("background-color", /^rgb\(/);
+	const message = page.getByRole("textbox", { name: "Commit message" });
+	await message.fill("Keep this commit draft");
+	await openView(page, "Files");
+	await expect(list).toBeHidden();
+	await openView(page, "Changes");
+	await expect(message).toHaveValue("Keep this commit draft");
+	await expect
+		.poll(async () => await list.evaluate((el) => el.scrollTop))
+		.toBe(577);
+	await header.getByRole("button", { name: "Unstage all" }).click();
+	await expect(header).toHaveText("Changes81");
+	await header.getByRole("button", { name: "Stage all" }).click();
+	await expect(header).toHaveText("Staged Changes81");
+	expect(calls).toEqual([
+		{ channel: expect.stringMatching(/\/staged$/), operationId: "unstage" },
+		{ channel: expect.stringMatching(/\/unstaged$/), operationId: "stage" },
+	]);
 });
 
 test("uses each Git status slot for its stage action", async ({ page }) => {
@@ -1596,7 +2069,7 @@ test("uses each Git status slot for its stage action", async ({ page }) => {
 				files: [
 					{
 						path: "src/staged.ts",
-						index_status: "M",
+						index_status: "A",
 						worktree_status: "",
 						staged: true,
 						changed: false,
@@ -1621,10 +2094,7 @@ test("uses each Git status slot for its stage action", async ({ page }) => {
 		});
 	});
 	await composer(page);
-	await page
-		.getByRole("tablist", { name: "Side panel views" })
-		.getByRole("tab", { name: "Changes", exact: true })
-		.click();
+	await openView(page, "Changes");
 
 	await page.getByTitle("main", { exact: true }).click();
 	const branches = page.getByRole("dialog", { name: "Git branches" });
@@ -1634,39 +2104,33 @@ test("uses each Git status slot for its stage action", async ({ page }) => {
 	await expect(branches).toBeHidden();
 
 	for (const entry of [
-		{ path: "src/staged.ts", action: "Unstage" },
-		{ path: "src/changed.ts", action: "Stage" },
+		{ path: "src/staged.ts", action: "Unstage", letter: "A" },
+		{ path: "src/changed.ts", action: "Stage", letter: "" },
 	]) {
 		const row = page.locator(`[data-change-row="${entry.path}"]`);
 		const status = row.locator("[data-change-status]");
 		const action = row.locator("[data-change-action]");
 		const directory = row.locator("[data-change-directory]");
-		const statusBox = await status.boundingBox();
+		const slot = row.getByRole("button", {
+			name: `${entry.action} ${entry.path}`,
+		});
 
 		await expect(row).toBeVisible();
-		await expect(status).toHaveText("M");
-		await expect(status).toBeVisible();
+		await expect(status).toHaveText(entry.letter);
 		await expect(action).not.toBeVisible();
-		await expect(
-			row.getByRole("button", { name: `${entry.action} ${entry.path}` }),
-		).toBeVisible();
-		await expect(row.locator("[data-change-content]")).toHaveCSS(
-			"padding-right",
-			"12px",
-		);
+		await expect(slot).toBeVisible();
+		const slotBox = await slot.boundingBox();
 
 		await row.hover();
 		await expect(status).not.toBeVisible();
 		await expect(action).toBeVisible();
 		await expect(directory).toBeVisible();
 		const actionBox = await action.boundingBox();
-		expect(statusBox).not.toBeNull();
+		expect(slotBox).not.toBeNull();
 		expect(actionBox).not.toBeNull();
 		expect(
 			Math.abs(
-				actionBox!.x +
-					actionBox!.width / 2 -
-					(statusBox!.x + statusBox!.width / 2),
+				actionBox!.x + actionBox!.width / 2 - (slotBox!.x + slotBox!.width / 2),
 			),
 		).toBeLessThanOrEqual(1);
 	}
@@ -1734,10 +2198,7 @@ test("commits a manually entered message with a responsive footer", async ({
 	});
 
 	await composer(page);
-	await page
-		.getByRole("tablist", { name: "Side panel views" })
-		.getByRole("tab", { name: "Changes", exact: true })
-		.click();
+	await openView(page, "Changes");
 	const message = page.getByRole("textbox", { name: "Commit message" });
 	const enteredMessage =
 		"Describe staged changes\n\nExplain the staged behavior with enough detail to wrap in the narrow commit footer.";
@@ -1909,11 +2370,8 @@ test("compares branches and commits in a main content tab", async ({
 		});
 	});
 
-	await composer(page);
-	await page
-		.getByRole("tablist", { name: "Side panel views" })
-		.getByRole("tab", { name: "Changes", exact: true })
-		.click();
+	const comparisonComposer = await composer(page);
+	await openView(page, "Changes");
 
 	await page.getByTitle("feature", { exact: true }).click();
 	const branchDialog = page.getByRole("dialog", { name: "Git branches" });
@@ -1938,21 +2396,66 @@ test("compares branches and commits in a main content tab", async ({
 	await expect(firstFileHeader.getByText("+1", { exact: true })).toBeVisible();
 	await expect(firstFileHeader.getByText("−1", { exact: true })).toBeVisible();
 	await expect(
-		page.locator('[data-compare-file="dist/bundle.min.js"] button'),
-	).toHaveAttribute("aria-expanded", "false");
-	await expect(
-		page.locator('[data-compare-file="src/deleted.ts"]'),
-	).toHaveAttribute("data-summary-only", "true");
-	await expect(
-		page.locator('[data-compare-file="src/renamed.ts"] button'),
+		page.locator(
+			'[data-compare-file="dist/bundle.min.js"] button[aria-expanded]',
+		),
 	).toHaveAttribute("aria-expanded", "true");
 	await expect(
-		page.locator('[data-compare-file="src/moved.ts"]'),
-	).toHaveAttribute("data-summary-only", "true");
+		page.locator(
+			'section[data-index]:has([data-compare-file="src/deleted.ts"]) [data-diff-line="remove"]',
+		),
+	).toContainText("old");
+	await expect(
+		page.locator('[data-compare-file="src/renamed.ts"] button[aria-expanded]'),
+	).toHaveAttribute("aria-expanded", "true");
+	await expect(
+		page.locator('section[data-index]:has([data-compare-file="src/moved.ts"])'),
+	).toContainText("Renamed without content changes");
 	await expect
 		.poll(() => page.locator("[data-compare-file]").count())
-		.toBeLessThan(10);
-	await expect(virtualList.locator(".monaco-diff-editor")).toHaveCount(0);
+		.toBeLessThan(16);
+	const deleted = virtualList.locator(
+		'[data-code-rows="src/deleted.ts"] [data-diff-line="remove"]',
+	);
+	await deleted.hover();
+	await deleted.getByRole("button", { name: "Add comment on line 1" }).click();
+	const field = page.getByRole("textbox", {
+		name: "Tell Wingman what to change",
+	});
+	await expect(field).toBeFocused();
+	await expect(
+		virtualList.getByText("Line 1 · removed · src/deleted.ts"),
+	).toBeVisible();
+	await field.fill("Restore this line");
+	await field.click({ trial: true });
+	await expect
+		.poll(async () => {
+			const next = await page
+				.locator('[data-compare-file="src/renamed.ts"]')
+				.boundingBox();
+			const input = await field.boundingBox();
+			return !!next && !!input && next.y > input.y + input.height;
+		})
+		.toBe(true);
+	await page.screenshot({ path: test.info().outputPath("diff-comment.png") });
+	await virtualList.evaluate((element) => {
+		element.scrollTop = element.scrollHeight;
+	});
+	await expect(deleted).toHaveCount(0);
+	await virtualList.evaluate((element) => {
+		element.scrollTop = 0;
+	});
+	await expect(field).toHaveValue("Restore this line");
+	await field.press("Escape");
+	await expect(field).toHaveCount(0);
+	await deleted.locator("[data-line-text]").click({ button: "right" });
+	await page.getByRole("menuitem", { name: "Attach as context" }).click();
+	await expect(comparisonComposer).toHaveValue("");
+	const removedCard = page.locator('[data-line-card="Context"]');
+	await expect(removedCard).toContainText("deleted.ts:1 · removed");
+	await removedCard.locator("summary").click();
+	await expect(removedCard).toContainText("src/deleted.ts:1 · comparison");
+	await expect(removedCard.locator("pre")).toHaveText("old");
 	for (let index = 0; index < 20; index++) {
 		await virtualList.evaluate(
 			(element, scrollToEnd) => {
@@ -2016,11 +2519,11 @@ test("compares branches and commits in a main content tab", async ({
 		.toBe(1);
 
 	const historyToggle = page.getByRole("button", {
-		name: "History",
+		name: "Commits",
 		exact: true,
 	});
 	await historyToggle.click();
-	await expect(historyToggle).toHaveText("History");
+	await expect(historyToggle).toHaveText("Commits");
 	await expect(page.getByText("Unreferenced work")).toBeVisible();
 	await expect.poll(() => historyQueries.length).toBeGreaterThan(0);
 	expect(
@@ -2065,7 +2568,7 @@ test("compares branches and commits in a main content tab", async ({
 		"false",
 	);
 	const centerTabs = page
-		.getByRole("tablist", { name: "Open tabs" })
+		.getByRole("tablist", { name: "Workspace tabs" })
 		.getByRole("tab");
 	const rootPreview = page.getByRole("tab", {
 		name: /Empty tree → 00000cb/,
@@ -2216,10 +2719,7 @@ test("shows and copies diagnostics for comparison failures", async ({
 	});
 
 	await composer(page);
-	await page
-		.getByRole("tablist", { name: "Side panel views" })
-		.getByRole("tab", { name: "Changes", exact: true })
-		.click();
+	await openView(page, "Changes");
 	await page.getByTitle("feature/router", { exact: true }).click();
 	await page
 		.getByRole("dialog", { name: "Git branches" })
@@ -2284,6 +2784,7 @@ test("keeps the session context menu above panel clipping", async ({
 test("shows file actions above panel clipping", async ({ page }) => {
 	await page.setViewportSize({ width: 640, height: 400 });
 	await composer(page);
+	await openFiles(page);
 	const file = page.getByRole("treeitem", { name: /editable\.txt/ });
 	await file.dispatchEvent("contextmenu", { clientX: 160, clientY: 200 });
 
@@ -2325,7 +2826,7 @@ test("shows file actions above panel clipping", async ({ page }) => {
 	const folderMenu = page.getByRole("menu", { name: "Actions for nested" });
 	await expect(
 		folderMenu.getByRole("menuitem", { name: "New File…" }),
-	).toBeVisible();
+	).toHaveCount(0);
 	await expect(
 		folderMenu.getByRole("menuitem", { name: "New Folder…" }),
 	).toBeVisible();
@@ -2334,42 +2835,13 @@ test("shows file actions above panel clipping", async ({ page }) => {
 	const workspaceMenu = await openWorkspaceMenu(page);
 	await expect(
 		workspaceMenu.getByRole("menuitem", { name: "New File…" }),
-	).toBeVisible();
+	).toHaveCount(0);
 	await expect(
 		workspaceMenu.getByRole("menuitem", { name: "New Folder…" }),
 	).toBeVisible();
 });
 
-test("background file refresh preserves the language server's unsaved buffer", async ({
-	page,
-}) => {
-	await ahpFixture(page);
-	await writeFile(workspacePath("review-lsp.txt"), "on disk\n");
-	const events: { event: string; path: string; content: string }[] = [];
-	await mockLanguage(page, /textDocument\/did/, async (route) => {
-		events.push(route.presentation());
-		await route.fulfill({ status: 204 });
-	});
-	await composer(page);
-	await page.getByRole("treeitem", { name: "review-lsp.txt" }).click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.insertText("unsaved change");
-	await expect.poll(() => events.at(-1)?.content).toContain("unsaved change");
-	const refresh = waitResource(page, "resourceRead", "review-lsp.txt", true);
-	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-	await refresh;
-	// Allow the document refresh and debounced LSP queue to finish.
-	await page.waitForTimeout(250);
-	expect(events.at(-1)?.content).toContain("unsaved change");
-	await expect(
-		page.getByRole("tab", { name: /review-lsp.txt/ }),
-	).toHaveAttribute("aria-label", /unsaved changes/);
-});
-
-test("renaming a file while it loads completes the editor at its new path", async ({
+test("renaming a file while it loads loads the viewer at its new path", async ({
 	page,
 }) => {
 	await writeFile(workspacePath("review-loading.txt"), "loaded after rename\n");
@@ -2388,6 +2860,7 @@ test("renaming a file while it loads completes the editor at its new path", asyn
 		"review-loading.txt",
 	);
 	await composer(page);
+	await openFiles(page);
 	const file = page.getByRole("treeitem", { name: "review-loading.txt" });
 	const read = waitResource(page, "resourceRead", "review-loading.txt");
 	await file.click();
@@ -2401,147 +2874,19 @@ test("renaming a file while it loads completes the editor at its new path", asyn
 		page.getByRole("tab", { name: /review-loaded.txt/ }),
 	).toBeVisible();
 	releaseRead();
-	await expect(page.locator(".monaco-editor .view-lines")).toContainText(
+	await expect(page.locator("[data-code-rows]")).toContainText(
 		"loaded after rename",
 	);
 });
 
-test("saving preserves edits made while the write is pending", async ({
-	page,
-}) => {
-	await writeFile(workspacePath("review-save.txt"), "original\n");
-	let releaseWrite!: () => void;
-	const held = new Promise<void>((resolve) => {
-		releaseWrite = resolve;
-	});
-	let writes = 0;
-	await mockResource(page, "resourceWrite", async (route) => {
-		writes++;
-		const response = await route.fetch();
-		if (writes === 1) await held;
-		await route.fulfill({ response });
-	});
-	const events: { event: string; content: string }[] = [];
-	await mockLanguage(page, /textDocument\/did/, async (route) => {
-		events.push(route.presentation());
-		await route.fulfill({ status: 204 });
-	});
-	await composer(page);
-	await page.getByRole("treeitem", { name: "review-save.txt" }).click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.insertText("first edit");
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect.poll(() => writes).toBe(1);
-	await page.keyboard.insertText(" and newer edit");
-	await expect.poll(() => events.at(-1)?.content).toContain("newer edit");
-	await page.keyboard.press("ControlOrMeta+S");
-	releaseWrite();
-	await expect
-		.poll(() => events.filter((event) => event.event === "save").length)
-		.toBeGreaterThan(0);
-	await expect.poll(() => events.at(-1)?.content).toContain("newer edit");
-	const tab = page.getByRole("tab", { name: /review-save.txt/ });
-	await expect(tab).toHaveAttribute("aria-label", /unsaved changes/);
-	await expect(
-		page.getByRole("dialog", { name: "Overwrite newer file?" }),
-	).toHaveCount(0);
-	expect(writes).toBe(1);
-	const firstSave = await (await readSavedFile("review-save.txt")).json();
-	expect(firstSave.content).toBe("original\nfirst edit");
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect(tab).not.toHaveAttribute("aria-label", /unsaved changes/);
-	const finalSave = await (await readSavedFile("review-save.txt")).json();
-	expect(finalSave.content).toContain("and newer edit");
-});
-
-test("creates, saves, refreshes, and protects files changed on disk", async ({
+test("moves and copies files and creates folders in the file tree", async ({
 	page,
 }) => {
 	await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 	await composer(page);
-	let workspaceMenu = await openWorkspaceMenu(page);
-	await workspaceMenu.getByRole("menuitem", { name: "New File…" }).click();
-	const nameInput = page.getByRole("textbox", {
-		name: "New file name in workspace",
-	});
-	await nameInput.fill("web-created.go");
-	await nameInput.press("Enter");
-
-	await expect(
-		page.getByRole("tab", { name: /web-created\.go/ }),
-	).toBeVisible();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.insertText("package main\n\nfunc initialVersion() {}\n");
-	const createdTab = page.getByRole("tab", { name: /web-created\.go/ });
-	await expect(createdTab).toHaveAttribute("aria-label", /unsaved changes/);
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect(createdTab).not.toHaveAttribute("aria-label", /unsaved changes/);
-
-	let read = await readSavedFile("web-created.go");
-	expect(read.ok()).toBeTruthy();
-	let file = (await read.json()) as { content: string; revision: string };
-	expect(file.content).toContain("initialVersion");
-
-	const refreshedContent = "package main\n\nfunc refreshedFromDisk() {}\n";
-	await writeFile(workspacePath("web-created.go"), refreshedContent);
-	await expect(page.locator(".view-lines")).toContainText("refreshedFromDisk");
-
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.insertText("\nfunc localVersion() {}\n");
-	await expect(page.locator(".view-lines")).toContainText("localVersion");
-	await writeFile(
-		workspacePath("web-created.go"),
-		"package main\n\nfunc newerDiskVersion() {}\n",
-	);
-	const conflictBanner = page.getByText(
-		"This file changed on disk while you had unsaved edits.",
-	);
-	await expect(conflictBanner).toBeVisible();
-	await writeFile(workspacePath("web-created.go"), refreshedContent);
-	await expect(conflictBanner).not.toBeVisible();
-	await writeFile(
-		workspacePath("web-created.go"),
-		"package main\n\nfunc newerDiskVersion() {}\n",
-	);
-	await expect(conflictBanner).toBeVisible();
-
-	await editor.click();
-	await page.keyboard.press("ControlOrMeta+S");
-	const overwriteDialog = page.getByRole("dialog", {
-		name: "Overwrite newer file?",
-	});
-	await expect(overwriteDialog).toBeVisible();
-	await overwriteDialog.getByRole("button", { name: "Overwrite" }).click();
-	await expect(overwriteDialog).not.toBeVisible();
-
-	read = await readSavedFile("web-created.go");
-	file = (await read.json()) as { content: string; revision: string };
-	expect(file.content).toContain("localVersion");
-	expect(file.content).not.toContain("newerDiskVersion");
-
-	await page
-		.getByRole("treeitem", { name: "nested" })
-		.click({ button: "right" });
-	await page
-		.getByRole("menu", { name: "Actions for nested" })
-		.getByRole("menuitem", { name: "New File…" })
-		.click();
-	const nestedName = page.getByRole("textbox", {
-		name: "New file name in nested",
-	});
-	await nestedName.fill("child.go");
-	await nestedName.press("Enter");
-	await expect(page.getByRole("tab", { name: /child\.go/ })).toBeVisible();
-	const nestedRead = await readSavedFile("nested%2Fchild.go");
-	expect(nestedRead.ok()).toBeTruthy();
-
-	workspaceMenu = await openWorkspaceMenu(page);
+	await writeFile(workspacePath("web-created.go"), "package main\n");
+	await openFiles(page);
+	const workspaceMenu = await openWorkspaceMenu(page);
 	await workspaceMenu.getByRole("menuitem", { name: "New Folder…" }).click();
 	const folderName = page.getByRole("textbox", {
 		name: "New folder name in workspace",
@@ -2585,17 +2930,10 @@ test("creates, saves, refreshes, and protects files changed on disk", async ({
 	await expect(
 		page.getByRole("tab", { name: /web-created\.go/ }),
 	).toHaveAttribute("aria-selected", "true");
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.type("\nfunc savedAfterMove() {}\n");
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect(
-		page.getByRole("tab", { name: /web-created\.go/ }),
-	).not.toHaveAttribute("aria-label", /unsaved changes/);
 	const movedRead = await readSavedFile("web-folder%2Fweb-created.go");
 	expect(movedRead.ok()).toBeTruthy();
 	expect(((await movedRead.json()) as { content: string }).content).toContain(
-		"savedAfterMove",
+		"package main",
 	);
 	const oldRead = await readSavedFile("web-created.go");
 	expect(oldRead.status()).toBe(404);
@@ -2623,537 +2961,24 @@ test("creates, saves, refreshes, and protects files changed on disk", async ({
 	);
 });
 
-test("uses Monaco's live buffer for automatic completion and parameter hints", async ({
-	page,
-}) => {
-	let completionContent = "";
-	let signatureContent = "";
-	await mockLanguage(page, "textDocument/completion", async (route) => {
-		const body = route.presentation() as { content?: string };
-		completionContent = body.content ?? "";
-		await route.fulfill({
-			json: {
-				isIncomplete: false,
-				items: [
-					{ label: "Done", kind: 2, detail: "func()", insertText: "Done" },
-				],
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/signatureHelp", async (route) => {
-		const body = route.presentation() as { content?: string };
-		signatureContent = body.content ?? "";
-		await route.fulfill({
-			json: {
-				signatures: [
-					{
-						label: "consume(name string, count int)",
-						parameters: [{ label: "name string" }, { label: "count int" }],
-					},
-				],
-				activeSignature: 0,
-				activeParameter: 0,
-			},
-		});
-	});
-
-	await composer(page);
-	const workspaceResponse = waitLanguageResult(
-		page,
-		"wingman/documentCapabilities",
-	);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	await workspaceResponse;
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click({ button: "right" });
-	const editorMenu = page.getByRole("menu", { name: "Editor actions" });
-	await expect(
-		editorMenu.getByRole("menuitem", { name: "Go to Definition" }),
-	).toBeEnabled();
-	await page.keyboard.press("Escape");
-	await editor.click();
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.type("ctx.");
-	await expect.poll(() => completionContent).toContain("ctx.");
-	await expect(page.locator(".suggest-widget:visible")).toContainText("Done");
-
-	await page.keyboard.press("Escape");
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.type("consume(");
-	await expect.poll(() => signatureContent).toContain("consume(");
-	await expect(page.locator(".parameter-hints-widget:visible")).toContainText(
-		"consume(name string, count int)",
-	);
-});
-
 test("syntax-highlights shell scripts without a language server", async ({
 	page,
 }) => {
 	await composer(page);
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /syntax-highlight\.sh/ }).click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await expect
-		.poll(async () =>
-			editor.locator(".view-lines").evaluate((lines) => {
-				const tokenClasses = new Set<string>();
-				for (const element of lines.querySelectorAll<HTMLElement>("span")) {
-					for (const name of element.classList) {
-						if (/^mtk\d+$/.test(name)) tokenClasses.add(name);
-					}
-				}
-				return tokenClasses.size;
-			}),
-		)
-		.toBeGreaterThan(1);
-});
-
-test("leaves TypeScript project diagnostics to the active language server", async ({
-	page,
-}) => {
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		await route.fulfill({
-			json: {
-				workspace_uri: "file:///workspace",
-				language_server: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		await route.fulfill({ json: [] });
-	});
-
-	await composer(page);
-	await page
-		.getByRole("treeitem", { name: /standalone-diagnostics\.tsx/ })
-		.click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
 	await expect(
-		editor.locator(".squiggly-error, .squiggly-warning"),
-	).toHaveCount(0);
+		page.locator("[data-code-rows] .th-keyword").first(),
+	).toBeVisible();
 });
 
-test("shows diagnostics that are ready only after the first pulls", async ({
-	page,
-}) => {
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		await route.fulfill({
-			json: {
-				workspace_uri: "file:///workspace",
-				language_server: true,
-			},
-		});
-	});
-	// The language server has no result while it starts; nothing edits the file meanwhile.
-	let firstPull = 0;
-	let pulls = 0;
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		pulls++;
-		firstPull ||= Date.now();
-		if (Date.now() - firstPull < 800) {
-			await route.fulfill({ status: 500 });
-			return;
-		}
-		await route.fulfill({
-			json: [
-				{
-					line: 1,
-					column: 1,
-					end_line: 1,
-					end_column: 6,
-					severity: "error",
-					message: "late problem",
-				},
-			],
-		});
-	});
-
-	await composer(page);
-	await page
-		.getByRole("treeitem", { name: /standalone-diagnostics\.tsx/ })
-		.click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await expect(editor.locator(".squiggly-error")).not.toHaveCount(0);
-	expect(pulls).toBeGreaterThan(1);
-});
-
-test("shows one project-aware TypeScript hover", async ({ page }) => {
-	let hoverRequests = 0;
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		await route.fulfill({
-			json: {
-				workspace_uri: "file:///workspace",
-				language_server: true,
-				hover: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		await route.fulfill({ json: [] });
-	});
-	await mockLanguage(page, "textDocument/hover", async (route) => {
-		hoverRequests++;
-		await route.fulfill({
-			json: {
-				contents: '```typescript\nconst view: "Hello"\n```',
-			},
-		});
-	});
-
-	await composer(page);
-	await page
-		.getByRole("treeitem", { name: /standalone-diagnostics\.tsx/ })
-		.click();
-	const line = page.locator(".view-line", { hasText: "const view" });
-	await expect(line).toBeVisible();
-	await line.hover({ position: { x: 48, y: 8 } });
-	const hover = page.locator(".monaco-hover:visible");
-	await expect(hover).toContainText('const view: "Hello"');
-	await expect.poll(() => hoverRequests).toBe(1);
-	await expect(hover.locator(".hover-row")).toHaveCount(1);
-});
-
-test("does not flash standalone diagnostics while the project LSP starts", async ({
-	page,
-}) => {
-	let capabilitiesRequested = false;
-	let releaseCapabilities = () => {};
-	const capabilitiesReady = new Promise<void>((resolve) => {
-		releaseCapabilities = resolve;
-	});
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		capabilitiesRequested = true;
-		await capabilitiesReady;
-		await route.fulfill({
-			json: {
-				workspace_uri: "file:///workspace",
-				language_server: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		await route.fulfill({ json: [] });
-	});
-
-	await composer(page);
-	await page
-		.getByRole("treeitem", { name: /standalone-diagnostics\.tsx/ })
-		.click();
-	const diagnostics = page
-		.locator(".monaco-editor")
-		.locator(".squiggly-error, .squiggly-warning");
-	try {
-		await expect.poll(() => capabilitiesRequested).toBe(true);
-		await page.waitForTimeout(1000);
-		expect(await diagnostics.count()).toBe(0);
-	} finally {
-		releaseCapabilities();
-	}
-	await expect(diagnostics).toHaveCount(0);
-});
-
-test("save awaits LSP actions that add and remove Go imports", async ({
-	page,
-}) => {
-	let workspaceURI = "";
-	const sourceActions: string[] = [];
-	let releaseActions!: () => void;
-	const actionsHeld = new Promise<void>((resolve) => {
-		releaseActions = resolve;
-	});
-	let writes = 0;
-	await mockResource(page, "resourceWrite", async (route) => {
-		writes++;
-		await route.continue();
-	});
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		const response = await route.fetch();
-		const capabilities = (await response.json()) as Record<string, unknown>;
-		workspaceURI = String(capabilities.workspace_uri ?? "");
-		await route.fulfill({
-			response,
-			json: {
-				...capabilities,
-				language_server: true,
-				code_actions: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/codeAction", async (route) => {
-		const body = route.presentation() as {
-			content: string;
-			only?: string[];
-		};
-		const kind = body.only?.[0] ?? "";
-		if (kind) {
-			sourceActions.push(kind);
-			await actionsHeld;
-		}
-		const documentURI = `${workspaceURI.replace(/\/$/, "")}/completion.go`;
-		const edit =
-			kind === "source.addMissingImports"
-				? {
-						changes: {
-							[documentURI]: [
-								{
-									range: {
-										start: { line: 2, character: 0 },
-										end: { line: 2, character: 0 },
-									},
-									newText: 'import "fmt"\n',
-								},
-							],
-						},
-					}
-				: {
-						changes: {
-							[documentURI]: [
-								{
-									range: {
-										start: { line: 2, character: 0 },
-										end: { line: 4, character: 0 },
-									},
-									newText: 'import "fmt"\n',
-								},
-							],
-						},
-					};
-		await route.fulfill({
-			json: {
-				actions: [
-					{
-						title: kind,
-						kind,
-						edit,
-					},
-				],
-				documents: {
-					[documentURI]: {
-						path: "completion.go",
-						revision: createHash("sha256").update(body.content).digest("hex"),
-						exists: true,
-					},
-				},
-			},
-		});
-	});
-
-	await composer(page);
-	const workspaceResponse = waitLanguageResult(
-		page,
-		"wingman/documentCapabilities",
-	);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	await workspaceResponse;
-	const editor = page.locator(".monaco-editor").first();
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.insertText(
-		'package main\n\nimport "os"\n\nfunc main() { fmt.Println("ok") }\n',
-	);
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect.poll(() => sourceActions.length).toBe(1);
-	await page.keyboard.press("ControlOrMeta+S");
-	releaseActions();
-	await expect
-		.poll(() => sourceActions)
-		.toEqual(["source.addMissingImports", "source.organizeImports"]);
-	await expect(
-		page.getByRole("tab", { name: /completion\.go/ }),
-	).not.toHaveAttribute("aria-label", /unsaved changes/);
-	expect(writes).toBe(1);
-	const read = await readSavedFile("completion.go");
-	const saved = (await read.json()) as { content: string };
-	expect(saved.content).toContain('import "fmt"');
-	expect(saved.content).not.toContain('import "os"');
-});
-
-test("applies one command-driven quick action without moving the cursor", async ({
-	page,
-	request,
-}) => {
-	await resetCompletionFile(request);
-	let workspaceURI = "";
-	let invokedRequests = 0;
-	let commandExecutions = 0;
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		const response = await route.fetch();
-		const capabilities = (await response.json()) as Record<string, unknown>;
-		workspaceURI = String(capabilities.workspace_uri ?? "");
-		await route.fulfill({
-			response,
-			json: {
-				...capabilities,
-				language_server: true,
-				code_actions: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		await route.fulfill({
-			json: [
-				{
-					path: "completion.go",
-					line: 1,
-					column: 1,
-					end_line: 1,
-					end_column: 8,
-					severity: "warning",
-					message: "Generated marker is missing",
-					source: "test",
-				},
-			],
-		});
-	});
-	await mockLanguage(page, "textDocument/codeAction", async (route) => {
-		const body = route.presentation() as {
-			content: string;
-			trigger_kind?: number;
-			only?: string[];
-		};
-		if (body.only?.length) {
-			await route.fulfill({ json: { actions: [], documents: {} } });
-			return;
-		}
-		if (body.trigger_kind === 1) invokedRequests++;
-		await route.fulfill({
-			json: {
-				actions: [
-					{
-						title: "Add generated marker",
-						kind: "quickfix",
-						command: {
-							title: "Add generated marker",
-							command: "applyModCommand",
-							arguments: [],
-						},
-					},
-				],
-				documents: {},
-			},
-		});
-	});
-	await mockLanguage(page, "workspace/executeCommand", async (route) => {
-		commandExecutions++;
-		const body = route.presentation() as { content: string };
-		const documentURI = `${workspaceURI.replace(/\/$/, "")}/completion.go`;
-		await route.fulfill({
-			json: {
-				edits: [
-					{
-						label: "Add generated marker",
-						edit: {
-							changes: {
-								[documentURI]: [
-									{
-										range: {
-											start: { line: 0, character: 0 },
-											end: { line: 0, character: 0 },
-										},
-										newText: "// generated\n",
-									},
-								],
-							},
-						},
-						documents: {
-							[documentURI]: {
-								path: "completion.go",
-								revision: createHash("sha256")
-									.update(body.content)
-									.digest("hex"),
-								exists: true,
-							},
-						},
-					},
-				],
-			},
-		});
-	});
-
-	await composer(page);
-	const workspaceResponse = waitLanguageResult(
-		page,
-		"wingman/documentCapabilities",
-	);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	await workspaceResponse;
-	const editor = page.locator(".monaco-editor").first();
-	const packageLine = editor.locator(".view-line", { hasText: "package main" });
-	await expect(packageLine).toBeVisible();
-	await expect(editor.locator(".squiggly-warning")).toBeVisible();
-	await packageLine.click();
-	await page.keyboard.press("End");
-	await page.keyboard.press("ControlOrMeta+.");
-	await expect.poll(() => invokedRequests).toBe(1);
-	const actionRows = page
-		.locator(".action-widget:visible .monaco-list-row.action")
-		.filter({ hasText: "Add generated marker" });
-	await expect(actionRows).toHaveCount(1);
-	await page.keyboard.press("Enter");
-	await expect(editor.locator(".view-lines")).toContainText("// generated");
-	expect(commandExecutions).toBe(1);
-	await page.keyboard.insertText("X");
-	await expect(editor.locator(".view-lines")).toContainText("package mainX");
-	await expect(page.getByRole("tab", { name: /completion\.go/ })).toHaveCount(
-		1,
-	);
-	await expect(
-		page.getByRole("tab", { name: /completion\.go/ }),
-	).toHaveAttribute("aria-label", /unsaved changes/);
-
-	const beforeSave = await readSavedFile("completion.go");
-	expect(((await beforeSave.json()) as { content: string }).content).toBe(
-		"package main\n",
-	);
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect(
-		page.getByRole("tab", { name: /completion\.go/ }),
-	).not.toHaveAttribute("aria-label", /unsaved changes/);
-	const afterSave = await readSavedFile("completion.go");
-	expect(((await afterSave.json()) as { content: string }).content).toBe(
-		"// generated\npackage mainX\n",
-	);
-});
-
-test("save applies real gopls organize-imports edits", async ({ page }) => {
-	const capabilities = await probeLanguageCapabilities("organize-imports.go");
-
-	test.skip(
-		!capabilities.language_server || !capabilities.code_actions,
-		"gopls is not available in this environment",
-	);
-
-	await composer(page);
-	await page.getByRole("treeitem", { name: /organize-imports\.go/ }).click();
-	const editor = page.locator(".monaco-editor").first();
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.insertText(
-		'package main\n\nimport "os"\n\nfunc main() { fmt.Println("ok") }\n',
-	);
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect
-		.poll(async () => {
-			const response = await readSavedFile("organize-imports.go");
-			return ((await response.json()) as { content: string }).content;
-		})
-		.toBe(
-			'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("ok") }\n',
-		);
-});
-
-test("keeps the command palette mounted while filtering commands", async ({
+test("keeps the search dialog mounted while filtering commands", async ({
 	page,
 }) => {
 	await composer(page);
 	await page.keyboard.press("Control+k");
-	const commandInput = page.getByRole("combobox", { name: "Search commands" });
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const commandInput = page.getByRole("combobox", { name: "Search" });
+	const palette = page.getByRole("dialog", { name: "Search" });
 	await commandInput.evaluate((element) =>
 		element.setAttribute("data-mount-marker", "palette-input"),
 	);
@@ -3171,7 +2996,7 @@ test("keeps the command palette mounted while filtering commands", async ({
 	);
 	await expect(palette).toHaveAttribute("data-mount-marker", "palette");
 	await expect(
-		page.getByRole("option", { name: /Find in files/ }),
+		page.getByRole("option", { name: /Search in files/ }),
 	).toBeVisible();
 	await page.keyboard.press("Escape");
 });
@@ -3209,6 +3034,9 @@ test("adds another chat as context for a message", async ({ page }) => {
 	await input.fill("chat context source");
 	await input.press("Enter");
 	await expect(page.getByText("The heron flies at dawn.")).toBeVisible();
+	await expect(page.locator("[data-session-title]")).toHaveText(
+		"chat context source",
+	);
 
 	await openNewChat(page);
 	const next = page
@@ -3328,7 +3156,7 @@ test("shows synchronous, asynchronous and scheduled tasks together", async ({
 	).toHaveCount(2);
 	await expect(sync).toContainText(/read .*readme-preview\.md/);
 	await expect(async).toContainText(/read .*readme-preview\.md/);
-	const parent = page.getByRole("tab", { name: /^task visibility fixture/ });
+	const parent = page.getByRole("tab", { name: /^Background tasks/ });
 	await sync.click();
 	await expect(
 		page.getByText("Inspecting sync visibility files.", { exact: true }),
@@ -3502,9 +3330,7 @@ test("keeps scheduled-agent actions above inspector clipping", async ({
 	await expect(
 		page.getByRole("button", { name: "Hide agents", exact: true }),
 	).toHaveAttribute("aria-pressed", "true");
-	const agents = page.locator(
-		'[data-chat-auxiliary-panel][data-view="agents"]',
-	);
+	const agents = page.getByRole("complementary", { name: "Agents" });
 	await expect(agents).toBeVisible();
 	// The session list belongs to the window and stays open beside them.
 	await expect(sessionsPanel(page)).toBeVisible();
@@ -3517,8 +3343,8 @@ test("keeps scheduled-agent actions above inspector clipping", async ({
 			return !!(
 				agentsBox &&
 				panelBox &&
-				agentsBox.width <= 240 &&
-				agentsBox.width <= panelBox.width / 2 + 1
+				agentsBox.width >= panelBox.width / 2 &&
+				agentsBox.width < panelBox.width * 0.65
 			);
 		})
 		.toBe(true);
@@ -3568,10 +3394,11 @@ test("keeps the session list at the left whatever the center shows", async ({
 	page,
 }) => {
 	await composer(page);
+	await expect(page.locator("[data-sessions-panel]")).toHaveCount(0);
 	await openSessions(page);
 	const toolbar = page.getByLabel("Window toolbar");
 	const list = page.locator('[data-layout-panel="sessions"]');
-	await expect(list).toHaveCSS("width", "240px");
+	await expect(list).toHaveCSS("width", "256px");
 	await expect
 		.poll(async () => (await list.boundingBox())?.x ?? -1)
 		.toBeLessThanOrEqual(1);
@@ -3604,6 +3431,7 @@ test("keeps the session list at the left whatever the center shows", async ({
 		.toBe(true);
 	const width = (await list.boundingBox())!.width;
 	// A file in the center leaves the list where it is.
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
 	await expect(
 		page.locator('[data-center-tab="file:editable.txt"]'),
@@ -3631,292 +3459,234 @@ test("keeps the session list at the left whatever the center shows", async ({
 		.toBe(Math.round(width));
 });
 
-test("uses one compact right side panel with stable tab order", async ({
+test("a session opens a resizable workspace, enters fullscreen, and restores its draft and split", async ({
 	page,
-}) => {
-	await composer(page);
-	const toolbar = page.getByLabel("Window toolbar");
-	const sidePanel = page.locator('[data-layout-panel="side"]');
-	const frame = page.locator('[data-panel-frame="side"]');
-	const sideTabs = page.getByRole("tablist", { name: "Side panel views" });
-	const openTabs = page.getByRole("tablist", { name: "Open tabs" });
-	const labels = await sideTabs
-		.getByRole("tab")
-		.evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("aria-label")));
-
-	await expect(sidePanel).toHaveCount(1);
-	await expect(sidePanel).toHaveAttribute("data-panel-side", "right");
-	await expect(sidePanel).toHaveCSS("width", "240px");
-	await expect(frame).toHaveAttribute("data-panel-side", "right");
-	await expect(frame).toHaveCSS("width", "240px");
-	await expect(toolbar.locator("[data-titlebar-side-panel]")).toHaveCSS(
-		"width",
-		"240px",
-	);
-	expect(labels[0]).toBe("Files");
-	expect(labels).not.toContain("Sessions");
-	expect(
-		await sideTabs.evaluate((element) =>
-			element
-				.closest("[data-window-titlebar]")
-				?.hasAttribute("data-window-titlebar"),
-		),
-	).toBe(true);
-
-	await expect
-		.poll(async () => {
-			const panel = await sidePanel.boundingBox();
-			const frameBox = await frame.boundingBox();
-			const firstTab = await openTabs.getByRole("tab").first().boundingBox();
-			const sessions = await toolbar
-				.locator("[data-titlebar-sessions]")
-				.boundingBox();
-			if (!panel || !frameBox || !firstTab || !sessions) return false;
-			return (
-				Math.abs(panel.x + panel.width - page.viewportSize()!.width) <= 1 &&
-				Math.abs(frameBox.x - panel.x) <= 1 &&
-				Math.abs(sessions.x) <= 1 &&
-				Math.abs(firstTab.x - sessions.x - sessions.width) <= 1
-			);
-		})
-		.toBe(true);
-	await page.reload();
-	await expect(
-		page.getByPlaceholder("Message Wingman…").filter({ visible: true }),
-	).toBeVisible();
-	await expect(sidePanel).toHaveAttribute("data-panel-side", "right");
-	expect(
-		await sideTabs
-			.getByRole("tab")
-			.evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute("aria-label"))),
-	).toEqual(labels);
-});
-
-test("resizes and collapses the unified side panel", async ({ page }) => {
-	await composer(page);
-	const toolbar = page.getByLabel("Window toolbar");
-	const sidePanel = page.locator('[data-layout-panel="side"]');
-	const sideContent = page.locator('[data-panel-content="side"]');
-	const frame = page.locator('[data-panel-frame="side"]');
-	const handle = page.getByRole("separator", { name: "Resize Side Panel" });
-
-	await expect(handle).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-	const handleBox = await handle.boundingBox();
-	expect(handleBox).not.toBeNull();
-	await page.mouse.move(
-		handleBox!.x + handleBox!.width / 2,
-		handleBox!.y + handleBox!.height / 2,
-	);
-	await page.mouse.down();
-	await page.mouse.move(handleBox!.x - 120, handleBox!.y + 20, { steps: 5 });
-	await expect
-		.poll(async () => (await sidePanel.boundingBox())?.width ?? 0)
-		.toBeGreaterThan(330);
-	await expect
-		.poll(async () => {
-			const panelBox = await sidePanel.boundingBox();
-			const titleBox = await toolbar
-				.locator("[data-titlebar-side-panel]")
-				.boundingBox();
-			return !!(
-				panelBox &&
-				titleBox &&
-				Math.abs(panelBox.width - titleBox.width) < 1
-			);
-		})
-		.toBe(true);
-	await page.mouse.move(handleBox!.x - 1_000, handleBox!.y + 20);
-	await expect(sidePanel).toHaveCSS("width", "480px");
-	await page.mouse.up();
-	await expect(frame).toHaveCSS("width", "480px");
-
-	const expandedHandle = await handle.boundingBox();
-	expect(expandedHandle).not.toBeNull();
-	await page.mouse.move(
-		expandedHandle!.x + expandedHandle!.width / 2,
-		expandedHandle!.y + expandedHandle!.height / 2,
-	);
-	await page.mouse.down();
-	await page.mouse.move(expandedHandle!.x + 1_000, expandedHandle!.y);
-	await page.mouse.up();
-	await expect(sidePanel).toHaveCSS("width", "0px");
-	await expect(sideContent).toHaveCSS("width", "480px");
-	await expect(sideContent).toHaveCSS("opacity", "0");
-	await expect(frame).toHaveCSS("opacity", "0");
-	await expect(toolbar.locator("[data-titlebar-side-panel]")).toHaveCSS(
-		"width",
-		"40px",
-	);
-	await toolbar.getByRole("button", { name: "Show Side Panel" }).click();
-	await expect(sidePanel).toHaveCSS("width", "480px");
-	await expect(sideContent).toHaveCSS("opacity", "1");
-});
-test("moves the sidebar between sides and persists its position", async ({
-	page,
-	request,
 }) => {
 	const input = await composer(page);
-	const sidePanel = page.locator('[data-layout-panel="side"]');
-	const center = page.locator('[data-layout-panel="center"]');
-	const frame = page.locator('[data-panel-frame="side"]');
-	const titlebar = page.locator("[data-titlebar-side-panel]");
-	const handle = page.getByRole("separator", { name: "Resize Side Panel" });
-	const runCommand = async (name: string) => {
-		await page.keyboard.press("Control+k");
-		await page.getByRole("option", { name, exact: true }).click();
-	};
-	const resizeSidebar = async (delta: number) => {
-		const box = await handle.boundingBox();
-		expect(box).not.toBeNull();
-		const x = box!.x + box!.width / 2;
-		const y = box!.y + box!.height / 2;
-		await page.mouse.move(x, y);
-		await page.mouse.down();
-		await page.mouse.move(x + delta, y, { steps: 5 });
-		await page.mouse.up();
-	};
-	try {
-		await runCommand("Move Side Panel Left");
-		await expect(sidePanel).toHaveAttribute("data-panel-side", "left");
-		await input.fill("Keep this draft when moving the sidebar");
-		await sidePanel.evaluate((element) => {
-			element.setAttribute("data-mount-marker", "original");
-		});
-		await center.evaluate((element) => {
-			element.setAttribute("data-mount-marker", "original");
-		});
-		await resizeSidebar(120);
-		await expect(sidePanel).toHaveCSS("width", "360px");
-		await runCommand("Move Side Panel Right");
-		await expect(sidePanel).toHaveAttribute("data-panel-side", "right");
-		await expect(sidePanel).toHaveCSS("width", "360px");
-		await expect(sidePanel).toHaveAttribute("data-mount-marker", "original");
-		await expect(center).toHaveAttribute("data-mount-marker", "original");
-		await expect(input).toHaveValue("Keep this draft when moving the sidebar");
+	await openSessions(page);
+	await input.fill("Keep this draft");
+	await input.evaluate((element) =>
+		element.setAttribute("data-original", "yes"),
+	);
+	const session = page.getByRole("region", { name: "Session", exact: true });
+	const workspace = workspacePanel(page);
+	await expect(workspace).toBeHidden();
+	await expect(page.getByRole("button", { name: "Open workspace" })).toHaveText(
+		"",
+	);
+	await expect(session).toBeVisible();
+	const width = (await session.boundingBox())!.width;
+	await openWorkspace(page);
+	const choices = workspace.getByRole("group", {
+		name: "Open a workspace view",
+	});
+	await expect(choices.getByRole("button")).toHaveText([
+		/^Changes/,
+		/^Browser/,
+		/^Files/,
+		/^Terminal/,
+		/^Background tasks/,
+	]);
+	await expect
+		.poll(async () => (await workspace.boundingBox())!.width / width)
+		.toBeCloseTo(0.58, 2);
+	const resize = page.getByRole("separator", {
+		name: "Resize workspace",
+		exact: true,
+	});
+	const box = (await resize.boundingBox())!;
+	await page.mouse.move(box.x + box.width / 2, box.y + 60);
+	await page.mouse.down();
+	await page.mouse.move(box.x + 80, box.y + 60, { steps: 6 });
+	await page.mouse.up();
+	await expect
+		.poll(async () => (await workspace.boundingBox())!.width / width)
+		.toBeLessThan(0.54);
+	const resized = (await workspace.boundingBox())!.width;
+	await page.getByRole("button", { name: "Enter fullscreen" }).click();
+	await expect(session).toBeHidden();
+	await expect(input).toBeHidden();
+	await expect(resize).toBeHidden();
+	await expect(sessionsPanel(page)).toBeVisible();
+	await expect
+		.poll(async () => (await workspace.boundingBox())!.width)
+		.toBeCloseTo(width, 0);
+	await page.getByRole("button", { name: "Exit fullscreen" }).click();
+	await expect
+		.poll(async () => (await workspace.boundingBox())!.width)
+		.toBeCloseTo(resized, 0);
+	await expect(input).toHaveValue("Keep this draft");
+	await expect(input).toHaveAttribute("data-original", "yes");
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await expect(workspace).toBeHidden();
+	await page.keyboard.press("Control+Alt+w");
+	await expect(workspace).toBeVisible();
+	await expect
+		.poll(async () => (await workspace.boundingBox())!.width)
+		.toBeCloseTo(resized, 0);
+	await page.reload();
+	await expect(input).toHaveValue("Keep this draft");
+	await expect(workspace).toBeHidden();
+	await openWorkspace(page);
+	await expect
+		.poll(async () => (await workspace.boundingBox())!.width)
+		.toBeCloseTo(resized, 0);
+});
+
+test("keeps the open file and the file tree while searching and switching workspace views", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await input.fill("Keep this unsent message");
+	await page.keyboard.press("Control+Alt+f");
+	const tree = page.getByRole("tree", { name: "Workspace files" });
+	await expect(tree).toBeVisible();
+	const folder = tree.getByRole("treeitem", { name: /nested/ }).first();
+	await folder.click();
+	await expect(folder).toHaveAttribute("aria-expanded", "true");
+	await tree.getByRole("treeitem", { name: "editable.txt" }).click();
+	const viewer = page.locator("[data-source-view]").first();
+	const fileTab = page.getByRole("tab", {
+		name: /editable\.txt/,
+	});
+	await expect(fileTab).toBeVisible();
+	const toolbar = page.locator("[data-view-toolbar]");
+	await toolbar.getByRole("button", { name: "Hide file tree" }).click();
+	await expect(tree).toBeHidden();
+	await toolbar.getByRole("button", { name: "Show file tree" }).click();
+	await expect(folder).toHaveAttribute("aria-expanded", "true");
+	const list = page.locator('[data-workspace-list="files"]');
+	await expect(
+		page.getByRole("button", { name: /Move file tree/ }),
+	).toHaveCount(0);
+	const search = list.getByRole("textbox", { name: "Filter files" });
+	await expect(search).toHaveAttribute("placeholder", "Filter, or ? to search");
+	await search.fill("editable");
+	await expect(
+		list
+			.getByRole("group", { name: "Matching files" })
+			.getByRole("button", { name: "editable.txt", exact: true }),
+	).toBeVisible();
+	await search.press("Escape");
+	await search.fill("? example.com/wingman-e2e");
+	await expect(
+		list.getByRole("button", { name: /module example\.com\/wingman-e2e/ }),
+	).toBeVisible();
+	await expect(fileTab).toHaveAttribute("aria-selected", "true");
+	await expect(viewer).toContainText("original");
+	await list.getByRole("button", { name: "Close workspace search" }).click();
+	await expect(folder).toHaveAttribute("aria-expanded", "true");
+	await page.keyboard.press("Control+Alt+d");
+	await expect(page.getByRole("tab", { name: /^Changes/ })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await fileTab.click();
+	await expect(folder).toHaveAttribute("aria-expanded", "true");
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await expect(input).toHaveValue("Keep this unsent message");
+	await openWorkspace(page);
+	await expect(viewer).toContainText("original");
+	await expect(list).toHaveAttribute("data-panel-side", "right");
+	await page.keyboard.press("Control+Shift+f");
+	await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
+	await expect(fileTab).toHaveAttribute("aria-selected", "true");
+});
+
+test("search in files opens from the session without replacing the workspace", async ({
+	page,
+}) => {
+	await composer(page);
+	await page.keyboard.press("Control+Shift+f");
+	const dialog = page.getByRole("dialog", { name: "Search" });
+	await expect(dialog.getByRole("tab", { name: "Code" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	const input = dialog.getByRole("combobox");
+	await expect(input).toBeFocused();
+	await input.fill("example.com/wingman-e2e");
+	await expect(
+		dialog.getByRole("option", { name: /module example\.com/ }),
+	).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(
+		page.getByRole("button", { name: "Open workspace" }),
+	).toBeVisible();
+	await page.keyboard.press("Control+p");
+	await expect(dialog.getByRole("tab", { name: "Files" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await input.fill("editable.txt");
+	await dialog
+		.getByRole("option", { name: /editable\.txt/ })
+		.first()
+		.click();
+	await expect(page.locator('[data-source-view="editable.txt"]')).toContainText(
+		"original",
+	);
+});
+
+test("aligns workspace tools with the split and leaves room for native window controls", async ({
+	page,
+}) => {
+	await composer(page);
+	await openFiles(page);
+	const titlebar = page.locator("[data-titlebar-workspace]");
+	for (const chrome of [
+		{ kind: "macos", left: 80, right: 0 },
+		{ kind: "windows-overlay", left: 0, right: 144 },
+	]) {
+		await page.evaluate(({ kind, left, right }) => {
+			const root = document.documentElement;
+			root.dataset.windowChrome = kind;
+			root.style.setProperty("--shell-titlebar-inset-left", left + "px");
+			root.style.setProperty("--shell-titlebar-inset-right", right + "px");
+		}, chrome);
 		await expect
 			.poll(async () => {
-				const panelBox = await sidePanel.boundingBox();
-				const centerBox = await center.boundingBox();
-				const frameBox = await frame.boundingBox();
-				const titleBox = await titlebar.boundingBox();
-				if (!panelBox || !centerBox || !frameBox || !titleBox) return false;
+				const title = (await titlebar.boundingBox())!;
+				const panel = (await workspacePanel(page).boundingBox())!;
 				return (
-					Math.abs(panelBox.x - (centerBox.x + centerBox.width)) < 1 &&
-					Math.abs(frameBox.x - panelBox.x) < 1 &&
-					Math.abs(titleBox.x - panelBox.x) < 1 &&
-					Math.abs(titleBox.width - panelBox.width) < 1
+					Math.abs(title.x - panel.x) < 1 &&
+					Math.abs(title.width + Math.max(0, chrome.right - 6) - panel.width) <
+						1
 				);
 			})
 			.toBe(true);
-		await resizeSidebar(-80);
-		await expect(sidePanel).toHaveCSS("width", "440px");
-		await runCommand("Move Side Panel Left");
-		await expect(sidePanel).toHaveAttribute("data-panel-side", "left");
-		await expect(sidePanel).toHaveCSS("width", "440px");
-		await runCommand("Hide Side Panel");
-		await expect(sidePanel).toHaveCSS("width", "0px");
-		await runCommand("Move Side Panel Right");
-		await expect(sidePanel).toHaveAttribute("data-panel-side", "right");
-		await expect(sidePanel).toHaveCSS("width", "0px");
-		await expect(frame).toHaveCSS("opacity", "0");
-		await expect(titlebar).toHaveCSS("width", "40px");
-		await page.getByRole("button", { name: "Show Side Panel" }).click();
-		await expect(sidePanel).toHaveCSS("width", "440px");
-		await expect(center).toHaveAttribute("data-mount-marker", "original");
-		await expect(input).toHaveValue("Keep this draft when moving the sidebar");
-
-		const capabilities = await (await request.get("/api/workspace")).json();
-		expect(capabilities["window.sidebar.position"]).toBe("right");
-		await page.reload();
-		await expect(sidePanel).toHaveAttribute("data-panel-side", "right");
-		await expect(sidePanel).toHaveCSS("width", "240px");
-		await expect(titlebar).toHaveAttribute("data-titlebar-side-panel", "right");
-		await runCommand("Move Side Panel Left");
-		await expect(sidePanel).toHaveAttribute("data-panel-side", "left");
-		await page.reload();
-		await expect(sidePanel).toHaveAttribute("data-panel-side", "left");
-		await expect(sidePanel).toHaveCSS("width", "240px");
-	} finally {
-		const response = await request.post(
-			"/api/settings/window.sidebar.position",
-			{
-				data: { "window.sidebar.position": "right" },
-			},
-		);
-		expect(response.ok()).toBeTruthy();
+		const controls = page.getByRole("button", { name: "Hide workspace" });
+		const box = (await controls.boundingBox())!;
+		expect(box.x + box.width).toBeLessThanOrEqual(1280 - chrome.right);
 	}
 });
 
-for (const position of ["left", "right"] as const) {
-	test(`aligns the ${position} sidebar with desktop window controls`, async ({
-		page,
-	}) => {
-		await mockWorkspace(page, async (route) => {
-			const response = await route.fetch();
-			await route.fulfill({
-				json: {
-					...(await response.json()),
-					"window.sidebar.position": position,
-				},
-			});
-		});
-		await composer(page);
-		const sidePanel = page.locator('[data-layout-panel="side"]');
-		const titlebar = page.locator("[data-titlebar-side-panel]");
-		await expect(sidePanel).toHaveAttribute("data-panel-side", position);
-		for (const chrome of [
-			{ kind: "macos", left: 80, right: 0, menu: 0 },
-			{ kind: "windows-overlay", left: 0, right: 144, menu: 32 },
-		]) {
-			await page.evaluate(({ kind, left, right }) => {
-				const root = document.documentElement;
-				root.dataset.windowChrome = kind;
-				root.style.setProperty("--shell-titlebar-inset-left", `${left}px`);
-				root.style.setProperty("--shell-titlebar-inset-right", `${right}px`);
-			}, chrome);
-			await expect
-				.poll(async () => {
-					const panelBox = await sidePanel.boundingBox();
-					const titleBox = await titlebar.boundingBox();
-					if (!panelBox || !titleBox) return false;
-					const inset = position === "left" ? chrome.left + chrome.menu : 0;
-					const endInset =
-						position === "right" ? Math.max(0, chrome.right - 6) : 0;
-					return (
-						Math.abs(titleBox.x - (panelBox.x + inset)) < 1 &&
-						Math.abs(titleBox.width - (panelBox.width - inset - endInset)) < 1
-					);
-				})
-				.toBe(true);
-			for (const tab of await titlebar.getByRole("tab").all()) {
-				await expect(tab).toBeVisible();
-				expect((await tab.boundingBox())!.width).toBeGreaterThan(20);
-			}
-		}
-	});
-}
-
-test("keeps the desktop workspace mounted across viewport sizes", async ({
+test("a narrow desktop uses the full content area for the workspace until space returns", async ({
 	page,
 }) => {
-	await composer(page);
-	const center = page.locator('[data-layout-panel="center"]');
-	await center.evaluate((element) => {
-		element.setAttribute("data-mount-marker", "original");
-	});
-
-	for (const width of [1_000, 700, 1_280]) {
+	const input = await composer(page);
+	await input.fill("Still here");
+	await openFiles(page);
+	for (const width of [1280, 620, 1000, 640, 1280]) {
 		await page.setViewportSize({ width, height: 800 });
-		await expect(center).toHaveAttribute("data-mount-marker", "original");
-		await expect(page.locator('[data-layout-panel="side"]')).toHaveCount(1);
-		await expect(page.getByRole("dialog", { name: "Sessions" })).toHaveCount(0);
-		await expect(page.getByRole("dialog", { name: "Side panel" })).toHaveCount(
-			0,
-		);
+		const split = width >= 1000;
+		await expect(input).toBeVisible({ visible: split });
+		await expect(
+			page.getByRole("button", { name: "Enter fullscreen" }),
+		).toBeVisible({ visible: split });
+		await expect(
+			page.getByRole("tree", { name: "Workspace files" }),
+		).toBeVisible();
+		await expect(
+			page.getByRole("button", { name: "Add workspace view" }),
+		).toBeInViewport();
+		await expect(
+			page.getByRole("button", { name: "Hide workspace" }),
+		).toBeInViewport();
 	}
+	await expect(input).toHaveValue("Still here");
 });
-
-test("composer hides mode then model as session history narrows the chat", async ({
+test("composer actions remain reachable as the split narrows the session", async ({
 	page,
 }) => {
 	await mockACPBackend(page);
@@ -3943,25 +3713,16 @@ test("composer hides mode then model as session history narrows the chat", async
 	const input = await composer(page);
 	await input.fill("Keep this draft while resizing");
 	const composerBox = page.locator("[data-chat-composer]");
-	const mode = composerBox.locator("[data-composer-mode]");
 	const model = composerBox.locator("[data-composer-model]");
 	const harness = composerBox.getByRole("button", {
 		name: "Harness: Wingman",
 		exact: true,
 	});
 	await openSessions(page);
-	for (const [width, showMode, showModel] of [
-		[1280, true, true],
-		[900, false, true],
-		// The session list and the side panel keep their minimums; the chat narrows.
-		[680, false, false],
-		[1280, true, true],
-	] as const) {
+	await openWorkspace(page);
+	for (const width of [1280, 1100, 980, 1280]) {
 		await page.setViewportSize({ width, height: 800 });
-		await expect(mode, `mode at viewport ${width}`).toBeVisible({
-			visible: showMode,
-		});
-		await expect(model).toBeVisible({ visible: showModel });
+		await expect(model).toBeVisible();
 		await expect(harness).toBeVisible();
 		await expect(input).toHaveValue("Keep this draft while resizing");
 		await expect(composerBox.getByTitle("Add context")).toBeVisible();
@@ -3999,34 +3760,15 @@ test("composer hides mode then model as session history narrows the chat", async
 		page.getByRole("menu", { name: "Harness", exact: true }),
 	);
 	await page.keyboard.press("Escape");
-	// Closing history changes the available space without resizing the window.
 	await page.setViewportSize({ width: 900, height: 800 });
-	await expect(mode).toBeHidden();
+	await expect(input).toBeHidden();
 	await page
 		.getByRole("button", { name: "Hide sessions", exact: true })
 		.click();
-	await expect(mode).toBeVisible();
+	await expect(harness).toBeVisible();
 	await expect(model).toBeVisible();
+	await expect(input).toHaveValue("Keep this draft while resizing");
 });
-
-test("keeps workspace tabs in the titlebar at small viewport sizes", async ({
-	page,
-}) => {
-	await page.setViewportSize({ width: 700, height: 800 });
-	await composer(page);
-	const workspaceTabs = page.getByRole("tablist", {
-		name: "Side panel views",
-	});
-	await expect(workspaceTabs).toBeVisible();
-	expect(
-		await workspaceTabs.evaluate((element) =>
-			element
-				.closest("[data-window-titlebar]")
-				?.hasAttribute("data-window-titlebar"),
-		),
-	).toBe(true);
-});
-
 test("resumes an incomplete turn after reload and preserves the composer draft", async ({
 	page,
 	request,
@@ -4084,9 +3826,18 @@ test("runs a coding tool and renders its result", async ({ page }) => {
 	});
 	await expect(usage).toHaveCount(0);
 
+	const changes = page.getByRole("region", { name: "Turn changes" });
+	await page.getByRole("button", { name: /Changed 1 file.*\+1/ }).click();
+	await expect(changes.locator("[data-active-file-header]")).toHaveAttribute(
+		"data-compare-file",
+		"e2e-result.txt",
+	);
+	await expect(changes.locator('[data-diff-line="add"]')).toBeVisible();
+	await expect(input).toBeVisible();
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: "e2e-result.txt" }).click();
 	await expect(usage).toHaveCount(0);
-	await page.getByRole("tab", { name: /create e2e-result\.txt/i }).click();
+	await expect(input).toBeVisible();
 	await expect(usage).toHaveCount(0);
 });
 
@@ -4116,23 +3867,13 @@ test("renders streaming Markdown with TanStack highlighting", async ({
 	const mermaidBlock = markdown
 		.locator('[data-markdown-code][data-language="mermaid"]')
 		.first();
-	await expect(mermaidBlock.locator("[data-mermaid-preview]")).toBeVisible();
-	await mermaidBlock
-		.getByRole("button", { name: "Show Mermaid source" })
-		.click();
 	await expect(mermaidBlock.locator("pre > code")).toBeVisible();
 	await expect(mermaidBlock).toContainText("graph TD; A-->B");
 
 	const c4Block = markdown
 		.locator('[data-markdown-code][data-language="mermaid"]')
 		.nth(1);
-	const c4Image = c4Block.locator("[data-mermaid-preview] img");
-	await expect(c4Image).toBeVisible();
-	await expect
-		.poll(() =>
-			c4Image.evaluate((image: HTMLImageElement) => image.naturalWidth),
-		)
-		.toBeGreaterThan(0);
+	await expect(c4Block.locator("code")).toContainText("C4Context");
 	await expect(c4Block.getByRole("alert")).toHaveCount(0);
 	await expect(markdown).toContainText("Math stays literal: $x^2$.");
 	await expect(
@@ -4379,7 +4120,7 @@ test("steers an active turn without merging response boundaries", async ({
 	await input.press("Enter");
 	await expect(input).toHaveValue("");
 	await expect(
-		page.getByText("steer this turn", { exact: true }),
+		page.getByRole("note").filter({ hasText: /^steer this turn$/ }),
 	).toBeVisible();
 
 	const release = await request.post(`${controlURL()}/release-steer`);
@@ -4397,12 +4138,10 @@ test("Scout browser shares the rendered tab only while open", async ({
 	page,
 }) => {
 	const chat = await composer(page);
-	const menu = await openNewMenu(page);
+	const menu = await openWorkspaceMenuViews(page);
 	await menu.getByRole("menuitem", { name: "Browser", exact: true }).click();
 	const panel = page.getByRole("tabpanel", { name: "Browser" });
-	await expect(
-		panel.getByText("Enter a URL or ask Wingman to open a page."),
-	).toBeVisible();
+	await expect(panel.getByText("Type a URL to open a site.")).toBeVisible();
 	const address = panel.getByRole("textbox", { name: "Browser address" });
 	await address.fill(`${controlURL()}/scout-test`);
 	await address.press("Enter");
@@ -4414,6 +4153,12 @@ test("Scout browser shares the rendered tab only while open", async ({
 	await frame.click({ position: { x: 30, y: 20 } });
 	await page.keyboard.type("abc");
 	await expect(frame).toHaveAttribute("alt", "Typed abc");
+	await page.getByRole("button", { name: "Enter fullscreen" }).click();
+	await expect(chat).toBeHidden();
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await expect(chat).toBeVisible();
+	await openWorkspace(page);
+	await expect(frame).toHaveAttribute("alt", "Typed abc");
 
 	await chat.fill("scout tab fixture");
 	await chat.press("Enter");
@@ -4422,6 +4167,18 @@ test("Scout browser shares the rendered tab only while open", async ({
 	).toBeVisible();
 	await expect(frame).toHaveAttribute("alt", "Agent visit");
 	await expect(address).toHaveValue(`${controlURL()}/scout-done`);
+	const ownerURL = page.url();
+	await openNewChat(page);
+	await expect(chat).toHaveValue("");
+	await expect(panel.getByRole("button", { name: /Shared with/ })).toHaveCount(
+		0,
+	);
+	await openSessions(page);
+	await sessionsPanel(page)
+		.getByText("scout tab fixture", { exact: true })
+		.click();
+	await expect(page).toHaveURL(ownerURL);
+	await expect(frame).toHaveAttribute("alt", "Agent visit");
 	await panel.getByRole("button", { name: "Back", exact: true }).click();
 	await expect(address).toHaveValue(`${controlURL()}/scout-test`);
 	await page.getByRole("tab", { name: /^Browser/ }).press("Delete");
@@ -4450,6 +4207,20 @@ test("runs a command in a terminal tab", async ({ page }) => {
 		{ timeout: 15_000 },
 	);
 
+	await page.getByRole("button", { name: "Enter fullscreen" }).click();
+	await expect(
+		page.getByRole("region", { name: "Session", exact: true }),
+	).toBeHidden();
+	await expect(screen).toBeVisible();
+	await expect(page.locator(".xterm-helper-textarea").first()).toBeFocused();
+	await page.getByRole("button", { name: "Exit fullscreen" }).click();
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await expect(screen).toBeHidden();
+	await openWorkspace(page);
+	await expect(page.locator(".xterm-rows").first()).toContainText(
+		"term-e2e-ok",
+	);
+	await screen.click();
 	await page.keyboard.type("printf '\\033]0;e2e-title\\007'; sleep 3");
 	await page.keyboard.press("Enter");
 	const terminalTab = page.getByRole("tab", { name: /^e2e-title\./ });
@@ -4519,159 +4290,58 @@ test("terminal reconnect restores scrollback and accepts new input", async ({
 	await expect(page.locator('[data-center-tab^="terminal:"]')).toHaveCount(0);
 });
 
-test("docks only terminals at the bottom with tabs on the right", async ({
+test("terminals share the workspace tab strip and keep independent scrollback", async ({
 	page,
-	request,
 }) => {
 	await composer(page);
 	await page.keyboard.press("Control+k");
+	const palette = page.getByRole("dialog", { name: "Search" });
+	await palette.getByRole("combobox", { name: "Search" }).fill("terminal");
 	await expect(
-		page.getByRole("option", {
-			name: "Show Terminal at Bottom",
-			exact: true,
-		}),
-	).toBeVisible();
-	await page.keyboard.press("Escape");
-	await openNewTerminal(page);
-	await expect(page.locator(".xterm-screen")).toBeVisible();
-	const originalSurface = page.locator("[data-terminal-surface]:not(.hidden)");
-	const originalScreen = originalSurface.locator(".xterm-screen");
-	await originalScreen.evaluate((element) => {
-		element.setAttribute("data-mount-marker", "original");
-	});
-
-	await page.keyboard.press("Control+k");
-	await page
-		.getByRole("option", { name: "Show Terminal at Bottom", exact: true })
-		.click();
-	const dock = page.locator('[data-layout-panel="terminal"]');
-	const terminalTabs = page.getByRole("tablist", { name: "Terminal tabs" });
-	await expect(dock).toBeVisible();
-	await expect(
-		page
-			.getByRole("tablist", { name: "Open tabs" })
-			.locator('[data-center-tab^="terminal:"]'),
-	).toHaveCount(0);
-	await expect(terminalTabs.getByRole("tab")).toHaveCount(1);
-	await expect(originalScreen).toHaveAttribute("data-mount-marker", "original");
-	await expect(page.locator("[data-terminal-tabs-separator]")).toHaveCSS(
-		"width",
-		"1px",
-	);
-	await expect(page.locator("[data-terminal-dock-separator]")).toHaveCSS(
-		"height",
-		"1px",
-	);
-	await expect(
-		page.getByRole("button", { name: /Move terminals to/ }),
-	).toHaveCount(0);
-	const center = page.locator('[data-layout-panel="center"]');
-	const chatComposer = page.locator("[data-chat-composer]");
-	const wingmanLogo = page.getByRole("img", { name: "Wingman" });
-	await expect(chatComposer).toBeVisible();
-	await openSessions(page);
-	await expect
-		.poll(async () => {
-			const surface = await originalSurface.boundingBox();
-			const divider = await page
-				.locator("[data-terminal-tabs-separator]")
-				.boundingBox();
-			return surface && divider
-				? Math.abs(surface.x + surface.width - divider.x)
-				: Infinity;
-		})
-		.toBeLessThan(1);
-	await page
-		.getByRole("button", { name: "Hide sessions", exact: true })
-		.click();
-	await expect
-		.poll(async () => {
-			const dockBox = await dock.boundingBox();
-			const composerBox = await chatComposer.boundingBox();
-			if (!dockBox || !composerBox) return 999;
-			return dockBox.y - (composerBox.y + composerBox.height);
-		})
-		.toBeLessThan(80);
-	await expect
-		.poll(async () => {
-			const centerBox = await center.boundingBox();
-			const dockBox = await dock.boundingBox();
-			const logoBox = await wingmanLogo.boundingBox();
-			if (!centerBox || !dockBox || !logoBox) return 999;
-			const contentMiddle = centerBox.y + (dockBox.y - centerBox.y) / 2;
-			return Math.abs(logoBox.y + logoBox.height / 2 - contentMiddle);
-		})
-		.toBeLessThan(100);
-
-	await page
-		.locator('[aria-label="Terminal dock"]')
-		.getByRole("button", { name: "New terminal", exact: true })
-		.click();
-	await expect(terminalTabs.getByRole("tab")).toHaveCount(2);
-	await expect(
-		page.getByRole("button", { name: "Close active terminal" }),
-	).toHaveCount(0);
-	await terminalTabs.getByRole("tab").first().click({ button: "right" });
-	const terminalMenu = page.getByRole("menu", { name: "Terminal actions" });
-	await expect(
-		terminalMenu.getByRole("menuitem", { name: "Close", exact: true }),
-	).toBeVisible();
-	await expect(
-		terminalMenu.getByRole("menuitem", { name: "Close Others" }),
-	).toBeEnabled();
-	await expect(
-		terminalMenu.getByRole("menuitem", { name: "Close All" }),
-	).toBeVisible();
-	await page.keyboard.press("Escape");
-	await expect(
-		page.locator("[data-terminal-surface]:not(.hidden) .xterm-screen"),
+		palette.getByRole("option", { name: /New Terminal/ }),
 	).toHaveCount(1);
-	await expect
-		.poll(async () => {
-			const screen = await page
-				.locator("[data-terminal-surface]:not(.hidden) .xterm-screen")
-				.boundingBox();
-			const list = await terminalTabs.boundingBox();
-			return !!(screen && list && list.x >= screen.x + screen.width - 1);
-		})
-		.toBe(true);
-	const bottomCapabilities = await request.get("/api/workspace");
-	expect(
-		((await bottomCapabilities.json()) as Record<string, unknown>)[
-			"window.terminal.position"
-		],
-	).toBe("bottom");
-
-	await page.keyboard.press("Control+k");
-	await page
-		.getByRole("option", { name: "Show Terminal in Tab", exact: true })
-		.click();
-	await expect(dock).toHaveCount(0);
-	const tabCapabilities = await request.get("/api/workspace");
-	expect(
-		((await tabCapabilities.json()) as Record<string, unknown>)[
-			"window.terminal.position"
-		],
-	).toBe("tab");
-	const centerTerminals = page
-		.getByRole("tablist", { name: "Open tabs" })
+	await expect(
+		palette.getByRole("option", { name: /Show Terminal/ }),
+	).toHaveCount(0);
+	await palette.getByRole("option", { name: /New Terminal/ }).click();
+	const tabs = page
+		.getByRole("tablist", { name: "Workspace tabs" })
 		.locator('[data-center-tab^="terminal:"]');
-	await expect(centerTerminals).toHaveCount(2);
-	for (let remaining = 2; remaining > 0; remaining -= 1) {
-		await centerTerminals.first().press("Delete");
-		await expect(centerTerminals).toHaveCount(remaining - 1);
-	}
+	const visible = workspacePanel(page).locator(".xterm-rows:visible");
+	await expect(tabs).toHaveCount(1);
+	await expect(visible).toHaveCount(1);
+	await expect(page.locator(".xterm-helper-textarea:visible")).toBeFocused();
+	await page.keyboard.type("echo answer-$((6*7))");
+	await page.keyboard.press("Enter");
+	await expect(visible).toContainText("answer-42");
+	await openNewTerminal(page);
+	await expect(tabs).toHaveCount(2);
+	await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+	await expect(visible).not.toContainText("answer-42");
+	await tabs.first().click();
+	await expect(visible).toContainText("answer-42");
+	await tabs.last().press("Delete");
+	await expect(tabs).toHaveCount(1);
+	await tabs.first().press("Delete");
+	await expect(tabs).toHaveCount(0);
 });
 
 test("follows the system theme in browser previews", async ({ page }) => {
 	await page.emulateMedia({ colorScheme: "dark" });
 	await composer(page);
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-	await expect(page.locator("link[data-wingman-favicon]")).toHaveAttribute(
-		"href",
-		"/icon_dark.svg",
-	);
+	const favicon = page.locator('link[rel="icon"]');
+	await expect(favicon).toHaveAttribute("href", "/wingman.png");
+	expect(
+		await favicon.evaluate(async (link: HTMLLinkElement) => {
+			const icon = new Image();
+			icon.src = link.href;
+			await icon.decode();
+			return icon.naturalWidth;
+		}),
+	).toBe(512);
 
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /theme-preview\.html/ }).click();
 	await page.getByTitle("Show browser preview").click();
 	const preview = page.getByTitle("Preview of theme-preview.html");
@@ -4681,14 +4351,15 @@ test("follows the system theme in browser previews", async ({ page }) => {
 	await page.emulateMedia({ colorScheme: "light" });
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 	await expect(preview).toHaveCSS("color-scheme", "light");
+	await expect(favicon).toHaveAttribute("href", "/wingman.png");
 	await page.reload();
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });
 
 test("renders markdown files in a browser preview", async ({ page }) => {
 	await composer(page);
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /readme-preview\.md/ }).click();
-	await page.getByTitle("Show Markdown preview").click();
 
 	const preview = page.getByRole("article", {
 		name: "Preview of readme-preview.md",
@@ -4699,288 +4370,15 @@ test("renders markdown files in a browser preview", async ({ page }) => {
 	).toBeVisible();
 	await expect(preview.getByText("Rendered in the browser.")).toBeVisible();
 
-	await page.getByTitle("Show code editor").click();
-	await expect(page.locator(".monaco-editor")).toBeVisible();
-});
-
-test("uses Wingman's dynamic editor context menu", async ({
-	page,
-	request,
-}) => {
-	await resetCompletionFile(request);
-	await page.setViewportSize({ width: 640, height: 400 });
-	let definitionRequested = false;
-	await mockLanguage(page, "textDocument/definition", async (route) => {
-		definitionRequested = true;
-		await route.fulfill({ json: [] });
-	});
-	await composer(page);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	const editor = page.locator(".monaco-editor");
-	await editor.click();
-
-	for (const shortcut of ["F1", "Control+Shift+P"]) {
-		await page.keyboard.press(shortcut);
-		await expect(page.locator(".quick-input-widget")).not.toBeVisible();
-		const wingmanPalette = page.getByRole("dialog", {
-			name: "Command palette",
-		});
-		if (await wingmanPalette.isVisible()) await page.keyboard.press("Escape");
-	}
-
-	await editor.click({ button: "right" });
-	const menu = page.getByRole("menu", { name: "Editor actions" });
-	await expect(menu).toBeVisible();
-	for (const item of ["Undo", "Redo", "Cut", "Copy", "Paste"]) {
-		await expect(
-			menu.getByRole("menuitem", { name: item, exact: true }),
-		).toBeVisible();
-	}
-	for (const item of ["Toggle Line Comment", "Toggle Block Comment"]) {
-		const action = menu.getByRole("menuitem", { name: item, exact: true });
-		await expect(action).toBeVisible();
-		await expect(action).toBeEnabled();
-	}
-	for (const item of [
-		"Go to Definition",
-		"Go to Implementations",
-		"Find All References",
-	]) {
-		const action = menu.getByRole("menuitem", { name: item, exact: true });
-		await expect(action).toBeVisible();
-		await expect(action).toBeEnabled();
-	}
-	await expect(
-		menu.getByRole("menuitem", { name: "Go to Type Definition" }),
-	).toBeVisible();
-	await expect(
-		menu.getByRole("menuitem", { name: "Change All Occurrences" }),
-	).toBeVisible();
-	for (const item of [
-		"Peek Definition",
-		"Peek Type Definition",
-		"Peek Implementations",
-	]) {
-		await expect(
-			menu.getByRole("menuitem", { name: item, exact: true }),
-		).toHaveCount(0);
-	}
-
-	const editorMenuBox = await menu.boundingBox();
-	await page.keyboard.down("Alt");
-	for (const item of [
-		"Peek Definition",
-		"Peek Type Definition",
-		"Peek Implementations",
-		"Find All References",
-	]) {
-		const action = menu.getByRole("menuitem", { name: item, exact: true });
-		await expect(action).toBeVisible();
-		await expect(action).toBeEnabled();
-	}
-	await expect(
-		menu.getByRole("menuitem", { name: "Change All Occurrences" }),
-	).toBeVisible();
-	for (const item of [
-		"Go to Definition",
-		"Go to Type Definition",
-		"Go to Implementations",
-	]) {
-		await expect(
-			menu.getByRole("menuitem", { name: item, exact: true }),
-		).toHaveCount(0);
-	}
-	await expect.poll(() => menu.boundingBox()).toEqual(editorMenuBox);
-	await page.keyboard.up("Alt");
-	await expect(
-		menu.getByRole("menuitem", { name: "Go to Definition", exact: true }),
-	).toBeVisible();
-	await expect(
-		menu.getByRole("menuitem", { name: "Peek Definition", exact: true }),
-	).toHaveCount(0);
-	await expect(
-		page.getByRole("menuitem", { name: "Command Palette", exact: true }),
-	).toHaveCount(0);
-	await expectFloatingInViewport(page, menu, 4);
-	await expectFloatingNotScrollable(menu);
-
-	await menu
-		.getByRole("menuitem", { name: "Go to Definition", exact: true })
-		.click();
-	await expect.poll(() => definitionRequested).toBe(true);
-	const viewLines = editor.locator(".view-lines");
-	const packageLine = editor
-		.locator(".view-line")
-		.filter({ hasText: "package main" })
-		.first();
-	await packageLine.click();
-	await page.keyboard.press("Home");
-	await page.keyboard.press("Shift+F10");
-	await expect(menu).toBeVisible();
-
-	await menu
-		.getByRole("menuitem", { name: "Toggle Line Comment", exact: true })
-		.click();
-	await expect(viewLines).toContainText("// package main");
-
-	await packageLine.click();
-	await page.keyboard.press("Home");
-	await page.keyboard.press("Shift+F10");
-	await menu
-		.getByRole("menuitem", { name: "Toggle Line Comment", exact: true })
-		.click();
-	await expect(viewLines).not.toContainText("// package main");
-	await expect(viewLines).toContainText("package main");
-
-	await editor.focus();
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.press("Shift+F10");
-	await menu
-		.getByRole("menuitem", { name: "Toggle Block Comment", exact: true })
-		.click();
-	await expect(viewLines).toContainText(/\/\*\s*package\s+main/);
-	await expect(viewLines).toContainText(/\*\//);
-
-	await editor.focus();
-	await page.keyboard.press("Shift+F10");
-	await menu
-		.getByRole("menuitem", { name: "Toggle Block Comment", exact: true })
-		.click();
-	await expect(viewLines).not.toContainText(/\/\*|\*\//);
-	await expect(viewLines).toContainText("package main");
-});
-
-test("hands the editor selection to chat", async ({ page }) => {
-	await composer(page);
-	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	const editor = page.locator(".monaco-editor").first();
-	const original = editor
-		.locator(".view-line", { hasText: "original" })
-		.first();
-	await expect(original).toBeVisible();
-	const selectOriginal = async () => {
-		await original.click();
-		await page.keyboard.press("Home");
-		await page.keyboard.press("Shift+End");
-	};
-
-	await selectOriginal();
-	await page.keyboard.press("Shift+F10");
-	const menu = page.getByRole("menu", { name: "Editor actions" });
-	await expect(menu.locator('[role="menuitem"]:enabled').first()).toBeFocused();
-	await page.keyboard.press("Escape");
-	await expect(menu).toBeHidden();
-	await expect(
-		editor.getByRole("textbox", { name: "Editor content", exact: true }),
-	).toBeFocused();
-	await page.keyboard.press("ControlOrMeta+K");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	await expect(
-		palette.getByRole("option", { name: "Chat about this… Selected text" }),
-	).toBeVisible();
-	await palette
-		.getByRole("option", { name: "Chat about this… Selected text" })
-		.click();
-	const chatInput = page
-		.getByPlaceholder("Message Wingman…")
-		.filter({ visible: true });
-	await expect(chatInput).toBeVisible();
-	await expect(chatInput).toHaveValue(
-		/Help me with this selection from editable\.txt:1/,
-	);
-	await expect(chatInput).toHaveValue(/original/);
-	await expect(
-		page.locator("[data-chat-composer]").getByText("editable.txt", {
-			exact: true,
-		}),
-	).toBeVisible();
-});
-
-test("routes native File menu commands through shared file handling", async ({
-	page,
-}) => {
-	await page.addInitScript(() => {
-		const states: Array<{ command: string; enabled: boolean }> = [];
-		Reflect.set(window, "__shellCommandStates", states);
-		window.addEventListener("shell:command-state", (event) => {
-			states.push(
-				(event as CustomEvent<{ command: string; enabled: boolean }>).detail,
-			);
-		});
-	});
-	await composer(page);
-	const commandEnabled = (command: string) =>
-		page.evaluate((name) => {
-			const states = Reflect.get(window, "__shellCommandStates") as Array<{
-				command: string;
-				enabled: boolean;
-			}>;
-			return states.findLast((state) => state.command === name)?.enabled;
-		}, command);
-	await expect.poll(() => commandEnabled("save")).toBe(false);
-	await expect.poll(() => commandEnabled("save-as")).toBe(false);
-
-	await page.evaluate(() =>
-		window.dispatchEvent(
-			new CustomEvent("shell:command", { detail: "new-file" }),
-		),
-	);
-	await expect(page.getByRole("dialog", { name: "New File" })).toHaveCount(0);
-	await expect(page.getByRole("tab", { name: /Untitled/ })).toBeVisible();
-	await expect.poll(() => commandEnabled("save")).toBe(true);
-	await expect.poll(() => commandEnabled("save-as")).toBe(true);
-	const editor = page.locator(".monaco-editor");
-	await editor.click();
-	await page.keyboard.type("created through the File menu\n");
-
-	await page.evaluate(() =>
-		window.dispatchEvent(new CustomEvent("shell:command", { detail: "save" })),
-	);
-	const saveAs = page.getByRole("dialog", { name: "Save As" });
-	await expect(saveAs).toBeVisible();
-	await saveAs
-		.getByRole("textbox", { name: "File path" })
-		.pressSequentially("menu-created.txt");
-	await saveAs.getByRole("button", { name: "Save" }).click();
-	await expect(
-		page.getByRole("tab", { name: "menu-created.txt" }),
-	).toBeVisible();
-
-	await page.evaluate(() =>
-		window.dispatchEvent(
-			new CustomEvent("shell:command", { detail: "save-as" }),
-		),
-	);
-	await expect(saveAs).toBeVisible();
-	await saveAs
-		.getByRole("textbox", { name: "File path" })
-		.fill("menu-copy.txt");
-	await saveAs.getByRole("button", { name: "Save" }).click();
-
-	await expect(page.getByRole("tab", { name: "menu-copy.txt" })).toBeVisible();
-	let read = await readSavedFile("menu-copy.txt");
-	expect(read.ok()).toBeTruthy();
-	let file = (await read.json()) as { content: string };
-	expect(file.content).toContain("created through the File menu");
-
-	await editor.click();
-	await page.keyboard.type("saved in place\n");
-	await page.evaluate(() =>
-		window.dispatchEvent(new CustomEvent("shell:command", { detail: "save" })),
-	);
-	await expect
-		.poll(async () => {
-			read = await readSavedFile("menu-copy.txt");
-			file = (await read.json()) as { content: string };
-			return file.content;
-		})
-		.toContain("saved in place");
+	await page.getByTitle("Show source").click();
+	await expect(page.locator("[data-source-view]")).toBeVisible();
 });
 
 test("previews raster images at their intrinsic size and renders SVG", async ({
 	page,
 }) => {
 	await composer(page);
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /pixel\.png/ }).click();
 	const pixel = page.getByRole("img", { name: "pixel.png" });
 	await expect(pixel).toBeVisible();
@@ -4993,13 +4391,14 @@ test("previews raster images at their intrinsic size and renders SVG", async ({
 	const svg = page.getByRole("img", { name: "logo-preview.svg" });
 	await expect(svg).toBeVisible();
 	await expect.poll(() => svg.evaluate((image) => image.naturalWidth)).toBe(40);
-	await page.getByTitle("Show code editor").click();
-	await expect(page.locator(".monaco-editor")).toBeVisible();
+	await page.getByTitle("Show source").click();
+	await expect(page.locator("[data-source-view]")).toBeVisible();
 });
 
 test("previews structured data and delimited tables", async ({ page }) => {
 	await composer(page);
 
+	await openFiles(page);
 	for (const filename of [
 		"data-preview.json",
 		"data-preview.yaml",
@@ -5039,153 +4438,9 @@ test("previews structured data and delimited tables", async ({ page }) => {
 		await expect(
 			preview.getByRole("columnheader", { name: "name" }),
 		).toHaveAttribute("aria-sort", "ascending");
-		await page.getByTitle("Show code editor").click();
-		await expect(page.locator(".monaco-editor")).toBeVisible();
+		await page.getByTitle("Show source").click();
+		await expect(page.locator("[data-source-view]")).toBeVisible();
 	}
-});
-
-test("renders Mermaid diagrams", async ({ page }) => {
-	await page.emulateMedia({ colorScheme: "light" });
-	const diagramRequests: string[] = [];
-	page.on("request", (request) => {
-		if (/\/assets\/.*(?:mermaid|elk)/.test(request.url())) {
-			diagramRequests.push(request.url());
-		}
-	});
-	await composer(page);
-	expect(diagramRequests).toHaveLength(0);
-	await page.getByRole("treeitem", { name: /flow-preview\.mmd/ }).click();
-	const preview = page.getByRole("img", {
-		name: "Preview of flow-preview.mmd",
-	});
-	await expect(preview).toBeVisible();
-	await expect
-		.poll(() => preview.evaluate((image) => image.naturalWidth))
-		.toBeGreaterThan(0);
-	expect(diagramRequests.some((url) => url.includes("elk"))).toBe(true);
-	const lightImage = await preview.getAttribute("src");
-	await page.emulateMedia({ colorScheme: "dark" });
-	await expect(preview).not.toHaveAttribute("src", lightImage!);
-	await expect
-		.poll(() => preview.evaluate((image) => image.naturalWidth))
-		.toBeGreaterThan(0);
-	await page.getByTitle("Show code editor").click();
-	await expect(page.locator(".monaco-editor")).toBeVisible();
-});
-
-test("Mermaid preview reports invalid diagrams and recovers after an edit", async ({
-	page,
-}) => {
-	const path = "invalid-diagram.mmd";
-	const created = await createSavedFile({
-		data: { path, content: "flowchart LR\n  A --> [\n" },
-	});
-	expect(created.ok()).toBeTruthy();
-	await composer(page);
-	await page.getByRole("treeitem", { name: path }).click();
-	await expect(page.getByRole("alert")).toContainText(
-		`Could not preview ${path}`,
-	);
-	const original = await readSavedFile(`${path}`);
-	const { revision } = await original.json();
-	const written = await writeSavedFile({
-		data: {
-			path,
-			revision,
-			content: "flowchart LR\n  A --> B\n",
-		},
-	});
-	expect(written.ok()).toBeTruthy();
-	const preview = page.getByRole("img", { name: `Preview of ${path}` });
-	await expect(preview).toBeVisible();
-	await expect
-		.poll(() => preview.evaluate((image) => image.naturalWidth))
-		.toBeGreaterThan(0);
-	await expect(page.getByRole("alert")).toHaveCount(0);
-});
-
-test("protects unsaved file edits when closing a tab", async ({ page }) => {
-	await composer(page);
-	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.type(" edited");
-
-	const editableTab = page.getByRole("tab", {
-		name: /editable\.txt, unsaved changes/,
-	});
-	await expect(editableTab).toBeVisible();
-	await editableTab.hover();
-	await page.getByTitle("Close editable.txt", { exact: true }).click();
-	const closeDialog = page.getByRole("dialog", {
-		name: "Save changes before closing?",
-	});
-	await expect(closeDialog).toBeVisible();
-	await expect(closeDialog.locator("..")).toHaveCSS("backdrop-filter", "none");
-	await closeDialog.getByRole("button", { name: "Cancel" }).click();
-	await expect(editor).toBeVisible();
-
-	await editableTab.hover();
-	await page.getByTitle("Close editable.txt", { exact: true }).click();
-	await closeDialog.getByRole("button", { name: "Discard" }).click();
-	await expect(page.getByRole("tab", { name: /editable\.txt/ })).toHaveCount(0);
-
-	const response = await readSavedFile("editable.txt");
-	expect(response.ok()).toBeTruthy();
-	expect((await response.json()).content).toBe("original\n");
-});
-
-test("closing multiple dirty tabs prompts in order and waits for pending saves", async ({
-	page,
-}) => {
-	await ahpFixture(page);
-	for (const name of ["review-close-a.txt", "review-close-b.txt"])
-		await writeFile(workspacePath(name), "original\n");
-	await composer(page);
-	for (const name of ["review-close-a.txt", "review-close-b.txt"]) {
-		await page.getByRole("treeitem", { name }).click();
-		await page.locator(".monaco-editor").click();
-		await page.keyboard.press("Control+End");
-		await page.keyboard.insertText("unsaved");
-		await expect(
-			page.getByRole("tab", { name: new RegExp(name) }),
-		).toHaveAttribute("aria-label", /unsaved changes/);
-	}
-	const lastTab = page.getByRole("tab", { name: /review-close-b.txt/ });
-	await lastTab.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Close All", exact: true }).click();
-	const dialog = page.getByRole("dialog", {
-		name: "Save changes before closing?",
-	});
-	await expect(dialog).toContainText("review-close-a.txt");
-	await dialog.getByRole("button", { name: "Discard" }).click();
-	await expect(dialog).toContainText("review-close-b.txt");
-	await dialog.getByRole("button", { name: "Cancel" }).click();
-	await expect(
-		page.getByRole("tab", { name: /review-close-a.txt/ }),
-	).toHaveCount(0);
-	await expect(lastTab).toBeVisible();
-
-	let releaseWrite!: () => void;
-	const held = new Promise<void>((resolve) => {
-		releaseWrite = resolve;
-	});
-	await mockResource(page, "resourceWrite", async (route) => {
-		await held;
-		await route.continue();
-	});
-	await lastTab.press("Delete");
-	const write = waitResource(page, "resourceWrite");
-	await dialog.getByRole("button", { name: "Save", exact: true }).click();
-	await write;
-	await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
-	await page.keyboard.press("Escape");
-	await expect(dialog).toBeVisible();
-	releaseWrite();
-	await expect(lastTab).toHaveCount(0);
-	await expect(dialog).toHaveCount(0);
 });
 
 test("uses accessible desktop panels and command navigation", async ({
@@ -5194,26 +4449,25 @@ test("uses accessible desktop panels and command navigation", async ({
 	await page.setViewportSize({ width: 720, height: 800 });
 	await composer(page);
 
-	await expect(page.locator('[data-layout-panel="side"]')).toHaveCount(1);
+	await expect(workspacePanel(page)).toBeHidden();
+	await expect(
+		page.getByRole("button", { name: "Open workspace" }),
+	).toBeVisible();
 	await expect(page.getByRole("dialog", { name: "Sessions" })).toHaveCount(0);
 	await expect(page.getByRole("dialog", { name: "Side panel" })).toHaveCount(0);
 
 	await page.keyboard.press("Control+k");
-	await expect(
-		page.getByRole("dialog", { name: "Command palette" }),
-	).toBeVisible();
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	await expect(
-		palette.getByRole("combobox", { name: "Search commands" }),
-	).toBeFocused();
+	await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+	const palette = page.getByRole("dialog", { name: "Search" });
+	await expect(palette.getByRole("combobox", { name: "Search" })).toBeFocused();
 	await expect(
 		palette.getByText("Show sessions", { exact: true }),
 	).toBeVisible();
 	await expect(
-		palette.getByText("Hide Side Panel", { exact: true }),
+		palette.getByText("Open workspace", { exact: true }),
 	).toBeVisible();
 	await expect(
-		palette.getByText("Move Side Panel Left", { exact: true }),
+		palette.getByText("Move file and change lists left", { exact: true }),
 	).toBeVisible();
 	await expect(
 		palette.getByText(/^New Terminal(?: \(.+\))?$/).first(),
@@ -5320,7 +4574,7 @@ test("keeps unsent drafts available when the workspace instance changes", async 
 	await expect(input).toHaveValue("Keep this unsent draft");
 });
 
-test("closing the last session leaves empty space and new chat keeps its backend", async ({
+test("a new session keeps the backend of the previous session", async ({
 	page,
 }) => {
 	(await ahpFixture(page)).agents.set("fixture", "Fixture");
@@ -5335,19 +4589,13 @@ test("closing the last session leaves empty space and new chat keeps its backend
 		],
 		[],
 		"fixture",
+		[{ id: "first", type: "user", content: "Keep the backend" }],
 	);
 	await page.goto("/fixture/saved");
-	const tabs = page.getByRole("tablist", { name: "Open tabs" });
-	const saved = tabs.getByRole("tab");
-	await expect(saved).toHaveCount(1);
-	await saved.press("Delete");
-	await expect(tabs.getByRole("tab")).toHaveCount(0);
-	await expect(page.locator("[data-empty-workspace]")).toBeVisible();
-	await expect(page).toHaveURL(/\/fixture$/);
+	await expect(page.getByPlaceholder("Message Fixture…")).toBeVisible();
 	await openNewChat(page);
-	await expect(
-		tabs.locator('[data-center-tab^="draft:fixture:"]'),
-	).toBeVisible();
+	await expect(page).not.toHaveURL(/\/fixture\/saved$/);
+	await expect(page.locator("[data-chat-composer]")).toHaveCount(1);
 	await expect(
 		page.getByPlaceholder("Message Fixture…").filter({ visible: true }),
 	).toBeVisible();
@@ -5358,6 +4606,47 @@ test.describe("phone navigation", () => {
 		viewport: { width: 390, height: 700 },
 		hasTouch: true,
 		isMobile: true,
+	});
+
+	test("opens workspace views with a single way back to the session on phones", async ({
+		page,
+	}) => {
+		const input = await composer(page);
+		const newSession = page.getByRole("button", {
+			name: "New session",
+			exact: true,
+		});
+		await expect(newSession).toHaveCount(0);
+		await expect(page.locator("[data-session-title]")).toHaveCount(0);
+		await input.fill("Mobile draft");
+		await expect(newSession).toBeVisible();
+		await page.getByRole("button", { name: "Open workspace" }).tap();
+		await expect(input).toBeHidden();
+		await expect(
+			page
+				.locator("[data-mobile-navigation]")
+				.getByRole("button", { name: "New session" }),
+		).toBeHidden();
+		await expect(
+			page.getByRole("button", { name: "Enter fullscreen" }),
+		).toHaveCount(0);
+		await expect(
+			page.getByRole("button", { name: "Hide workspace" }),
+		).toHaveCount(0);
+		await page.getByRole("button", { name: "Files", exact: true }).tap();
+		await page.getByRole("treeitem", { name: "editable.txt" }).tap();
+		await expect(page.locator("[data-source-view]").first()).toBeVisible();
+		await page.getByRole("button", { name: "Back to session" }).tap();
+		await expect(input).toHaveValue("Mobile draft");
+		await page.getByRole("button", { name: "Open workspace" }).tap();
+		await expect(page.locator("[data-source-view]").first()).toBeVisible();
+		await page.getByRole("button", { name: "Add workspace view" }).tap();
+		const tools = page.getByRole("menu", { name: "Workspace views" });
+		await expectFloatingInViewport(page, tools);
+		await tools.getByRole("menuitem", { name: "Changes" }).tap();
+		await expect(page.getByRole("tab", { name: /^Changes/ })).toBeInViewport();
+		await page.getByRole("button", { name: "Back to session" }).tap();
+		await expect(input).toHaveValue("Mobile draft");
 	});
 
 	test("keeps the same draft mounted across phone and desktop layouts", async ({
@@ -5407,6 +4696,46 @@ test.describe("phone navigation", () => {
 		await expect(input).toHaveValue(
 			"Keep this draft through rotation and resizing",
 		);
+	});
+
+	test("search from the phone session list opens files and adds a line comment to the same draft", async ({
+		page,
+	}) => {
+		const input = await composer(page);
+		await input.fill("My mobile draft");
+		await page
+			.getByRole("button", { name: "Show sessions", exact: true })
+			.tap();
+		await page.getByRole("button", { name: "Search sessions" }).tap();
+		const dialog = page.getByRole("dialog", { name: "Search", exact: true });
+		await expect(dialog.getByRole("tab", { name: "Sessions" })).toHaveAttribute(
+			"aria-selected",
+			"true",
+		);
+		await expect(
+			page.getByRole("dialog", { name: "Sessions", exact: true }),
+		).toBeHidden();
+		await dialog.getByRole("tab", { name: "Files" }).tap();
+		await dialog.getByRole("combobox", { name: "Search" }).fill("editable.txt");
+		await dialog
+			.getByRole("option", { name: /editable.txt/ })
+			.first()
+			.tap();
+		const file = page.locator('[data-source-view="editable.txt"]');
+		await expect(file).toBeVisible();
+		await file
+			.getByRole("button", { name: "Add comment on line 1", exact: true })
+			.tap();
+		const comment = file.getByRole("textbox", {
+			name: "Tell Wingman what to change",
+		});
+		await comment.fill("Check the first line");
+		await comment.press("Enter");
+		await expect(input).toBeVisible();
+		await expect(input).toHaveValue("My mobile draft");
+		await expect(
+			page.locator("[data-chat-composer] [data-line-card]"),
+		).toContainText("Check the first line");
 	});
 
 	test("switches agents and opens the selected agent's sessions without nested popups", async ({
@@ -5647,37 +4976,26 @@ test("recovery: typing keeps the visible stop action", async ({ page }) => {
 	});
 });
 
-test("recovery: finishing a turn preserves editor focus", async ({ page }) => {
+test("recovery: finishing a turn preserves inline request focus", async ({
+	page,
+}) => {
 	const { input, finish } = await reviewActive(page);
-	await sessionTab(page, "review-active").dblclick();
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	const fileTab = page.locator('[data-center-tab="file:editable.txt"]');
-	await fileTab.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Move Right", exact: true }).click();
-	await sessionTab(page, "review-active").click();
 	await expect(
 		page.getByText("Working through the application.", { exact: true }),
 	).toBeVisible();
 	await expect(input).toBeVisible();
 	await page
-		.locator(".monaco-editor .view-line", { hasText: "original" })
-		.first()
+		.getByRole("button", { name: "Add comment on line 1", exact: true })
 		.click();
-	await expect
-		.poll(() =>
-			page.evaluate(() =>
-				Boolean(document.activeElement?.closest(".monaco-editor")),
-			),
-		)
-		.toBe(true);
+	const box = page.getByRole("textbox", {
+		name: "Tell Wingman what to change",
+	});
+	await box.fill("my pending request");
 	finish();
-	await expect
-		.poll(() =>
-			page.evaluate(() =>
-				Boolean(document.activeElement?.closest(".monaco-editor")),
-			),
-		)
-		.toBe(true);
+	await expect(box).toBeFocused();
+	await expect(box).toHaveValue("my pending request");
 });
 
 test.describe("recovery: phone", () => {
@@ -5698,93 +5016,7 @@ test.describe("recovery: phone", () => {
 	});
 });
 
-test("recovery: switching files preserves undo history", async ({ page }) => {
-	await composer(page);
-	await page.getByRole("treeitem", { name: /editable\.txt/ }).dblclick();
-	await page
-		.locator(".monaco-editor .view-line", { hasText: "original" })
-		.first()
-		.click();
-	await page.keyboard.press("End");
-	await page.keyboard.insertText(" review-edit");
-	await expect(page.locator(".monaco-editor .view-lines")).toContainText(
-		"review-edit",
-	);
-	await page.keyboard.press("ControlOrMeta+z");
-	await expect(page.locator(".monaco-editor .view-lines")).not.toContainText(
-		"review-edit",
-	);
-	await page.keyboard.press("ControlOrMeta+Shift+z");
-	await expect(page.locator(".monaco-editor .view-lines")).toContainText(
-		"review-edit",
-	);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	await page.locator('[data-center-tab="file:editable.txt"]').click();
-	await page
-		.locator(".monaco-editor .view-line", { hasText: "review-edit" })
-		.first()
-		.click();
-	await page.keyboard.press("ControlOrMeta+z");
-	await expect(page.locator(".monaco-editor .view-lines")).not.toContainText(
-		"review-edit",
-	);
-});
-
-test("recovery: reusing a renamed file's path keeps editor contents and undo separate", async ({
-	page,
-}) => {
-	await writeFile(workspacePath("review-model-old.txt"), "first document\n");
-	await composer(page);
-	const file = page.getByRole("treeitem", { name: "review-model-old.txt" });
-	await file.dblclick();
-	const lines = page.locator(".monaco-editor .view-lines");
-	await expect(lines).toContainText("first document");
-	await page.locator(".monaco-editor .view-line").first().click();
-	await page.keyboard.press("End");
-	await page.keyboard.insertText(" unsaved edit");
-	await expect(lines).toContainText("first document unsaved edit");
-
-	await file.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
-	const name = page.getByRole("textbox", {
-		name: "Rename review-model-old.txt",
-	});
-	await name.fill("review-model-new.txt");
-	await name.press("Enter");
-	await expect(
-		page.getByRole("tab", { name: /review-model-new.txt/ }),
-	).toBeVisible();
-	await expect(lines).toContainText("first document unsaved edit");
-
-	const created = await createSavedFile({
-		data: { path: "review-model-old.txt", content: "second document\n" },
-	});
-	expect(created.ok()).toBeTruthy();
-	await file.dblclick();
-	await expect(lines).toContainText("second document");
-	await page.locator(".monaco-editor .view-line").first().click();
-	await page.keyboard.press("End");
-	await page.keyboard.insertText(" separate edit");
-	await expect(lines).toContainText("second document separate edit");
-	await page.keyboard.press("ControlOrMeta+z");
-	await expect(lines).toContainText("second document");
-	await expect(lines).not.toContainText("separate edit");
-
-	await page.locator('[data-center-tab="file:review-model-new.txt"]').click();
-	await expect(lines).toContainText("first document unsaved edit");
-	await page.locator(".monaco-editor .view-line").first().click();
-	await page.keyboard.press("ControlOrMeta+z");
-	await expect(lines).toContainText("first document");
-	await expect(lines).not.toContainText("unsaved edit");
-
-	await page.locator('[data-center-tab="file:review-model-old.txt"]').click();
-	await expect(lines).toContainText("second document");
-	await page.locator(".monaco-editor .view-line").first().click();
-	await page.keyboard.press("ControlOrMeta+Shift+z");
-	await expect(lines).toContainText("second document separate edit");
-});
-
-test("recovery: drafts survive reload with attachments and recover after closing", async ({
+test("recovery: drafts survive reload with attachments and recover after switching sessions", async ({
 	page,
 }) => {
 	const input = await composer(page);
@@ -5804,14 +5036,10 @@ test("recovery: drafts survive reload with attachments and recover after closing
 	await page.reload();
 	await expect(input).toHaveValue("Draft before reload");
 	await expect(attachment).toHaveCount(1);
-	const tab = page.locator('[data-center-tab^="draft:"]').first();
-	await tab.hover();
-	await tab.locator("[data-tab-close]").click();
-	await expect(tab).toHaveCount(0);
+	await openNewChat(page);
+	await expect(input).toHaveValue("");
 	await page.keyboard.press("Control+k");
-	await page
-		.getByRole("combobox", { name: "Search commands" })
-		.fill("Recover draft");
+	await page.getByRole("combobox", { name: "Search" }).fill("Recover draft");
 	await page
 		.getByRole("option", { name: /Recover draft: Draft before reload/ })
 		.click();
@@ -5819,12 +5047,10 @@ test("recovery: drafts survive reload with attachments and recover after closing
 	await expect(attachment).toHaveCount(1);
 });
 
-test("recovery: chat startup defers the editor until a file opens", async ({
-	page,
-}) => {
+test("recovery: file viewing never loads editor workers", async ({ page }) => {
 	const runtimes: string[] = [];
 	page.on("request", (request) => {
-		if (/\/assets\/monacoRuntime\.js(?:\?|$)/.test(request.url())) {
+		if (/\/assets\/(?:monacoRuntime\.js|workers\/)/.test(request.url())) {
 			runtimes.push(request.url());
 		}
 	});
@@ -5835,14 +5061,12 @@ test("recovery: chat startup defers the editor until a file opens", async ({
 	expect(await page.evaluate(() => typeof window.MonacoEnvironment)).toBe(
 		"undefined",
 	);
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	await expect(page.locator(".monaco-editor").first()).toBeVisible();
-	expect(runtimes).toHaveLength(1);
-	expect(
-		await page.evaluate(() => typeof window.MonacoEnvironment?.getWorker),
-	).toBe("function");
-});
+	await expect(page.locator("[data-source-view]").first()).toBeVisible();
 
+	expect(runtimes).toHaveLength(0);
+});
 for (const unavailable of [false, true]) {
 	test(`recovery: backup journals tolerate damaged data with IndexedDB ${unavailable ? "unavailable" : "available"}`, async ({
 		page,
@@ -5965,6 +5189,15 @@ test("recovery: turn review previews attributed edits and refuses a conflicting 
 				added: 0,
 				removed: 0,
 			},
+			...["src/a.txt", "src/b.txt", "src/c.txt"].map((path) => ({
+				path,
+				before: "",
+				after: "new\n",
+				beforeExists: false,
+				afterExists: true,
+				added: 1,
+				removed: 0,
+			})),
 		],
 		checks: [
 			{
@@ -6002,19 +5235,43 @@ test("recovery: turn review previews attributed edits and refuses a conflicting 
 	const { finish } = await reviewActive(page);
 	finish();
 	const card = page.locator("[data-turn-review]");
-	await expect(card).toContainText("2 files changed");
+	await expect(card).toContainText("Changed 5 files");
+	const finalFile = card.getByRole("button", { name: /c\.txt/ });
+	await expect(finalFile).toHaveCount(0);
+	await card.getByRole("button", { name: "Show 2 more" }).click();
+	await expect(finalFile).toBeVisible();
+	await card.getByRole("button", { name: "Show less" }).click();
+	await expect(finalFile).toHaveCount(0);
 	await expect(card).toContainText("Validation passed");
-	await card.getByRole("button", { name: /Review changes/ }).click();
+	await card.locator("summary").click();
 	await expect(card).toContainText("exit 0");
 	await expect(card).toContainText("packages/frontend");
-	const rename = card
-		.locator("details")
-		.filter({ hasText: "assets/release.bin → dist/release.bin" });
-	await rename.locator("summary").click();
-	await expect(rename).toContainText("SHA-256 " + "a".repeat(64));
-	await expect(rename.locator(".monaco-diff-editor")).toHaveCount(0);
-	await card.locator("summary").filter({ hasText: "editable.txt" }).click();
-	await expect(card.locator(".monaco-diff-editor")).toBeVisible();
+	const changes = page.getByRole("region", { name: "Turn changes" });
+	await expect(changes).toBeHidden();
+	await card.getByRole("button", { name: /Changed 5 files.*\+4.*−1/ }).click();
+	const current = changes.locator("[data-active-file-header]");
+	const edited = changes.locator(
+		'section[data-index]:has([data-compare-file="editable.txt"]) [data-diff-line="add"]',
+	);
+	await expect(current).toHaveAttribute("data-compare-file", "editable.txt");
+	await expect(edited).toContainText("original user work plus agent change");
+	await card.getByRole("button", { name: /release\.bin/ }).click();
+	await expect(changes).toContainText("assets/release.bin → dist/release.bin");
+	await expect(changes).toContainText("SHA-256 " + "a".repeat(64));
+	await expect(current).toHaveAttribute(
+		"data-compare-file",
+		"dist/release.bin",
+	);
+	await expect(page.getByRole("tab", { name: /^Changes/ })).toHaveCount(1);
+	await changes
+		.getByRole("button", { name: "editable.txt", exact: true })
+		.click();
+	await expect(current).toHaveAttribute("data-compare-file", "editable.txt");
+	await expect(edited).toBeVisible();
+	await changes.getByRole("button", { name: "All changes" }).click();
+	await expect(changes).toBeHidden();
+	await card.getByRole("button", { name: /editable\.txt/ }).click();
+	await expect(edited).toBeVisible();
 	await card
 		.getByRole("button", { name: "Undo tracked edits", exact: true })
 		.click();
@@ -6038,9 +5295,9 @@ test("recovery: disconnected workspace keeps drafting and loaded files usable", 
 }) => {
 	const { input, disconnect } = await reviewActive(page);
 	await input.fill("Keep this draft");
-	await sessionTab(page, "review-active").dblclick();
+	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).dblclick();
-	await expect(page.locator(".monaco-editor").first()).toBeVisible();
+	await expect(page.locator("[data-source-view]").first()).toBeVisible();
 	disconnect();
 	const warning = page.getByRole("status").filter({ hasText: "Reconnecting" });
 	await expect(warning).toBeVisible();
@@ -6048,16 +5305,8 @@ test("recovery: disconnected workspace keeps drafting and loaded files usable", 
 	await expect(
 		warning.getByRole("button", { name: "Retry", exact: true }),
 	).toBeVisible();
-	await page
-		.locator(".monaco-editor .view-line", { hasText: "original" })
-		.first()
-		.click();
-	await page.keyboard.press("End");
-	await page.keyboard.insertText(" offline edit");
-	await expect(page.locator(".monaco-editor .view-lines")).toContainText(
-		"offline edit",
-	);
-	await sessionTab(page, "review-active").click();
+	await expect(page.locator("[data-code-rows]")).toContainText("original");
+	await input.click();
 	await expect(input).toHaveValue("Keep this draft");
 	await input.fill("Continue drafting while disconnected");
 	await expect(
@@ -6309,7 +5558,10 @@ test("leaving a composer cancels pending Space dictation", async ({ page }) => {
 	const input = await composer(page);
 	await expect(input).toHaveAttribute("data-dictation", "idle");
 	await input.fill("keep this draft");
-	const menu = await openNewMenu(page);
+	const newSession = page.getByRole("button", {
+		name: "New session",
+		exact: true,
+	});
 	await page.clock.install();
 	await page.clock.pauseAt(new Date());
 	// Navigation can remove the textarea without a blur or Space keyup event.
@@ -6318,9 +5570,7 @@ test("leaving a composer cancels pending Space dictation", async ({ page }) => {
 			new KeyboardEvent("keydown", { key: " ", bubbles: true }),
 		);
 	});
-	await menu
-		.getByRole("menuitem", { name: "Chat", exact: true })
-		.evaluate((element: HTMLElement) => element.click());
+	await newSession.evaluate((element: HTMLElement) => element.click());
 	await expect(
 		page.getByPlaceholder("Message Wingman…").filter({ visible: true }),
 	).toHaveValue("");
@@ -6357,7 +5607,7 @@ test("voice conversation delegates to the coding model and preserves the draft",
 		page.getByRole("button", { name: "Unmute microphone", exact: true }),
 	).toBeVisible();
 	await page.keyboard.press("Control+k");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
+	const palette = page.getByRole("dialog", { name: "Search" });
 	await expect(palette).toBeVisible();
 	await palette.getByRole("combobox").press("Escape");
 	await expect(palette).toBeHidden();
@@ -6381,7 +5631,7 @@ test("voice conversation delegates to the coding model and preserves the draft",
 	await expect(start).toBeVisible();
 });
 
-test("voice conversation interrupts queued playback and closes on tab changes", async ({
+test("voice conversation interrupts queued playback and closes on session changes", async ({
 	page,
 }) => {
 	const truncations: { item_id: string; played_ms: number }[] = [];
@@ -6410,7 +5660,7 @@ test("voice conversation interrupts queued playback and closes on tab changes", 
 			});
 		},
 	);
-	await composer(page);
+	const input = await composer(page);
 	await page
 		.getByRole("button", { name: "Start voice conversation", exact: true })
 		.click();
@@ -6425,8 +5675,8 @@ test("voice conversation interrupts queued playback and closes on tab changes", 
 	await expect(
 		page.getByRole("status").filter({ hasText: "Listening…" }),
 	).toBeVisible();
-	const menu = await openNewMenu(page);
-	await menu.getByRole("menuitem", { name: "Chat", exact: true }).click();
+	await input.fill("A draft while listening");
+	await openNewChat(page);
 	await expect(
 		page.getByRole("button", { name: "End voice conversation", exact: true }),
 	).toBeHidden();
@@ -6606,6 +5856,7 @@ test.describe("session list", () => {
 		});
 		await composer(page);
 		// The history button counts what waits while the list is closed.
+		await expect(page.locator("[data-sessions-panel]")).toHaveCount(0);
 		await expect(page.locator('[data-needs-you="1"]')).toBeVisible();
 		await expect(page).toHaveTitle(/^\(1\) .+ – Wingman$/);
 		await openSessions(page);
@@ -6657,7 +5908,7 @@ test.describe("session list", () => {
 				action: { isRead: true },
 			});
 		await page.keyboard.press("Control+Alt+n");
-		await expect(sessionTab(page, "fleet-waiting")).toBeVisible();
+		await expectSession(page, "fleet-waiting");
 	});
 
 	test("opens each session that is clicked, one after another", async ({
@@ -6672,7 +5923,7 @@ test.describe("session list", () => {
 			"fleet-old",
 		]) {
 			await sessionRow(page, id).click();
-			await expect(sessionTab(page, id)).toBeVisible();
+			await expectSession(page, id);
 			await expect(
 				sessionRow(page, id).locator('[aria-current="page"]'),
 			).toBeVisible();
@@ -6775,7 +6026,7 @@ test.describe("session list", () => {
 		await expect(sessionRow(page, "fleet-finished")).toHaveCount(0);
 		// The list follows the chat it opens, with its filter.
 		await sessionRow(page, "fleet-old").click();
-		await expect(sessionTab(page, "fleet-old")).toBeVisible();
+		await expectSession(page, "fleet-old");
 		await expect(
 			sessionsPanel(page).getByRole("button", {
 				name: "Clear filter Archived",
@@ -6791,6 +6042,146 @@ test.describe("session list across projects", () => {
 		READ = 32;
 	const ago = (minutes: number) =>
 		new Date(Date.now() - minutes * 60_000).toISOString();
+
+	test("a long session list keeps its place and drafts across session folders", async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 1120, height: 630 });
+		const fixture = await ahpFixture(page);
+		const changesets: string[] = [];
+		fixture.resourceObservers.add(({ method, params }, reply) => {
+			if (
+				!reply &&
+				method === "subscribe" &&
+				params.channel.startsWith("ahp-changeset:")
+			)
+				changesets.push(params.channel);
+		});
+		const folders = [
+			await realpath(workspacePath(".")),
+			await realpath(process.env.E2E_OTHER_PROJECT!),
+		];
+		for (let i = 0; i < 40; ++i) {
+			const chat = fixture.add(
+				"wingman",
+				{
+					id: "saved-" + i,
+					title: "Saved chat " + i,
+					updated_at: new Date(2025, 0, 1, 12, 59 - i).toISOString(),
+				},
+				[{ type: "user", id: "message-" + i, content: "Text from chat " + i }],
+			);
+			chat.listed = {
+				sessionFolder: true,
+				project: {
+					uri: pathToFileURL(folders[i % 2]).href,
+					displayName: "Session files",
+				},
+			};
+		}
+		const input = await composer(page);
+		await openSessions(page);
+		const list = sessionsPanel(page);
+		await list.getByRole("button", { name: /^Show 25 more/ }).click();
+		const first = sessionRow(page, "saved-22");
+		const next = sessionRow(page, "saved-23");
+		await first.evaluate((node) => node.scrollIntoView({ block: "center" }));
+		await first.click();
+		await expectSession(page, "saved-22");
+		await input.fill("Only in chat 22");
+		const bounds = await next.boundingBox();
+		const documentBefore = await page.evaluateHandle(() => document);
+		const gate = Promise.withResolvers<void>();
+		fixture.beforeChat = async (session) => {
+			if (session.id === "saved-23") await gate.promise;
+		};
+		try {
+			await next.click();
+			await expect(next.locator('[aria-busy="true"]')).toBeVisible();
+			await expect(input).toHaveValue("Only in chat 22");
+			await expect(
+				page.getByText("Text from chat 22", { exact: true }),
+			).toBeVisible();
+			expect(await next.boundingBox()).toEqual(bounds);
+		} finally {
+			gate.resolve();
+		}
+		await expectSession(page, "saved-23");
+		await expect(
+			page.getByText("Text from chat 23", { exact: true }),
+		).toBeVisible();
+		await expect(list.locator("[data-session-row]")).toHaveCount(33);
+		expect(await next.boundingBox()).toEqual(bounds);
+		await expect(input).toHaveValue("");
+		await input.fill("Only in chat 23");
+		await first.click();
+		await expect(input).toHaveValue("Only in chat 22");
+		expect(await next.boundingBox()).toEqual(bounds);
+		expect(await documentBefore.evaluate((doc) => doc === document)).toBe(true);
+		await expect.poll(() => fixture.connections.size).toBe(1);
+		expect(changesets).toEqual([]);
+		await openView(page, "Changes");
+		await expect
+			.poll(() => changesets.some((uri) => uri.endsWith("/uncommitted")))
+			.toBe(true);
+	});
+
+	test("choosing a local chat releases a project connection still starting", async ({
+		page,
+	}) => {
+		const fixture = await ahpFixture(page);
+		const other = await realpath(process.env.E2E_OTHER_PROJECT!);
+		fixture.add("wingman", {
+			id: "connecting",
+			title: "Still connecting",
+			updated_at: ago(2),
+		}).listed = {
+			sessionFolder: true,
+			project: { uri: pathToFileURL(other).href, displayName: "Session files" },
+		};
+		fixture.add("wingman", {
+			id: "here",
+			title: "Local chat",
+			updated_at: ago(1),
+		});
+		await composer(page);
+		await openSessions(page);
+		// Leave the second connection waiting for its root snapshot.
+		await mockResource(page, "initialize", async () => {});
+		const pending = sessionRow(page, "connecting");
+		await pending.click();
+		await expect(pending.locator('[aria-busy="true"]')).toBeVisible();
+		await expect.poll(() => fixture.connections.size).toBe(2);
+		await sessionRow(page, "here").click();
+		await expectSession(page, "here");
+		await expect(page).not.toHaveURL(/[?&]project=/);
+		await expect.poll(() => fixture.connections.size).toBe(1);
+		await expect(pending.locator('[aria-busy="true"]')).toHaveCount(0);
+	});
+
+	test("a cross-project switch closes the previous file viewer", async ({
+		page,
+	}) => {
+		const fixture = await ahpFixture(page);
+		const other = await realpath(process.env.E2E_OTHER_PROJECT!);
+		fixture.add("wingman", {
+			id: "other-project",
+			title: "Another folder",
+			updated_at: ago(5),
+		}).listed = {
+			project: { uri: pathToFileURL(other).href, displayName: "fleet-other" },
+		};
+		await composer(page);
+		await openSessions(page);
+		await openFiles(page);
+		await page.getByRole("treeitem", { name: "editable.txt" }).click();
+		const viewer = page.locator("[data-source-view]").first();
+		const row = sessionRow(page, "other-project");
+		await row.click();
+		await expectSession(page, "other-project");
+		await expect(viewer).toHaveCount(0);
+		await expect.poll(() => fixture.connections.size).toBe(1);
+	});
 
 	test("switches the window to another project, whose sessions it lists", async ({
 		page,
@@ -6830,13 +6221,27 @@ test.describe("session list across projects", () => {
 		await expect(sessionRow(page, "fleet-here")).toBeVisible();
 		await expect(sessionRow(page, "fleet-elsewhere")).toHaveCount(0);
 		await group.click();
+		const originalWindow = await page.evaluateHandle(() => document);
+		const loads: string[] = [];
+		page.on("request", (request) => {
+			if (
+				new URL(request.url()).pathname === "/api/workspace" &&
+				request.url().includes("?project=")
+			)
+				loads.push(request.url());
+		});
 		await sessionRow(page, "fleet-elsewhere").click();
 		// The window moves to that project and opens the session there.
 		await expect(page).toHaveURL(/[?&]project=/);
-		await expect(sessionTab(page, "fleet-elsewhere")).toBeVisible();
+		await expectSession(page, "fleet-elsewhere");
+		expect(
+			await originalWindow.evaluate((original) => original === document),
+		).toBe(true);
+		expect(loads).toHaveLength(1);
 		// Its files are the other project's, not the first one's.
+		await openFiles(page);
 		await expect(
-			page.getByTitle("fleet-other", { exact: true }).first(),
+			page.getByRole("button", { name: "Browse files in fleet-other" }),
 		).toBeVisible();
 		await expect(
 			page.getByRole("treeitem", { name: /theme-preview\.html/ }),
@@ -6926,7 +6331,7 @@ test.describe("session list across projects", () => {
 		).toBeVisible();
 		await sessionRow(page, "fleet-elsewhere").click();
 		await expect(page).toHaveURL(/[?&]project=/);
-		await expect(sessionTab(page, "fleet-elsewhere")).toBeVisible();
+		await expectSession(page, "fleet-elsewhere");
 	});
 
 	test("a link to a project that cannot open offers the way back", async ({
@@ -6977,9 +6382,11 @@ test.describe("session list on the host", () => {
 			visible: true,
 		});
 	async function expectOpen(page: Page, id: string, text: string) {
-		await expect(
-			page.locator(`[data-center-tab=${JSON.stringify(`chat:${id}`)}]`),
-		).toBeVisible();
+		await expect
+			.poll(() =>
+				decodeURIComponent(new URL(page.url()).pathname.split("/")[2] ?? ""),
+			)
+			.toBe(id);
 		await expect(
 			page.getByText(text).filter({ visible: true }).first(),
 		).toBeVisible();
@@ -7025,12 +6432,18 @@ test.describe("session list on the host", () => {
 test.describe("worktree controls", () => {
 	test.use({ extraHTTPHeaders: {} });
 
-	async function openWorktrees(page: Page) {
+	async function chooseWorktrees(page: Page) {
 		await page
-			.getByRole("tablist", { name: "Side panel views" })
-			.getByRole("tab", { name: "Changes", exact: true })
+			.getByRole("button", { name: "More actions", exact: true })
 			.click();
-		await page.getByRole("button", { name: "Worktrees", exact: true }).click();
+		await page
+			.getByRole("menuitem", { name: "Worktrees", exact: true })
+			.click();
+	}
+
+	async function openWorktrees(page: Page) {
+		await openView(page, "Changes");
+		await chooseWorktrees(page);
 		const dialog = page.getByRole("dialog", { name: "Worktrees", exact: true });
 		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
 		return dialog;
@@ -7043,24 +6456,13 @@ test.describe("worktree controls", () => {
 			isMobile: true,
 			colorScheme: "dark",
 		});
-		test("opens a saved agent diff from the sessions menu", async ({
-			page,
-		}) => {
+		test("opens a saved agent diff from Changes", async ({ page }) => {
 			const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
 			await page.goto(`/?project=${encodeURIComponent(dir)}`);
-			await page
-				.getByRole("button", { name: "Show sessions", exact: true })
-				.click();
-			await page
-				.getByRole("button", { name: "Worktrees", exact: true })
-				.click();
-			const dialog = page.getByRole("dialog", {
-				name: "Worktrees",
-				exact: true,
-			});
+			const dialog = await openWorktrees(page);
 			await expect(dialog.getByText("abcde123-9876")).toBeVisible();
 			await dialog.getByRole("button", { name: "Review", exact: true }).click();
-			await expect(dialog.locator(".monaco-diff-editor")).toBeVisible();
+			await expect(dialog.locator("[data-code-rows]")).toBeVisible();
 			await expect(
 				dialog.getByRole("button", { name: "Apply 2 files" }),
 			).toBeInViewport();
@@ -7070,55 +6472,29 @@ test.describe("worktree controls", () => {
 		});
 	});
 
-	test("opens the worktree browser from New and the command palette", async ({
+	test("opens worktrees from Changes and the search dialog", async ({
 		page,
 	}) => {
 		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
 		await page.goto(`/?project=${encodeURIComponent(dir)}`);
-		const menu = await openNewMenu(page);
-		await menu.getByRole("menuitem", { name: "Worktree", exact: true }).click();
+		const menu = await openWorkspaceMenuViews(page);
+		await expect(
+			menu.getByRole("menuitem", {
+				name: /Worktree|Connections|Search in files/,
+			}),
+		).toHaveCount(0);
+		await menu.getByRole("menuitem", { name: "Changes", exact: true }).click();
+		await chooseWorktrees(page);
 		const dialog = page.getByRole("dialog", { name: "Worktrees", exact: true });
 		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
 		await page.keyboard.press("Escape");
 		await expect(dialog).toHaveCount(0);
 		await page.keyboard.press("Control+k");
 		await page
-			.getByRole("combobox", { name: "Search commands" })
+			.getByRole("combobox", { name: "Search" })
 			.fill("Manage worktrees");
 		await page.getByRole("option", { name: /Manage worktrees/ }).click();
 		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
-	});
-
-	test("excludes unsaved editor changes from the worktree selection", async ({
-		page,
-	}) => {
-		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
-		await page.goto(`/?project=${encodeURIComponent(dir)}`);
-		await page.getByRole("treeitem", { name: "notes.txt" }).click();
-		await page.locator(".monaco-editor").click();
-		await page.keyboard.press("Control+End");
-		await page.keyboard.insertText("draft in editor");
-		await expect(
-			page.getByRole("tab", { name: /notes.txt, unsaved changes/ }),
-		).toBeVisible();
-		const dialog = await openWorktrees(page);
-		await dialog.getByRole("button", { name: "Review", exact: true }).click();
-		await expect(
-			dialog.getByRole("checkbox", { name: "Apply notes.txt" }),
-		).toBeDisabled();
-		await expect(
-			dialog.getByRole("checkbox", { name: "Apply readme.txt" }),
-		).toBeChecked();
-		await expect(
-			dialog.getByRole("button", { name: "Apply 1 file", exact: true }),
-		).toBeEnabled();
-		await dialog.getByRole("button", { name: "Close worktrees" }).click();
-		await expect(
-			page.getByRole("tab", { name: /notes.txt, unsaved changes/ }),
-		).toBeVisible();
-		expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe(
-			"Keep this note\n",
-		);
 	});
 
 	test("reviews saved edits, applies one file and discards the rest", async ({
@@ -7131,7 +6507,7 @@ test.describe("worktree controls", () => {
 		await dialog.getByRole("button", { name: "Review", exact: true }).click();
 		await dialog.getByRole("checkbox", { name: "Apply notes.txt" }).uncheck();
 		await dialog.getByRole("button", { name: /readme.txt/ }).click();
-		await expect(dialog.locator(".monaco-diff-editor")).toBeVisible();
+		await expect(dialog.locator("[data-code-rows]")).toBeVisible();
 		await dialog
 			.getByRole("button", { name: "Apply 1 file", exact: true })
 			.click();
@@ -7227,4 +6603,405 @@ test.describe("worktree controls", () => {
 			"Removed worktree login-fix",
 		);
 	});
+});
+
+test("line comments collect cards with a draft and send context once", async ({
+	page,
+}) => {
+	await page.emulateMedia({ colorScheme: "dark" });
+	const composerInput = await composer(page);
+	await composerInput.fill("Unsent draft");
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "editable.txt" }).click();
+	const first = page.locator('[data-code-row="0"]').first();
+	await first.hover();
+	await first.getByRole("button", { name: "Add comment on line 1" }).click();
+	const comment = page.getByRole("textbox", {
+		name: "Tell Wingman what to change",
+	});
+	await expect(comment).toBeFocused();
+	await comment.fill("explain this selected line");
+	await page.screenshot({ path: test.info().outputPath("comment.png") });
+	await comment.press("Enter");
+	await expect(comment).toHaveCount(0);
+	await expect(composerInput).toHaveValue("Unsent draft");
+	const card = page.locator('[data-chat-composer] [data-line-card="Comment"]');
+	await expect(card).toContainText("explain this selected line");
+	await expect(card).toContainText("Comment · editable.txt:1");
+	await expect(page.locator("[data-line-added]")).toContainText(
+		"Line 1 · Added to prompt",
+	);
+	await page.screenshot({
+		path: test.info().outputPath("added-to-prompt.png"),
+	});
+	await expect(page.locator('[data-entry-id^="user:"]')).toHaveCount(0);
+	await composerInput.press("Enter");
+	await expect(page.getByText("Received line context.")).toBeVisible();
+	await expect(card).toHaveCount(0);
+	await expect(page.locator("[data-line-added]")).toHaveCount(0);
+	await expect(composerInput).toHaveValue("");
+	const entry = page.locator('[data-entry-id^="user:"]');
+	await expect(entry).toHaveCount(1);
+	await expect(entry.locator("[data-line-card] summary")).toContainText(
+		"explain this selected line",
+	);
+	await expect(entry).not.toContainText("`".repeat(3));
+	await expect(entry).toContainText("Unsent draft");
+	await page.screenshot({ path: test.info().outputPath("sent-card.png") });
+	await page.reload();
+	await expect(entry.locator("[data-line-card] summary")).toContainText(
+		"Comment · editable.txt:1",
+	);
+	await entry.locator("summary").click();
+	await expect(entry.locator("pre")).toHaveText("original");
+	expect(await readFile(workspacePath("editable.txt"), "utf8")).toBe(
+		"original\n",
+	);
+});
+
+test("source actions support ranges, attachment, finding text and disk refresh", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await input.fill("First question");
+	await writeFile(
+		workspacePath("range.ts"),
+		"const start = 1;\nconst end = 2;\n",
+	);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "range.ts" }).click();
+	const code = page.locator('[data-code-rows="range.ts"]');
+	const lines = code.locator("[data-line-text]");
+	await expect(lines.first()).toHaveText("const start = 1;");
+	await lines.evaluateAll((elements) => {
+		const range = document.createRange();
+		range.setStart(elements[0], 0);
+		range.setEnd(elements[1], elements[1].childNodes.length);
+		window.getSelection()!.removeAllRanges();
+		window.getSelection()!.addRange(range);
+	});
+	await lines
+		.first()
+		.dispatchEvent("contextmenu", { clientX: 600, clientY: 280 });
+	await page.getByRole("menuitem", { name: "Attach as context" }).click();
+	await expect(input).toHaveValue("First question");
+	const card = page.locator('[data-line-card="Context"]');
+	await expect(card).toContainText("Context · range.ts:1-2");
+	await card.locator("summary").click();
+	await expect(card.locator("pre")).toContainText("const end = 2;");
+	await page.getByRole("button", { name: "Find in file" }).click();
+	await page.getByRole("textbox", { name: "Find in file" }).fill("end");
+	await expect(code.locator("mark")).toHaveText("end");
+	await lines.first().click({ button: "right" });
+	await page.getByRole("menuitem", { name: "Suggest change" }).click();
+	const suggestion = page.getByRole("textbox", { name: "Suggest change" });
+	await expect(suggestion).toBeFocused();
+	await suggestion.fill("const start = 4;");
+	await writeFile(workspacePath("range.ts"), "const saved = true;\n");
+	await expect(code).toContainText("const saved = true;");
+	await expect(code).toContainText(
+		"This request includes the original selection",
+	);
+	await expect(suggestion).toHaveValue("const start = 4;");
+	await suggestion.press("Escape");
+});
+test("shows Mermaid source without fetching a diagram renderer", async ({
+	page,
+}) => {
+	const requests: string[] = [];
+	page.on("request", (request) => {
+		if (/\/assets\/.*(?:mermaid|elk)/.test(request.url()))
+			requests.push(request.url());
+	});
+	await composer(page);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "flow-preview.mmd" }).click();
+	await expect(page.locator("[data-code-rows]")).toContainText(
+		"Source --> Preview",
+	);
+	expect(requests).toEqual([]);
+});
+
+test("hovering Sessions previews the list and clicking pins it", async ({
+	page,
+}) => {
+	await mockSavedSessions(
+		page,
+		[
+			{
+				id: "hover-example",
+				title: "Hover example",
+				updated_at: "2026-08-14T10:00:00Z",
+			},
+		],
+		[],
+	);
+	const input = await composer(page);
+	await input.fill("A draft");
+	const show = page.getByRole("button", { name: "Show sessions" });
+	const preview = page.locator("[data-sessions-preview]");
+	const center = page.locator('[data-layout-panel="center"]');
+	const before = await center.boundingBox();
+	await show.hover();
+	await expect(preview).toBeVisible();
+	await expect(center).toHaveJSProperty(
+		"clientWidth",
+		Math.round(before!.width),
+	);
+	await expect(input).toBeFocused();
+	await sessionRow(page, "hover-example").hover();
+	await expect(preview).toBeVisible();
+	await page.screenshot({
+		path: test.info().outputPath("session-preview.png"),
+	});
+	await page.mouse.move(650, 350);
+	await expect(preview).toBeHidden();
+	await show.hover();
+	await expect(preview).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(preview).toBeHidden();
+	await show.click();
+	await expect(
+		page.getByRole("button", { name: "Hide sessions" }),
+	).toBeVisible();
+	await page.mouse.move(650, 350);
+	await expect(preview).toBeHidden();
+	await expect(sessionRow(page, "hover-example")).toBeVisible();
+	await expect(input).toHaveValue("A draft");
+});
+
+test("unified search switches types, handles file filters and jumps to a code hit", async ({
+	page,
+}) => {
+	await page.emulateMedia({ colorScheme: "dark" });
+	await writeFile(
+		workspacePath("peek.ts"),
+		"const value = 1;\n// Example Example\n",
+	);
+	await mockSavedSessions(
+		page,
+		[
+			{
+				id: "search-example",
+				title: "Test diff with random changes",
+				updated_at: "2026-08-14T10:00:00Z",
+			},
+		],
+		[],
+	);
+	const input = await composer(page);
+	await input.fill("Keep my message");
+	await page.keyboard.press("Control+k");
+	const dialog = page.getByRole("dialog", { name: "Search" });
+	const search = dialog.getByRole("combobox");
+	await expect(dialog.getByText("Recents")).toBeVisible();
+	await expect(
+		dialog.getByText("Actions", { exact: true }).last(),
+	).toBeVisible();
+	await page.screenshot({ path: test.info().outputPath("unified-search.png") });
+	await search.press("ArrowRight");
+	await expect(dialog.getByRole("tab", { name: "Sessions" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await search.fill("diff with random");
+	await expect(dialog.getByRole("option", { name: /Test diff/ })).toBeVisible();
+	await dialog.getByRole("tab", { name: "Code" }).click();
+	await expect(search).toHaveValue("diff with random");
+	await dialog.getByRole("button", { name: "Show file filters" }).click();
+	await dialog.getByLabel("Files to include").fill("peek.ts");
+	await dialog.getByRole("button", { name: "Match case" }).click();
+	await search.fill("example");
+	await expect(dialog.getByText("No matches")).toBeVisible();
+	await search.fill("Example");
+	await expect(dialog.getByRole("option")).toHaveCount(2);
+	await search.press("ArrowDown");
+	await search.press("Enter");
+	const pane = page.locator('[data-source-view="peek.ts"]');
+	await expect(pane.getByRole("status")).toHaveText("2 of 2");
+	await expect(pane.locator("mark").nth(1)).toHaveAttribute(
+		"data-current",
+		"true",
+	);
+	await expect(input).toHaveValue("Keep my message");
+});
+
+test("question mark searches the tree and highlights each occurrence in the viewer", async ({
+	page,
+}) => {
+	await page.emulateMedia({ colorScheme: "dark" });
+	await writeFile(
+		workspacePath("match.go"),
+		"package demo\n// matchTest matchTest\n",
+	);
+	await writeFile(workspacePath("match2.go"), "// matchTest\n");
+	await composer(page);
+	await openFiles(page);
+	const filter = page.getByRole("textbox", { name: "Filter files" });
+	await filter.fill("? matchTest");
+	await expect(page.getByText("3 matches in 2 files")).toBeVisible();
+	const second = page.getByTitle("match.go:2:14", { exact: true });
+	await expect(second.locator("mark")).toHaveCSS("white-space", "pre");
+	await second.click();
+	const pane = page.locator('[data-source-view="match.go"]');
+	await expect(pane.getByRole("status")).toHaveText("2 of 2");
+	await expect(pane.getByRole("textbox", { name: "Find in file" })).toHaveValue(
+		"matchTest",
+	);
+	await page.screenshot({ path: test.info().outputPath("tree-search.png") });
+	await pane.getByRole("button", { name: "Next match" }).click();
+	await expect(pane.getByRole("status")).toHaveText("1 of 2");
+	await pane.getByRole("button", { name: "Use regular expression" }).click();
+	await pane.getByRole("textbox", { name: "Find in file" }).fill("matchT.st");
+	await expect(pane.locator("mark")).toHaveCount(2);
+	await page.getByTitle("match2.go:1:4", { exact: true }).click();
+	await expect(page.locator('[data-source-view="match2.go"] mark')).toHaveText(
+		"matchTest",
+	);
+	const results = page.getByRole("group", { name: "Matching lines" });
+	await results
+		.getByRole("button", { name: "Collapse matches in match.go" })
+		.click();
+	await expect(results.getByTitle("match.go:2:14")).toHaveCount(0);
+	await results.getByTitle("match.go", { exact: true }).click();
+	await expect(pane.getByRole("status")).toHaveText("1 of 2");
+	await filter.press("Escape");
+	await expect(
+		page.getByRole("tree", { name: "Workspace files" }),
+	).toBeVisible();
+});
+
+test("file filter keyboard navigation follows visible results and scrolls to the matched column", async ({
+	page,
+}) => {
+	const sample =
+		"const label = 'searchColumn " + "X".repeat(400) + " searchColumn';";
+	await writeFile(
+		workspacePath("search-column.ts"),
+		"// row\n".repeat(250) + sample + "\n",
+	);
+	await writeFile(workspacePath("search-next.ts"), "// searchColumn\n");
+	await composer(page);
+	await openFiles(page);
+	const list = page.locator('[data-workspace-list="files"]');
+	const filter = list.getByRole("textbox", { name: "Filter files" });
+	await filter.fill("search-next");
+	await expect(
+		list.getByRole("button", { name: "search-next.ts", exact: true }),
+	).toBeVisible();
+	await filter.press("ArrowUp");
+	await filter.press("Enter");
+	await expect(
+		page.locator('[data-source-view="search-next.ts"]'),
+	).toBeVisible();
+	await page.getByRole("button", { name: "File view settings" }).click();
+	await page.getByRole("menuitemcheckbox", { name: "Word wrap" }).click();
+	await page.keyboard.press("Escape");
+	await filter.fill("? searchColumn");
+	await expect(list.getByText("3 matches in 2 files")).toBeVisible();
+	await list
+		.getByRole("button", { name: "Remove search-next.ts from results" })
+		.click();
+	await expect(list.getByText("2 matches in 1 file")).toBeVisible();
+	await expect(list.locator("mark").last()).toBeInViewport({ ratio: 1 });
+	await filter.press("ArrowUp");
+	await filter.press("Enter");
+	const pane = page.locator('[data-source-view="search-column.ts"]');
+	await expect(pane.getByRole("status")).toHaveText("2 of 2");
+	const row = pane.locator('[data-code-row="250"]');
+	await expect(row.locator("mark[data-current]")).toBeInViewport();
+	await expect(row.locator("[data-line-text]")).toHaveText(sample);
+	await expect(row.locator('[class^="th-"]').first()).toBeVisible();
+	await pane.getByRole("button", { name: "Next match" }).click();
+	await expect(pane.getByRole("status")).toHaveText("1 of 2");
+	await expect(row.locator("mark[data-current]")).toBeInViewport();
+	await list.getByRole("button", { name: "Use regular expression" }).click();
+	await filter.fill("? (?i)searchcolumn");
+	await expect(list.getByText("3 matches in 2 files")).toBeVisible();
+	await list.getByTitle("search-next.ts:1:4", { exact: true }).click();
+	await expect(
+		page.locator('[data-source-view="search-next.ts"] mark[data-current]'),
+	).toHaveText("searchColumn");
+});
+
+test("file view settings apply to code, preserve copied text and survive reloads", async ({
+	page,
+}) => {
+	const text = "\tconst    hello = 9;";
+	await writeFile(workspacePath("view-options.ts"), text + "\n");
+	await composer(page);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "view-options.ts" }).click();
+	const button = page.getByRole("button", { name: "File view settings" });
+	await button.click();
+	const menu = page.getByRole("menu", { name: "File view settings" });
+	const wrap = menu.getByRole("menuitemcheckbox", { name: "Word wrap" });
+	await wrap.click();
+	await expect(wrap).toHaveAttribute("aria-checked", "false");
+	await menu.getByRole("menuitem", { name: /Tab size/ }).hover();
+	await page.getByRole("menuitemradio", { name: "2", exact: true }).click();
+	const code = page.locator('[data-code-rows="view-options.ts"]');
+	await expect(code).toHaveCSS("tab-size", "2");
+	await menu.getByRole("menuitem", { name: "More settings" }).hover();
+	const more = page.getByRole("menu", { name: "More settings" });
+	await expect(more).toBeVisible();
+	await page.screenshot({ path: test.info().outputPath("file-settings.png") });
+	for (const name of ["Show whitespace", "Scroll past end", "Preview tabs"])
+		await more.getByRole("menuitemcheckbox", { name }).click();
+	await expect(
+		page.getByRole("tab", { name: /view-options.ts/ }),
+	).not.toHaveAttribute("data-tab-preview", "true");
+	await expect(code.locator(".code-tab")).toHaveCount(1);
+	await expect(code.locator("[data-line-text]").first()).toHaveText(text, {
+		useInnerText: true,
+	});
+	await expect(page.locator("[data-scroll-past-end]")).toBeAttached();
+	await page.reload();
+	await composer(page);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "view-options.ts" }).click();
+	await expect(code).toHaveCSS("tab-size", "2");
+	await expect(code.locator(".code-tab")).toHaveCount(1);
+	await expect(code.locator("[data-line-text]").first()).toHaveCSS(
+		"white-space",
+		"pre",
+	);
+	await expect(
+		page.getByRole("tab", { name: /view-options.ts/ }),
+	).not.toHaveAttribute("data-tab-preview", "true");
+});
+
+test("standalone line prompts persist, support multiple comments and remove cleanly", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "editable.txt" }).click();
+	const add = async (line: number, body: string) => {
+		await page
+			.getByRole("button", { name: "Add comment on line " + line, exact: true })
+			.click();
+		const field = page.getByRole("textbox", {
+			name: "Tell Wingman what to change",
+		});
+		await field.fill(body);
+		await field.press("Enter");
+	};
+	await add(1, "explain this selected line");
+	await add(2, "Remove the trailing blank");
+	const cards = page.locator("[data-chat-composer] [data-line-card]");
+	await expect(cards).toHaveCount(2);
+	await expect(input).toHaveValue("");
+	await page.reload();
+	await expect(cards).toHaveCount(2);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "editable.txt" }).click();
+	await expect(page.locator("[data-line-added]")).toHaveCount(2);
+	await cards.last().getByRole("button", { name: "Remove attachment" }).click();
+	await expect(page.locator("[data-line-added]")).toHaveCount(1);
+	await input.press("Enter");
+	await expect(page.getByText("Received line context.")).toBeVisible();
+	await expect(
+		page.locator('[data-entry-id^="user:"] [data-line-card]'),
+	).toHaveCount(1);
 });

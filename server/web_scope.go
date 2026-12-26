@@ -16,8 +16,8 @@ func (s *Server) checkInstance(next http.Handler) http.Handler {
 		}
 		// Discovery is initially unscoped. Later refreshes carry the instance
 		// and must reject a replacement workspace like all other operations.
-		protected := (strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/workspace") || r.URL.Path == "/lsp" || r.URL.Path == "/dap" || r.URL.Path == "/content" || r.URL.Path == "/preview"
-		if protected || r.URL.Path == "/api/workspace" && instance != "" {
+		protected := (strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/workspace") || r.URL.Path == "/dap" || r.URL.Path == "/content" || r.URL.Path == "/preview"
+		if protected || r.URL.Path == "/api/workspace" && (instance != "" || s.Project.ctx.Err() != nil) {
 			if instance != s.Project.scope.InstanceID || s.Project.ctx.Err() != nil {
 				http.Error(w, "workspace instance changed; reload the workspace", http.StatusConflict)
 				return

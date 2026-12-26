@@ -1,0 +1,198 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	Check,
+	ChevronDown,
+	Folder,
+	FolderOpen,
+	MessageSquare,
+	X,
+} from "lucide-react";
+import { useState } from "react";
+import type { WorkspaceInfo } from "../api/workspace";
+import { listRecentFolders, removeRecentFolder } from "../api/workspaces";
+import { useToast } from "./ui/Feedback";
+import { FloatingMenu } from "./ui/Floating";
+
+type Props = {
+	workspace: WorkspaceInfo;
+	onChangeFolder?: (folder?: string | null) => void;
+	onBrowseFiles: () => void;
+	switching: boolean;
+};
+
+const recentFoldersKey = ["app", "recent-folders"] as const;
+const sessionFolderNote =
+	"Files are saved with this session until you delete it.";
+const folderName = (path: string) =>
+	path
+		.split(/[/\\]+/)
+		.filter(Boolean)
+		.at(-1) ?? path;
+const menuItem =
+	"picker-control flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-fg-muted hover:bg-bg-hover hover:text-fg focus-visible:bg-bg-hover";
+
+export function ComposerFolderPicker({
+	workspace,
+	onChangeFolder,
+	onBrowseFiles,
+	switching,
+}: Props) {
+	const [open, setOpen] = useState(false);
+	const [button, setButton] = useState<HTMLButtonElement | null>(null);
+	const expanded = !!onChangeFolder && open;
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const recent = useQuery({
+		queryKey: recentFoldersKey,
+		queryFn: ({ signal }) => listRecentFolders(signal),
+		enabled: expanded,
+		staleTime: 0,
+		retry: false,
+	});
+	const remove = useMutation({
+		mutationFn: removeRecentFolder,
+		onSuccess: (paths) => queryClient.setQueryData(recentFoldersKey, paths),
+		onError: (error) =>
+			toast({
+				title: "Could not remove recent folder",
+				description: error.message,
+				tone: "error",
+			}),
+	});
+	const chooseFolder = workspace.sessionFolder && onChangeFolder;
+	const name = chooseFolder ? "Open a folder" : workspace.name;
+	const Icon = chooseFolder ? FolderOpen : Folder;
+	const select = (folder?: string | null) => {
+		setOpen(false);
+		if (folder !== workspace.path) onChangeFolder?.(folder);
+	};
+
+	return (
+		<>
+			<button
+				ref={setButton}
+				type="button"
+				title={workspace.sessionFolder ? sessionFolderNote : workspace.path}
+				aria-label={
+					chooseFolder
+						? name
+						: onChangeFolder
+							? `Folder: ${name}`
+							: `Browse files in ${name}`
+				}
+				aria-haspopup={onChangeFolder ? "menu" : undefined}
+				aria-expanded={onChangeFolder ? expanded : undefined}
+				onClick={onChangeFolder ? () => setOpen(!expanded) : onBrowseFiles}
+				disabled={switching}
+				className="composer-project picker-control flex h-7 min-w-0 max-w-[38%] items-center gap-1.5 rounded-md px-1.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg aria-expanded:bg-bg-hover disabled:opacity-50"
+			>
+				<Icon size={14} aria-hidden="true" className="shrink-0" />
+				<span className="truncate">{name}</span>
+				{onChangeFolder && (
+					<ChevronDown size={12} aria-hidden="true" className="shrink-0" />
+				)}
+			</button>
+			<FloatingMenu
+				open={expanded}
+				onOpenChange={setOpen}
+				reference={button}
+				placement="top-start"
+				label="Chat folder"
+				className="z-[100] w-[248px] rounded-lg border border-border bg-bg-elevated p-1 shadow-xl"
+			>
+				<button
+					type="button"
+					role="menuitem"
+					className={menuItem}
+					onClick={() => select()}
+				>
+					<FolderOpen size={14} aria-hidden="true" className="shrink-0" />
+					Open folder…
+				</button>
+				{!workspace.sessionFolder && (
+					<button
+						type="button"
+						role="menuitem"
+						className={menuItem}
+						onClick={() => select(null)}
+					>
+						<MessageSquare size={14} aria-hidden="true" className="shrink-0" />
+						Use session files
+					</button>
+				)}
+				{((recent.data?.length ?? 0) > 0 ||
+					recent.isPending ||
+					recent.isError) && (
+					<>
+						<div role="separator" className="my-1 border-t border-border" />
+						<div role="group" aria-label="Recent folders">
+							<div
+								aria-hidden="true"
+								className="px-2 py-1 text-[11px] font-medium text-fg-dim"
+							>
+								Recent folders
+							</div>
+							{recent.isPending && (
+								<div role="status" className="px-2 py-1 text-xs text-fg-dim">
+									Loading recent folders…
+								</div>
+							)}
+							{recent.isError && (
+								<div role="status" className="px-2 py-1 text-xs text-fg-dim">
+									Recent folders unavailable
+								</div>
+							)}
+							{recent.data?.map((path) => (
+								<div key={path} className="group flex items-center">
+									<button
+										type="button"
+										role="menuitemradio"
+										aria-checked={
+											!workspace.sessionFolder && path === workspace.path
+										}
+										aria-label={folderName(path)}
+										aria-description={path}
+										title={path}
+										className={`${menuItem} min-w-0 flex-1`}
+										onClick={() => select(path)}
+									>
+										<Folder size={14} aria-hidden="true" className="shrink-0" />
+										<span className="min-w-0 flex-1">
+											<span className="block truncate">{folderName(path)}</span>
+											<span className="block truncate text-[10.5px] text-fg-dim">
+												{path}
+											</span>
+										</span>
+										{path === workspace.path && (
+											<Check
+												size={13}
+												aria-hidden="true"
+												className="shrink-0"
+											/>
+										)}
+									</button>
+									<button
+										type="button"
+										role="menuitem"
+										aria-label={`Remove ${folderName(path)} from recent folders`}
+										title="Remove from recent folders"
+										className="picker-control grid size-6 shrink-0 place-items-center rounded text-fg-dim hover:bg-bg-hover hover:text-fg [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+										disabled={remove.isPending}
+										onClick={() => remove.mutate(path)}
+									>
+										<X size={13} aria-hidden="true" />
+									</button>
+								</div>
+							))}
+						</div>
+					</>
+				)}
+				{workspace.sessionFolder && (
+					<p className="mt-1 border-t border-border px-2 pt-2 pb-1 text-[11px] leading-relaxed text-fg-dim">
+						{sessionFolderNote}
+					</p>
+				)}
+			</FloatingMenu>
+		</>
+	);
+}

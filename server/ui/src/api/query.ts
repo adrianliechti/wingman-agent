@@ -4,12 +4,9 @@ import type { ServerMessage } from "../types/protocol";
 export const queryKeys = {
 	all: ["server"] as const,
 	workspace: ["server", "workspace"] as const,
-	mcp: ["server", "mcp"] as const,
-	plugins: ["server", "plugins"] as const,
 	skills: {
 		all: ["server", "skills"] as const,
 		list: ["server", "skills", "list"] as const,
-		catalogue: ["server", "skills", "catalogue"] as const,
 	},
 	chatCommands: {
 		all: ["server", "chat-commands"] as const,
@@ -36,6 +33,7 @@ export const queryKeys = {
 	},
 	files: {
 		all: ["server", "files"] as const,
+		content: (path: string) => ["server", "files", "content", path] as const,
 		tree: (path: string) => ["server", "files", "tree", path] as const,
 		search: (query: string) => ["server", "files", "search", query] as const,
 	},
@@ -107,9 +105,6 @@ export function invalidateForServerMessage(
 		case "skills_changed":
 			invalidate(queryKeys.skills.all);
 			invalidate(queryKeys.chatCommands.all);
-			break;
-		case "mcp_changed":
-			invalidate(queryKeys.mcp);
 			break;
 		case "terminals_changed":
 			invalidate(queryKeys.terminals.all);

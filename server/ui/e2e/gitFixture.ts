@@ -75,11 +75,14 @@ export async function mockGit(page: Page, method: string, run: Handler) {
 						states.set(channel, {
 							status: "ready",
 							files: files.map((file: any) => {
-								const { original, modified } = patchSides(file.patch ?? "");
+								const { original, modified, diff } = patchSides(
+									file.patch ?? "",
+								);
 								return {
 									id: uri(file.path),
 									nonce: "fixture",
 									edit: {
+										diff,
 										before:
 											file.status === "added"
 												? undefined
@@ -118,16 +121,21 @@ export async function mockGit(page: Page, method: string, run: Handler) {
 function patchSides(patch: string) {
 	const before: string[] = [];
 	const after: string[] = [];
+	const diff = { added: 0, removed: 0 };
 	for (const line of patch.split("\n")) {
 		if (/^(---|\+\+\+|@@|diff )/.test(line)) continue;
-		if (line.startsWith("-")) before.push(line.slice(1));
-		else if (line.startsWith("+")) after.push(line.slice(1));
-		else if (line.startsWith(" ")) {
+		if (line.startsWith("-")) {
+			before.push(line.slice(1));
+			diff.removed++;
+		} else if (line.startsWith("+")) {
+			after.push(line.slice(1));
+			diff.added++;
+		} else if (line.startsWith(" ")) {
 			before.push(line.slice(1));
 			after.push(line.slice(1));
 		}
 	}
 	const text = (lines: string[]) =>
 		lines.length ? `${lines.join("\n")}\n` : "";
-	return { original: text(before), modified: text(after) };
+	return { original: text(before), modified: text(after), diff };
 }

@@ -9,29 +9,26 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 
+	"github.com/adrianliechti/go-cli/tty"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 )
 
 func queryTerminalBackground() (light, known bool) {
-	fd := int(os.Stdin.Fd())
-
-	if !term.IsTerminal(fd) || !term.IsTerminal(int(os.Stdout.Fd())) {
+	if !tty.IsTerminal(os.Stdin) || !tty.IsTerminal(os.Stdout) {
 		return false, false
 	}
 
-	oldState, err := term.MakeRaw(fd)
-
+	restore, err := tty.MakeRaw(os.Stdin, nil)
 	if err != nil {
 		return false, false
 	}
-	defer term.Restore(fd, oldState)
+	defer restore()
 
 	if _, err := os.Stdout.WriteString("\x1b]11;?\x07"); err != nil {
 		return false, false
 	}
-	return readTerminalBackground(fd, 200*time.Millisecond)
+	return readTerminalBackground(int(os.Stdin.Fd()), 200*time.Millisecond)
 }
 
 // TTY files can reject os.File.SetReadDeadline (including on macOS). Poll

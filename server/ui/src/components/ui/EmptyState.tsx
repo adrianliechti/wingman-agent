@@ -1,29 +1,29 @@
 import type { LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 export function PanelEmptyState({
 	icon: Icon,
 	iconClassName = "text-fg-dim",
 	title,
 	hint,
+	children,
 }: {
 	icon: LucideIcon;
 	iconClassName?: string;
 	title: string;
-	hint?: string;
+	hint?: ReactNode;
+	children?: ReactNode;
 }) {
 	return (
-		<div className="flex flex-1 flex-col items-center justify-center px-4 py-8 text-center">
-			<div className="flex h-9 w-9 items-center justify-center rounded-full border border-border-subtle bg-bg-surface/40">
-				<Icon size={15} className={iconClassName} />
-			</div>
-			<div className="mt-2.5 text-[11px] font-medium text-fg-muted">
-				{title}
-			</div>
+		<div className="flex h-full flex-1 flex-col items-center justify-center px-6 py-8 text-center">
+			<Icon size={26} strokeWidth={1.4} className={iconClassName} />
+			<div className="mt-4 text-[13px] text-fg">{title}</div>
 			{hint && (
-				<div className="mt-1 max-w-52 text-[10px] leading-snug text-fg-dim">
+				<div className="mt-1.5 max-w-60 text-[12.5px] leading-snug text-balance text-fg-dim">
 					{hint}
 				</div>
 			)}
+			{children && <div className="mt-4">{children}</div>}
 		</div>
 	);
 }

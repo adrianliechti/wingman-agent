@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Globe2, Loader2, RotateCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Globe, Loader2, RotateCw } from "lucide-react";
 import {
 	useEffect,
 	useRef,
@@ -9,6 +9,7 @@ import {
 } from "react";
 import { workspaceURL } from "../api/http.ts";
 import { chatPath } from "../state/workspaceClient.ts";
+import { PanelEmptyState } from "./ui/EmptyState";
 
 interface LocationInfo {
 	url: string;
@@ -16,7 +17,6 @@ interface LocationInfo {
 	back: boolean;
 	forward: boolean;
 	loading: boolean;
-	shared: boolean;
 	native?: boolean;
 	error?: string;
 	failedUrl?: string;
@@ -37,9 +37,6 @@ function modifiers(e: MouseEvent | KeyboardEvent) {
 		8 * Number(e.shiftKey)
 	);
 }
-
-const buttonStyle =
-	"flex size-7 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-bg-hover hover:text-fg disabled:opacity-35 disabled:hover:bg-transparent";
 
 export function BrowserView({ sessionId }: { sessionId: string }) {
 	const socket = useRef<WebSocket | null>(null);
@@ -239,7 +236,7 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 			aria-label="Browser"
 		>
 			<form
-				className="flex shrink-0 items-center gap-0.5 border-b border-border-subtle bg-bg-surface/50 px-2 py-1.5"
+				className="view-toolbar pl-2!"
 				onSubmit={(event) => {
 					event.preventDefault();
 					const value = input.current!.value.trim();
@@ -257,36 +254,36 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 			>
 				<button
 					type="button"
-					className={buttonStyle}
+					className="toolbar-button"
 					title="Back"
 					aria-label="Back"
 					disabled={!ready || !page.back}
 					onClick={() => send({ type: "back" })}
 				>
-					<ArrowLeft size={14} />
+					<ArrowLeft size={16} />
 				</button>
 				<button
 					type="button"
-					className={buttonStyle}
+					className="toolbar-button"
 					title="Forward"
 					aria-label="Forward"
 					disabled={!ready || !page.forward}
 					onClick={() => send({ type: "forward" })}
 				>
-					<ArrowRight size={14} />
+					<ArrowRight size={16} />
 				</button>
 				<button
 					type="button"
-					className={buttonStyle}
+					className="toolbar-button"
 					title="Reload"
 					aria-label="Reload"
 					disabled={!ready || (!page.url && !page.failedUrl)}
 					onClick={() => send({ type: "reload" })}
 				>
 					{page?.loading ? (
-						<Loader2 className="animate-spin" size={14} />
+						<Loader2 className="animate-spin" size={16} />
 					) : (
-						<RotateCw size={13} />
+						<RotateCw size={15} />
 					)}
 				</button>
 				<input
@@ -294,11 +291,11 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 					type="text"
 					inputMode="url"
 					aria-label="Browser address"
-					placeholder="Enter a URL"
+					placeholder="Type a URL"
 					autoComplete="off"
 					spellCheck={false}
 					autoCapitalize="off"
-					className="mx-1 h-7 min-w-0 flex-1 rounded-md border border-border-subtle bg-bg px-2.5 text-xs text-fg outline-none placeholder:text-fg-dim focus:border-accent"
+					className="ml-1 h-7 min-w-0 flex-1 rounded-lg bg-bg-surface px-3 text-[13px] text-fg outline-none placeholder:text-fg-dim focus:bg-bg-hover"
 					value={draft ?? (page?.url || page?.failedUrl || "")}
 					onChange={(event) => {
 						setDraft(event.target.value);
@@ -393,15 +390,16 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 					/>
 				</div>
 				{(!ready || !page.url) && (
-					<div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-5 text-center text-xs text-fg-dim">
-						<Globe2 size={26} strokeWidth={1.4} />
-						<span className="text-sm font-medium text-fg-muted">Scout</span>
+					<div className="absolute inset-0">
 						{disconnected ? (
-							<>
-								<span role="alert">{disconnected}</span>
+							<PanelEmptyState
+								icon={Globe}
+								title="Browser disconnected"
+								hint={<span role="alert">{disconnected}</span>}
+							>
 								<button
 									type="button"
-									className="rounded bg-bg-hover px-3 py-1.5 text-fg"
+									className="h-8 rounded-lg bg-bg-hover px-3 text-[13px] text-fg hover:bg-bg-active"
 									onClick={() => {
 										setPage(undefined);
 										setDisconnected("");
@@ -410,15 +408,19 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 								>
 									Reconnect
 								</button>
-							</>
-						) : !page ? (
-							"Connecting…"
-						) : page.loading ? (
-							"Loading…"
-						) : page.shared ? (
-							"Enter a URL or ask Wingman to open a page."
+							</PanelEmptyState>
 						) : (
-							"Enter a URL to browse. Agent control is unavailable in this chat."
+							<PanelEmptyState
+								icon={Globe}
+								title="Browse the web"
+								hint={
+									!page
+										? "Connecting…"
+										: page.loading
+											? "Loading…"
+											: "Type a URL to open a site."
+								}
+							/>
 						)}
 					</div>
 				)}

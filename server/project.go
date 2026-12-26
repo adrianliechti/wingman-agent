@@ -61,10 +61,10 @@ type Project struct {
 	changesMu        sync.Mutex
 	changesOnce      sync.Once
 	changesets       map[string]*changeset
-	storageRoot      string  // the repository that keeps its builtin journals, while its folder tells
-	window           *Server // web adapter for a secondary project, published under host.mu
-	windowRequests   int     // open scoped HTTP requests and WebSockets, protected by host.mu
-	temporary        func()  // removes a temporary chat's folder as the project closes; nil for any other project
+	storageRoot      string         // the repository that keeps its builtin journals, while its folder tells
+	window           *Server        // web adapter for this project, published under host.mu
+	windowRequests   int            // open scoped HTTP requests and WebSockets, protected by host.mu
+	sessionFolder    *sessionFolder // held only for desktop sessions without a user-selected folder
 }
 
 // newProject starts a project's resources under the host's lifetime.
@@ -85,10 +85,13 @@ func (h *Host) newProject(workDir string) (_ *Project, err error) {
 			s.close()
 		}
 	}()
-	if dir, err := filepath.Abs(workDir); err == nil && isTemporary(canonicalPath(dir)) {
-		workDir = canonicalPath(dir)
-		if s.temporary, err = claimTemporary(workDir); err != nil {
+	if dir, err := filepath.Abs(workDir); err == nil {
+		s.sessionFolder, err = claimSessionFolder(canonicalPath(dir))
+		if err != nil {
 			return nil, err
+		}
+		if s.sessionFolder != nil {
+			workDir = s.sessionFolder.dir
 		}
 	}
 	ws, err := code.NewWorkspace(workDir)
@@ -163,7 +166,9 @@ func (p *Project) beginOperation() bool {
 	return true
 }
 
-func (s *Project) close() {
+func (s *Project) close() { _ = s.finish(false) }
+
+func (s *Project) finish(deleteFiles bool) (err error) {
 	s.closeOnce.Do(func() {
 		if s.cancel != nil {
 			s.cancel()
@@ -210,13 +215,11 @@ func (s *Project) close() {
 		if s.checkout != nil {
 			s.checkout.Release()
 		}
-		if s.temporary != nil {
-			if s.host != nil {
-				s.host.forgetTemporary(s.dir)
-			}
-			s.temporary()
+		if s.sessionFolder != nil {
+			err = s.sessionFolder.close(deleteFiles)
 		}
 	})
+	return err
 }
 
 // attach makes a project and its saved sessions reachable through the host.
@@ -282,12 +285,6 @@ func (p *Project) availableLocked() bool {
 // Caller holds host.mu.
 func (p *Project) detachLocked() {
 	p.stop()
-	p.unlistLocked()
-}
-
-// unlistLocked takes the project and its sessions out of the host, so that no
-// client reaches them, while its work keeps its context. Caller holds host.mu.
-func (p *Project) unlistLocked() {
 	if p.host.projects[p.dir] == p {
 		delete(p.host.projects, p.dir)
 	}

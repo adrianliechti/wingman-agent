@@ -2,20 +2,19 @@ import type { ErrorInfo } from "react";
 import { FolderX } from "lucide-react";
 import { ErrorPanel } from "./components/ErrorScreen";
 
-/** A window that names a project its host cannot open, such as a link to a
- * folder that is gone. It offers the way back that a desktop window lacks. */
+/** A window that could not start a session or open the requested project. */
 export function ProjectUnavailable({
 	project,
 	error,
 }: {
-	project: string;
+	project: string | null;
 	error: Error;
 }) {
-	let name = project;
+	let name = project || "New session";
 	try {
 		// The address names a file URI or a path, with either kind of slash.
 		name = decodeURIComponent(
-			project
+			name
 				.replace(/[\\/]+$/, "")
 				.split(/[\\/]/)
 				.pop()!,
@@ -43,9 +42,13 @@ export function ProjectUnavailable({
 				<button
 					type="button"
 					className="mt-1 min-h-8 cursor-pointer rounded-md border border-border px-3 text-[12px] text-fg hover:bg-bg-hover"
-					onClick={() => location.assign("/")}
+					onClick={() => (project ? location.assign("/") : location.reload())}
 				>
-					Back to start
+					{!project
+						? "Try again"
+						: window.shell
+							? "New session"
+							: "Back to start"}
 				</button>
 			</section>
 		</div>

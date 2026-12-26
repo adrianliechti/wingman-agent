@@ -155,11 +155,14 @@ func (p *Project) buildChangeset(diffs []changes.FileDiff, editing map[string]bo
 			edit.After = &types.FileEditSide{Uri: p.fileURI(diff.Path), Content: contentRef(diff.Modified, contentType)}
 		}
 		var added, removed int64
+		inHunk := false
 		for line := range strings.SplitSeq(diff.Patch, "\n") {
-			if strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++") {
+			switch {
+			case strings.HasPrefix(line, "@@ "):
+				inHunk = true
+			case inHunk && strings.HasPrefix(line, "+"):
 				added++
-			}
-			if strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---") {
+			case inHunk && strings.HasPrefix(line, "-"):
 				removed++
 			}
 		}
