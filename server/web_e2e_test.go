@@ -19,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/remote"
+	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -238,6 +240,14 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			emitE2ETextResponse(w, "msg_no_browser", "No browser available.")
+		case strings.Contains(string(body), "chat context question"):
+			answer := "No chat arrived."
+			if strings.Contains(string(body), "attached_chat") && strings.Contains(string(body), "chat context source") {
+				answer = "The attached chat arrived."
+			}
+			emitE2ETextResponse(w, "msg_chat_context", answer)
+		case strings.Contains(string(body), "chat context source"):
+			emitE2ETextResponse(w, "msg_chat_source", "The heron flies at dawn.")
 		case strings.Contains(string(body), "voice conversation fixture"):
 			var request struct{ Model string }
 			if json.Unmarshal(body, &request) != nil || request.Model != "gpt-5.4" {
@@ -508,6 +518,24 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	if err := os.Mkdir(otherProject, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// Real saved changes, independent of the other browser tests' workspace.
+	worktreeProject := t.TempDir()
+	writeWorktreeFile(t, worktreeProject, "readme.txt", "Original heading\n")
+	writeWorktreeFile(t, worktreeProject, "notes.txt", "Keep this note\n")
+	testenv.InitRepository(t, worktreeProject)
+	child, err := worktree.Open(ctx, worktreeProject, "abcde123-9876")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Close()
+	if _, err := child.Create(ctx); err != nil {
+		t.Fatal(err)
+	}
+	writeWorktreeFile(t, child.Dir, "readme.txt", "Updated heading\n")
+	writeWorktreeFile(t, child.Dir, "notes.txt", "Review this note\n")
+	if _, err := child.Collect(ctx); err != nil {
+		t.Fatal(err)
+	}
 	web := httptest.NewServer(app)
 	defer web.Close()
 	relay := remote.NewRelay("test-token")
@@ -534,6 +562,7 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 		"E2E_CONTROL_URL="+modelServer.URL,
 		"E2E_WORKSPACE="+workDir,
 		"E2E_OTHER_PROJECT="+otherProject,
+		"E2E_WORKTREE_PROJECT="+worktreeProject,
 		"E2E_RELAY_URL="+relayWeb.URL,
 		"E2E_PAIR_URL="+pairURL,
 	)

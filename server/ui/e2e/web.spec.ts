@@ -27,7 +27,7 @@ import {
 } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { createHash } from "node:crypto";
-import { realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -3189,17 +3189,61 @@ test("keeps composer pickers visible in a constrained window", async ({
 		});
 	});
 	await composer(page);
-	await page.getByTitle("Add file context").click();
+	await page.getByTitle("Add context").click();
 
-	const picker = page.getByRole("dialog", { name: "Find a file" });
+	const picker = page.getByRole("dialog", { name: "Find a file or chat" });
 	await expect(picker).toBeVisible();
-	await expect(picker.getByPlaceholder("Search files…")).toBeFocused();
+	await expect(
+		picker.getByPlaceholder("Search files and chats…"),
+	).toBeFocused();
 	await expect(
 		picker.getByRole("button", { name: "Attach image from your computer" }),
 	).toBeVisible();
 	await expectFloatingInViewport(page, picker);
 	await page.keyboard.press("Escape");
 	await expect(picker).toBeHidden();
+});
+
+test("adds another chat as context for a message", async ({ page }) => {
+	const input = await composer(page);
+	await input.fill("chat context source");
+	await input.press("Enter");
+	await expect(page.getByText("The heron flies at dawn.")).toBeVisible();
+
+	await openNewChat(page);
+	const next = page
+		.getByPlaceholder("Message Wingman…")
+		.filter({ visible: true });
+	await expect(next).toHaveValue("");
+	const add = page.getByTitle("Add context").filter({ visible: true });
+	await add.click();
+	const picker = page.getByRole("dialog", { name: "Find a file or chat" });
+	await picker
+		.getByPlaceholder("Search files and chats…")
+		.fill("context source");
+	await picker.getByRole("button", { name: /chat context source/ }).click();
+	await expect(picker).toBeHidden();
+	const chip = page
+		.getByTitle("Chat: chat context source")
+		.filter({ visible: true });
+	await expect(chip).toHaveCount(1);
+	await chip.getByRole("button", { name: "Remove attachment" }).click();
+	await expect(chip).toHaveCount(0);
+
+	// The keyboard picks it as well.
+	await add.click();
+	await picker
+		.getByPlaceholder("Search files and chats…")
+		.fill("context source");
+	await expect(
+		picker.getByRole("button", { name: /chat context source/ }),
+	).toBeVisible();
+	await page.keyboard.press("Enter");
+	await expect(chip).toHaveCount(1);
+	await next.fill("chat context question");
+	await next.press("Enter");
+	await expect(page.getByText("The attached chat arrived.")).toBeVisible();
+	await expect(chip).toHaveCount(1);
 });
 
 test("discovers new agents after earlier tasks finish during the same turn", async ({
@@ -3920,7 +3964,7 @@ test("composer hides mode then model as session history narrows the chat", async
 		await expect(model).toBeVisible({ visible: showModel });
 		await expect(harness).toBeVisible();
 		await expect(input).toHaveValue("Keep this draft while resizing");
-		await expect(composerBox.getByTitle("Add file context")).toBeVisible();
+		await expect(composerBox.getByTitle("Add context")).toBeVisible();
 		await expect(composerBox.getByTitle("Send (Enter)")).toBeEnabled();
 		await expect
 			.poll(() =>
@@ -6975,5 +7019,212 @@ test.describe("session list on the host", () => {
 			await expectOpen(page, first, "render markdown first");
 			await openSessions(page);
 		}
+	});
+});
+
+test.describe("worktree controls", () => {
+	test.use({ extraHTTPHeaders: {} });
+
+	async function openWorktrees(page: Page) {
+		await page
+			.getByRole("tablist", { name: "Side panel views" })
+			.getByRole("tab", { name: "Changes", exact: true })
+			.click();
+		await page.getByRole("button", { name: "Worktrees", exact: true }).click();
+		const dialog = page.getByRole("dialog", { name: "Worktrees", exact: true });
+		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
+		return dialog;
+	}
+
+	test.describe("phone", () => {
+		test.use({
+			viewport: { width: 390, height: 700 },
+			hasTouch: true,
+			isMobile: true,
+			colorScheme: "dark",
+		});
+		test("opens a saved agent diff from the sessions menu", async ({
+			page,
+		}) => {
+			const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+			await page.goto(`/?project=${encodeURIComponent(dir)}`);
+			await page
+				.getByRole("button", { name: "Show sessions", exact: true })
+				.click();
+			await page
+				.getByRole("button", { name: "Worktrees", exact: true })
+				.click();
+			const dialog = page.getByRole("dialog", {
+				name: "Worktrees",
+				exact: true,
+			});
+			await expect(dialog.getByText("abcde123-9876")).toBeVisible();
+			await dialog.getByRole("button", { name: "Review", exact: true }).click();
+			await expect(dialog.locator(".monaco-diff-editor")).toBeVisible();
+			await expect(
+				dialog.getByRole("button", { name: "Apply 2 files" }),
+			).toBeInViewport();
+			await dialog.getByRole("button", { name: "Back to worktrees" }).click();
+			await dialog.getByRole("button", { name: "Close worktrees" }).click();
+			await expect(dialog).toHaveCount(0);
+		});
+	});
+
+	test("opens the worktree browser from New and the command palette", async ({
+		page,
+	}) => {
+		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+		await page.goto(`/?project=${encodeURIComponent(dir)}`);
+		const menu = await openNewMenu(page);
+		await menu.getByRole("menuitem", { name: "Worktree", exact: true }).click();
+		const dialog = page.getByRole("dialog", { name: "Worktrees", exact: true });
+		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(dialog).toHaveCount(0);
+		await page.keyboard.press("Control+k");
+		await page
+			.getByRole("combobox", { name: "Search commands" })
+			.fill("Manage worktrees");
+		await page.getByRole("option", { name: /Manage worktrees/ }).click();
+		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
+	});
+
+	test("excludes unsaved editor changes from the worktree selection", async ({
+		page,
+	}) => {
+		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+		await page.goto(`/?project=${encodeURIComponent(dir)}`);
+		await page.getByRole("treeitem", { name: "notes.txt" }).click();
+		await page.locator(".monaco-editor").click();
+		await page.keyboard.press("Control+End");
+		await page.keyboard.insertText("draft in editor");
+		await expect(
+			page.getByRole("tab", { name: /notes.txt, unsaved changes/ }),
+		).toBeVisible();
+		const dialog = await openWorktrees(page);
+		await dialog.getByRole("button", { name: "Review", exact: true }).click();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply notes.txt" }),
+		).toBeDisabled();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply readme.txt" }),
+		).toBeChecked();
+		await expect(
+			dialog.getByRole("button", { name: "Apply 1 file", exact: true }),
+		).toBeEnabled();
+		await dialog.getByRole("button", { name: "Close worktrees" }).click();
+		await expect(
+			page.getByRole("tab", { name: /notes.txt, unsaved changes/ }),
+		).toBeVisible();
+		expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe(
+			"Keep this note\n",
+		);
+	});
+
+	test("reviews saved edits, applies one file and discards the rest", async ({
+		page,
+	}) => {
+		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+		await page.goto(`/?project=${encodeURIComponent(dir)}`);
+		const dialog = await openWorktrees(page);
+		await expect(dialog.getByText("abcde123-9876")).toBeVisible();
+		await dialog.getByRole("button", { name: "Review", exact: true }).click();
+		await dialog.getByRole("checkbox", { name: "Apply notes.txt" }).uncheck();
+		await dialog.getByRole("button", { name: /readme.txt/ }).click();
+		await expect(dialog.locator(".monaco-diff-editor")).toBeVisible();
+		await dialog
+			.getByRole("button", { name: "Apply 1 file", exact: true })
+			.click();
+		await expect(dialog.getByRole("status")).toContainText("Applied 1 file");
+		expect(await readFile(join(dir, "readme.txt"), "utf8")).toBe(
+			"Updated heading\n",
+		);
+		expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe(
+			"Keep this note\n",
+		);
+		await dialog.getByRole("button", { name: "Review", exact: true }).click();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply notes.txt" }),
+		).toBeVisible();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply readme.txt" }),
+		).toHaveCount(0);
+		await dialog.getByRole("button", { name: "Discard all…" }).click();
+		await dialog.getByRole("button", { name: "Cancel" }).click();
+		await dialog.getByRole("button", { name: "Discard all…" }).click();
+		await dialog.getByRole("button", { name: "Discard changes" }).click();
+		await expect(dialog.getByRole("status")).toContainText("Discarded");
+		await expect(
+			dialog.getByText("abcde123-9876", { exact: true }),
+		).toHaveCount(0);
+	});
+
+	test("creates a named branch, reviews it again after an edit, applies, reopens and removes it", async ({
+		page,
+	}) => {
+		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+		await page.goto(`/?project=${encodeURIComponent(dir)}`);
+		const dialog = await openWorktrees(page);
+		await dialog.getByLabel("Worktree name").fill("../wrong");
+		await expect(
+			dialog.getByRole("button", { name: "Create and open" }),
+		).toBeDisabled();
+		await dialog.getByLabel("Worktree name").fill("login-fix");
+		await dialog.getByRole("button", { name: "Create and open" }).click();
+		await expect(page).toHaveURL(/login-fix/);
+		const linked = new URL(page.url()).searchParams.get("project")!;
+		const draft = join(linked, "branch-only.txt");
+		await writeFile(draft, "first draft\n");
+		await openWorktrees(page);
+		await expect(
+			dialog.getByTitle("wingman/login-fix", { exact: true }),
+		).toBeVisible();
+		await dialog.getByRole("button", { name: "Original workspace" }).click();
+		await expect
+			.poll(() => new URL(page.url()).searchParams.get("project"))
+			.toBe(dir);
+		await openWorktrees(page);
+		await expect(
+			dialog.getByRole("button", { name: "Remove login-fix" }),
+		).toBeDisabled();
+		await dialog.getByRole("button", { name: "Review login-fix" }).click();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply branch-only.txt" }),
+		).toBeChecked();
+		await writeFile(draft, "revised draft\n");
+		const apply = dialog.getByRole("button", {
+			name: "Apply 1 file",
+			exact: true,
+		});
+		await apply.click();
+		await expect(dialog.getByRole("alert")).toContainText(
+			"changed since the preview",
+		);
+		await expect(apply).toBeDisabled();
+		await expect(readFile(join(dir, "branch-only.txt"))).rejects.toThrow(
+			/ENOENT/,
+		);
+		await dialog.getByRole("button", { name: "Refresh worktrees" }).click();
+		await expect(apply).toBeEnabled();
+		await apply.click();
+		await expect(dialog.getByRole("status")).toContainText("Applied 1 file");
+		expect(await readFile(join(dir, "branch-only.txt"), "utf8")).toBe(
+			"revised draft\n",
+		);
+		expect(await readFile(draft, "utf8")).toBe("revised draft\n");
+		await unlink(draft);
+		await dialog.getByRole("button", { name: "Open", exact: true }).click();
+		await expect(page).toHaveURL(/login-fix/);
+		await openWorktrees(page);
+		await dialog.getByRole("button", { name: "Original workspace" }).click();
+		await expect
+			.poll(() => new URL(page.url()).searchParams.get("project"))
+			.toBe(dir);
+		await openWorktrees(page);
+		await dialog.getByRole("button", { name: "Remove login-fix" }).click();
+		await dialog.getByRole("button", { name: "Remove worktree" }).click();
+		await expect(dialog.getByRole("status")).toContainText(
+			"Removed worktree login-fix",
+		);
 	});
 });

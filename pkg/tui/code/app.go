@@ -64,6 +64,9 @@ type App struct {
 	footerHint string
 	toast      *toast
 
+	branch   string
+	branchAt time.Time
+
 	showWelcome bool
 
 	editor  *Editor
@@ -123,6 +126,7 @@ type App struct {
 
 	pendingContent []harness.Content
 	pendingFiles   []string
+	pendingChats   []code.ChatRef
 
 	// Clipboard functions are injectable so UI behavior can be tested without
 	// reading from or writing to the host clipboard.
@@ -430,7 +434,7 @@ func (a *App) deliverTaskResults(sessionID string, batch []task.Event) {
 	}
 
 	first := batch[0]
-	id := fmt.Sprintf("task-%s-%d", first.ID, first.Seq)
+	id := "task-" + first.Key()
 
 	_, err := a.turns.Submit(a.ctx, sessionID, code.TurnInput{
 		ID:     id,
@@ -703,6 +707,7 @@ func (a *App) Run() error {
 	}
 
 	a.startTaskPump()
+	a.refreshBranch(time.Now())
 
 	a.invalidate()
 	a.render()
@@ -757,6 +762,7 @@ func (a *App) Run() error {
 			a.expireQuitGate(now)
 			a.expireToast(now)
 			a.expireUsage(now)
+			a.refreshBranch(now)
 			a.pollDiffPanel(false)
 			a.flushDraftWhenIdle(now)
 			if a.getPhase() != PhaseIdle {
@@ -1274,7 +1280,7 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 				a.cancelStream()
 				return
 			}
-			if a.editor.Text() != "" || len(a.pendingContent) > 0 || len(a.pendingFiles) > 0 {
+			if a.editor.Text() != "" || len(a.pendingContent) > 0 || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
 				a.disarmQuitGate()
 				a.editor.SetText("")
 				a.clearPendingContent()
@@ -1468,6 +1474,7 @@ func (a *App) cancelStream() {
 func (a *App) clearPendingContent() {
 	a.pendingContent = nil
 	a.pendingFiles = nil
+	a.pendingChats = nil
 }
 
 func (a *App) countPendingImages() int {

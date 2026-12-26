@@ -41,12 +41,18 @@ func TestParseDefinitionDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("model = %q, want concrete model id dropped", def.Model)
 	}
 
+	def, err = ParseDefinition("---\nname: builder\ndescription: d\nisolation: worktree\n---\nbody")
+	if err != nil || !def.Isolated {
+		t.Fatalf("isolated definition = %+v, %v", def, err)
+	}
+
 	cases := []struct{ name, data string }{
 		{"missing name", "---\ndescription: d\n---\nbody"},
 		{"invalid name", "---\nname: Not A Slug\ndescription: d\n---\nbody"},
 		{"missing description", "---\nname: x\n---\nbody"},
 		{"missing body", "---\nname: x\ndescription: d\n---\n"},
 		{"unknown access", "---\nname: x\ndescription: d\naccess: sudo\n---\nbody"},
+		{"unknown isolation", "---\nname: x\ndescription: d\nisolation: container\n---\nbody"},
 		{"no frontmatter", "just a prompt"},
 		{"horizontal rule not at start", "intro\n---\nname: x\ndescription: d\n---\nbody"},
 		{"unclosed frontmatter", "---\nname: x\ndescription: d\nbody"},

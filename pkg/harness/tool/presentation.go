@@ -139,6 +139,16 @@ var presentationSpecs = indexPresentationSpecs([]presentationSpec{
 		title: "Follow up with agent", omit: []string{"id", "message"}, derivedHint: "extract",
 	},
 	{
+		names: []string{"agent_message"},
+		title: "Message agent", omit: []string{"to", "message"}, derivedHint: "extract",
+	},
+	{names: []string{"chat_list"}, title: "Search chats", primary: []string{"query"}},
+	{names: []string{"chat_read"}, title: "Read chat", primary: []string{"id"}},
+	{
+		names: []string{"agent_apply"},
+		title: "Apply agent changes", omit: []string{"id"}, derivedHint: "extract",
+	},
+	{
 		names: []string{"agent_stop", "task_stop", "Stop agent"},
 		title: "Stop agent", omit: []string{"id"}, derivedHint: "extract",
 	},

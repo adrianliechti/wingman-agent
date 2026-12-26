@@ -2,14 +2,14 @@
 
 Backlog from comparing against Claude Code 2.1.330 (CC), Codex CLI 0.171 (Codex),
 Antigravity App 2.34 / CLI 1.5.12 (AG) and Pi 1.6 (Pi), plus VS Code and Cursor
-for the editor. Last refreshed 2026-11-21.
+for the editor. Last refreshed 2026-12-26.
 
 ## Next
 
 1. **Auto-review follow-ups** — read-only investigation tools for the reviewer (inspect an `rm` target, git remotes, search the conversation, list and search files); `/approve` one retry of a recent denial; reviewer status in the UI (Codex, AG); a setup that drafts `review.extraPolicy` from the project and recent sessions (CC `/auto-mode-setup`).
 2. **Permission rules** — declarative allow/ask/deny with `tool(pattern)`, deny > ask > allow; grants double as sandbox config; a grant for one path lasts the conversation or is saved, and covers its subagents (AG).
 3. **Sandbox follow-ups** — plan mode and read-only subagents use a read-only sandbox (CC, Codex, AG); set aside unexpected entries a sandboxed command leaves in `.git`, which could run outside the sandbox as hooks (CC); hide more credential stores by default, such as `~/.config`, `~/.docker`, `~/.kube` and `.git-credentials`, while tool settings stay readable (AG).
-4. **Worktree isolation** — per subagent and per session, `.worktreeinclude`, merge-back (CC, Codex, AG); refuse removing a worktree that still has running work or unsaved changes (CC).
+4. **Worktree follow-ups** — start a session in a worktree from the web UI and the desktop app; list and apply an agent's pending changes there ([docs](docs/agents.md#worktrees) cover what the CLI and the agent do today).
 5. **`/goal`** — persisted objective, independent evaluator decides "done", token/time budget (CC, Codex, AG).
 6. **Session ergonomics** — edit-earlier-message-and-fork, rename + content search (CC, Codex, AG); `/btw` gets read-only tools and follow-up questions, and reaches the web UI (AG, Codex); fork a session whose folder is gone into the current one (Pi).
 7. **MCP context cost** — tool search / deferred schemas (CC, Codex, Pi); exposure per server: direct, deferred or code mode only (Pi); a call to a tool not loaded yet returns its schema (CC). Code mode ([docs](docs/code-mode.md)) keeps intermediate results out of context; next, drop MCP schemas from the tool list and let scripts look signatures up, as Pi's `searchTools()` and `describeNamespace()` do.
@@ -25,7 +25,8 @@ for the editor. Last refreshed 2026-11-21.
 - **Memory** — `/learn` proposes a memory/rule/skill diff the user approves (AG); list/delete UI.
 - **Plan → implement** — start implementation in a fresh context with the full approved plan, show context usage first (Codex); optionally on a faster model, as AG's Orchestrator plans with one model and implements with another.
 - **Advisor** — let the agent consult the `complex` model mid-turn (CC).
-- **Monitor** — stream background command output as events instead of polling; long MCP calls go background as MCP tasks and report back (CC).
+- **Monitor** — [watched commands](docs/agents.md#monitor-a-command) wake the agent on matching output; next, long MCP calls go background as MCP tasks and report back (CC).
+- **Chats** — agents of separate sessions write to each other, as Codex's `send_message_to_thread`, only when the user asks for it.
 - **Subagents** — approvals bubble up to parent, and a grant covers the session's other agents (AG); user can `@`-message a running or finished subagent (CC, AG); model and effort per subagent, shown in `/agents` (CC, AG); spawn/concurrency caps (AG, CC).
 - **Cache-aware context** — idle compaction before cache TTL (CC) or cost-aware cache warming during long tool runs and idle time (Pi); warn before resuming a long session whose cache expired (CC); a notice when the provider misses the cache or drops cached reasoning (Pi); cache hit stats in `/context` (CC).
 - **Cost** — per-model pricing in footer and `/usage` (CC, Codex, AG, Pi).

@@ -40,7 +40,7 @@ func (a *App) renderComposerSparkle(lines []string, cursor inline.Pos, width int
 	if a.popup != nil || a.overlay != nil || a.askActive || a.promptActive || a.selecting || a.selActive {
 		return
 	}
-	if len(a.editor.value) > 0 || len(a.pendingContent) > 0 || len(a.pendingFiles) > 0 {
+	if len(a.editor.value) > 0 || len(a.pendingContent) > 0 || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
 		return
 	}
 	end := max(width-len(cellIndent), 0)

@@ -429,7 +429,7 @@ func TestModelOverridePinsInheritedEffort(t *testing.T) {
 
 func TestRestoredChildKeepsAutoEffort(t *testing.T) {
 	parent := &harness.Config{Effort: func() string { return "max" }}
-	runner, err := newSubagentRunner(parent, subagentTypes["explore"], durableSpec{
+	runner, err := newSubagentRunner(parent, nil, subagentTypes["explore"], durableSpec{
 		Version: durableSpecVersion, AgentID: "child", AgentType: "explore", Model: "child-model", Effort: "",
 	}, harness.State{})
 	if err != nil {
@@ -473,7 +473,7 @@ func TestDelegatedAgentPinsCatalogButKeepsParentPolicyLive(t *testing.T) {
 		return nil, nil
 	}}
 	parent.Resources = closeFunc(func() error { t.Fatal("child closed parent resources"); return nil })
-	runner, err := newSubagentRunner(parent.Config, subagentType{AllowTool: allowNonAgentTool}, durableSpec{
+	runner, err := newSubagentRunner(parent.Config, nil, subagentType{AllowTool: allowNonAgentTool}, durableSpec{
 		Version: durableSpecVersion, AgentID: "child", AgentType: "test", Schema: map[string]any{"type": "string"},
 	}, harness.State{})
 	if err != nil {

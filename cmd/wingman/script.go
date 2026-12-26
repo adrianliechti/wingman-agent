@@ -34,12 +34,16 @@ type scriptOptions struct {
 	Debug     bool
 	Ephemeral bool
 	Resume    bool
+	Worktree  string
 	// Context is a note for the model that is not part of the prompt.
 	Context string
 }
 
 // stdinNoticeDelay is how long exec reads stdin before saying that it does.
 const stdinNoticeDelay = 2 * time.Second
+
+// scriptRunNote corrects what tools promise in a session that goes on.
+const scriptRunNote = "This run ends with your final message, and no notification reaches you in it: neither from background agents and commands nor from notify_on or schedules. Collect the results the task needs with agent_wait and exec_session before you finish. Commands and agents that still run then are stopped."
 
 func execCommand() *cli.Command {
 	return &cli.Command{
@@ -53,6 +57,7 @@ func execCommand() *cli.Command {
 		Flags: []cli.Flag{
 			cli.StringFlag{Name: "agent", Aliases: []string{"a"}, Value: code.BuiltinAgentName, Usage: agentUsage},
 			cli.StringFlag{Name: "cd", Aliases: []string{"C"}, Usage: "Use `PATH` as the workspace root"},
+			cli.StringFlag{Name: "worktree", Aliases: []string{"w"}, Usage: worktreeUsage},
 			cli.StringFlag{Name: "model", Aliases: []string{"m"}, Usage: "Override the `MODEL` for this session"},
 			cli.StringFlag{Name: "effort", Usage: "Override the reasoning effort `LEVEL`"},
 			cli.StringFlag{Name: "schema", Usage: "Require a response matching the JSON Schema at `PATH`"},
@@ -77,6 +82,7 @@ func scriptOptionsFrom(cmd *cli.Command) (scriptOptions, error) {
 		Model:     cmd.String("model"),
 		Effort:    cmd.String("effort"),
 		WorkDir:   cmd.String("cd"),
+		Worktree:  cmd.String("worktree"),
 		Schema:    cmd.String("schema"),
 		JSON:      cmd.Bool("json"),
 		Debug:     cmd.Bool("debug"),
@@ -139,6 +145,11 @@ func runExec(ctx context.Context, cmd *cli.Command) (err error) {
 	if err != nil {
 		return err
 	}
+	wd, leave, err := enterWorktree(ctx, wd, opts.Worktree, cmd.ErrWriter)
+	if err != nil {
+		return err
+	}
+	defer leave("")
 	opts.WorkDir = wd
 	host, err := newAgentHost(ctx, wd, opts.Agent)
 	if err != nil {
@@ -147,9 +158,11 @@ func runExec(ctx context.Context, cmd *cli.Command) (err error) {
 	defer func() { err = errors.Join(err, host.Close()) }()
 
 	if host.builtin {
-		if opts.Context, err = connectMCP(ctx, host.workspace, cmd.ErrWriter); err != nil {
+		note, err := connectMCP(ctx, host.workspace, cmd.ErrWriter)
+		if err != nil {
 			return err
 		}
+		opts.Context = strings.TrimSpace(scriptRunNote + "\n\n" + note)
 	}
 	return executeScript(ctx, host.agent, opts, prompt, cmd.Writer, cmd.ErrWriter)
 }

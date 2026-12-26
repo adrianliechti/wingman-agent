@@ -13,7 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
+	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 )
 
 const (
@@ -226,7 +226,12 @@ func loadGitignore(ctx context.Context, fsys fs.FS, domain []string) ([]gitignor
 	if len(domain) > 0 {
 		gitignorePath = pathpkg.Join(append(domain, ".gitignore")...)
 	}
+	return ReadIgnoreFile(ctx, fsys, gitignorePath, domain)
+}
 
+// ReadIgnoreFile reads Git-style patterns relative to the given directory.
+// A missing file contributes no rules.
+func ReadIgnoreFile(ctx context.Context, fsys fs.FS, gitignorePath string, domain []string) ([]gitignore.Pattern, error) {
 	info, err := fs.Stat(fsys, gitignorePath)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil

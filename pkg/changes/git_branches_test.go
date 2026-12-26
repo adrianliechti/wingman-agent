@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/transport"
 )
 
 func TestNativeBranchesCreateCheckoutAndProtectChanges(t *testing.T) {
@@ -214,7 +214,7 @@ func TestCredentialHelperProvidesHTTPAuth(t *testing.T) {
 	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	endpoint, err := transport.NewEndpoint("https://example.com/owner/repo.git")
+	endpoint, err := transport.ParseURL("https://example.com/owner/repo.git")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +224,30 @@ func TestCredentialHelperProvidesHTTPAuth(t *testing.T) {
 	}
 	if credential.username != "system-user" || credential.password != "system-token" {
 		t.Fatal("credential helper result was not used")
+	}
+}
+
+func TestNamedCredentialHelperWithoutGitOrShellOnPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test helper uses a POSIX shebang")
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	script := `#!/bin/sh
+[ "$#" = 4 ] && [ "$1" = "--label" ] && [ "$2" = "two words" ] && [ "$3" = "" ] && [ "$4" = get ] || exit 1
+read -r protocol
+[ "$protocol" = "protocol=https" ] || exit 2
+printf 'username=test\npassword=ok\n\n'
+`
+	if err := os.WriteFile(filepath.Join(dir, "git-credential-test"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	output, err := runCredentialHelper(t.Context(), `test --label 'two words' ""`, "protocol=https\n\n")
+	if err != nil || string(output) != "username=test\npassword=ok\n\n" {
+		t.Fatalf("helper result: %q, %v", output, err)
+	}
+	if _, err := runCredentialHelper(t.Context(), `"" test`, ""); err == nil || err.Error() != "invalid Git credential helper" {
+		t.Fatalf("empty helper name: %v", err)
 	}
 }
 
@@ -243,7 +267,7 @@ func TestCredentialHelpersSupportQuotedPathsAndAccumulateUsername(t *testing.T) 
 	if err := os.WriteFile(passwordHelper, []byte("#!/bin/sh\nprintf 'password=system-token\\n\\n'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	endpoint, err := transport.NewEndpoint("https://example.com/owner/repo.git")
+	endpoint, err := transport.ParseURL("https://example.com/owner/repo.git")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +290,7 @@ func TestCredentialHelperFailureDoesNotExposeCommandOrStderr(t *testing.T) {
 		t.Skip("test helper uses a POSIX shell")
 	}
 	const secret = "do-not-expose-this-token"
-	endpoint, err := transport.NewEndpoint("https://example.com/owner/repo.git")
+	endpoint, err := transport.ParseURL("https://example.com/owner/repo.git")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +303,7 @@ func TestCredentialHelperFailureDoesNotExposeCommandOrStderr(t *testing.T) {
 }
 
 func TestCredentialScopePathUsesDirectoryBoundary(t *testing.T) {
-	endpoint, err := transport.NewEndpoint("https://example.com/barry/repo.git")
+	endpoint, err := transport.ParseURL("https://example.com/barry/repo.git")
 	if err != nil {
 		t.Fatal(err)
 	}

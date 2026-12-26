@@ -12,6 +12,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/codemode"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/elicitation"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fetch"
@@ -21,6 +22,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/subagent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/websearch"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 )
 
 type sessionLock struct {
@@ -173,7 +175,11 @@ func (s *sessionState) configureTools() error {
 	s.resources.execManager = shell.NewExecManager(func(e shell.ExecExit) {
 		s.resources.tasks.Publish(execExitEvent(e))
 	})
+	s.resources.execManager.OnOutput(func(e shell.ExecOutput) {
+		s.resources.tasks.Publish(execOutputEvent(e))
+	})
 	s.freshness = fs.NewFreshness(ws.Root)
+	s.git.start(ws.RootPath)
 	s.schedules = schedule.NewFileStore(filepath.Join(artifactDir, "schedules"))
 
 	shellOpts := &shell.Options{
@@ -184,7 +190,7 @@ func (s *sessionState) configureTools() error {
 		SharedTemp:         a.cfg.SandboxTemp,
 		DisableLoopback:    a.cfg.DisableSandboxLoopback,
 		ReadCredentials:    a.cfg.SandboxCredentials,
-		ExtraWritableRoots: []string{ws.MemoryPath},
+		ExtraWritableRoots: append([]string{ws.MemoryPath}, linkedGitRoots(ws.RootPath)...),
 	}
 	if ws.MemoryPath != "" {
 		s.fileWriteRoots = append(s.fileWriteRoots, ws.MemoryPath)
@@ -198,12 +204,20 @@ func (s *sessionState) configureTools() error {
 		Freshness:         s.freshness,
 	})
 	if !a.cfg.DisableShell {
-		execTools := shell.ExecTools(s.resources.execManager, ws.RootPath, elicit, shellOpts)
-		tools = append(tools, fs.WrapWithWorkspaceSnapshot(ws.Root, execTools)...)
+		execTools := func(opts *shell.Options) []tool.Tool {
+			tools := shell.ExecTools(s.resources.execManager, ws.RootPath, elicit, opts)
+			return s.git.wrap(fs.WrapWithWorkspaceSnapshot(ws.Root, tools))
+		}
+		tools = append(tools, execTools(shellOpts)...)
+		// Notifications go to the session's agent, not to one it launched.
+		childOpts := *shellOpts
+		childOpts.NoOutputWatch = true
+		s.childExecTools = ws.WithLanguageSync(execTools(&childOpts))
 	}
 	tools = ws.WithLanguageSync(tools)
 	tools = append(tools, schedule.Tools(s.schedules, s.scriptOptions)...)
 	tools = append(tools, elicitation.Tools(elicit)...)
+	tools = append(tools, s.chatTools()...)
 	if !a.cfg.DisableWebFetch {
 		tools = append(tools, fetch.Tools(elicit)...)
 	}
@@ -212,13 +226,18 @@ func (s *sessionState) configureTools() error {
 	}
 	tools = append(tools, codemode.Tools(nil)...)
 	subagentCfg := sessionCfg.Clone()
-	subagentCfg.Tools = s.catalogTools
+	subagentCfg.Tools = s.subagentTools
 	subagentCfg.FilterTools = s.subagentFilterTools
-	s.tools = append(tools, subagent.ToolsWithOptions(subagentCfg, subagent.Options{
+	options := subagent.Options{
 		SharedContext:  s.subagentContext,
 		Tasks:          s.resources.tasks,
 		Custom:         subagent.Discover(ws.RootPath),
 		ParentMessages: s.harness.MessagesSnapshot,
-	})...)
+	}
+	if worktree.Available(ws.RootPath) {
+		options.Isolate = s.isolate
+		tools = append(tools, ws.WithLanguageSync([]tool.Tool{s.applyTool()})...)
+	}
+	s.tools = append(tools, subagent.ToolsWithOptions(subagentCfg, options)...)
 	return nil
 }

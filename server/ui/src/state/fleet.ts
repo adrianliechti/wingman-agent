@@ -129,6 +129,30 @@ export const fleetSessions = once(
 		summaries.map(fleetSession),
 );
 
+export type ChatHit = { id: string; title: string; modifiedAt: string };
+
+/** The chats a message can take as context, newest first: every chat of the
+ * host but the message's own, and archived ones only when searched for. */
+export function contextChats(
+	sessions: readonly FleetSession[],
+	own: string | undefined,
+	query: string,
+	limit: number,
+): ChatHit[] {
+	const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+	const hits: ChatHit[] = [];
+	for (const session of newestSessions(sessions)) {
+		if (session.archived && words.length === 0) continue;
+		for (const { id, title } of [session, ...session.forks]) {
+			if (hits.length === limit) return hits;
+			const name = title.toLowerCase();
+			if (id !== own && words.every((word) => name.includes(word)))
+				hits.push({ id, title, modifiedAt: session.modifiedAt });
+		}
+	}
+	return hits;
+}
+
 /** A list's sessions, newest first. */
 export const newestSessions = once(
 	(sessions: readonly FleetSession[]): readonly FleetSession[] =>

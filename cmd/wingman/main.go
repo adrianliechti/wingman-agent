@@ -37,6 +37,7 @@ func command() cli.Command {
 			cli.BoolFlag{Name: "continue", Aliases: []string{"c"}, ActionOnly: true, Usage: "Resume the agent's latest session"},
 			cli.StringFlag{Name: "resume", Aliases: []string{"r"}, ActionOnly: true, Usage: "Resume the session with this `ID`"},
 			cli.BoolFlag{Name: "fork", ActionOnly: true, Usage: "Continue in a copy of the resumed session"},
+			cli.StringFlag{Name: "worktree", Aliases: []string{"w"}, ActionOnly: true, Usage: worktreeUsage},
 		},
 		Commands: []*cli.Command{
 			execCommand(),
@@ -47,6 +48,7 @@ func command() cli.Command {
 			serverCommand(),
 			hostCommand(),
 			relayCommand(),
+			worktreeCommand(),
 		},
 		ValidateArgs: func(args cli.Args) error {
 			if args.Present() {

@@ -61,15 +61,15 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 		},
 		{
 			Name:        "agent_send",
-			Description: "Resume a finished, failed or stopped agent in the background with its context. A running agent cannot receive messages. Verify independently with a fresh agent.",
+			Description: "Send a message to an agent. A running agent reads it before its next step: correct its course, add a finding or answer its question. A finished, failed or stopped agent resumes in the background with its context. Verify independently with a fresh agent.",
 			Effect:      tool.StaticEffect(tool.EffectMutates),
 
 			Parameters: map[string]any{
 				"type": "object",
 
 				"properties": map[string]any{
-					"id":      map[string]any{"type": "string", "description": "Task id of the finished agent to continue."},
-					"message": map[string]any{"type": "string", "description": "The follow-up task or question. The agent keeps its earlier context; only state what is new."},
+					"id":      map[string]any{"type": "string", "description": "Task id of the agent."},
+					"message": map[string]any{"type": "string", "description": "The guidance, answer, follow-up task or question. The agent keeps its earlier context; only state what is new."},
 				},
 
 				"required":             []string{"id", "message"},
@@ -85,17 +85,21 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 				if id == "" {
 					return tool.Result{}, fmt.Errorf("id is required")
 				}
-				message, _ := args["message"].(string)
-				if strings.TrimSpace(message) == "" {
-					return tool.Result{}, fmt.Errorf("message is required")
+				message, err := validateMessage(args["message"])
+				if err != nil {
+					return tool.Result{}, err
 				}
 
 				t := tasks.Get(id)
 				if t == nil {
 					return tool.Result{}, fmt.Errorf("no agent with id %s", id)
 				}
-				if err := t.ResumeContext(ctx, message); err != nil {
+				resumed, err := t.Send(ctx, message)
+				if err != nil {
 					return tool.Result{}, err
+				}
+				if !resumed {
+					return tool.Text(fmt.Sprintf("Sent to running agent %s, which reads it before its next step. Its report still arrives as a task notification.", id)), nil
 				}
 				return tool.Text(fmt.Sprintf("Follow-up sent to background agent %s; it resumed with its prior context. The reply arrives as a task notification — never assume or invent it.", id)), nil
 			},
@@ -133,7 +137,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 		},
 		{
 			Name:        "agent_wait",
-			Description: "Wait for background agents. Returns statuses and completed results. Results delivered here suppress duplicate notifications. Pending agents notify you later.",
+			Description: "Wait for background agents. Returns statuses and completed results, or earlier when an agent sends you a message. Results delivered here suppress duplicate notifications. Pending agents notify you later.",
 			Effect:      tool.StaticEffect(tool.EffectReadOnly),
 			Timeout:     -1,
 
@@ -212,7 +216,7 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 
 				waitCtx, cancel := tool.UntilUserInput(ctx)
 				defer cancel()
-				infos, timedOut, err := tasks.Wait(waitCtx, ids, waitAll, time.Duration(timeoutSec)*time.Second)
+				result, err := tasks.Wait(waitCtx, ids, waitAll, time.Duration(timeoutSec)*time.Second)
 				if errors.Is(err, context.Canceled) && ctx.Err() == nil && context.Cause(waitCtx) == tool.ErrUserInput {
 					return tool.Text("Stopped waiting because the user sent a new message; handle it first. Agents notify you when they finish, and you can wait for them again."), nil
 				}
@@ -221,10 +225,13 @@ func taskTools(tasks *task.Registry) []tool.Tool {
 				}
 
 				var b strings.Builder
-				if timedOut {
+				for _, message := range result.Messages {
+					fmt.Fprintf(&b, "Message from agent %s (%s), which keeps running. Answer with agent_send if it needs an answer, then wait again:\n\n%s\n\n---\n\n", message.ID, message.Description, message.Result)
+				}
+				if result.TimedOut {
 					fmt.Fprintf(&b, "Timed out after %ds waiting for agents; some are still running:\n\n", timeoutSec)
 				}
-				for i, info := range infos {
+				for i, info := range result.Infos {
 					if i > 0 {
 						b.WriteString("\n\n---\n\n")
 					}

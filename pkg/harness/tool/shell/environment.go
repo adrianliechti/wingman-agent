@@ -30,6 +30,9 @@ type Options struct {
 	// SharedTemp also lets sandboxed commands write the host's shared temporary
 	// directories, for tools that ignore TMPDIR such as mktemp on macOS.
 	SharedTemp bool
+	// NoOutputWatch withholds notify_on from agents that are not there when a
+	// notification arrives.
+	NoOutputWatch bool
 
 	// ExtraWritableRoots grants the workspace sandbox write access to
 	// directories outside the workspace, such as project memory and scratch data.

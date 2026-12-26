@@ -1,4 +1,7 @@
-import type { MessageAttachment } from "@microsoft/agent-host-protocol";
+import type {
+	MessageAttachment,
+	MessageAttachmentKind,
+} from "@microsoft/agent-host-protocol";
 import { VirtualTurns } from "./chat/VirtualTurns";
 import {
 	ArrowUp,
@@ -56,6 +59,7 @@ import { TurnView } from "./chat/TurnView";
 import { AttachmentChip } from "./chat/entries";
 import { buildTurns, findEntryElement, type Turn } from "./chat/turns";
 import { FilePicker } from "./FilePicker";
+import type { ChatHit } from "../state/fleet";
 import { AgentPicker } from "./AgentPicker";
 import { ModelPicker } from "./ModelPicker";
 import { ModePicker } from "./ModePicker";
@@ -904,6 +908,25 @@ export function ChatPanel({
 		textareaRef.current?.focus();
 	};
 
+	const addChat = ({ id, title }: ChatHit) => {
+		const attachments = draft.getSnapshot().attachments ?? [];
+		if (
+			!attachments.some((item) => item.type === "chat" && item.resource === id)
+		)
+			draft.update({
+				attachments: [
+					...attachments,
+					{
+						type: "chat" as MessageAttachmentKind.Chat,
+						label: title,
+						resource: id,
+					},
+				],
+			});
+		setShowPicker(false);
+		textareaRef.current?.focus();
+	};
+
 	const removeFile = (path: string) => {
 		draft.update({
 			files: draft.getSnapshot().files.filter((p) => p !== path),
@@ -1304,14 +1327,16 @@ export function ChatPanel({
 											type="button"
 											className="w-7 h-7 flex items-center justify-center rounded text-fg-dim hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors"
 											onClick={() => setShowPicker((s) => !s)}
-											title="Add file context"
+											title="Add context"
 										>
 											<Plus size={14} />
 										</button>
 										{showPicker && (
 											<FilePicker
 												anchor={filePickerButton}
+												chat={sessionId}
 												onSelect={addFile}
+												onSelectChat={addChat}
 												onClose={() => setShowPicker(false)}
 												onUpload={() => {
 													setShowPicker(false);

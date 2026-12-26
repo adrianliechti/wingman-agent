@@ -11,6 +11,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -67,10 +68,12 @@ type ExecSessionInfo struct {
 	Description string
 	Output      string
 	Started     time.Time
+	NotifyOn    string // Pattern of lines that wake the agent.
 }
 
 type ExecManager struct {
-	onExit func(ExecExit)
+	onExit   func(ExecExit)
+	onOutput func(ExecOutput)
 
 	mu       sync.Mutex
 	sessions map[int]*execSession // Nil after Close; no more sessions may be added.
@@ -123,7 +126,22 @@ func (m *ExecManager) StopBackgroundSession(id int) error {
 	return nil
 }
 
-func (m *ExecManager) Close() {
+func (m *ExecManager) Close() { m.stop() }
+
+// CloseAndWait also waits until the commands ended, so that their directory
+// can be read or removed. It gives up after a few seconds.
+func (m *ExecManager) CloseAndWait() {
+	deadline := time.After(5 * time.Second)
+	for _, s := range m.stop() {
+		select {
+		case <-s.done:
+		case <-deadline:
+			return
+		}
+	}
+}
+
+func (m *ExecManager) stop() map[int]*execSession {
 	m.mu.Lock()
 	sessions := m.sessions
 	m.sessions = nil
@@ -132,6 +150,7 @@ func (m *ExecManager) Close() {
 	for _, s := range sessions {
 		s.cancel(errForceStop)
 	}
+	return sessions
 }
 
 func (m *ExecManager) add(s *execSession) (int, error) {
@@ -198,7 +217,10 @@ func (m *ExecManager) markBackgrounded(s *execSession) {
 	m.mu.Unlock()
 	if s.exited() {
 		m.notifyExit(s)
+		return
 	}
+	s.resumeOutput()
+	m.followOutput(s)
 }
 
 // acquireWait claims the session before its exit can be notified or evicted.
@@ -218,7 +240,9 @@ func (m *ExecManager) endWait(s *execSession) {
 	m.mu.Unlock()
 	if s.exited() {
 		m.notifyExit(s)
+		return
 	}
+	s.resumeOutput()
 }
 
 // notifyExit delivers a backgrounded session's exit as a background event.
@@ -284,6 +308,7 @@ type execSession struct {
 	dropped     int
 	lastWrite   time.Time
 	outputReady chan struct{}
+	watch       *outputWatch
 
 	inputOnce      sync.Once
 	inputGate      chan struct{}
@@ -299,13 +324,26 @@ func (s *execSession) snapshot() ExecSessionInfo {
 		Description: s.description,
 		Output:      s.peek(),
 		Started:     s.started,
+		NotifyOn:    s.notifyOn(),
 	}
+}
+
+func (s *execSession) notifyOn() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watch == nil {
+		return ""
+	}
+	return s.watch.pattern.String()
 }
 
 func (s *execSession) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := len(p)
+	if s.watch != nil {
+		s.watch.write(p)
+	}
 	// Drop before writing, so one large Write cannot allocate an unbounded
 	// backing buffer even though only the last MiB is retained.
 	if len(p) >= maxUnreadBytes {
@@ -371,6 +409,9 @@ func (s *execSession) drain() string {
 		end = completeTerminalPrefix(data[:end])
 	}
 	out := sanitizeOutput(string(s.unread.Next(end)))
+	if s.watch != nil {
+		s.watch.clear() // The reader sees the matching lines in the output.
+	}
 	if s.unread.Len() == 0 {
 		s.unread.Reset()
 	}
@@ -510,6 +551,7 @@ func (s *execSession) exitNotice() string {
 }
 
 func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, opts *Options) []tool.Tool {
+	watchable := manager.onOutput != nil && (opts == nil || !opts.NoOutputWatch)
 	commandLines := []string{
 		"Run shell code in a fresh shell. Prefer file tools for file content. Merged stdout/stderr retains the latest 1 MiB between reads.",
 		fmt.Sprintf("A session_id means still running after wait or %.0fs of silence following output. Silence does not prove readiness. Cancelling the wait leaves it running. Use exec_session to collect status or stop it.", execIdleGrace.Seconds()),
@@ -519,6 +561,9 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 	}
 	if manager.onExit != nil {
 		commandLines = append(commandLines, "Background exits notify you automatically. Collect validation status promptly with exec_session before the completed session expires.")
+	}
+	if watchable {
+		commandLines = append(commandLines, "To monitor something, run a command that prints a line per event, such as a log follower, a CI watcher or a polling loop with sleep, and set notify_on. It keeps running and wakes you, so end your turn instead of polling.")
 	}
 	commandLines = append(commandLines, safetyGuardLine(elicit))
 	properties := map[string]any{
@@ -536,6 +581,17 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 		properties["network"] = map[string]any{"type": "boolean", "description": "IP access only, excludes credentials."}
 		properties["writable_roots"] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Narrow existing directories, absolute or workspace-relative. No ~ or variables. Excludes filesystem roots, home, shared temp and protected config. Shell only."}
 		properties["justification"] = map[string]any{"type": "string", "description": "Explain the operation, required access and why existing access falls short."}
+	}
+	sessionProperties := map[string]any{
+		"session_id": map[string]any{"type": "integer", "minimum": 1, "description": "Session id returned by exec."},
+		"input":      map[string]any{"type": "string", "description": "Stdin with C escapes. Append \\n for Enter. Use \\\\ for a literal backslash, \\e for Esc, \\u0003 for interrupt (tty or Unix SIGINT)."},
+		"eof":        map[string]any{"type": "boolean", "description": "Close stdin after input (Ctrl-D on tty)."},
+		"kill":       map[string]any{"type": "boolean", "description": "Terminate the process."},
+		"wait":       map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to wait for output before returning (default %d, capped at %d; 0 returns immediately).", defaultSessionWait, maxExecWait)},
+	}
+	if watchable {
+		properties["notify_on"] = map[string]any{"type": "string", "description": fmt.Sprintf("Go regular expression. The first matching line ends the wait (default then %d). Lines that match later notify you in batches. Match failures too, not only success; \".\" matches every line.", defaultWatchWait)}
+		sessionProperties["notify_on"] = map[string]any{"type": "string", "description": "Set or replace the pattern of output lines that notify you from now on. Empty ends the notifications."}
 	}
 	commandDescription := strings.Join(commandLines, "\n")
 
@@ -559,6 +615,9 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 			},
 
 			Execute: func(ctx context.Context, args map[string]any) (tool.Result, error) {
+				if !watchable && args["notify_on"] != nil {
+					return tool.Result{}, errNoOutputWatch
+				}
 				return executeExecCommand(ctx, manager, workDir, elicit, opts, args)
 			},
 		},
@@ -570,19 +629,16 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 			Parameters: map[string]any{
 				"type": "object",
 
-				"properties": map[string]any{
-					"session_id": map[string]any{"type": "integer", "minimum": 1, "description": "Session id returned by exec."},
-					"input":      map[string]any{"type": "string", "description": "Stdin with C escapes. Append \\n for Enter. Use \\\\ for a literal backslash, \\e for Esc, \\u0003 for interrupt (tty or Unix SIGINT)."},
-					"eof":        map[string]any{"type": "boolean", "description": "Close stdin after input (Ctrl-D on tty)."},
-					"kill":       map[string]any{"type": "boolean", "description": "Terminate the process."},
-					"wait":       map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to wait for output before returning (default %d, capped at %d; 0 returns immediately).", defaultSessionWait, maxExecWait)},
-				},
+				"properties": sessionProperties,
 
 				"required":             []string{"session_id"},
 				"additionalProperties": false,
 			},
 
 			Execute: func(ctx context.Context, args map[string]any) (tool.Result, error) {
+				if !watchable && args["notify_on"] != nil {
+					return tool.Result{}, errNoOutputWatch
+				}
 				return executeExecSession(ctx, manager, elicit, args)
 			},
 		},
@@ -593,7 +649,7 @@ func executeExecCommand(ctx context.Context, m *ExecManager, workDir string, eli
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
 	}
-	if err := validateExecArgs(args, []string{"command", "description", "workdir", "sandbox_permissions", "justification"}, []string{"tty", "validation", "network"}); err != nil {
+	if err := validateExecArgs(args, []string{"command", "description", "workdir", "sandbox_permissions", "justification", "notify_on"}, []string{"tty", "validation", "network"}); err != nil {
 		return tool.Result{}, err
 	}
 	command, ok := args["command"].(string)
@@ -601,8 +657,15 @@ func executeExecCommand(ctx context.Context, m *ExecManager, workDir string, eli
 	if !ok || strings.TrimSpace(command) == "" {
 		return tool.Result{}, fmt.Errorf("command is required")
 	}
+	watch, err := parseWatchPattern(args)
+	if err != nil {
+		return tool.Result{}, err
+	}
 
 	wait := defaultExecWait
+	if watch != nil {
+		wait = defaultWatchWait
+	}
 	if value, present, err := tool.NonNegIntArg(args, "wait"); present {
 		if err != nil {
 			return tool.Result{}, err
@@ -669,6 +732,7 @@ func executeExecCommand(ctx context.Context, m *ExecManager, workDir string, eli
 		validation:  validation,
 		wait:        wait,
 		timeout:     timeout,
+		notifyOn:    watch,
 		covered:     reviewed && scope == approveWithRerun,
 	}
 	result, denial, err := startExec(ctx, m, workDir, run)
@@ -694,6 +758,7 @@ type execRun struct {
 	validation  bool
 	wait        int
 	timeout     int
+	notifyOn    *regexp.Regexp
 	// covered: the approval of this call already covers its re-run after a sandbox denial.
 	covered bool
 }
@@ -822,6 +887,9 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 		interrupt:   func() error { return interruptProcessGroup(cmd) },
 		done:        make(chan struct{}),
 	}
+	if run.notifyOn != nil {
+		s.watch = newOutputWatch(run.notifyOn)
+	}
 	stop := cmd.Cancel
 	cmd.Cancel = func() error {
 		err := stop()
@@ -910,7 +978,7 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 		idleTick = idle.C
 	}
 
-	idled := false
+	idled, matched := false, false
 
 waiting:
 	for {
@@ -922,6 +990,17 @@ waiting:
 		case <-timer.C:
 			break waiting
 		case <-ctx.Done():
+			break waiting
+		case <-s.matched():
+			// Let a command report that ends right after its last line.
+			settle := time.NewTimer(watchSettle)
+			select {
+			case <-s.done:
+			case <-ctx.Done():
+			case <-settle.C:
+			}
+			settle.Stop()
+			matched = true
 			break waiting
 		case <-idleTick:
 			if s.idleFor(grace) {
@@ -941,8 +1020,13 @@ waiting:
 	m.markBackgrounded(s)
 
 	notice := fmt.Sprintf("Still running with session_id %d — use exec_session to poll output, send input, or kill it", id)
-	if idled {
+	if matched {
+		notice = fmt.Sprintf("Printed a line that matches notify_on; still running with session_id %d — later matches notify you", id)
+	} else if idled {
 		notice = fmt.Sprintf("Started and idle (no new output for %s), running with session_id %d — use exec_session to poll output, send input, or kill it", grace, id)
+	}
+	if run.notifyOn != nil && !matched {
+		notice += "; output that matches notify_on will notify you"
 	}
 	return s.result(sessionResult(output, notice)), "", nil
 }
@@ -951,9 +1035,14 @@ func executeExecSession(ctx context.Context, m *ExecManager, elicit *tool.Elicit
 	if err := ctx.Err(); err != nil {
 		return tool.Result{}, err
 	}
-	if err := validateExecArgs(args, []string{"input"}, []string{"eof", "kill"}); err != nil {
+	if err := validateExecArgs(args, []string{"input", "notify_on"}, []string{"eof", "kill"}); err != nil {
 		return tool.Result{}, err
 	}
+	watch, err := parseWatchPattern(args)
+	if err != nil {
+		return tool.Result{}, err
+	}
+	_, setWatch := args["notify_on"].(string)
 	id, present, err := tool.PositiveIntArg(args, "session_id")
 	if err != nil {
 		return tool.Result{}, err
@@ -1010,6 +1099,16 @@ func executeExecSession(ctx context.Context, m *ExecManager, elicit *tool.Elicit
 		return result, nil
 	}
 
+	notice := ""
+	if setWatch {
+		m.setWatch(s, watch)
+		notice = "; it no longer notifies you of output"
+		if watch != nil {
+			m.followOutput(s)
+			notice = "; output that matches notify_on will notify you"
+		}
+	}
+
 	eof, _ := args["eof"].(bool)
 	if result, err := applySessionInput(ctx, m, s, elicit, input, eof); err != nil || result != nil {
 		if result != nil {
@@ -1049,9 +1148,9 @@ func executeExecSession(ctx context.Context, m *ExecManager, elicit *tool.Elicit
 
 	output := s.drain()
 	if output == "" {
-		return s.result(fmt.Sprintf("(no new output; session %d still running)", id)), nil
+		return s.result(fmt.Sprintf("(no new output; session %d still running%s)", id, notice)), nil
 	}
-	return s.result(sessionResult(output, fmt.Sprintf("Session %d still running", id))), nil
+	return s.result(sessionResult(output, fmt.Sprintf("Session %d still running%s", id, notice))), nil
 }
 
 func writeSessionInput(ctx context.Context, m *ExecManager, id int, s *execSession, elicit *tool.Elicitation, input string) (*tool.Result, error) {

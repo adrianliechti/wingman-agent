@@ -128,6 +128,7 @@ import { InsightsView } from "./components/InsightsView";
 import { ConnectionsView } from "./components/ConnectionsView";
 import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
+import { WorktreesDialog } from "./components/WorktreesDialog";
 import { BrowserView } from "./components/BrowserView";
 import { TerminalView } from "./components/TerminalView";
 import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
@@ -504,6 +505,7 @@ export default function App() {
 	const [dragTabId, setDragTabId] = useState<string | null>(null);
 	const activePaneRef = useRef<"right" | undefined>(undefined);
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
+	const [worktrees, setWorktrees] = useState<string | null>(null);
 	const [paletteOpen, setPaletteOpen] = useState(false);
 	const [paletteEditorActions, setPaletteEditorActions] =
 		useState<FileTabHandle | null>(null);
@@ -2278,6 +2280,13 @@ export default function App() {
 		...(gitState.data
 			? [
 					{
+						id: "worktrees",
+						label: "Manage worktrees",
+						hint: "Create, review and apply changes",
+						icon: <GitFork size={12} className="text-fg-dim shrink-0" />,
+						run: () => setWorktrees(""),
+					},
+					{
 						id: "insights",
 						label: "Show insights",
 						icon: <ChartColumn size={12} className="text-fg-dim shrink-0" />,
@@ -2478,6 +2487,7 @@ export default function App() {
 					key={tab.id}
 					sessionId={tab.sessionId ?? ""}
 					taskId={tab.taskId}
+					onReviewWorktree={gitState.data ? setWorktrees : undefined}
 				/>
 			);
 		}
@@ -2796,6 +2806,7 @@ export default function App() {
 				onNewTerminal={() => void createTerminal()}
 				onNewBrowser={() => void openBrowser()}
 				onNewTextFile={workspaceSwitching ? undefined : openUntitledFile}
+				onNewWorktree={gitState.data ? () => setWorktrees("") : undefined}
 			/>
 		</div>
 	);
@@ -2843,6 +2854,7 @@ export default function App() {
 						onOpenDiff={openDiff}
 						onOpenCompare={openCompare}
 						onOpenInsights={openInsights}
+						onWorktrees={() => setWorktrees("")}
 						onOpenFile={(path, disposition) =>
 							openFile(path, undefined, undefined, undefined, disposition)
 						}
@@ -3130,6 +3142,7 @@ export default function App() {
 					onForkSession={(id) => void handleSessionFork(id)}
 					onOpenProject={(uri, name) => void switchProject(uri, name)}
 					onNewSession={() => void handleNewSession()}
+					onWorktrees={gitState.data ? () => setWorktrees("") : undefined}
 					onBackToChat={activeTab.type === "chat" ? undefined : focusChat}
 				/>
 			)}
@@ -3271,6 +3284,18 @@ export default function App() {
 				]}
 			</Group>
 
+			{worktrees !== null && (
+				<WorktreesDialog
+					initialName={worktrees}
+					git={gitState.data}
+					dirtyPaths={dirtyPaths}
+					onClose={() => setWorktrees(null)}
+					onOpenProject={(path, name) => {
+						setWorktrees(null);
+						void switchProject(path, name);
+					}}
+				/>
+			)}
 			{paletteOpen && (
 				<CommandPalette
 					settings={activeSettings}
@@ -4136,11 +4161,13 @@ function NewItemLauncher({
 	onNewBrowser,
 	onNewTerminal,
 	onNewTextFile,
+	onNewWorktree,
 }: {
 	onNewChat: () => void;
 	onNewBrowser: () => void;
 	onNewTerminal?: () => void;
 	onNewTextFile?: () => void;
+	onNewWorktree?: () => void;
 }) {
 	const [open, setOpen] = useState(false);
 	const [launcher, setLauncher] = useState<HTMLDivElement | null>(null);
@@ -4189,6 +4216,13 @@ function NewItemLauncher({
 						icon={<SquareTerminal size={12} />}
 						label="Terminal"
 						onClick={() => run(onNewTerminal)}
+					/>
+				)}
+				{onNewWorktree && (
+					<NewItemMenuButton
+						icon={<GitFork size={12} />}
+						label="Worktree"
+						onClick={() => run(onNewWorktree)}
 					/>
 				)}
 				{onNewTextFile && (

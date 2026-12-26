@@ -15,6 +15,7 @@ func TestTUISessionOptions(t *testing.T) {
 		{nil, tuiOptions{Agent: "wingman"}},
 		{[]string{"--agent", "custom-agent", "--continue"}, tuiOptions{Agent: "custom-agent", SessionID: "latest"}},
 		{[]string{"--resume", "session-123", "-a", "codex"}, tuiOptions{Agent: "codex", SessionID: "session-123"}},
+		{[]string{"--worktree", "topic"}, tuiOptions{Agent: "wingman", Worktree: "topic"}},
 		{[]string{"-c", "--fork"}, tuiOptions{Agent: "wingman", SessionID: "latest", Fork: true}},
 	} {
 		cmd, err := command().Parse(tc.args)

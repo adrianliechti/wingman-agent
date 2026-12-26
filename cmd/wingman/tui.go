@@ -17,6 +17,7 @@ type tuiOptions struct {
 	Agent     string
 	SessionID string
 	Fork      bool
+	Worktree  string
 }
 
 func tuiOptionsFrom(cmd *cli.Command) (tuiOptions, error) {
@@ -24,6 +25,7 @@ func tuiOptionsFrom(cmd *cli.Command) (tuiOptions, error) {
 		Agent:     cmd.String("agent"),
 		SessionID: cmd.String("resume"),
 		Fork:      cmd.Bool("fork"),
+		Worktree:  cmd.String("worktree"),
 	}
 	if cmd.Bool("continue") && opts.SessionID == "" {
 		opts.SessionID = "latest"
@@ -54,6 +56,12 @@ func runTUI(ctx context.Context, opts tuiOptions) (err error) {
 		return err
 	}
 
+	sessionID := opts.SessionID
+	wd, leave, err := enterWorktree(ctx, wd, opts.Worktree, os.Stderr)
+	if err != nil {
+		return err
+	}
+	defer func() { leave(sessionID) }()
 	host, err := newAgentHost(ctx, wd, opts.Agent)
 	if err != nil {
 		return err
@@ -61,7 +69,6 @@ func runTUI(ctx context.Context, opts tuiOptions) (err error) {
 	defer func() { err = errors.Join(err, host.Close()) }()
 	wa := host.agent
 
-	sessionID := opts.SessionID
 	if sessionID == "latest" {
 		sessions, err := wa.ListSessions(ctx)
 		if err != nil {

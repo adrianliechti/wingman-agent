@@ -1,4 +1,4 @@
-import { ArrowLeft, Menu, SquarePen, X } from "lucide-react";
+import { ArrowLeft, GitFork, Menu, SquarePen, X } from "lucide-react";
 import { useState } from "react";
 import { useWorkspace } from "../state/workspaceContext.ts";
 import { useAgents } from "../hooks/useAgents.ts";
@@ -19,6 +19,7 @@ interface Props {
 	onForkSession: (id: string) => void;
 	onOpenProject: (uri: string, name: string) => void;
 	onNewSession: () => void;
+	onWorktrees?: () => void;
 	onBackToChat?: () => void;
 }
 
@@ -133,6 +134,18 @@ export function MobileNavigation(props: Props) {
 						}}
 					/>
 				</div>
+				{props.onWorktrees && (
+					<button
+						type="button"
+						className="mr-auto flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm text-fg"
+						onClick={() => {
+							close();
+							props.onWorktrees?.();
+						}}
+					>
+						<GitFork size={18} /> Worktrees
+					</button>
+				)}
 				<button
 					type="button"
 					className="flex min-h-11 items-center gap-2 rounded-lg bg-bg-hover px-4 text-sm text-fg"

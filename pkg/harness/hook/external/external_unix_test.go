@@ -38,6 +38,28 @@ func TestCommandOversizedHookResponseDoesNotBypassDenial(t *testing.T) {
 	}
 }
 
+// An agent in a worktree of its own names files relative to that.
+func TestCommandHookRunsWhereTheAgentWorks(t *testing.T) {
+	project, worktree := t.TempDir(), t.TempDir()
+	cfg := configFor("PreToolUse", "", Handler{Type: "command", Command: "touch ran-here"})
+	hooks := cfg.Build(project, nil)
+	ctx := hook.WithRuntime(t.Context(), hook.Runtime{CWD: worktree})
+	if _, err := hooks.PreToolUse[0](ctx, tool.ToolCall{Name: "edit"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(worktree, "ran-here")); err != nil {
+		t.Error("the hook did not run in the agent's directory")
+	}
+	// A hook that outlives the worktree still runs.
+	ctx = hook.WithRuntime(t.Context(), hook.Runtime{CWD: filepath.Join(worktree, "gone")})
+	if _, err := hooks.PreToolUse[0](ctx, tool.ToolCall{Name: "edit"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(project, "ran-here")); err != nil {
+		t.Error("the hook did not fall back to the project directory")
+	}
+}
+
 func TestLoadCodexHooksJSONShape(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hooks.json")

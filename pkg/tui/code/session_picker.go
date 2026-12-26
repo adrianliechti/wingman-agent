@@ -11,6 +11,56 @@ import (
 )
 
 func (a *App) showSessionPicker(back bool) {
+	title := "resume session"
+	if back {
+		title = "commands › sessions"
+	}
+	a.pickSession(title, "No other sessions to resume", back, a.loadSessionInfo)
+}
+
+// showChatPicker adds a chat to the context of the next message.
+func (a *App) showChatPicker() {
+	a.pickSession("add chat as context", "No other chats to add", false, func(info code.SessionInfo) {
+		chat := code.ChatRef{ID: info.ID, Title: sessionLabel(info)}
+		if !slices.ContainsFunc(a.pendingChats, func(other code.ChatRef) bool { return other.ID == chat.ID }) {
+			a.pendingChats = append(a.pendingChats, chat)
+			a.saveCurrentDraft()
+		}
+		a.showToast("Added chat: "+chat.Title, theme.Default.Cyan)
+	})
+}
+
+func chatContextID(chat code.ChatRef) string { return "chat:" + chat.ID }
+
+// chatContext renders the attached chats as they are when the message is sent.
+func (a *App) chatContext() ([]string, error) {
+	if len(a.pendingChats) == 0 {
+		return nil, nil
+	}
+	reader, ok := a.agent.(code.ChatReader)
+	if !ok {
+		return nil, fmt.Errorf("%s does not keep its chats here", a.agent.Name())
+	}
+	var texts []string
+	for _, chat := range a.pendingChats {
+		turns, err := reader.ChatTurns(a.ctx, chat.ID)
+		if err != nil {
+			return nil, err
+		}
+		texts = append(texts, code.AttachedChat(chat.Title, chat.ID, turns))
+	}
+	return texts, nil
+}
+
+func sessionLabel(info code.SessionInfo) string {
+	if info.Title == "" {
+		return "Untitled session"
+	}
+	return info.Title
+}
+
+// pickSession lets the user choose one of the other sessions, latest first.
+func (a *App) pickSession(title, none string, back bool, choose func(code.SessionInfo)) {
 	currentID := a.sessionID
 	go func() {
 		sessions, err := a.agent.ListSessions(a.ctx)
@@ -26,19 +76,13 @@ func (a *App) showSessionPicker(back bool) {
 				return
 			}
 
-			filtered := sessions[:0]
-			for _, session := range sessions {
-				if session.ID != currentID {
-					filtered = append(filtered, session)
-				}
-			}
-			sessions = filtered
+			sessions = slices.DeleteFunc(slices.Clone(sessions), func(session code.SessionInfo) bool { return session.ID == currentID })
 			slices.SortFunc(sessions, func(a, b code.SessionInfo) int {
 				return cmp.Compare(b.UpdatedAt.UnixNano(), a.UpdatedAt.UnixNano())
 			})
 
 			if len(sessions) == 0 {
-				a.showToast("No other sessions to resume", theme.Default.Yellow)
+				a.showToast(none, theme.Default.Yellow)
 				if back {
 					a.showCommandCenter()
 				}
@@ -48,25 +92,19 @@ func (a *App) showSessionPicker(back bool) {
 			items := make([]PopupItem, 0, len(sessions))
 			byID := make(map[string]code.SessionInfo, len(sessions))
 			for _, session := range sessions {
-				label := session.Title
-				if label == "" {
-					label = "Untitled session"
-				}
 				items = append(items, PopupItem{
-					ID: session.ID, Label: label,
+					ID: session.ID, Label: sessionLabel(session),
 					Detail: session.UpdatedAt.Format("Jan 2 15:04") + " · " + shortSessionID(session.ID),
 				})
 				byID[session.ID] = session
 			}
 
 			kind := popupList
-			title := "resume session"
 			if back {
 				kind = popupPalette
-				title = "commands › sessions"
 			}
 			popup := newPopup(kind, title, items, func(ids []string) {
-				a.loadSessionInfo(byID[ids[0]])
+				choose(byID[ids[0]])
 			})
 			if back {
 				popup.onCancel = a.showCommandCenter

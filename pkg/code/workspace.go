@@ -18,8 +18,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/google/uuid"
 	"go.yaml.in/yaml/v4"
 
@@ -759,11 +759,11 @@ func (w *Workspace) GitInit() error {
 	if err := removeDanglingGitPointer(w.RootPath); err != nil {
 		return err
 	}
-	if _, err := git.PlainInitWithOptions(w.RootPath, &git.PlainInitOptions{
-		InitOptions: git.InitOptions{DefaultBranch: plumbing.Main},
-	}); err != nil {
+	repo, err := git.PlainInit(w.RootPath, false, git.WithDefaultBranch(plumbing.Main))
+	if err != nil {
 		return fmt.Errorf("initialize Git repository: %w", err)
 	}
+	_ = repo.Close()
 	w.SyncProjectMode()
 	return nil
 }
@@ -1067,12 +1067,12 @@ func (w *Workspace) ChangesFingerprint(ctx context.Context) uint64 {
 
 func isGitRepo(dir string) bool {
 	repo, err := git.PlainOpenWithOptions(dir, &git.PlainOpenOptions{
-		DetectDotGit:          true,
-		EnableDotGitCommonDir: true,
+		DetectDotGit: true,
 	})
 	if err != nil {
 		return false
 	}
+	defer repo.Close()
 	_, err = repo.Worktree()
 	return err == nil
 }

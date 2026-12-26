@@ -118,6 +118,10 @@ func (a *App) builtinCommands() []slashCommand {
 		})
 	}
 
+	if _, ok := a.agent.(code.ChatReader); ok {
+		cmds = append(cmds, slashCommand{Name: "/chat", Desc: "Add another chat as context for your next message", Busy: true, Run: (*App).showChatPicker})
+	}
+
 	cmds = append(cmds,
 		slashCommand{Name: "/resume", Desc: "Resume a previous session", Run: (*App).resumeSession},
 		slashCommand{Name: "/clear", Desc: "Clear chat history", Run: (*App).clearChat},
@@ -361,7 +365,13 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 
 	displayText := query
 
-	if imageCount > 0 || len(a.pendingFiles) > 0 {
+	chats, err := a.chatContext()
+	if err != nil {
+		a.showToast("Could not read the attached chat: "+err.Error(), theme.Default.Red)
+		return
+	}
+
+	if imageCount > 0 || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
 		var attachments []string
 		if imageCount == 1 {
 			attachments = append(attachments, "1 image")
@@ -369,6 +379,9 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 			attachments = append(attachments, fmt.Sprintf("%d images", imageCount))
 		}
 		attachments = append(attachments, a.pendingFiles...)
+		for _, chat := range a.pendingChats {
+			attachments = append(attachments, "chat: "+chat.Title)
+		}
 		if query != "" {
 			displayText = fmt.Sprintf("%s\n[%s]", query, strings.Join(attachments, ", "))
 		} else {
@@ -415,7 +428,7 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 	}
 
 	editing := a.editingQueueID != ""
-	if a.submitAgentInputIntent(input, displayText, intent) {
+	if a.submitAgentInputIntent(input, chats, displayText, intent) {
 		if query != "" {
 			a.editor.AddHistory(query)
 		}
@@ -518,18 +531,18 @@ func (a *App) runUserShellCommand(raw, command string) {
 }
 
 func (a *App) submitAgentInput(input []harness.Content, echo string) bool {
-	return a.submitAgentInputIntent(input, echo, code.TurnInputSteer)
+	return a.submitAgentInputIntent(input, nil, echo, code.TurnInputSteer)
 }
 
-func (a *App) submitAgentInputIntent(input []harness.Content, echo string, intent code.TurnInputIntent) bool {
+func (a *App) submitAgentInputIntent(input []harness.Content, chats []string, echo string, intent code.TurnInputIntent) bool {
 	a.syncQueuedInputs()
 	displayText := echo
 	if a.editor != nil && strings.TrimSpace(a.editor.Text()) != "" {
 		displayText = strings.TrimSpace(a.editor.Text())
 	}
-	display := &code.TurnInputDisplay{Text: displayText, Files: slices.Clone(a.pendingFiles)}
+	display := &code.TurnInputDisplay{Text: displayText, Files: slices.Clone(a.pendingFiles), Chats: slices.Clone(a.pendingChats)}
 	if a.editingQueueID != "" {
-		if err := a.turns.ReplaceQueued(a.sessionID, a.editingQueueID, code.TurnInput{Content: input, Intent: code.TurnInputFollowUp, Display: display}); err != nil {
+		if err := a.turns.ReplaceQueued(a.sessionID, a.editingQueueID, code.TurnInput{Content: input, Context: chats, Intent: code.TurnInputFollowUp, Display: display}); err != nil {
 			a.showToast("Could not update queued input: "+err.Error(), theme.Default.Red)
 			return false
 		}
@@ -546,7 +559,7 @@ func (a *App) submitAgentInputIntent(input []harness.Content, echo string, inten
 	}
 
 	_, err := a.turns.Submit(a.ctx, a.sessionID, code.TurnInput{
-		ID: id, Content: input, Intent: intent, Display: display,
+		ID: id, Content: input, Context: chats, Intent: intent, Display: display,
 	})
 	if err != nil {
 		a.removePendingEcho(id)
@@ -812,9 +825,13 @@ func (a *App) showFilePicker() {
 				items = append(items, PopupItem{ID: contextFileID(f.Path), Label: f.Path, Detail: "workspace file"})
 			}
 
+			for _, chat := range a.pendingChats {
+				items = append(items, PopupItem{ID: chatContextID(chat), Label: chat.Title, Detail: "attached chat"})
+			}
+
 			popup := newPopup(popupList, "context (space to mark, enter to apply)", items, func(ids []string) {
 				a.applyContextSelection(images, files, ids)
-				count := a.countPendingImages() + len(a.pendingFiles)
+				count := a.countPendingImages() + len(a.pendingFiles) + len(a.pendingChats)
 				a.showToast(fmt.Sprintf("Context: %d attachment(s)", count), theme.Default.Cyan)
 			})
 			popup.multi = true
@@ -825,6 +842,9 @@ func (a *App) showFilePicker() {
 			}
 			for _, path := range a.pendingFiles {
 				popup.SetSelected(contextFileID(path), true)
+			}
+			for _, chat := range a.pendingChats {
+				popup.SetSelected(chatContextID(chat), true)
 			}
 			a.popup = popup
 			a.invalidate()

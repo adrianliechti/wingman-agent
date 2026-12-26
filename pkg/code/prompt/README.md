@@ -40,8 +40,9 @@ come from skills. See [customization](../../../README.md#customize-your-workflow
   the edits ([measured](#edit-takes-a-check-command-and-deletions)). The
   runtime section names both only when the tool on offer takes them.
 - **Session context.** `BuildSessionContextSections` supplies project
-  instructions, skills, memory, the environment and any Plan or unattended
-  restrictions. The harness can update individual sections during a session.
+  instructions, skills, memory, the environment, the Git branch or operation
+  and any Plan or unattended restrictions. The harness can update individual
+  sections during a session.
 - **Subagents.** `BuildAgentContext` gives a child role the shared guidance
   for its own filtered tools, the project and environment context, and the
   active mode restrictions. It opens with `section_subagent.txt`, which says

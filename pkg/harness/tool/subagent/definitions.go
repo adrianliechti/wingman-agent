@@ -17,12 +17,14 @@ import (
 // names the agent and whose body becomes its instructions. Access is an
 // abstract tool policy ("read-only", "verify", "all"), never a tool list, and
 // Model is an optional default role ("default", "complex", "utility").
+// Isolated agents work in a worktree of their own where one is available.
 type Definition struct {
 	Name         string
 	Description  string
 	Instructions string
 	Access       string
 	Model        string
+	Isolated     bool
 }
 
 var definitionName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
@@ -93,6 +95,7 @@ func ParseDefinition(data string) (Definition, error) {
 		Description string `yaml:"description"`
 		Access      string `yaml:"access"`
 		Model       string `yaml:"model"`
+		Isolation   string `yaml:"isolation"`
 	}
 	if err := yaml.Load([]byte(frontmatter), &header); err != nil {
 		return Definition{}, fmt.Errorf("failed to parse frontmatter: %w", err)
@@ -134,6 +137,14 @@ func ParseDefinition(data string) (Definition, error) {
 		def.Model = role
 	}
 
+	switch strings.ToLower(strings.TrimSpace(header.Isolation)) {
+	case "":
+	case isolationWorktree:
+		def.Isolated = true
+	default:
+		return Definition{}, fmt.Errorf("unknown isolation %q (use worktree)", header.Isolation)
+	}
+
 	return def, nil
 }
 
@@ -146,7 +157,7 @@ func (d Definition) subagentType() subagentType {
 		modelRole = role
 	}
 
-	st := subagentType{Instructions: d.Instructions, Model: modelRole}
+	st := subagentType{Instructions: d.Instructions, Model: modelRole, Isolated: d.Isolated}
 
 	switch strings.ToLower(strings.TrimSpace(d.Access)) {
 	case "read-only", "readonly":

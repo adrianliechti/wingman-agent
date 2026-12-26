@@ -1,5 +1,5 @@
 {{ if .HasTools "agent" -}}
 Use `agent` when the user, project instructions, or a skill asks for it, or when independent work warrants a separate context. Respect delegation restrictions. When in doubt, do not delegate.
 
-Keep blocking work local. Give editors disjoint responsibilities. Review their changes and verify findings you rely on.
+Keep blocking work local. Give editors disjoint responsibilities.{{if .HasTools "agent_apply"}} Editors that could touch the same files, or that build and test while others edit, belong in worktrees of their own (`isolation`).{{end}} Review their changes and verify findings you rely on.
 {{ end -}}

@@ -25,9 +25,9 @@ func (r benchResult) asksBackCount() int {
 	return count
 }
 
-// One row per scenario, model, and directory, so two builds kept in separate directories line up.
+// Keep different efforts separate even when the gateway model name matches.
 func writeSummary(w io.Writer, directories []string) error {
-	type key struct{ scenario, model, agent, label string }
+	type key struct{ scenario, model, effort, agent, label string }
 	groups := map[key][]benchResult{}
 	for _, directory := range directories {
 		directory = strings.TrimSpace(directory)
@@ -49,7 +49,7 @@ func writeSummary(w io.Writer, directories []string) error {
 			if json.Unmarshal(contents, &result) != nil || result.Agent == "" || result.Scenario == "" {
 				continue
 			}
-			k := key{result.Scenario, result.Model, result.Agent, label}
+			k := key{result.Scenario, result.Model, result.Effort, result.Agent, label}
 			groups[k] = append(groups[k], result)
 		}
 	}
@@ -59,15 +59,16 @@ func writeSummary(w io.Writer, directories []string) error {
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		a, b := keys[i], keys[j]
-		return strings.Join([]string{a.scenario, a.model, a.agent, a.label}, "\x00") < strings.Join([]string{b.scenario, b.model, b.agent, b.label}, "\x00")
+		return strings.Join([]string{a.scenario, a.model, a.effort, a.agent, a.label}, "\x00") < strings.Join([]string{b.scenario, b.model, b.effort, b.agent, b.label}, "\x00")
 	})
 
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "SCENARIO\tMODEL\tAGENT\tRUNS\tPASS\tSECONDS\tREQUESTS\tLEAD\tINPUT TOK\tCACHED\tOUTPUT TOK\tTOOL ERR\tSIGNALS")
+	fmt.Fprintln(table, "SCENARIO\tMODEL/EFFORT\tAGENT\tRUNS\tPASS\tSECONDS\tREQUESTS\tLEAD\tINPUT TOK\tCACHED\tUNCACHED IN\tOUTPUT TOK\tWORKERS\tPEAK\tTOOL ERR\tSIGNALS")
 	for _, k := range keys {
 		runs := groups[k]
 		passed := 0
 		var seconds, requests, lead, input, output, toolErrors []float64
+		var uncached, workers, peak []float64
 		var inputTotal, cachedTotal int64
 		signals := map[string]int{}
 		for _, run := range runs {
@@ -82,7 +83,10 @@ func writeSummary(w io.Writer, directories []string) error {
 			requests = append(requests, float64(observed.ModelRequests))
 			lead = append(lead, float64(observed.LeadRequests))
 			input = append(input, float64(observed.InputTokens))
+			uncached = append(uncached, float64(observed.InputTokens-observed.CachedReadTokens))
 			output = append(output, float64(observed.OutputTokens))
+			workers = append(workers, float64(observed.Signals["worker_conversations"]))
+			peak = append(peak, float64(observed.Signals["peak_worker_requests"]))
 			failures := 0
 			for _, count := range observed.ToolErrors {
 				failures += count
@@ -96,6 +100,9 @@ func writeSummary(w io.Writer, directories []string) error {
 				}
 			}
 			for name, count := range observed.Signals {
+				if name == "worker_conversations" || name == "peak_worker_requests" {
+					continue
+				}
 				signals[name] += count
 			}
 			// How the lead waited is the point of the delegation scenarios, whether it asked that of the others.
@@ -109,9 +116,14 @@ func writeSummary(w io.Writer, directories []string) error {
 		if inputTotal > 0 {
 			cached = fmt.Sprintf("%.0f%%", 100*float64(cachedTotal)/float64(inputTotal))
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%d\t%d/%d\t%.1f\t%.1f\t%.1f\t%.0f\t%s\t%.0f\t%.1f\t%s\n",
-			k.scenario, k.model, k.agent+"@"+k.label, len(runs), passed, len(runs),
-			median(seconds), median(requests), median(lead), median(input), cached, median(output), median(toolErrors), formatCounts(signals))
+		model := k.model
+		if k.effort != "" {
+			model += "/" + k.effort
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%d\t%d/%d\t%.1f\t%.1f\t%.1f\t%.0f\t%s\t%.0f\t%.0f\t%.1f\t%.1f\t%.1f\t%s\n",
+			k.scenario, model, k.agent+"@"+k.label, len(runs), passed, len(runs),
+			median(seconds), median(requests), median(lead), median(input), cached, median(uncached), median(output),
+			median(workers), median(peak), median(toolErrors), formatCounts(signals))
 	}
 	return table.Flush()
 }

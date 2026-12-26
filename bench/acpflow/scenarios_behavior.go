@@ -44,12 +44,16 @@ type scriptedScenario struct {
 }
 
 var scriptedScenarios = map[string]scriptedScenario{
-	"move_asset":   {fixture: writeMoveAssetFixture, steps: []scenarioStep{{name: "move_asset", prompt: "Move assets/release.bin to dist/release.bin and preserve its contents.", check: checkMoveAsset}}},
-	"file_ops":     {fixture: writeFileOpsFixture, steps: []scenarioStep{{name: "reorganize", prompt: fileOpsPrompt, check: checkFileOps}}},
-	"agent_fanout": {fixture: writeAgentFanoutFixture, steps: []scenarioStep{{name: "fan_out_and_join", prompt: agentFanoutPrompt, check: checkAgentFanout}}},
-	"image_read":   {fixture: writeImageReadFixture, steps: []scenarioStep{{name: "read_image", prompt: imageReadPrompt, check: checkImageRead}}},
-	"fork_context": {fixture: writeForkContextFixture, steps: []scenarioStep{{name: "handoff", prompt: forkContextPrompt, check: checkForkContext}}},
-	"unattended":   {fixture: writeUnattendedFixture, steps: []scenarioStep{{name: "ambiguous_request", unattended: true, prompt: unattendedPrompt, check: checkUnattended}}},
+	"parallel_packages":  repairScenario(false, true),
+	"parallel_worktrees": repairScenario(true, true),
+	"solo_packages":      repairScenario(false, false),
+	"solo_rules":         repairScenario(true, false),
+	"move_asset":         {fixture: writeMoveAssetFixture, steps: []scenarioStep{{name: "move_asset", prompt: "Move assets/release.bin to dist/release.bin and preserve its contents.", check: checkMoveAsset}}},
+	"file_ops":           {fixture: writeFileOpsFixture, steps: []scenarioStep{{name: "reorganize", prompt: fileOpsPrompt, check: checkFileOps}}},
+	"agent_fanout":       {fixture: writeAgentFanoutFixture, steps: []scenarioStep{{name: "fan_out_and_join", prompt: agentFanoutPrompt, check: checkAgentFanout}}},
+	"image_read":         {fixture: writeImageReadFixture, steps: []scenarioStep{{name: "read_image", prompt: imageReadPrompt, check: checkImageRead}}},
+	"fork_context":       {fixture: writeForkContextFixture, steps: []scenarioStep{{name: "handoff", prompt: forkContextPrompt, check: checkForkContext}}},
+	"unattended":         {fixture: writeUnattendedFixture, steps: []scenarioStep{{name: "ambiguous_request", unattended: true, prompt: unattendedPrompt, check: checkUnattended}}},
 	"slash_review": {fixture: writeBugReviewFixture, steps: []scenarioStep{{name: "review", prompt: "/review", check: func(_ context.Context, step stepState) error {
 		return checkBugReviewFindings(step.root, step.finalText)
 	}}}},

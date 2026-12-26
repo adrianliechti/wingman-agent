@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -202,7 +201,7 @@ func holdTaskEvents(held, batch []task.Event) []task.Event {
 func taskInput(batch []task.Event) code.TurnInput {
 	first := batch[0]
 	return code.TurnInput{
-		ID:      fmt.Sprintf("task-%s-%d", first.ID, first.Seq),
+		ID:      "task-" + first.Key(),
 		Intent:  code.TurnInputSteer,
 		Origin:  "task",
 		Content: []harness.Content{taskContent(batch)},

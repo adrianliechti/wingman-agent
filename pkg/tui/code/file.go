@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	toolfs "github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
@@ -126,6 +127,7 @@ func (a *App) applyContextSelection(images []harness.Content, files []fileMatch,
 
 	a.pendingContent = content
 	a.pendingFiles = selectedFiles
+	a.pendingChats = slices.DeleteFunc(slices.Clone(a.pendingChats), func(chat code.ChatRef) bool { return !selected[chatContextID(chat)] })
 }
 
 func (a *App) addFileToContext(path string) error {
@@ -139,7 +141,7 @@ func (a *App) addFileToContext(path string) error {
 
 func (a *App) attachmentLines(width int) []string {
 	images := a.countPendingImages()
-	total := images + len(a.pendingFiles)
+	total := images + len(a.pendingFiles) + len(a.pendingChats)
 	if total == 0 {
 		return nil
 	}
@@ -155,6 +157,9 @@ func (a *App) attachmentLines(width int) []string {
 	}
 	for _, path := range a.pendingFiles {
 		labels = append(labels, filepath.Base(path))
+	}
+	for _, chat := range a.pendingChats {
+		labels = append(labels, "chat: "+chat.Title)
 	}
 
 	prefix := cellIndent + " "

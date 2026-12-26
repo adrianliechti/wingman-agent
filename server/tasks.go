@@ -104,7 +104,7 @@ func (s *backendRuntime) deliverTaskResults(sessionID string, batch []task.Event
 	if deleted || s.Project.ctx.Err() != nil || len(batch) == 0 {
 		return true
 	}
-	receiptID := fmt.Sprintf("task:%s:%d", batch[0].ID, batch[0].Seq)
+	receiptID := "task:" + batch[0].Key()
 	if _, ok := c.deliveredTasks[receiptID]; ok {
 		return true
 	}
@@ -123,7 +123,7 @@ func (s *backendRuntime) deliverTaskResults(sessionID string, batch []task.Event
 
 	first := batch[0]
 	_, err := turns.Submit(s.Project.ctx, sessionID, code.TurnInput{
-		ID:     fmt.Sprintf("task-%s-%d", first.ID, first.Seq),
+		ID:     "task-" + first.Key(),
 		Intent: code.TurnInputSteer,
 		Origin: taskOrigin,
 		Content: []harness.Content{{

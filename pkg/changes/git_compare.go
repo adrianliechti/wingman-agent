@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/utils/merkletrie"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/utils/merkletrie"
 )
 
 // WorktreeRevision is the API-only revision used to compare a commit with the
@@ -383,6 +383,9 @@ func (m *Manager) HistoryLimit(ctx context.Context, limit int) ([]GitCommit, err
 		}
 		if err != nil {
 			return nil, fmt.Errorf("read Git history: %w", err)
+		}
+		if commit.Committer.Email == SnapshotEmail {
+			continue // Files of an agent's worktree, on top of the real history.
 		}
 		parents := make([]string, len(commit.ParentHashes))
 		for i, hash := range commit.ParentHashes {

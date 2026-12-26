@@ -21,6 +21,7 @@ type composerState struct {
 	Text     string            `json:"text"`
 	Content  []harness.Content `json:"content,omitempty"`
 	Files    []string          `json:"files,omitempty"`
+	Chats    []code.ChatRef    `json:"chats,omitempty"`
 	QueueID  string            `json:"queueId,omitempty"`
 	Previous *composerState    `json:"previous,omitempty"`
 }
@@ -28,6 +29,7 @@ type composerState struct {
 func (d composerState) clone() composerState {
 	d.Content = harness.CloneContent(d.Content)
 	d.Files = slices.Clone(d.Files)
+	d.Chats = slices.Clone(d.Chats)
 	if d.Previous != nil {
 		previous := *d.Previous
 		previous.Previous = nil
@@ -76,7 +78,7 @@ func (s *draftStore) Set(id string, draft composerState) {
 	if reflect.DeepEqual(s.drafts[id], draft) {
 		return
 	}
-	if draft.Text == "" && len(draft.Content) == 0 && len(draft.Files) == 0 && draft.Previous == nil {
+	if draft.Text == "" && len(draft.Content) == 0 && len(draft.Files) == 0 && len(draft.Chats) == 0 && draft.Previous == nil {
 		delete(s.drafts, id)
 	} else {
 		s.drafts[id] = draft.clone()
@@ -118,7 +120,7 @@ func (s *draftStore) Flush() error {
 }
 
 func (a *App) currentDraft() composerState {
-	draft := composerState{Content: a.pendingContent, Files: a.pendingFiles, QueueID: a.editingQueueID, Previous: a.beforeQueueEdit}
+	draft := composerState{Content: a.pendingContent, Files: a.pendingFiles, Chats: a.pendingChats, QueueID: a.editingQueueID, Previous: a.beforeQueueEdit}
 	if a.editor != nil {
 		draft.Text = a.editor.Text()
 	}
@@ -130,6 +132,7 @@ func (a *App) restoreDraft(draft composerState) {
 	}
 	a.pendingContent = harness.CloneContent(draft.Content)
 	a.pendingFiles = slices.Clone(draft.Files)
+	a.pendingChats = slices.Clone(draft.Chats)
 	a.editingQueueID = draft.QueueID
 	a.beforeQueueEdit = draft.clone().Previous
 }

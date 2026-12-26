@@ -13,6 +13,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
+	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 )
@@ -97,20 +98,50 @@ func (h *Host) projectAt(dir string) (*Project, error) {
 	if p, err := opened(); p != nil || err != nil {
 		return p, err
 	}
+	// An idle worktree can be reopened only after an explicit, scoped open
+	// on this host. Never let a query parameter choose a new project.
+	if grant, ok := h.worktrees[dir]; ok {
+		if _, err := os.Stat(dir); err != nil {
+			return nil, err
+		}
+		return h.startWorktree(h.ctx, grant, dir)
+	}
 	if !h.serves(dir) {
 		return nil, &ahp.Error{Code: int(types.ErrorCodePermissionDenied), Message: "this host does not serve " + dir}
 	}
+	return h.startFolder(dir)
+}
+
+// startFolder opens an authorized directory. Caller holds projectMu.
+func (h *Host) startFolder(dir string) (*Project, error) {
+	// A desktop window can reopen a managed path directly after a restart.
+	if h.folder == "" {
+		resolved := canonicalPath(dir)
+		if source, name, ok := worktree.SessionOrigin(resolved); ok {
+			return h.startWorktree(h.ctx, worktreeGrant{source: source, name: name}, resolved)
+		}
+	}
+	return h.startProject(dir, nil, "")
+}
+
+// startProject publishes a project only after acquiring its worktree, if any.
+// Caller holds projectMu.
+func (h *Host) startProject(dir string, checkout *worktree.Session, origin string) (*Project, error) {
 	p, err := h.open(dir)
 	if err != nil {
+		if checkout != nil {
+			checkout.Release()
+		}
 		return nil, err
 	}
+	p.checkout, p.origin = checkout, origin
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
 		h.mu.Unlock()
 		p.close()
 		return nil, errHostClosed
 	}
-	h.projects[dir] = p
+	h.projects[p.dir] = p
 	h.mu.Unlock()
 	// Its agents may know their models by now.
 	h.publishAgents()

@@ -8,12 +8,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
 	"github.com/adrianliechti/wingman-agent/pkg/watch"
+	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 )
 
@@ -22,6 +24,8 @@ type Project struct {
 	*harness.Config
 
 	workspace *code.Workspace
+	checkout  *worktree.Session // held for the lifetime of a managed worktree window
+	origin    string            // directory to return to from that worktree
 	telemetry *telemetry.Telemetry
 
 	ctx    context.Context
@@ -41,8 +45,10 @@ type Project struct {
 
 	fileMonitor     *watch.Monitor
 	skillFiles      *watch.Monitor
+	gitFiles        *watch.Monitor
 	prevGit         bool
 	prevFingerprint uint64
+	gitStamp        string
 
 	host             *Host
 	dir              string    // the project's identity: its directory with links resolved
@@ -120,6 +126,15 @@ func (h *Host) newProject(workDir string) (_ *Project, err error) {
 		s.skillFiles.Run(serverCtx)
 	})
 
+	s.gitStamp = changes.Stamp(ws.RootPath)
+	s.gitFiles = watch.New(watch.Options{
+		Fallback: 2 * time.Second,
+		Active:   s.hasClients,
+	}, s.checkGit)
+	s.background.Go(func() {
+		s.gitFiles.Run(serverCtx)
+	})
+
 	ws.SetMCPChangedHandler(func() { s.workspaceChanged(Frame{Type: EvtMCPChanged}) })
 	s.background.Go(func() {
 		if err := ws.InitMCP(serverCtx); err != nil && serverCtx.Err() == nil {
@@ -192,6 +207,9 @@ func (s *Project) close() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = s.telemetry.Shutdown(shutdownCtx)
 		cancel()
+		if s.checkout != nil {
+			s.checkout.Release()
+		}
 		if s.temporary != nil {
 			if s.host != nil {
 				s.host.forgetTemporary(s.dir)

@@ -14,12 +14,13 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
-	"github.com/go-git/go-git/v5/plumbing/filemode"
-	formatdiff "github.com/go-git/go-git/v5/plumbing/format/diff"
-	"github.com/go-git/go-git/v5/plumbing/object"
-	utildiff "github.com/go-git/go-git/v5/utils/diff"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/filemode"
+	formatcfg "github.com/go-git/go-git/v6/plumbing/format/config"
+	formatdiff "github.com/go-git/go-git/v6/plumbing/format/diff"
+	"github.com/go-git/go-git/v6/plumbing/object"
+	utildiff "github.com/go-git/go-git/v6/utils/diff"
 )
 
 var ErrClosed = errors.New("change tracker closed")
@@ -104,13 +105,13 @@ func (m *Manager) init() {
 	defer close(m.initDone)
 
 	repo, err := git.PlainOpenWithOptions(m.workingDir, &git.PlainOpenOptions{
-		DetectDotGit:          true,
-		EnableDotGitCommonDir: true,
+		DetectDotGit: true,
 	})
 	if err != nil {
 		m.initErr = fmt.Errorf("open Git repository: %w", err)
 		return
 	}
+	m.repo = repo
 	worktree, err := repo.Worktree()
 	if err != nil {
 		m.initErr = fmt.Errorf("open Git worktree: %w", err)
@@ -129,7 +130,6 @@ func (m *Manager) init() {
 	if rel != "." {
 		m.prefix = filepath.ToSlash(rel) + "/"
 	}
-	m.repo = repo
 	m.worktree = worktree
 }
 
@@ -324,6 +324,9 @@ func (m *Manager) fingerprintLocked(entries []statusEntry) uint64 {
 func (m *Manager) Close() {
 	<-m.initDone
 	m.mu.Lock()
+	if !m.closed && m.repo != nil {
+		_ = m.repo.Close()
+	}
 	m.closed = true
 	m.mu.Unlock()
 }
@@ -719,7 +722,9 @@ func newEncodedFile(path string, data []byte, mode filemode.FileMode) *encodedFi
 	if mode == filemode.Empty {
 		mode = filemode.Regular
 	}
-	return &encodedFile{path: path, hash: plumbing.ComputeHash(plumbing.BlobObject, data), mode: mode}
+	hasher := plumbing.NewHasher(formatcfg.SHA1, plumbing.BlobObject, int64(len(data)))
+	_, _ = hasher.Write(data)
+	return &encodedFile{path: path, hash: hasher.Sum(), mode: mode}
 }
 
 func (f *encodedFile) Hash() plumbing.Hash     { return f.hash }

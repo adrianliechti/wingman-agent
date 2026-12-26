@@ -73,7 +73,7 @@ func ExtractHint(argsJSON, toolName string) string {
 		}
 	}
 
-	if toolName == "agent_send" || toolName == "agent_stop" || toolName == "agent_output" ||
+	if toolName == "agent_send" || toolName == "agent_stop" || toolName == "agent_output" || toolName == "agent_apply" || toolName == "chat_read" ||
 		toolName == "task_send" || toolName == "task_stop" || toolName == "task_output" ||
 		toolName == "Follow up with agent" || toolName == "Stop agent" || toolName == "Read agent output" {
 		id, _ := args["id"].(string)
@@ -86,6 +86,12 @@ func ExtractHint(argsJSON, toolName string) string {
 			return message
 		}
 		return id
+	}
+
+	if toolName == "agent_message" {
+		to, _ := args["to"].(string)
+		message, _ := args["message"].(string)
+		return strings.Trim(strings.TrimSpace(to)+": "+strings.Join(strings.Fields(message), " "), ": ")
 	}
 
 	hintKeys := []string{

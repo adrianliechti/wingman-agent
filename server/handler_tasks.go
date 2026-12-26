@@ -10,6 +10,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
+	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 )
 
 type TaskEntry struct {
@@ -41,12 +42,16 @@ func execTaskEntry(session shell.ExecSessionInfo) TaskEntry {
 	if description == "" {
 		description = session.Command
 	}
+	activity := "Command running"
+	if session.NotifyOn != "" {
+		activity = "Watching output for " + session.NotifyOn
+	}
 	return TaskEntry{
 		ID:          fmt.Sprintf("%s%d", execTaskPrefix, session.ID),
 		Description: description,
 		AgentType:   "command",
 		Status:      string(task.StatusRunning),
-		Activity:    "Command running",
+		Activity:    activity,
 		Elapsed:     int64(time.Since(session.Started) / time.Second),
 		Seq:         1,
 	}
@@ -84,12 +89,18 @@ func handleTask(c *sessionController, w http.ResponseWriter, r *http.Request) {
 	}
 	if t := reg.Get(r.PathValue("taskID")); t != nil {
 		info := t.Info()
+		var saved string
+		if info.Status != task.StatusRunning {
+			saved = worktree.SavedAgent(r.Context(), c.backend.Project.dir, t.AgentID)
+		}
 		writeJSON(w, struct {
 			TaskEntry
+			Worktree   string            `json:"worktree,omitempty"`
 			Result     string            `json:"result,omitempty"`
 			Transcript []TranscriptEntry `json:"transcript"`
 		}{
 			TaskEntry:  taskEntry(info),
+			Worktree:   saved,
 			Result:     info.Result,
 			Transcript: transcriptEntries(t.PeekMessages()),
 		})

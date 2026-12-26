@@ -122,6 +122,7 @@ interface DialogProps {
 	onClose: () => void;
 	children: ReactNode;
 	initialFocus?: "first" | "last";
+	panelClassName?: string;
 }
 
 export function Dialog({
@@ -131,6 +132,7 @@ export function Dialog({
 	onClose,
 	children,
 	initialFocus = "last",
+	panelClassName,
 }: DialogProps) {
 	const titleId = useId();
 	const descriptionId = useId();
@@ -191,9 +193,14 @@ export function Dialog({
 				aria-modal="true"
 				aria-labelledby={titleId}
 				aria-describedby={description ? descriptionId : undefined}
-				className="w-full max-w-md rounded-xl border border-border bg-bg-elevated p-4 shadow-2xl"
+				className={`w-full rounded-xl border border-border shadow-2xl ${panelClassName ?? "max-w-md p-4 bg-bg-elevated"}`}
 			>
-				<h2 id={titleId} className="text-[13px] font-semibold text-fg">
+				<h2
+					id={titleId}
+					className={
+						panelClassName ? "sr-only" : "text-[13px] font-semibold text-fg"
+					}
+				>
 					{title}
 				</h2>
 				{description && (
@@ -204,17 +211,23 @@ export function Dialog({
 						{description}
 					</div>
 				)}
-				<div className="mt-4 flex flex-wrap justify-end gap-2">{children}</div>
+				{panelClassName ? (
+					children
+				) : (
+					<div className="mt-4 flex flex-wrap justify-end gap-2">
+						{children}
+					</div>
+				)}
 			</div>
 		</div>,
 		document.body,
 	);
 }
 
-export const dialogButtonClass =
-	"inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-bg-surface px-3 text-[12px] font-medium text-fg-muted transition-colors hover:border-border-strong hover:bg-bg-hover hover:text-fg disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
-
-export const dialogPrimaryButtonClass = `${dialogButtonClass} border-button-primary-border bg-button-primary text-button-primary-fg shadow-sm hover:border-button-primary-border hover:bg-button-primary-hover hover:text-button-primary-fg`;
+const dialogButtonShape =
+	"inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-3 text-[12px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus";
+export const dialogButtonClass = `${dialogButtonShape} border-border bg-bg-surface text-fg-muted hover:border-border-strong hover:bg-bg-hover hover:text-fg`;
+export const dialogPrimaryButtonClass = `${dialogButtonShape} border-button-primary-border bg-button-primary text-button-primary-fg shadow-sm hover:border-button-primary-border hover:bg-button-primary-hover hover:text-button-primary-fg`;
 
 function getFocusable(root: HTMLElement | null): HTMLElement[] {
 	if (!root) return [];

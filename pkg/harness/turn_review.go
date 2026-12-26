@@ -117,7 +117,7 @@ func BuildTurnReviews(events []RuntimeEvent) []TurnReview {
 // to the position it was started at.
 func (review *TurnReview) addResult(result *ToolResult, position *uint64, executions map[int]uint64) {
 	*position++
-	if result.Name == "edit" || result.Name == "delete" {
+	if result.Name == "edit" || result.Name == "delete" || result.Name == "agent_apply" {
 		if changes, err := tool.ResultFileChanges(result.Metadata); err != nil {
 			review.Uncertain = true
 		} else if len(changes) > 0 {
@@ -223,6 +223,10 @@ func (review *TurnReview) addResult(result *ToolResult, position *uint64, execut
 			check.Outcome = "not_confirmed"
 		}
 		review.addCheck(check)
+	} else if result.Name == "agent_apply" {
+		if complete, _ := result.Metadata["workspace_snapshot_complete"].(bool); !complete && !result.IsError {
+			review.Untracked = true
+		}
 	} else if result.Name != "edit" && result.Name != "delete" && result.Name != "read" && result.Name != "ls" && result.Name != "glob" && result.Name != "grep" {
 		review.Untracked = true
 	}

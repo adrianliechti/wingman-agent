@@ -84,6 +84,8 @@ type TurnInputDisplay struct {
 	Text   string   `json:"text"`
 	Files  []string `json:"files,omitempty"`
 	Images []string `json:"images,omitempty"`
+	// Chats are the chats whose conversation Context holds.
+	Chats []ChatRef `json:"chats,omitempty"`
 	// Source is the input in its client's own form, which a host shows as is.
 	Source json.RawMessage `json:"source,omitempty"`
 }
@@ -95,6 +97,7 @@ func CloneTurnInput(input TurnInput) TurnInput {
 		display := *input.Display
 		display.Files = append([]string(nil), display.Files...)
 		display.Images = append([]string(nil), display.Images...)
+		display.Chats = append([]ChatRef(nil), display.Chats...)
 		display.Source = slices.Clone(display.Source)
 		input.Display = &display
 	}

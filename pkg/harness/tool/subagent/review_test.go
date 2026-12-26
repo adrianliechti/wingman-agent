@@ -96,7 +96,7 @@ func TestReviewAgentSchemaRequiresCurrentReport(t *testing.T) {
 	})
 	cfg.MaxTurns = 1
 	spec := durableSpec{Version: durableSpecVersion, AgentID: "child", AgentType: "explore", Schema: map[string]any{"type": "object"}}
-	runner, err := newSubagentRunner(cfg, subagentTypes["explore"], spec, harness.State{})
+	runner, err := newSubagentRunner(cfg, nil, subagentTypes["explore"], spec, harness.State{})
 	if err != nil {
 		t.Fatal(err)
 	}
