@@ -39,6 +39,8 @@ export const queryKeys = {
 		designs: ["server", "files", "designs"] as const,
 		design: (path: string) => ["server", "files", "design", path] as const,
 	},
+	/** Kept out of `files`, because every file change would restart the scan. */
+	taggedDesigns: ["server", "tagged-designs"] as const,
 	tasks: {
 		all: ["server", "tasks"] as const,
 		session: (sessionId: string) => ["server", "tasks", sessionId] as const,

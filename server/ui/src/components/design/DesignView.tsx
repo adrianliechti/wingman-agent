@@ -8,10 +8,11 @@ import {
 	createFile,
 	type Design,
 	DESIGN_SYSTEM,
+	designFolders,
 	DESIGNS,
 	fileName,
 	hasDesignSystem,
-	listDesigns,
+	parentFolder,
 	replaceFile,
 	systemTokens,
 	unusedName,
@@ -77,7 +78,7 @@ export function DesignView({
 		}
 	};
 	const folder = async (name: string) =>
-		path ?? unusedName(`${DESIGNS}/${name}`, await listDesigns());
+		path ?? unusedName(`${DESIGNS}/${name}`, await designFolders());
 	const ask = (target: string, text = "", files?: string[]) =>
 		onAsk({ text, files, attachment: designAttachment(target) });
 	const refresh = (target: string) =>
@@ -121,7 +122,7 @@ export function DesignView({
 	const openSystem = () =>
 		run(async () => {
 			const exists = await hasDesignSystem();
-			const shown = (await listDesigns()).includes(DESIGN_SYSTEM);
+			const shown = (await designFolders()).includes(DESIGN_SYSTEM);
 			if (exists && !shown) return onOpenFile("DESIGN.md");
 			onPath(DESIGN_SYSTEM);
 			if (!exists)
@@ -181,7 +182,7 @@ export function DesignView({
 					onHome={() => onPath(undefined)}
 					onRename={(value) =>
 						void run(async () => {
-							const target = `${DESIGNS}/${fileName(value)}`;
+							const target = `${parentFolder(path)}/${fileName(value)}`;
 							if (!fileName(value) || target === path) return;
 							await moveWorkspaceFile(path, target);
 							chat?.composer.update({

@@ -4,7 +4,7 @@ description: Create or refine pages, screens, slides and data dashboards on the 
 ---
 # Design
 
-Create visual work the user reviews on Wingman's design canvas. The canvas shows a folder: every HTML file in it is an artboard, drawn beside the others and updated when the file changes.
+Create visual work the user reviews on Wingman's design canvas. The canvas shows a folder: every HTML page in it with an `artboard` tag is an artboard, drawn beside the others and updated when the file changes.
 
 Request: $ARGUMENTS
 
@@ -12,7 +12,7 @@ Request: $ARGUMENTS
 
 Work in `designs/<name>/`, using the folder the user named or has open, otherwise a short name for the subject.
 
-- `<artboard>.html` is one complete page. Set its name with `<title>` and its size with `<meta name="artboard" content="width=1440, height=900">` in the head. Usual sizes: desktop 1440×900, phone 390×844, slide 1920×1080, square 1080×1080, letter 816×1056. A page taller than its artboard is shown in full, so size sections in pixels rather than `vh`. Slides and other fixed formats must fill their artboard and never exceed it. For other pages set the height to what the content needs, so that no empty band remains at the end.
+- `<artboard>.html` is one complete page. Set its name with `<title>` and its size with `<meta name="artboard" content="width=1440, height=900">` in the head. Never leave the tag out, because it is how the canvas finds designs in the project. Usual sizes: desktop 1440×900, phone 390×844, slide 1920×1080, square 1080×1080, letter 816×1056. A page taller than its artboard is shown in full, so size sections in pixels rather than `vh`. Slides and other fixed formats must fill their artboard and never exceed it. For other pages set the height to what the content needs, so that no empty band remains at the end.
 - `tokens.css` holds the custom properties that all artboards share. Link it from each page and use the properties instead of repeating values.
 - `data/` holds the CSV or JSON files that charts read, and `images/` the pictures. Code that several pages share can go into a classic script beside them.
 

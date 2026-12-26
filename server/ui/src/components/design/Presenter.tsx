@@ -131,7 +131,7 @@ export function Presenter({
 			<div
 				ref={stage}
 				tabIndex={-1}
-				className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-bg"
+				className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-bg outline-none!"
 			>
 				<iframe
 					key={`${board.path}:${board.version}:${assets}`}

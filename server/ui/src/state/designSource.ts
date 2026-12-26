@@ -278,6 +278,8 @@ function artboardMeta(html: string) {
 	}
 }
 
+export const hasArtboard = (html: string) => !!artboardMeta(html);
+
 export function readArtboard(html: string, fallback: string): ArtboardInfo {
 	const meta = artboardMeta(html);
 	const content = meta && findAttribute(html, meta, "content")?.value;

@@ -40,6 +40,7 @@ import {
 	arrange,
 	createFile,
 	dataFiles,
+	inDesigns,
 	type PlacedBoard,
 	sharedFiles,
 	unusedName,
@@ -669,7 +670,7 @@ export function DesignCanvas({
 			ref={root}
 			tabIndex={-1}
 			data-design-canvas
-			className="flex h-full flex-col outline-none"
+			className="flex h-full flex-col outline-none!"
 			onKeyDown={onKeyDown}
 			onKeyUp={(event) => event.key === " " && setPanning(false)}
 			onBlur={() => setPanning(false)}
@@ -767,13 +768,14 @@ export function DesignCanvas({
 				{menu === "designs" && (
 					<>
 						{item("All designs", LayoutGrid, onHome)}
-						{item(
-							"Rename",
-							Pencil,
-							() => setRenaming(true),
-							undefined,
-							!current,
-						)}
+						{inDesigns(path) &&
+							item(
+								"Rename",
+								Pencil,
+								() => setRenaming(true),
+								undefined,
+								!current,
+							)}
 					</>
 				)}
 				{menu === "artboard" &&

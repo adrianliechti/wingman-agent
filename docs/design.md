@@ -10,7 +10,8 @@ an overview. New designs start with those colors and fonts.
 
 ## Files
 
-A design is a folder in `designs/` at the project root, so Git can version it.
+A design is a folder in your project, so Git can version it. New designs go into
+`designs/` at the project root.
 
 ```text
 designs/checkout/
@@ -25,6 +26,12 @@ Each HTML file is one artboard. Its `<title>` is the name on the canvas, and
 `<meta name="artboard" content="width=1440, height=900">` sets the size. The
 canvas adds `x` and `y` when you move an artboard. Slides are shown in the order
 of their file names, such as `01-title.html`.
+
+The start screen lists the folders in `designs/` that contain pages or data. It
+also searches the rest of the project for pages with the `artboard` tag, so
+mockups in a folder such as `docs/mockups/` show up too. There, the canvas shows
+only the pages with the tag. The search skips hidden and ignored files, build
+output and pages directly in the project root.
 
 ## Edit
 

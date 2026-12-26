@@ -1,8 +1,13 @@
 import { resourceErrorCode } from "./fileClient.ts";
-import { type ArtboardInfo, readArtboard } from "./designSource.ts";
+import {
+	type ArtboardInfo,
+	hasArtboard,
+	readArtboard,
+} from "./designSource.ts";
 import { workspaceClient } from "./workspaceClient.ts";
 import { workspaceFileDownloadURL } from "../api/files.ts";
 import { fetchOK } from "../api/http.ts";
+import { streamWorkspaceSearch } from "../api/search.ts";
 
 export const DESIGNS = "designs";
 /** Shows the project's look. New designs start with its `tokens.css`. */
@@ -22,8 +27,10 @@ export type PlacedBoard = Board & { x: number; y: number };
 export interface Design {
 	path: string;
 	boards: Board[];
+	/** Ordinary HTML beside the artboards of a folder outside `designs/`. */
+	otherPages: TextFile[];
 	tokens?: TextFile;
-	/** Everything else in the folder: styles, scripts, data and images. */
+	/** Other files the pages can load: styles, scripts, data and images. */
 	shared: { path: string; name: string; revision: string }[];
 	system: boolean;
 	/** Changes when a shared file changed on disk. */
@@ -53,9 +60,58 @@ async function revision(path: string, signal?: AbortSignal) {
 	}
 }
 
-export async function listDesigns(signal?: AbortSignal): Promise<string[]> {
+const isPage = (entry: { name: string; is_dir?: boolean }) =>
+	!entry.is_dir && /\.html?$/i.test(entry.name);
+export const parentFolder = (path: string) =>
+	path.slice(0, Math.max(0, path.lastIndexOf("/")));
+/** Whether the folder is only for designs. Elsewhere it can hold other files. */
+export const inDesigns = (path: string) => path.startsWith(`${DESIGNS}/`);
+
+/** Every folder in `designs/`, also those without a design. */
+export async function designFolders(signal?: AbortSignal): Promise<string[]> {
 	const entries = await list(DESIGNS, signal);
 	return entries.filter((entry) => entry.is_dir).map((entry) => entry.path);
+}
+/** The folders in `designs/` that hold pages or data. */
+export async function listDesigns(signal?: AbortSignal): Promise<string[]> {
+	const folders = await designFolders(signal);
+	const shown = await Promise.all(
+		folders.map(async (path) => {
+			const entries = await list(path, signal);
+			if (entries.some(isPage)) return true;
+			const data = entries.find(
+				({ name, is_dir }) => is_dir && name === "data",
+			);
+			return !!data && (await list(data.path, signal)).length > 0;
+		}),
+	);
+	return folders.filter((_, index) => shown[index]);
+}
+/** Searches the whole project for pages with the artboard tag and reports each
+ * folder as soon as it is found. */
+export async function findDesigns(
+	onFound: (path: string) => void,
+	signal?: AbortSignal,
+): Promise<string[]> {
+	const found = new Set<string>();
+	await streamWorkspaceSearch(
+		{
+			query: String.raw`\bname\s*=\s*["']?artboard\b`,
+			regex: true,
+			case_sensitive: false,
+			whole_word: false,
+			include: "*.html,*.htm",
+			exclude: "**/.*/**",
+		},
+		(file) => {
+			const folder = parentFolder(file.path);
+			if (!folder || found.has(folder)) return;
+			found.add(folder);
+			onFound(folder);
+		},
+		signal,
+	);
+	return [...found];
 }
 export const hasDesignSystem = async (signal?: AbortSignal) =>
 	!!(await revision("DESIGN.md", signal));
@@ -151,47 +207,55 @@ export async function loadDesign(
 		list(path, signal),
 		revision("DESIGN.md", signal),
 	]);
-	const nested = await Promise.all(
-		entries
-			.filter((entry) => entry.is_dir)
-			.map((entry) => list(entry.path, signal)),
-	);
-	const others = [entries, ...nested]
-		.flat()
-		.filter((entry) => !entry.is_dir && !/\.html?$/i.test(entry.name));
 	const read = async (file: string, known?: TextFile): Promise<TextFile> => {
 		if (known && (await revision(file, signal)) === known.revision)
 			return known;
 		const { content = "", revision: loaded } = await files().read(file, signal);
 		return { path: file, content, revision: loaded };
 	};
-	const pages = entries.filter(
-		(entry) => !entry.is_dir && /\.html?$/i.test(entry.name),
-	);
-	const [boards, tokens, shared] = await Promise.all([
+	const [pages, tokens] = await Promise.all([
 		Promise.all(
-			pages.map(async (entry) => {
-				const known = previous?.boards.find(
-					(board) => board.path === entry.path,
-				);
-				const file = await read(entry.path, known);
-				return boardFrom(
-					file,
-					(known?.version ?? 0) + (file === known ? 0 : 1),
-				);
-			}),
+			entries.filter(isPage).map((entry) =>
+				read(
+					entry.path,
+					[...(previous?.boards ?? []), ...(previous?.otherPages ?? [])].find(
+						(page) => page.path === entry.path,
+					),
+				),
+			),
 		),
 		entries.some((entry) => entry.name === "tokens.css")
 			? read(`${path}/tokens.css`, previous?.tokens)
 			: undefined,
-		Promise.all(
-			others.map(async (entry) => ({
-				path: entry.path,
-				name: entry.name,
-				revision: await revision(entry.path, signal),
-			})),
-		),
 	]);
+	const own = inDesigns(path);
+	const isBoard = (page: TextFile) => own || hasArtboard(page.content);
+	const boards = pages.filter(isBoard).map((page) => {
+		const known = previous?.boards.find((board) => board.path === page.path);
+		return boardFrom(page, (known?.version ?? 0) + (page === known ? 0 : 1));
+	});
+	const sources = [...boards, ...(tokens ? [tokens] : [])];
+	const used = (name: string) =>
+		own || sources.some(({ content }) => content.includes(name));
+	const nested = await Promise.all(
+		entries
+			.filter(
+				({ name, is_dir }) =>
+					is_dir && (["data", "images"].includes(name) || used(`${name}/`)),
+			)
+			.map((entry) => list(entry.path, signal)),
+	);
+	const others = [
+		...entries.filter((entry) => used(entry.name)),
+		...nested.flat(),
+	].filter((entry) => !entry.is_dir && !isPage(entry));
+	const shared = await Promise.all(
+		others.map(async (entry) => ({
+			path: entry.path,
+			name: entry.name,
+			revision: await revision(entry.path, signal),
+		})),
+	);
 	// The stylesheet the user edits is compared by what was last shown.
 	const assets = (design?: Pick<Design, "tokens" | "shared">) =>
 		JSON.stringify([
@@ -205,6 +269,7 @@ export async function loadDesign(
 		boards: boards.toSorted((a, b) =>
 			a.name.localeCompare(b.name, undefined, { numeric: true }),
 		),
+		otherPages: pages.filter((page) => !isBoard(page)),
 		tokens,
 		shared,
 		system: !!system,
@@ -222,13 +287,11 @@ export async function saveFile(file: TextFile, content: string) {
 	});
 }
 export async function createFile(path: string, content: string) {
-	const folder = path.slice(0, path.lastIndexOf("/"));
-	await files().create(folder, { directory: true });
+	await files().create(parentFolder(path), { directory: true });
 	await files().create(path, { content });
 }
 export async function replaceFile(path: string, content: string) {
-	const folder = path.slice(0, path.lastIndexOf("/"));
-	await files().create(folder, { directory: true });
+	await files().create(parentFolder(path), { directory: true });
 	await files().write({ path, content, force: true });
 }
 export async function readFile(path: string) {

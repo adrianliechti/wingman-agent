@@ -158,7 +158,7 @@ export function Artboard({
 			sandbox="allow-scripts allow-same-origin"
 			referrerPolicy="no-referrer"
 			tabIndex={-1}
-			className="absolute top-0 left-0 border-0 bg-white shadow-[0_0_0_calc(1px/var(--canvas-zoom))_var(--color-border-strong)]"
+			className="absolute top-0 left-0 border-0 bg-white outline-none! shadow-[0_0_0_calc(1px/var(--canvas-zoom))_var(--color-border-strong)]"
 			style={{
 				colorScheme: "light",
 				width: board.width,

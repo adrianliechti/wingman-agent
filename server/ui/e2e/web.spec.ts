@@ -7168,6 +7168,14 @@ fetch("data/sales.csv").then((response) => response.text()).then((text) => {
 	await page.keyboard.press("End");
 	await page.keyboard.type("!");
 	await page.keyboard.press("Enter");
+	const canvas = page.locator("[data-design-canvas]");
+	await page.getByRole("button", { name: "Present", exact: true }).focus();
+	await page.keyboard.press("Tab");
+	await canvas.focus();
+	expect(await canvas.evaluate((el) => el.matches(":focus-visible"))).toBe(
+		true,
+	);
+	await expect(canvas).toHaveCSS("outline-style", "none");
 	const saved = async () =>
 		/<h1>(.*)<\/h1>/.exec(await source("overview.html"))![1];
 	await expect.poll(saved).toContain("!");
@@ -7308,4 +7316,65 @@ test("exported designs work without their folder", async ({
 		'document.querySelector("#total").textContent = "New script";',
 	);
 	await expect(content("01-sales").getByText("New script")).toBeVisible();
+});
+
+test("designs are found by their tag without delaying the start screen", async ({
+	page,
+}) => {
+	const workspace = process.env.E2E_WORKSPACE!;
+	const tagged = (title: string) =>
+		`<!doctype html><html><head><title>${title}</title><meta\n  name="artboard"\n  content="width=600, height=400"\n><link rel="stylesheet" href="mock.css"></head><body><h1>${title}</h1></body></html>`;
+	for (const [file, content] of Object.entries({
+		"designs/old-logos/logo.png": "png",
+		"docs/mockups/checkout.html": tagged("Checkout mockup"),
+		"docs/mockups/mock.css": "h1 { color: rgb(1, 2, 3); }",
+		"docs/mockups/notes.html": "<title>Notes</title><p>Ordinary page</p>",
+		"docs/mockups/unrelated.txt": "text",
+		"docs/plain/index.html": "<title>Plain</title><p>No tag</p>",
+		"node_modules/kit/demo/page.html": tagged("Package demo"),
+	})) {
+		await mkdir(dirname(join(workspace, file)), { recursive: true });
+		await writeFile(join(workspace, file), content);
+	}
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let scans = 0;
+	await page.route("**/api/workspace/search", async (route) => {
+		scans++;
+		await held;
+		await route.continue();
+	});
+	const { content } = await openDesign(page, "found-at-once", {
+		"page.html": "<title>Untagged</title><h1>Untagged</h1>",
+	});
+	// Opened while the search was still waiting.
+	await expect(content("page").getByRole("heading")).toHaveText("Untagged");
+	expect(scans).toBe(1);
+
+	await page.getByRole("button", { name: "found-at-once" }).last().click();
+	await page.getByRole("menuitem", { name: "All designs" }).click();
+	const start = page.getByRole("button", { name: "mockups docs" });
+	await expect(
+		page.getByRole("button", { name: "found-at-once", exact: true }),
+	).toBeVisible();
+	await expect(start).toHaveCount(0);
+	release();
+	await expect(start).toBeVisible();
+	for (const name of [/old-logos/, /^plain/, /^demo/])
+		await expect(page.getByRole("button", { name })).toHaveCount(0);
+
+	await start.click();
+	const heading = content("checkout").getByRole("heading");
+	await expect(heading).toHaveCSS("color", "rgb(1, 2, 3)");
+	await expect(page.locator("[data-artboard]")).toHaveCount(1);
+	await writeFile(
+		join(workspace, "docs/mockups/mock.css"),
+		"h1 { color: rgb(4, 5, 6); }",
+	);
+	await expect(heading).toHaveCSS("color", "rgb(4, 5, 6)");
+	await page.getByRole("button", { name: "mockups", exact: true }).click();
+	await expect(
+		page.getByRole("menuitem", { name: "All designs" }),
+	).toBeVisible();
+	await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
 });

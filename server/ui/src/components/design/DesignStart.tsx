@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	ChartColumn,
 	Folder,
@@ -12,8 +12,11 @@ import { useState } from "react";
 import { queryKeys } from "../../api/query";
 import {
 	DESIGN_SYSTEM,
+	findDesigns,
 	hasDesignSystem,
+	inDesigns,
 	listDesigns,
+	parentFolder,
 } from "../../state/designFolder";
 import {
 	artboardFormats,
@@ -97,6 +100,20 @@ export function DesignStart({
 		staleTime: 0,
 		refetchInterval: 3000,
 	});
+	const client = useQueryClient();
+	const { data: tagged = [] } = useQuery({
+		queryKey: queryKeys.taggedDesigns,
+		queryFn: ({ signal }) =>
+			findDesigns(
+				(path) =>
+					client.setQueryData<string[]>(queryKeys.taggedDesigns, (known = []) =>
+						known.includes(path) ? known : [...known, path],
+					),
+				signal,
+			),
+		staleTime: 0,
+		refetchInterval: 30_000,
+	});
 	return (
 		<div className="flex h-full overflow-y-auto p-6">
 			<div className="m-auto w-full max-w-[600px] text-center">
@@ -170,7 +187,7 @@ export function DesignStart({
 						<h2 className="px-2.5 text-[12.5px] text-fg-dim">
 							In this project
 						</h2>
-						{project.designs
+						{[...new Set([...project.designs, ...tagged])]
 							.filter((path) => path !== DESIGN_SYSTEM)
 							.map((path) => (
 								<button
@@ -181,6 +198,11 @@ export function DesignStart({
 								>
 									<Folder size={15} className="shrink-0 text-fg-dim" />
 									<span className="truncate">{path.split("/").pop()}</span>
+									{!inDesigns(path) && (
+										<span className="min-w-0 truncate text-fg-dim">
+											{parentFolder(path)}
+										</span>
+									)}
 								</button>
 							))}
 						<button type="button" className={row} onClick={onSystem}>
