@@ -116,6 +116,7 @@ export function TabStrip({
 						label={tab.label}
 						active={tab.id === activeTabId}
 						preview={!!tab.preview}
+						sharing={!!tab.sharing}
 						position={index}
 						count={tabs.length}
 						onActivate={() => onActivate(tab)}

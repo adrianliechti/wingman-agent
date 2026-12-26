@@ -31,6 +31,52 @@ type clientCall struct {
 // Model APIs take no other tool names.
 var toolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
+// A live tool belongs to the WebSocket that opened it. The chat's pointers
+// are protected by host.mu, like the other tools offered at the start of a turn.
+type liveTool struct {
+	control tool.Tool
+	cancel  context.CancelFunc
+	kind    string
+}
+
+// Keep this to host-owned state. Page URLs, titles, local previews and OS
+// permission details never become automatic model input.
+func (a *Chat) tabContext() string {
+	a.project.host.mu.Lock()
+	defer a.project.host.mu.Unlock()
+	var lines []string
+	if b := a.browser; b != nil {
+		if b.control.Name == "browser" {
+			lines = append(lines, "The Scout Browser tab is shared with this chat. Use browser with action state to inspect the current page before navigating.")
+		} else {
+			lines = append(lines, "The Browser tab is open without agent access.")
+		}
+	}
+	if c := a.computer; c != nil && c.control.Name == "computer" {
+		switch c.kind {
+		case "window":
+			lines = append(lines, "The Computer tab shares one window with this chat.")
+		case "display":
+			lines = append(lines, "The Computer tab shares an entire display with this chat.")
+		}
+		lines = append(lines, "Use computer for that target. Start with a fresh screenshot.")
+	} else if a.computerTabs > 0 {
+		lines = append(lines, "The Computer tab is open but no computer target is shared. The user must choose a window or display before you can inspect it.")
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (a *Chat) closeLiveTools() {
+	if a.browser != nil {
+		a.browser.cancel()
+		a.browser = nil
+	}
+	if a.computer != nil {
+		a.computer.cancel()
+		a.computer = nil
+	}
+}
+
 // offerTools gives the agent the tools of the session's active clients for its
 // next turn. The first client to offer a name keeps it.
 func (a *Chat) offerTools() []tool.Tool {
@@ -38,12 +84,16 @@ func (a *Chat) offerTools() []tool.Tool {
 	defer a.project.host.mu.Unlock()
 	a.offered = map[string]string{}
 	var tools []tool.Tool
-	if a.browser != nil && a.browser.control.Name != "" {
-		tools = append(tools, a.browser.control)
+	var reserved []string
+	for _, live := range []*liveTool{a.browser, a.computer} {
+		if live != nil && live.control.Name != "" {
+			tools = append(tools, live.control)
+			reserved = append(reserved, live.control.Name)
+		}
 	}
 	for _, client := range a.session.state.ActiveClients {
 		for _, def := range client.Tools {
-			if !toolName.MatchString(def.Name) || a.offered[def.Name] != "" || (a.browser != nil && a.browser.control.Name == def.Name) {
+			if !toolName.MatchString(def.Name) || a.offered[def.Name] != "" || slices.Contains(reserved, def.Name) {
 				continue
 			}
 			a.offered[def.Name] = client.ClientId

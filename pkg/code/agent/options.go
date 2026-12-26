@@ -28,7 +28,10 @@ type Options struct {
 	DisableWebSearch bool
 	// DisableWebFetch prevents a host from sharing a browser tab with the agent.
 	DisableWebFetch bool
-	DisableVoice    bool
+	// DisableComputerUse and ComputerFunction come from WINGMAN_COMPUTER_USE.
+	DisableComputerUse bool
+	ComputerFunction   bool
+	DisableVoice       bool
 
 	// Empty role models are selected automatically from available models.
 	ComplexModel    string
@@ -47,6 +50,8 @@ func optionsFromEnvironment() Options {
 		DisableSandboxLoopback: environmentSwitch("WINGMAN_SANDBOX_LOOPBACK") == "off",
 		SandboxCredentials:     environmentSwitch("WINGMAN_SANDBOX_CREDENTIALS") != "off",
 		DisableWebFetch:        environmentEnabled("WINGMAN_DISABLE_WEBFETCH"),
+		DisableComputerUse:     environmentSwitch("WINGMAN_COMPUTER_USE") == "off",
+		ComputerFunction:       strings.EqualFold(strings.TrimSpace(os.Getenv("WINGMAN_COMPUTER_USE")), "function"),
 		DisableVoice:           environmentEnabled("WINGMAN_DISABLE_VOICE"),
 		ComplexModel:           harness.DefaultComplexModel(),
 		UtilityModel:           harness.DefaultUtilityModel(),

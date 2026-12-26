@@ -148,8 +148,8 @@ Enter to open it.
 
 Select **+** in the session header to open the **Workspace** alongside your
 conversation. Choose **Files**, **Changes**, **Terminal**, **Browser** or
-**Background tasks**. The **+** beside the tabs opens another view. Each
-terminal opens in its own tab.
+**Background tasks**. The macOS app also has [Computer](#computer-use). The
+**+** beside the tabs opens another view. Each terminal opens in its own tab.
 
 Drag the divider to resize the split, or choose **Enter fullscreen** to hide
 the conversation. **Hide workspace** keeps the tabs open. On phones, use
@@ -192,6 +192,11 @@ page, take screenshots, navigate, scroll, click and fill forms. Hiding the works
 keeps the browser connected. Closing the tab or disconnecting ends access
 and discards the browser session.
 
+The built-in agent receives a short update when Browser or Computer
+opens, sharing changes or a tab closes in its chat. It can tell which
+tool to use and whether a window or display is shared. The update
+omits page addresses, window titles, screenshots and permission details.
+
 The desktop app uses native file and folder pickers, a Save dialog for
 downloads, and the system clipboard for copy, cut and paste. The first
 window in each process can draw Scout directly and play supported media.
@@ -212,6 +217,58 @@ opening a session of another project moves the window there while all agents
 keep running; see [sessions and recovery](docs/sessions.md#resume-a-conversation).
 
 For access from a phone or another computer, see [remote web access](docs/remote-control.md).
+
+### Computer Use
+
+In the macOS desktop app, choose **Computer** in the workspace or in
+**Search**, then **Choose window or display** and pick one in the macOS
+picker. Sharing starts as soon as you pick. Give the chat a task, for
+example “Click the TextEdit document, type ‘Hello’ and leave it unsaved.”
+
+**Picking a window or display allows control.** Wingman can click, type
+and use shortcuts without asking again, which can send messages, delete
+files or change settings. A shared display includes other apps,
+notifications and Wingman itself. Screenshots go to the chat's model and
+stay in the chat history. **Stop**, closing the tab or disconnecting
+ends access for the chat. Hiding the workspace does not.
+
+The tab shows the latest screenshot the agent took, with the pointer and
+its numbered clicks, scrolls and drags drawn where they were aimed. The
+history lists every step in this chat with its screenshot, including
+keystrokes, app launches and failed steps. Select one to see what the agent
+acted on. The history is read from the saved session, so it is still there
+after you stop sharing or restart, and is deleted with the session. Typed
+text appears as a character count.
+
+Each batch of clicks and keystrokes goes to one visible window. Wingman
+brings it forward and checks its focus before typing. On a display,
+Wingman can open installed apps, and switching windows needs a new
+screenshot.
+
+macOS must also allow Wingman Agent to control the target. If it does
+not, macOS asks after the pick and the Computer tab names the setting in
+**System Settings → Privacy & Security**: **System & App Protection
+Override** on macOS 27.3 and later, where **Choose Apps** selects the apps
+to control, otherwise **Device Control & Data Access** or
+**Accessibility**. Sharing starts when you return to Wingman. If macOS
+later blocks an app, that action fails and the chat says why.
+
+macOS ties these permissions to the app's signature. For builds from
+source, run `task setup:signing` once so they survive a rebuild; see
+[macOS signing](#macos-signing). Changing the signing identity may require
+a fresh grant even if the switch looks enabled. If access stops working,
+quit Wingman Agent, remove its stale entry in the affected privacy pane,
+add the exact copy you run and select the target again.
+
+The built-in agent uses the OpenAI Responses `computer` tool with the
+Wingman gateway or a compatible endpoint. No MCP server is required.
+Set `WINGMAN_COMPUTER_USE=function` for endpoints that support ordinary
+function tools with image results. Set it to `off` to disable Computer Use.
+
+To test native input from a graphical session that already has permission,
+run `WINGMAN_TEST_MAC_INPUT=1 go test ./app -run TestMacComputerInput -count=1`.
+The test launches a temporary AppKit app, clicks a field in its second
+window and verifies typed text and a keypress.
 
 To use Wingman in VS Code's Agents window, connect to the server's
 [Agent Host Protocol endpoint](docs/ahp.md) at `ws://localhost:9000/ahp`, or run
@@ -363,14 +420,18 @@ Provider priority is `WINGMAN_URL`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, then
 Ollama. With none set, Wingman uses `http://localhost:4242/v1`. A gateway must run
 separately; `wingman server` starts the web UI.
 
-Voice conversations use a separate speech model while the selected coding model
-continues handling files and tools. With an empty message, the send button in
-the web or desktop composer starts voice; in a local terminal, run `/voice`.
-Speak requests and corrections normally; corrections steer running work. Escape
-ends voice, and coding work continues unless you ask to cancel the task.
-Status questions use a read-only tool and do not add a coding-chat turn or steer work.
-While voice is connected, completed coding turns trigger a spoken summary,
-including work started in chat.
+Start voice with the send button in an empty web or desktop composer, or run
+`/voice` in a local terminal. A separate speech model passes tasks to the
+current chat agent, with the same tools, subagents and permissions as typed
+requests. Try “Ask a subagent to review my changes without editing.” With a
+[Browser tab](#use-the-browser-ui) open in that chat, ask “What's the headline
+on this page?” For [Computer Use](#computer-use), share a window or display
+and ask “What do you see?”
+
+Spoken corrections steer running work. Status questions use a read-only tool
+without adding a chat message or steering the task. While voice is connected,
+Wingman summarizes completed turns aloud, including work started in chat.
+Escape ends voice, and work continues unless you ask to cancel it.
 
 The provider must support the OpenAI Realtime API over WebSockets, including
 server VAD with `create_response: false` and per-response `tool_choice` and

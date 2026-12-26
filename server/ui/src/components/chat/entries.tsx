@@ -9,6 +9,7 @@ import {
 	Globe,
 	LoaderCircle,
 	MessageSquare,
+	Monitor,
 	Paperclip,
 	Search,
 	SquareTerminal,
@@ -558,6 +559,7 @@ const toolIcons: Record<ToolBucket, typeof FileText> = {
 	search: Search,
 	fetch: Globe,
 	browser: Globe,
+	computer: Monitor,
 };
 
 function ToolIcon({ entry }: { entry: ChatEntry }) {

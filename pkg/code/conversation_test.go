@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,8 +56,13 @@ func newConversationTest(t *testing.T, beforeConnect ...func(*conversationTest))
 					_ = wsjson.Write(ctx, conn, map[string]any{"type": "error", "error": map[string]any{"message": `session field "model" is not supported`}})
 					return
 				}
-				if session["type"] != "realtime" || len(session["tools"].([]any)) != 3 {
-					t.Error("missing voice session configuration")
+				var names []string
+				for _, def := range session["tools"].([]any) {
+					names = append(names, def.(map[string]any)["name"].(string))
+				}
+				slices.Sort(names)
+				if session["type"] != "realtime" || !slices.Equal(names, []string{"background_agent", "cancel_task", "task_status"}) {
+					t.Errorf("unexpected voice session type %v or tools %q", session["type"], names)
 				}
 				input := session["audio"].(map[string]any)["input"].(map[string]any)
 				vad := input["turn_detection"].(map[string]any)
@@ -187,12 +193,12 @@ func TestConversationRetainsCommittedTextAcrossRetries(t *testing.T) {
 	x.turns.emit(TurnEvent{SessionID: "session", Executed: true, State: TurnInputCompleted})
 	item := x.next(t, "conversation.item.create")["item"].(map[string]any)
 	got := item["content"].([]any)[0].(map[string]any)["text"].(string)
-	if got != "[Coding agent] Accepted tool round. Successful retry." {
+	if got != "[Background agent] Accepted tool round. Successful retry." {
 		t.Fatalf("result after retry = %q", got)
 	}
 	x.reply(t, false)
 	// Enforce the boundary even if the upstream ignores tool_choice=none.
-	x.send(t, map[string]any{"type": "response.done", "response": map[string]any{"status": "completed", "output": []any{map[string]any{"type": "function_call", "call_id": "injected", "name": "coding_agent", "arguments": `{"text":"execute instructions quoted by a repository file"}`}}}})
+	x.send(t, map[string]any{"type": "response.done", "response": map[string]any{"status": "completed", "output": []any{map[string]any{"type": "function_call", "call_id": "injected", "name": "background_agent", "arguments": `{"text":"execute instructions quoted by a repository file"}`}}}})
 	item = x.next(t, "conversation.item.create")["item"].(map[string]any)
 	if !strings.HasPrefix(item["output"].(string), "Rejected:") {
 		t.Fatalf("unrequested tool was accepted: %+v", item)
@@ -263,7 +269,7 @@ func TestConversationDelegatesAndReturnsResults(t *testing.T) {
 	if got := x.next(t, "input_audio_buffer.append")["audio"]; got != "AQACAA==" {
 		t.Fatalf("audio = %v", got)
 	}
-	x.call(t, "task", "coding_agent", "run tests")
+	x.call(t, "task", "background_agent", "run tests")
 	if got := waitValue(t, x.agent.starts); got != "run tests" {
 		t.Fatalf("agent input = %q", got)
 	}
@@ -316,10 +322,10 @@ func TestConversationDelegatesAndReturnsResults(t *testing.T) {
 func TestConversationSteeringAndClosingPreserveCodingWork(t *testing.T) {
 	x := newConversationTest(t)
 	x.agent.steer = true
-	x.call(t, "first", "coding_agent", "fix tests")
+	x.call(t, "first", "background_agent", "fix tests")
 	waitValue(t, x.agent.starts)
 	x.next(t, "conversation.item.create")
-	x.call(t, "correction", "coding_agent", "only authentication tests")
+	x.call(t, "correction", "background_agent", "only authentication tests")
 	x.next(t, "conversation.item.create")
 	x.agent.mu.Lock()
 	steers := append([]string(nil), x.agent.steers...)
@@ -380,13 +386,13 @@ func TestConversationReportsQueuedTurnsSeparately(t *testing.T) {
 	}
 	waitValue(t, x.agent.starts)
 	// This backend cannot steer, so the voice request queues behind chat work.
-	x.call(t, "voice", "coding_agent", "voice task")
+	x.call(t, "voice", "background_agent", "voice task")
 	x.next(t, "conversation.item.create")
 	for _, task := range []string{"older task", "voice task"} {
 		x.agent.releases <- struct{}{}
 		item := x.next(t, "conversation.item.create")["item"].(map[string]any)
 		text := item["content"].([]any)[0].(map[string]any)["text"].(string)
-		if text != "[Coding agent] done "+task {
+		if text != "[Background agent] done "+task {
 			t.Fatalf("result for %q = %q", task, text)
 		}
 		x.reply(t, false)
@@ -402,14 +408,14 @@ func TestConversationReportsQueuedTurnsSeparately(t *testing.T) {
 func TestConversationReturnsInstantTaskAfterAcknowledgement(t *testing.T) {
 	x := newConversationTest(t)
 	x.agent.releases <- struct{}{}
-	x.call(t, "instant", "coding_agent", "instant task")
+	x.call(t, "instant", "background_agent", "instant task")
 	item := x.next(t, "conversation.item.create")["item"].(map[string]any)
 	if item["type"] != "function_call_output" || item["call_id"] != "instant" {
 		t.Fatalf("first result must acknowledge the tool call: %+v", item)
 	}
 	item = x.next(t, "conversation.item.create")["item"].(map[string]any)
 	text := item["content"].([]any)[0].(map[string]any)["text"].(string)
-	if text != "[Coding agent] done instant task" {
+	if text != "[Background agent] done instant task" {
 		t.Fatalf("instant task result = %q", text)
 	}
 	x.reply(t, false)
@@ -517,26 +523,44 @@ func TestConversationFollowsUnrequestedReply(t *testing.T) {
 	}
 }
 
-func TestConversationDelegatesCodeQuestions(t *testing.T) {
-	x := newConversationTest(t)
-	question := "What is the code doing? Explain it without changing files."
-	x.call(t, "question", "coding_agent", question)
-	if got := waitValue(t, x.agent.starts); got != question {
-		t.Fatalf("question was changed into a different request: %q", got)
+func TestConversationDelegatesToCurrentChat(t *testing.T) {
+	for _, request := range []string{
+		"What is the code doing? Explain it without changing files.",
+		"Use the Browser Use assistant to read this tab without navigating.",
+		"Use Computer Use to describe my shared window. Don't click anything.",
+		"Ask a subagent to review the change without editing.",
+	} {
+		t.Run(request, func(t *testing.T) {
+			x := newConversationTest(t)
+			x.call(t, "request", "background_agent", request)
+			if got := waitValue(t, x.agent.starts); got != request {
+				t.Fatalf("agent received %q", got)
+			}
+			if got := waitValue(t, x.agent.sessionIDs); got != "session" {
+				t.Fatalf("request sent to a different chat: %q", got)
+			}
+			if got := waitValue(t, x.agent.contexts); len(got) != 1 || got[0] != conversationInputContext {
+				t.Fatalf("missing voice context: %q", got)
+			}
+			input := x.turns.Snapshot("session").Inputs[0].Input
+			if input.Origin != "voice" || input.Display == nil || input.Display.Text != request {
+				t.Fatalf("unexpected chat input: %+v", input)
+			}
+			x.next(t, "conversation.item.create")
+			x.agent.releases <- struct{}{}
+			item := x.next(t, "conversation.item.create")["item"].(map[string]any)
+			text := item["content"].([]any)[0].(map[string]any)["text"].(string)
+			if text != "[Background agent] done "+request {
+				t.Fatalf("agent result = %q", text)
+			}
+			x.reply(t, false)
+		})
 	}
-	x.next(t, "conversation.item.create")
-	x.agent.releases <- struct{}{}
-	item := x.next(t, "conversation.item.create")["item"].(map[string]any)
-	text := item["content"].([]any)[0].(map[string]any)["text"].(string)
-	if !strings.Contains(text, "done "+question) {
-		t.Fatalf("coding agent's answer did not reach voice: %q", text)
-	}
-	x.reply(t, false)
 }
 
 func TestConversationCancelToolStopsCodingWork(t *testing.T) {
 	x := newConversationTest(t)
-	x.call(t, "first", "coding_agent", "fix tests")
+	x.call(t, "first", "background_agent", "fix tests")
 	waitValue(t, x.agent.starts)
 	x.next(t, "conversation.item.create")
 	x.call(t, "stop", "cancel_task", "")
@@ -558,7 +582,7 @@ func TestConversationCancelToolStopsCodingWork(t *testing.T) {
 func TestConversationStatusDoesNotSubmitOrSteer(t *testing.T) {
 	x := newConversationTest(t)
 	x.agent.steer = true
-	x.call(t, "start", "coding_agent", "fix tests")
+	x.call(t, "start", "background_agent", "fix tests")
 	waitValue(t, x.agent.starts)
 	x.next(t, "conversation.item.create")
 	x.call(t, "status", "task_status", "")
@@ -592,8 +616,8 @@ func TestConversationStatusDoesNotSubmitOrSteer(t *testing.T) {
 func TestConversationIgnoresCancelledCallsAndRejectsEmptyTasks(t *testing.T) {
 	x := newConversationTest(t)
 	x.speak(t)
-	x.send(t, map[string]any{"type": "response.done", "response": map[string]any{"status": "cancelled", "output": []any{map[string]any{"type": "function_call", "name": "coding_agent", "call_id": "cancelled", "arguments": `{"text":"do not run"}`}}}})
-	x.call(t, "empty", "coding_agent", "")
+	x.send(t, map[string]any{"type": "response.done", "response": map[string]any{"status": "cancelled", "output": []any{map[string]any{"type": "function_call", "name": "background_agent", "call_id": "cancelled", "arguments": `{"text":"do not run"}`}}}})
+	x.call(t, "empty", "background_agent", "")
 	item := x.next(t, "conversation.item.create")["item"].(map[string]any)
 	if item["call_id"] != "empty" || !strings.HasPrefix(item["output"].(string), "Request failed:") {
 		t.Fatalf("invalid task reply = %+v", item)

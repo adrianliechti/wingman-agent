@@ -10,6 +10,8 @@ export interface WorkspaceInfo extends Bootstrap {
 	platform: string;
 	/** A private working directory that is saved and deleted with its session. */
 	sessionFolder?: boolean;
+	/** The host can share a window or display with a chat. */
+	computer?: boolean;
 }
 
 export const workspaceQuery = queryOptions({

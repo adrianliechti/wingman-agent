@@ -66,6 +66,10 @@ target=${1:?missing macOS app or CLI}
 case "${target##*/}" in
   "$name.app")
     /usr/bin/codesign --verify --strict -R="identifier \"$identifier\"" "$target"
+    # appbundle has no flag for this key. Editing the plist needs a new signature.
+    /usr/bin/plutil -replace NSScreenCaptureUsageDescription -string \
+      "Computer Use shares screenshots of the window or display you select with the model in this chat." \
+      "$target/Contents/Info.plist"
     ;;
   wingman)
     identifier=$identifier.cli
@@ -76,10 +80,8 @@ requirement="identifier \"$identifier\""
 
 if [ -z "$identity" ] && [ "${2:-}" != release ]; then
   echo "Using ad hoc signing. Run 'task setup:signing' once for stable local signing." >&2
-  if [ "${target##*.}" != app ]; then
-    /usr/bin/codesign --force --sign - --identifier "$identifier" "$target"
-    /usr/bin/codesign --verify --strict -R="$requirement" "$target"
-  fi
+  /usr/bin/codesign --force --sign - --identifier "$identifier" "$target"
+  /usr/bin/codesign --verify --strict -R="$requirement" "$target"
   exit 0
 fi
 

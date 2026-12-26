@@ -44,6 +44,7 @@ import {
 	Maximize2,
 	Minimize2,
 	MessageSquarePlus,
+	Monitor,
 	Menu as MenuIcon,
 	PanelLeftClose,
 	PanelLeftOpen,
@@ -115,6 +116,7 @@ import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
 import { WorktreesDialog } from "./components/WorktreesDialog";
 import { BrowserView } from "./components/BrowserView";
+import { ComputerUseView } from "./components/ComputerUseView";
 import type { FileTreeHandle } from "./components/FileTree";
 
 import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
@@ -1125,13 +1127,14 @@ export default function App({
 		}
 	};
 
-	const openBrowser = async () => {
+	const openLiveTab = async (type: "browser" | "computer") => {
+		const label = type === "browser" ? "Browser" : "Computer";
 		try {
 			const id = await createSessionForDraft();
 			const tab: WorkspaceTab = {
-				id: `browser:${id}`,
-				type: "browser",
-				label: "Browser",
+				id: `${type}:${id}`,
+				type,
+				label,
 				sessionId: id,
 			};
 			setTabs((current) =>
@@ -1142,12 +1145,14 @@ export default function App({
 			activateTab(tab);
 		} catch (error) {
 			toast({
-				title: "Could not open browser",
+				title: `Could not open ${label}`,
 				description: errorText(error),
 				tone: "error",
 			});
 		}
 	};
+	const openBrowser = () => openLiveTab("browser");
+	const openComputer = () => openLiveTab("computer");
 	const consumeComposerSeed = (nonce: number) => {
 		setComposerSeed((current) => (current?.nonce === nonce ? null : current));
 	};
@@ -1273,6 +1278,15 @@ export default function App({
 			shortcut: shortcut("B"),
 			run: () => void openBrowser(),
 		},
+		...(workspace?.computer
+			? [
+					{
+						label: "Computer",
+						icon: Monitor,
+						run: () => void openComputer(),
+					},
+				]
+			: []),
 		{
 			label: "Files",
 			icon: Folder,
@@ -1460,6 +1474,18 @@ export default function App({
 			icon: <Globe size={12} className="text-fg-dim shrink-0" />,
 			run: () => void openBrowser(),
 		},
+		...(workspace?.computer
+			? [
+					{
+						id: "computer",
+						label: "Computer",
+						alias: "Computer Use",
+						hint: "Share a window or display with the agent",
+						icon: <Monitor size={12} className="text-fg-dim shrink-0" />,
+						run: () => void openComputer(),
+					},
+				]
+			: []),
 		{
 			id: "new-terminal",
 			label: "New Terminal",
@@ -1622,6 +1648,21 @@ export default function App({
 		if (tab.type === "browser" && tab.sessionId) {
 			return <BrowserView sessionId={tab.sessionId} />;
 		}
+		if (tab.type === "computer" && tab.sessionId) {
+			return (
+				<ComputerUseView
+					sessionId={tab.sessionId}
+					onChat={() => openSession(tab.sessionId!)}
+					onSharing={(sharing) =>
+						setTabs((current) =>
+							current.map((item) =>
+								item.id === tab.id ? { ...item, sharing } : item,
+							),
+						)
+					}
+				/>
+			);
+		}
 		if (tab.type === "task" && tab.taskId) {
 			return (
 				<TaskTab
@@ -1678,7 +1719,9 @@ export default function App({
 	);
 
 	const staysConnected = (tab: WorkspaceTab) =>
-		tab.type === "browser" || tab.type === "terminal";
+		tab.type === "browser" ||
+		tab.type === "computer" ||
+		tab.type === "terminal";
 	const workspaceContent = (
 		<div
 			className="relative h-full min-h-0 min-w-0 overflow-hidden bg-bg"

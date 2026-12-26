@@ -43,6 +43,8 @@ type ServerOptions struct {
 	// the sessions of every folder. Without it the server shows the folder it
 	// started in and no other.
 	Projects bool
+	// Only the authenticated desktop host supplies the native picker.
+	ComputerPicker func(context.Context) (DesktopSurface, error)
 }
 
 // Server serves the web UI and HTTP adapters for one project of its host. The
@@ -52,6 +54,7 @@ type Server struct {
 	Project         *Project
 	searches        atomic.Int32
 	noBrowser       bool
+	computerPicker  func(context.Context) (DesktopSurface, error)
 	mux             chi.Router
 	handler         http.Handler
 	preview         *filePreviewServer
@@ -84,7 +87,7 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 		return nil, err
 	}
 	h.show(p)
-	s := &Server{Project: p, noBrowser: opts.NoBrowser}
+	s := &Server{Project: p, noBrowser: opts.NoBrowser, computerPicker: opts.ComputerPicker}
 	if err := s.startWeb(opts); err != nil {
 		s.Close()
 		return nil, err
@@ -137,7 +140,7 @@ func (s *Server) window(p *Project) (*Server, error) {
 	if p.window != nil {
 		return p.window, nil
 	}
-	w := &Server{Project: p, noBrowser: true, front: s}
+	w := &Server{Project: p, noBrowser: true, front: s, computerPicker: s.computerPicker}
 	if err := w.startWindow(); err != nil {
 		return nil, err
 	}
@@ -329,6 +332,7 @@ type workspaceResponse struct {
 	WindowSidebarPosition settings.WindowSidebarPosition `json:"window.sidebar.position"`
 	Platform              string                         `json:"platform"`
 	SessionFolder         bool                           `json:"sessionFolder,omitempty"` // the working directory follows the session
+	Computer              bool                           `json:"computer,omitempty"`      // the host can share a window or display
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -345,6 +349,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		WindowSidebarPosition: s.windowSidebarPosition(),
 		Platform:              runtime.GOOS,
 		SessionFolder:         s.Project.sessionFolder != nil,
+		Computer:              s.computerPicker != nil,
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id
