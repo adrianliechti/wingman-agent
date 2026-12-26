@@ -175,6 +175,9 @@ func (s *sessionState) configureTools() error {
 	s.resources.execManager = shell.NewExecManager(func(e shell.ExecExit) {
 		s.resources.tasks.Publish(execExitEvent(e))
 	})
+	s.resources.execManager.OnOutput(func(e shell.ExecOutput) {
+		s.resources.tasks.Publish(execOutputEvent(e))
+	})
 	s.freshness = fs.NewFreshness(ws.Root)
 	s.git.start(ws.RootPath)
 	s.schedules = schedule.NewFileStore(filepath.Join(artifactDir, "schedules"))
@@ -201,8 +204,15 @@ func (s *sessionState) configureTools() error {
 		Freshness:         s.freshness,
 	})
 	if !a.cfg.DisableShell {
-		execTools := shell.ExecTools(s.resources.execManager, ws.RootPath, elicit, shellOpts)
-		tools = append(tools, s.git.wrap(fs.WrapWithWorkspaceSnapshot(ws.Root, execTools))...)
+		execTools := func(opts *shell.Options) []tool.Tool {
+			tools := shell.ExecTools(s.resources.execManager, ws.RootPath, elicit, opts)
+			return s.git.wrap(fs.WrapWithWorkspaceSnapshot(ws.Root, tools))
+		}
+		tools = append(tools, execTools(shellOpts)...)
+		// Notifications go to the session's agent, not to one it launched.
+		childOpts := *shellOpts
+		childOpts.NoOutputWatch = true
+		s.childExecTools = ws.WithLanguageSync(execTools(&childOpts))
 	}
 	tools = ws.WithLanguageSync(tools)
 	tools = append(tools, schedule.Tools(s.schedules, s.scriptOptions)...)
@@ -215,7 +225,7 @@ func (s *sessionState) configureTools() error {
 	}
 	tools = append(tools, codemode.Tools(nil)...)
 	subagentCfg := sessionCfg.Clone()
-	subagentCfg.Tools = s.catalogTools
+	subagentCfg.Tools = s.subagentTools
 	subagentCfg.FilterTools = s.subagentFilterTools
 	options := subagent.Options{
 		SharedContext:  s.subagentContext,

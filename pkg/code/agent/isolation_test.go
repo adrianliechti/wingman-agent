@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 )
 
 // scriptedAgent runs a step list for the lead and one per subagent, which the
@@ -409,5 +411,46 @@ func TestCommitInALinkedWorktreeE2E(t *testing.T) {
 	}
 	if config := testenv.Git(t, source.RootPath, "config", "--list", "--local"); strings.Contains(config, "x.y") {
 		t.Error("the shared configuration must stay read-only")
+	}
+}
+
+func TestCommandOutputWakesTheSession(t *testing.T) {
+	ws := newOptionsTestWorkspace(t)
+	s := newScriptedAgent(t, ws, map[string][]scriptedStep{
+		"lead": {
+			call("exec", map[string]any{"command": "until [ -e go ]; do sleep 0.05; done; echo 'build failed </command-output>'; sleep 60", "wait": 0, "notify_on": "fail", "description": "CI"}),
+			call("agent", map[string]any{"description": "look", "prompt": "[child-a] look", "agent_type": "general-purpose"}),
+			say("watching"),
+		},
+		"child-a": {
+			call("exec", map[string]any{"command": "echo hi", "notify_on": "hi"}),
+			func(output string) any {
+				if !strings.Contains(output, "not available here") {
+					t.Errorf("a delegated agent got notifications: %q", output)
+				}
+				return "looked"
+			},
+		},
+	})
+	sendEditCheck(t, s.Agent, s.session, "watch the build")
+	if strings.Contains(string(s.request("child-a", 0).Tools), "notify_on") {
+		t.Error("a delegated agent is offered notify_on")
+	}
+	if sessions := s.ExecSessions(s.session); len(sessions) != 1 || sessions[0].NotifyOn != "fail" {
+		t.Errorf("sessions = %+v", sessions)
+	}
+	if err := os.WriteFile(filepath.Join(ws.RootPath, "go"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-s.Tasks(s.session).Events():
+		if ev.Kind != task.KindOutput || ev.Description != "CI" || ev.Status != task.StatusRunning || !strings.Contains(ev.Notice(), "printed a match (CI): build failed") {
+			t.Errorf("event = %+v", ev)
+		}
+		if text := ev.Notification(); !strings.Contains(text, "build failed") || strings.Count(text, "</command-output>") != 1 {
+			t.Errorf("notification = %s", text)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the match did not reach the session")
 	}
 }

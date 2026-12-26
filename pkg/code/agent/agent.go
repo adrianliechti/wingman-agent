@@ -75,7 +75,9 @@ type sessionState struct {
 	unattended atomic.Bool
 	reviews    reviewBreaker
 	tools      []tool.Tool
-	hostTools  atomic.Pointer[func() []tool.Tool]
+	// childExecTools replace the command tools for agents the session launches.
+	childExecTools []tool.Tool
+	hostTools      atomic.Pointer[func() []tool.Tool]
 
 	schedules     schedule.ObservableStore
 	scriptOptions *schedule.Options
@@ -749,6 +751,28 @@ func execExitEvent(e shell.ExecExit) task.Event {
 	}
 }
 
+func execOutputEvent(e shell.ExecOutput) task.Event {
+	description := e.Description
+	if description == "" {
+		description = text.TruncateHead(e.Command, 80)
+	}
+	result := strings.Join(e.Lines, "\n")
+	if skipped := e.Total - len(e.Lines); skipped > 0 {
+		result = fmt.Sprintf("[%s before these]\n%s", plural(skipped, "earlier matching line"), result)
+	}
+	return task.Event{
+		ID:          fmt.Sprintf("exec-%d", e.SessionID),
+		Kind:        task.KindOutput,
+		MessageID:   uuid.NewString()[:8],
+		AgentType:   e.Pattern,
+		Description: description,
+		Seq:         1,
+		Status:      task.StatusRunning,
+		Result:      result,
+		Elapsed:     e.Elapsed,
+	}
+}
+
 func (a *Agent) promptContext(ctx context.Context) context.Context {
 	if code.SessionIDFromContext(ctx) != "" {
 		return ctx
@@ -976,6 +1000,16 @@ func (s *sessionState) filterTools(tools []tool.Tool) []tool.Tool {
 	}
 	slices.SortStableFunc(guarded, func(a, b tool.Tool) int { return cmp.Compare(a.Name, b.Name) })
 	return codemode.Annotate(guarded)
+}
+
+func (s *sessionState) subagentTools() []tool.Tool {
+	tools := s.catalogTools()
+	for i, t := range tools {
+		if j := slices.IndexFunc(s.childExecTools, func(own tool.Tool) bool { return own.Name == t.Name }); j >= 0 {
+			tools[i] = s.childExecTools[j]
+		}
+	}
+	return tools
 }
 
 func (s *sessionState) subagentFilterTools(tools []tool.Tool) []tool.Tool {

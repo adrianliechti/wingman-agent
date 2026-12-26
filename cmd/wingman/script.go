@@ -42,6 +42,9 @@ type scriptOptions struct {
 // stdinNoticeDelay is how long exec reads stdin before saying that it does.
 const stdinNoticeDelay = 2 * time.Second
 
+// scriptRunNote corrects what tools promise in a session that goes on.
+const scriptRunNote = "This run ends with your final message, and no notification reaches you in it: neither from background agents and commands nor from notify_on or schedules. Collect the results the task needs with agent_wait and exec_session before you finish. Commands and agents that still run then are stopped."
+
 func execCommand() *cli.Command {
 	return &cli.Command{
 		Name:        "exec",
@@ -155,9 +158,11 @@ func runExec(ctx context.Context, cmd *cli.Command) (err error) {
 	defer func() { err = errors.Join(err, host.Close()) }()
 
 	if host.builtin {
-		if opts.Context, err = connectMCP(ctx, host.workspace, cmd.ErrWriter); err != nil {
+		note, err := connectMCP(ctx, host.workspace, cmd.ErrWriter)
+		if err != nil {
 			return err
 		}
+		opts.Context = strings.TrimSpace(scriptRunNote + "\n\n" + note)
 	}
 	return executeScript(ctx, host.agent, opts, prompt, cmd.Writer, cmd.ErrWriter)
 }

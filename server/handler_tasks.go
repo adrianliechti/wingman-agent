@@ -41,12 +41,16 @@ func execTaskEntry(session shell.ExecSessionInfo) TaskEntry {
 	if description == "" {
 		description = session.Command
 	}
+	activity := "Command running"
+	if session.NotifyOn != "" {
+		activity = "Watching output for " + session.NotifyOn
+	}
 	return TaskEntry{
 		ID:          fmt.Sprintf("%s%d", execTaskPrefix, session.ID),
 		Description: description,
 		AgentType:   "command",
 		Status:      string(task.StatusRunning),
-		Activity:    "Command running",
+		Activity:    activity,
 		Elapsed:     int64(time.Since(session.Started) / time.Second),
 		Seq:         1,
 	}
