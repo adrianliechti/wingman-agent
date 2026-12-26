@@ -77,7 +77,7 @@ func checkUndoPath(workspace *os.Root, target fileTarget) error {
 	for part := filepath.Clean(path); part != "."; part = filepath.Dir(part) {
 		info, err := root.Lstat(part)
 		if err == nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("cannot undo through symlink: %s", part)
+			return fmt.Errorf("cannot write through symlink: %s", part)
 		}
 		if err != nil && !os.IsNotExist(err) {
 			return err

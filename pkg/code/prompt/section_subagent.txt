@@ -1,5 +1,14 @@
 Return a self-contained result to the agent that launched you. It sees only your final report. If blocked, distinguish finished work from what remains and explain why.
-{{- if or (.HasTools "edit") (.HasTools "exec") }}
+{{- if .WorktreeOf }}
+
+Your working directory `{{.WorkingDir}}` is a private worktree. It began as a copy of `{{.WorktreeOf}}`, uncommitted changes included, which look committed here. Nobody else sees your edits and you do not see theirs.
+- Work in your worktree only, with relative paths or paths below it, also when the task names a file under `{{.WorktreeOf}}`.
+- Files Git ignores, such as installed dependencies and build output, are not here. Create what you need.
+- When you finish, the files you leave are collected as a diff, without ignored ones, and commands that still run are stopped. Do not commit, create branches or push unless the task asks for it. Remove scratch files.
+{{- if .HasTools "edit" }}
+- Report which files you changed and why. The agent that launched you decides what to take over.
+{{- end }}
+{{- else if or (.HasTools "edit") (.HasTools "exec") }}
 
 The user and other agents may be changing this workspace. Adapt to concurrent changes.
 {{- end }}

@@ -12,6 +12,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/codemode"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/elicitation"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fetch"
@@ -21,6 +22,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/subagent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/websearch"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 )
 
 type sessionLock struct {
@@ -185,7 +187,7 @@ func (s *sessionState) configureTools() error {
 		SharedTemp:         a.cfg.SandboxTemp,
 		DisableLoopback:    a.cfg.DisableSandboxLoopback,
 		ReadCredentials:    a.cfg.SandboxCredentials,
-		ExtraWritableRoots: []string{ws.MemoryPath},
+		ExtraWritableRoots: append([]string{ws.MemoryPath}, linkedGitRoots(ws.RootPath)...),
 	}
 	if ws.MemoryPath != "" {
 		s.fileWriteRoots = append(s.fileWriteRoots, ws.MemoryPath)
@@ -215,11 +217,16 @@ func (s *sessionState) configureTools() error {
 	subagentCfg := sessionCfg.Clone()
 	subagentCfg.Tools = s.catalogTools
 	subagentCfg.FilterTools = s.subagentFilterTools
-	s.tools = append(tools, subagent.ToolsWithOptions(subagentCfg, subagent.Options{
+	options := subagent.Options{
 		SharedContext:  s.subagentContext,
 		Tasks:          s.resources.tasks,
 		Custom:         subagent.Discover(ws.RootPath),
 		ParentMessages: s.harness.MessagesSnapshot,
-	})...)
+	}
+	if worktree.Available(ws.RootPath) {
+		options.Isolate = s.isolate
+		tools = append(tools, ws.WithLanguageSync([]tool.Tool{s.applyTool()})...)
+	}
+	s.tools = append(tools, subagent.ToolsWithOptions(subagentCfg, options)...)
 	return nil
 }

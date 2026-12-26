@@ -34,6 +34,7 @@ type scriptOptions struct {
 	Debug     bool
 	Ephemeral bool
 	Resume    bool
+	Worktree  string
 	// Context is a note for the model that is not part of the prompt.
 	Context string
 }
@@ -53,6 +54,7 @@ func execCommand() *cli.Command {
 		Flags: []cli.Flag{
 			cli.StringFlag{Name: "agent", Aliases: []string{"a"}, Value: code.BuiltinAgentName, Usage: agentUsage},
 			cli.StringFlag{Name: "cd", Aliases: []string{"C"}, Usage: "Use `PATH` as the workspace root"},
+			cli.StringFlag{Name: "worktree", Aliases: []string{"w"}, Usage: worktreeUsage},
 			cli.StringFlag{Name: "model", Aliases: []string{"m"}, Usage: "Override the `MODEL` for this session"},
 			cli.StringFlag{Name: "effort", Usage: "Override the reasoning effort `LEVEL`"},
 			cli.StringFlag{Name: "schema", Usage: "Require a response matching the JSON Schema at `PATH`"},
@@ -77,6 +79,7 @@ func scriptOptionsFrom(cmd *cli.Command) (scriptOptions, error) {
 		Model:     cmd.String("model"),
 		Effort:    cmd.String("effort"),
 		WorkDir:   cmd.String("cd"),
+		Worktree:  cmd.String("worktree"),
 		Schema:    cmd.String("schema"),
 		JSON:      cmd.Bool("json"),
 		Debug:     cmd.Bool("debug"),
@@ -139,6 +142,11 @@ func runExec(ctx context.Context, cmd *cli.Command) (err error) {
 	if err != nil {
 		return err
 	}
+	wd, leave, err := enterWorktree(ctx, wd, opts.Worktree, cmd.ErrWriter)
+	if err != nil {
+		return err
+	}
+	defer leave("")
 	opts.WorkDir = wd
 	host, err := newAgentHost(ctx, wd, opts.Agent)
 	if err != nil {

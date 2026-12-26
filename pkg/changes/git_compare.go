@@ -384,6 +384,9 @@ func (m *Manager) HistoryLimit(ctx context.Context, limit int) ([]GitCommit, err
 		if err != nil {
 			return nil, fmt.Errorf("read Git history: %w", err)
 		}
+		if commit.Committer.Email == SnapshotEmail {
+			continue // Files of an agent's worktree, on top of the real history.
+		}
 		parents := make([]string, len(commit.ParentHashes))
 		for i, hash := range commit.ParentHashes {
 			parents[i] = hash.String()

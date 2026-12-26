@@ -26,6 +26,7 @@ type subagentType struct {
 	WrapDynamicReadOnly bool
 	ReadOnly            bool
 	Model               string
+	Isolated            bool
 }
 
 const generalPurposeInstructions = `You are an agent performing a specific delegated task. Complete only the assigned scope. Unless the task explicitly asks you to edit files, stay read-only. Search broadly when you do not know where something lives, then narrow down. Prefer editing existing files over creating new files, and never create documentation files unless explicitly requested. Lead with findings or changes made, grouped by file when relevant, using file:line references. State assumptions and verification gaps at the end, not at the start. Reply in <=200 words unless the task explicitly asks for more. Do not explain your process.`
@@ -157,6 +158,7 @@ type durableSpec struct {
 	Model        string         `json:"model,omitempty"`
 	Effort       string         `json:"effort,omitempty"`
 	Schema       map[string]any `json:"schema,omitempty"`
+	Isolated     bool           `json:"isolated,omitempty"`
 }
 
 // Options extends subagent coordination with optional parent-context forking
@@ -166,6 +168,8 @@ type Options struct {
 	Tasks          *task.Registry
 	Custom         []Definition
 	ParentMessages func() []harness.Message
+	// Isolate gives agents private checkouts. Nil when there can be none.
+	Isolate Isolate
 }
 
 type subagentRunner struct {
@@ -174,9 +178,13 @@ type subagentRunner struct {
 	collector *reportCollector
 	// message is set before a tracked agent's first turn.
 	message *tool.Tool
+	isolate Isolate
+	// checkout exists while a turn of an isolated agent runs. The first one
+	// is made before the turn, because the instructions describe it.
+	checkout *Checkout
 }
 
-func newSubagentRunner(parent *harness.Config, typ subagentType, spec durableSpec, state harness.State) (*subagentRunner, error) {
+func newSubagentRunner(parent *harness.Config, isolate Isolate, typ subagentType, spec durableSpec, state harness.State) (*subagentRunner, error) {
 	if spec.Version != durableSpecVersion || spec.AgentID == "" || spec.AgentType == "" {
 		return nil, fmt.Errorf("invalid durable subagent specification")
 	}
@@ -201,7 +209,15 @@ func newSubagentRunner(parent *harness.Config, typ subagentType, spec durableSpe
 	// Empty effort means auto and is also part of the child's snapshot. Do not
 	// leave it bound to the parent's mutable effort callback on spawn or resume.
 	subcfg.Effort = func() string { return spec.Effort }
-	runner := &subagentRunner{spec: spec, collector: collector}
+	runner := &subagentRunner{spec: spec, collector: collector, isolate: isolate}
+	if spec.Isolated {
+		subcfg.Tools = func() []tool.Tool {
+			if runner.checkout == nil {
+				return nil
+			}
+			return runner.checkout.Tools()
+		}
+	}
 	subcfg.FilterTools = func(tools []tool.Tool) []tool.Tool {
 		if parent.FilterTools != nil {
 			tools = parent.FilterTools(tools)
@@ -248,6 +264,20 @@ func (r *subagentRunner) runTurn(execCtx, reportCtx context.Context, tk *task.Ta
 			}
 		}()
 	}
+	if r.spec.Isolated {
+		note, enterErr := r.enterCheckout(execCtx)
+		if enterErr != nil {
+			return "", fmt.Errorf("agent error: %w", enterErr)
+		}
+		input = note + input
+		defer func() {
+			report, leaveErr := r.leaveCheckout(execCtx)
+			out += report
+			if leaveErr != nil {
+				err = errors.Join(err, leaveErr)
+			}
+		}()
+	}
 
 	runtime := hook.RuntimeFromContext(execCtx)
 	if runtime == (hook.Runtime{}) {
@@ -256,6 +286,9 @@ func (r *subagentRunner) runTurn(execCtx, reportCtx context.Context, tk *task.Ta
 	}
 	runtime.AgentID = r.spec.AgentID
 	runtime.AgentType = r.spec.AgentType
+	if r.checkout != nil {
+		runtime.CWD = r.checkout.Dir
+	}
 	execCtx = hook.WithRuntime(execCtx, runtime)
 	execCtx = harness.WithStreamEventHandlers(execCtx, harness.StreamEventHandlers{
 		Reset: func() {
@@ -366,7 +399,7 @@ func bindTaskRunner(tasks *task.Registry, tk *task.Task, runner *subagentRunner)
 	})
 }
 
-func bindRestoredTasks(parent *harness.Config, types map[string]subagentType, tasks *task.Registry) {
+func bindRestoredTasks(parent *harness.Config, isolate Isolate, types map[string]subagentType, tasks *task.Registry) {
 	for _, tk := range tasks.List() {
 		if tk.SupportsResume() || tk.Status() == task.StatusRunning {
 			continue
@@ -383,7 +416,7 @@ func bindRestoredTasks(parent *harness.Config, types map[string]subagentType, ta
 		if !ok {
 			continue
 		}
-		runner, err := newSubagentRunner(parent, typ, spec, state)
+		runner, err := newSubagentRunner(parent, isolate, typ, spec, state)
 		if err != nil {
 			continue
 		}
@@ -449,7 +482,7 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 	custom := opts.Custom
 	types, names, blurbs := mergeTypes(custom)
 	if tasks != nil {
-		bindRestoredTasks(cfg, types, tasks)
+		bindRestoredTasks(cfg, opts.Isolate, types, tasks)
 	}
 
 	lines := []string{
@@ -491,6 +524,14 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 		properties["background"] = map[string]any{
 			"type":        "boolean",
 			"description": "Return a task id immediately. Completion notifies you. Assign disjoint files to background editors.",
+		}
+	}
+
+	if opts.Isolate != nil {
+		properties["isolation"] = map[string]any{
+			"type":        "string",
+			"enum":        []string{isolationWorktree},
+			"description": "worktree: the agent edits a private copy of the files, uncommitted changes included. Use it for editors that run in parallel or whose result you want to judge first. Nothing changes here until you bring its changes in with agent_apply.",
 		}
 	}
 
@@ -566,6 +607,16 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 					return tool.Result{}, fmt.Errorf("invalid schema: %w", err)
 				}
 			}
+			isolated := typ.Isolated && opts.Isolate != nil
+			if raw, present := args["isolation"]; present {
+				if raw != isolationWorktree {
+					return tool.Result{}, fmt.Errorf("isolation must be %q; omit it to work on the shared files", isolationWorktree)
+				}
+				if opts.Isolate == nil {
+					return tool.Result{}, errNoIsolation
+				}
+				isolated = true
+			}
 			resolved := cfg.Derive()
 			if err := applyModelOverrides(resolved, args, typ.Model); err != nil {
 				return tool.Result{}, err
@@ -574,12 +625,28 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 				return tool.Result{}, err
 			}
 
+			sharedTools, sharedContext := cfg.Tools, sharedContext
+			var checkout *Checkout
+			started := false
+			if isolated {
+				var err error
+				if checkout, err = opts.Isolate(ctx, agentID); err != nil {
+					return tool.Result{}, fmt.Errorf("create the agent's worktree: %w", err)
+				}
+				defer func() {
+					if !started {
+						_, _ = checkout.Close(context.WithoutCancel(ctx))
+					}
+				}()
+				sharedTools, sharedContext = checkout.Tools, checkout.Context
+			}
+
 			var instructions strings.Builder
 			instructions.WriteString(typ.Instructions)
 			if sharedContext != nil {
 				var childTools []tool.Tool
-				if cfg.Tools != nil {
-					childTools = slices.Clone(cfg.Tools())
+				if sharedTools != nil {
+					childTools = slices.Clone(sharedTools())
 					if cfg.FilterTools != nil {
 						childTools = cfg.FilterTools(childTools)
 					}
@@ -618,6 +685,7 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 			spec := durableSpec{
 				Version: durableSpecVersion, AgentID: agentID, AgentType: subagentName,
 				Instructions: instructions.String(), Model: modelID, Effort: effort, Schema: schemaMap,
+				Isolated: isolated,
 			}
 			rawSpec, err := json.Marshal(spec)
 			if err != nil {
@@ -630,10 +698,11 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 			if forkContext && opts.ParentMessages != nil {
 				initialState.Messages = sanitizeForkedMessages(opts.ParentMessages())
 			}
-			runner, err := newSubagentRunner(cfg, typ, spec, initialState)
+			runner, err := newSubagentRunner(cfg, opts.Isolate, typ, spec, initialState)
 			if err != nil {
 				return tool.Result{}, err
 			}
+			runner.checkout = checkout
 			prepare := func(tk *task.Task) error {
 				bindTaskRunner(tasks, tk, runner)
 				return tk.SetDurableAgent(agentID, runner.sub.StateSnapshot(), rawSpec)
@@ -651,14 +720,17 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 				if err != nil {
 					return tool.Result{}, err
 				}
+				started = true // The run closes the checkout now.
 				return tool.Text(fmt.Sprintf("Launched background agent %s (%s: %s). Continue with other work — the result arrives as a task notification when it finishes. Never assume or invent its result, and don't start work that overlaps its scope. Check on it with agent_output, cancel it with agent_stop, or send it a message with agent_send, while it runs or afterwards.", t.ID, subagentName, description)), nil
 			}
 
 			if tasks == nil {
+				started = true
 				out, err := run(ctx, nil)
 				return runner.inlineResult(ctx, nil, out, err)
 			}
 			t, out, err := tasks.RunAgent(ctx, agentID, description, subagentName, prepare, run)
+			started = t != nil
 			return runner.inlineResult(ctx, t, out, err)
 		},
 	}}
@@ -964,7 +1036,7 @@ func readOnlyDynamicTool(t tool.Tool) tool.Tool {
 // Scheduling belongs to the session: a delegated task must not wake it later.
 func allowNonAgentTool(t tool.Tool) bool {
 	switch t.Name {
-	case "agent", "agent_output", "agent_stop", "agent_send", "agent_wait", "agent_message", "task_output", "task_stop", "task_send", "schedule":
+	case "agent", "agent_output", "agent_stop", "agent_send", "agent_wait", "agent_message", ApplyToolName, "task_output", "task_stop", "task_send", "schedule":
 		return false
 	}
 	return !t.Hidden
@@ -1008,7 +1080,11 @@ func allowVerificationTool(t tool.Tool) bool {
 // calling turn's review. Background tasks retain independent attribution.
 func (r *subagentRunner) reviewResult(out string) tool.Result {
 	result := tool.Text(out)
-	result.Metadata = map[string]any{harness.ChildReviewsMetadata: r.sub.TurnReviews()}
+	reviews := r.sub.TurnReviews()
+	if r.spec.Isolated {
+		reviews = []harness.TurnReview{} // It changed and checked files elsewhere.
+	}
+	result.Metadata = map[string]any{harness.ChildReviewsMetadata: reviews}
 	return result
 }
 

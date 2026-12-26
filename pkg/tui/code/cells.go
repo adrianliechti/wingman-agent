@@ -229,6 +229,8 @@ func toolLabel(name string) string {
 		return "agent follow-up"
 	case "agent_stop", "task_stop":
 		return "agent stop"
+	case "agent_apply":
+		return "apply agent changes"
 	}
 	return name
 }

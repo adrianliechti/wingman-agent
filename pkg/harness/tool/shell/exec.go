@@ -123,7 +123,22 @@ func (m *ExecManager) StopBackgroundSession(id int) error {
 	return nil
 }
 
-func (m *ExecManager) Close() {
+func (m *ExecManager) Close() { m.stop() }
+
+// CloseAndWait also waits until the commands ended, so that their directory
+// can be read or removed. It gives up after a few seconds.
+func (m *ExecManager) CloseAndWait() {
+	deadline := time.After(5 * time.Second)
+	for _, s := range m.stop() {
+		select {
+		case <-s.done:
+		case <-deadline:
+			return
+		}
+	}
+}
+
+func (m *ExecManager) stop() map[int]*execSession {
 	m.mu.Lock()
 	sessions := m.sessions
 	m.sessions = nil
@@ -132,6 +147,7 @@ func (m *ExecManager) Close() {
 	for _, s := range sessions {
 		s.cancel(errForceStop)
 	}
+	return sessions
 }
 
 func (m *ExecManager) add(s *execSession) (int, error) {

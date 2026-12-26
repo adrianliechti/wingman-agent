@@ -15,6 +15,10 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
+// SnapshotEmail marks commits that only keep the files of a worktree, which
+// Wingman refers to outside of branches and tags.
+const SnapshotEmail = "wingman@localhost"
+
 // State is where a checkout stands: what HEAD names and which operation Git
 // has under way. It is read from a few small files, without the object store
 // or the index, so callers can poll it.

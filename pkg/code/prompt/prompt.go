@@ -218,10 +218,12 @@ type SectionData struct {
 	FileWriteRoots   []string
 	ShellContext     string
 	Git              *GitState
-	MemoryDir        string
-	MemoryContent    string
-	Skills           string
-	Instructions     string
+	// WorktreeOf is the shared directory when an agent has a copy of its own.
+	WorktreeOf    string
+	MemoryDir     string
+	MemoryContent string
+	Skills        string
+	Instructions  string
 }
 
 func (d SectionData) HasTools(names ...string) bool {

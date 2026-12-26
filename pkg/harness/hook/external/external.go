@@ -499,6 +499,12 @@ func (h Handler) run(ctx context.Context, workDir, event string, input []byte, o
 	case "mcp_tool":
 		result = h.callMCP(ctx, input, options.MCP)
 	default:
+		// An agent in a worktree of its own names files relative to that.
+		if dir := hook.RuntimeFromContext(ctx).CWD; dir != "" {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				workDir = dir
+			}
+		}
 		result = h.runCommand(ctx, workDir, input, options.Environment)
 	}
 	result.additionalContextLimit = h.AdditionalContextLimit
