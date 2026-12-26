@@ -117,12 +117,10 @@ func (s *scriptedAgent) file(t *testing.T, name string) string {
 func newGitTestWorkspace(t *testing.T, files map[string]string) *code.Workspace {
 	t.Helper()
 	ws := newOptionsTestWorkspace(t)
-	testenv.Git(t, ws.RootPath, "init", "-q", "-b", "main")
 	for name, content := range files {
 		writeInstructions(t, filepath.Join(ws.RootPath, filepath.FromSlash(name)), content)
 	}
-	testenv.Git(t, ws.RootPath, "add", "-A")
-	testenv.Git(t, ws.RootPath, "commit", "-q", "-m", "first")
+	testenv.InitRepository(t, ws.RootPath)
 	return ws
 }
 
@@ -452,5 +450,95 @@ func TestCommandOutputWakesTheSession(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the match did not reach the session")
+	}
+}
+
+// Selecting one file twice must leave unrelated edits available for later.
+func TestAgentApplyDuplicatePaths(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	for _, second := range []string{"a.txt", "./a.txt"} {
+		t.Run(second, func(t *testing.T) {
+			ws := newGitTestWorkspace(t, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
+			var id string
+			s := newScriptedAgent(t, ws, map[string][]scriptedStep{
+				"lead": {
+					isolatedAgent("child-a", nil),
+					func(output string) any {
+						match := agentIDInResult.FindStringSubmatch(output)
+						if match == nil {
+							t.Errorf("no agent id in %q", output)
+							return "stop"
+						}
+						id = match[1]
+						return scriptedCall{"agent_apply", map[string]any{"id": id, "paths": []string{"a.txt", second}}}
+					},
+					func(output string) any {
+						if !strings.Contains(output, "to 1 file:\n  a.txt") || !strings.Contains(output, "1 other file still pending") {
+							t.Errorf("first apply = %q", output)
+						}
+						return scriptedCall{"agent_apply", map[string]any{"id": id, "paths": []string{"b.txt"}}}
+					},
+					say("done"),
+				},
+				"child-a": {
+					call("read", map[string]any{"file_path": "a.txt"}),
+					editFile("a.txt", "a\n", "new a\n"),
+					call("read", map[string]any{"file_path": "b.txt"}),
+					editFile("b.txt", "b\n", "new b\n"),
+					say("edited both files"),
+				},
+			})
+			sendEditCheck(t, s.Agent, s.session, "apply in two steps")
+			if s.file(t, "a.txt") != "new a\n" || s.file(t, "b.txt") != "new b\n" {
+				t.Errorf("a = %q, b = %q", s.file(t, "a.txt"), s.file(t, "b.txt"))
+			}
+		})
+	}
+}
+
+func TestAgentApplyAfterHistoryEviction(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	ws := newGitTestWorkspace(t, map[string]string{"a.txt": "one\n"})
+	var id string
+	s := newScriptedAgent(t, ws, map[string][]scriptedStep{
+		"lead": {
+			isolatedAgent("child-a", nil),
+			func(output string) any {
+				if match := agentIDInResult.FindStringSubmatch(output); match != nil {
+					id = match[1]
+				}
+				return "leave pending"
+			},
+		},
+		"child-a": {call("read", map[string]any{"file_path": "a.txt"}), editFile("a.txt", "one\n", "updated\n"), say("edited a")},
+	})
+	sendEditCheck(t, s.Agent, s.session, "run this task")
+	r := s.Tasks(s.session)
+	if r.Get(id) == nil {
+		t.Fatal("missing original task")
+	}
+	for range task.MaxHistory {
+		r.Adopt("done", "explore", "done", 0)
+	}
+	if r.Get(id) != nil {
+		t.Fatal("task is still in history")
+	}
+	apply := s.Agent.session(s.session).applyChanges
+	for _, args := range []map[string]any{
+		{"id": id, "preview": "true"},
+		{"id": id, "preview": true, "discard": true},
+		{"id": id, "preview": true, "paths": []any{"outside.txt"}},
+	} {
+		if _, err := apply(t.Context(), args); err == nil {
+			t.Fatalf("accepted invalid preview %v", args)
+		}
+	}
+	preview, err := apply(t.Context(), map[string]any{"id": id, "preview": true, "paths": []any{"./a.txt"}})
+	if err != nil || !strings.Contains(preview.Content.Text(), "+updated") || s.file(t, "a.txt") != "one\n" {
+		t.Fatalf("preview after eviction: %+v, %v", preview, err)
+	}
+	result, err := apply(t.Context(), map[string]any{"id": id})
+	if err != nil || result.IsError || s.file(t, "a.txt") != "updated\n" {
+		t.Fatalf("apply after eviction: %+v, %v", result, err)
 	}
 }

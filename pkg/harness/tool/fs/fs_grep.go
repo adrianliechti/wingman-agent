@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
+	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
@@ -522,14 +522,17 @@ func walkGrepFilesWithSkipped(ctx context.Context, fsys fs.FS, root string, hidd
 type Gitignore struct {
 	ctx      context.Context
 	fsys     fs.FS
+	excludes []gitignore.Pattern
 	patterns map[string][]gitignore.Pattern
 	matchers map[string]gitignore.Matcher
 }
 
-func NewGitignore(ctx context.Context, fsys fs.FS) *Gitignore {
+// NewGitignore applies optional repository excludes before local .gitignore rules.
+func NewGitignore(ctx context.Context, fsys fs.FS, excludes ...gitignore.Pattern) *Gitignore {
 	return &Gitignore{
 		ctx:      ctx,
 		fsys:     fsys,
+		excludes: excludes,
 		patterns: make(map[string][]gitignore.Pattern),
 		matchers: make(map[string]gitignore.Matcher),
 	}
@@ -582,7 +585,7 @@ func (c *Gitignore) patternsFor(dir string) ([]gitignore.Pattern, error) {
 
 	var parentPatterns []gitignore.Pattern
 	if dir == "." || dir == "/" {
-		parentPatterns = nil
+		parentPatterns = c.excludes
 	} else {
 		var err error
 		parentPatterns, err = c.patternsFor(pathpkg.Dir(dir))

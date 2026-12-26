@@ -38,6 +38,71 @@ func worktreeCommand() *cli.Command {
 				},
 			},
 			{
+				Name:      "diff",
+				Usage:     "Show the original patch of a saved agent, including interrupted work",
+				ArgsUsage: "ID",
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					if cmd.NArg() != 1 {
+						return errors.New("worktree diff requires one id from 'wingman worktree list'")
+					}
+					c, err := savedWorktree(ctx, cmd.Args().First())
+					if err != nil {
+						return err
+					}
+					defer c.Close()
+					patch, err := c.Diff(ctx)
+					if err != nil {
+						return err
+					}
+					_, err = cmd.Writer.Write(patch)
+					return err
+				},
+			},
+			{
+				Name:      "apply",
+				Usage:     "Merge all or selected files from a saved agent into this directory",
+				ArgsUsage: "ID [PATH ...]",
+				Action: func(ctx context.Context, cmd *cli.Command) error {
+					if cmd.NArg() < 1 {
+						return errors.New("worktree apply requires an id from 'wingman worktree list'")
+					}
+					c, err := savedWorktree(ctx, cmd.Args().First())
+					if err != nil {
+						return err
+					}
+					defer c.Close()
+					root, err := os.OpenRoot(c.Source)
+					if err != nil {
+						return err
+					}
+					defer root.Close()
+					var paths []string
+					if cmd.NArg() > 1 {
+						paths = cmd.Args().Tail()
+					}
+					result, err := c.Apply(ctx, root, paths, "")
+					if err != nil {
+						return err
+					}
+					for _, path := range result.Applied {
+						fmt.Fprintf(cmd.Writer, "Applied %s\n", path)
+					}
+					if result.RecordError != nil {
+						return fmt.Errorf("files were written but could not update pending changes: %w", result.RecordError)
+					}
+					for _, file := range result.Conflicts {
+						fmt.Fprintf(cmd.Writer, "Skipped %s (%s)\n", file.Path, file.Reason)
+					}
+					if n := result.Pending.Outside; n > 0 {
+						fmt.Fprintf(cmd.Writer, "%s outside this directory remain pending. Review from the repository root.\n", files(n))
+					}
+					if n := len(result.Conflicts); n > 0 {
+						return fmt.Errorf("%s still pending due to conflicts", files(n))
+					}
+					return nil
+				},
+			},
+			{
 				Name:        "remove",
 				Usage:       "Delete a worktree, or an agent's changes that were not applied",
 				ArgsUsage:   "NAME",
@@ -61,6 +126,14 @@ func worktreeCommand() *cli.Command {
 			},
 		},
 	}
+}
+
+func savedWorktree(ctx context.Context, id string) (*worktree.Checkout, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	return worktree.OpenAgent(ctx, wd, id)
 }
 
 func printWorktrees(out io.Writer, list []worktree.Worktree, now time.Time) {

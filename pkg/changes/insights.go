@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing/object"
-	"github.com/go-git/go-git/v5/plumbing/storer"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/plumbing/storer"
 )
 
 // Bounds on the insights history walk: at most this many commits, none older
@@ -101,6 +101,7 @@ func gitInsights(ctx context.Context, root string) (GitInsightsResult, error) {
 	if err != nil {
 		return res, err
 	}
+	defer repo.Close()
 	head, err := repo.Head()
 	if err != nil {
 		return res, err

@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code/prompt"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
@@ -19,7 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 )
 
-// maxListedChanges bounds the files a report names; git diff has the rest.
+// maxListedChanges bounds the files a report names. Preview has the rest.
 const maxListedChanges = 40
 
 // linkedGitRoots lists what commands must be able to write so that Git works
@@ -38,23 +37,35 @@ func linkedGitRoots(dir string) []string {
 	}
 }
 
-// worktreeID names the checkout of an agent. Other sessions of the repository
-// have agents too, so the short task id does not suffice.
-func worktreeID(agentID string) string { return agentID[:min(len(agentID), 13)] }
+// WorktreeDescriptions supplies titles for agents still in the session
+// registry. Git's saved work remains usable without these optional labels.
+func (a *Agent) WorktreeDescriptions() map[string]string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	names := make(map[string]string)
+	for _, s := range a.sessions {
+		for _, t := range s.resources.tasks.List() {
+			names[worktree.AgentName(t.AgentID)] = t.Description
+		}
+	}
+	return names
+}
 
 // isolate opens the private checkout of an agent, with tools that work there.
 func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.Checkout, error) {
 	ws := s.parent.workspace
-	checkout, err := worktree.Open(ctx, ws.RootPath, worktreeID(agentID))
+	checkout, err := worktree.Open(ctx, ws.RootPath, worktree.AgentName(agentID))
 	if err != nil {
 		return nil, err
 	}
 	resumed, err := checkout.Create(ctx)
 	if err != nil {
+		checkout.Close()
 		return nil, err
 	}
 	root, err := os.OpenRoot(checkout.Dir)
 	if err != nil {
+		defer checkout.Close()
 		_, collectErr := checkout.Collect(context.WithoutCancel(ctx))
 		return nil, errors.Join(err, collectErr)
 	}
@@ -95,18 +106,19 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 			return prompt.BuildAgentContext(data)
 		},
 		Close: func(ctx context.Context) (string, error) {
+			defer checkout.Close()
 			manager.CloseAndWait()
 			_ = root.Close()
 			pending, err := checkout.Collect(ctx)
 			if err != nil {
 				return "", err
 			}
-			return describePending(pending), nil
+			return describePending(checkout.ID, pending), nil
 		},
 	}, nil
 }
 
-func describePending(pending *worktree.Pending) string {
+func describePending(id string, pending *worktree.Pending) string {
 	if pending == nil {
 		return "\n\nIt left no file changes in its worktree."
 	}
@@ -122,7 +134,7 @@ func describePending(pending *worktree.Pending) string {
 	if pending.Outside > 0 {
 		fmt.Fprintf(&b, "%s outside this workspace changed too and cannot be applied.\n", plural(pending.Outside, "file"))
 	}
-	fmt.Fprintf(&b, "Review them with `git diff %.12s %.12s`, then bring them in or drop them with %s.", pending.Base, pending.Head, subagent.ApplyToolName)
+	fmt.Fprintf(&b, "Review with %s using id %s and preview=true. Omit preview to apply the selected files.", subagent.ApplyToolName, id)
 	return b.String()
 }
 
@@ -139,8 +151,9 @@ func (s *sessionState) applyTool() tool.Tool {
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"id":      map[string]any{"type": "string", "description": "Task id of the agent."},
+				"id":      map[string]any{"type": "string", "description": "Task id or full worktree id from its report or wingman worktree list."},
 				"paths":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Only these files, as the agent's report lists them. The others stay pending. Omit for all."},
+				"preview": map[string]any{"type": "boolean", "description": "Show the agent's patch without applying it."},
 				"discard": map[string]any{"type": "boolean", "description": "Drop all pending changes of the agent."},
 			},
 			"required":             []string{"id"},
@@ -164,10 +177,10 @@ func (s *sessionState) applyChanges(ctx context.Context, args map[string]any) (t
 		}
 		for _, item := range list {
 			path, ok := item.(string)
-			if path = strings.TrimSpace(path); !ok || path == "" {
+			if !ok || path == "" {
 				return tool.Result{}, errors.New("paths must be an array of non-empty strings")
 			}
-			paths = append(paths, filepath.ToSlash(filepath.Clean(path)))
+			paths = append(paths, path)
 		}
 		if len(paths) == 0 {
 			return tool.Result{}, errors.New("paths is empty; omit it to apply all files")
@@ -184,80 +197,65 @@ func (s *sessionState) applyChanges(ctx context.Context, args map[string]any) (t
 	if discard && len(paths) > 0 {
 		return tool.Result{}, errors.New("discard drops all changes; do not combine it with paths")
 	}
-	tk := s.resources.tasks.Get(id)
-	if tk == nil {
-		return tool.Result{}, fmt.Errorf("no agent with id %s", id)
+	preview, ok := args["preview"].(bool)
+	if !ok && args["preview"] != nil {
+		return tool.Result{}, errors.New("preview must be a boolean")
 	}
-	agentID, _, _ := tk.DurableAgent()
+	if preview && discard {
+		return tool.Result{}, errors.New("preview cannot be combined with discard")
+	}
 	ws := s.parent.workspace
-	checkout, err := worktree.Open(ctx, ws.RootPath, worktreeID(agentID))
+	var checkout *worktree.Checkout
+	var err error
+	if tk := s.resources.tasks.Get(id); tk != nil {
+		checkout, err = worktree.Open(ctx, ws.RootPath, worktree.AgentName(tk.AgentID))
+	} else {
+		checkout, err = worktree.OpenAgent(ctx, ws.RootPath, id)
+	}
 	if err != nil {
 		return tool.Result{}, err
 	}
-	pending, err := checkout.Recover(ctx)
+	defer checkout.Close()
+	var applied *worktree.ApplyResult
+	if preview {
+		var patch []byte
+		patch, err = checkout.Diff(ctx, paths...)
+		if err == nil {
+			if len(patch) == 0 {
+				return tool.Text("No changes inside this workspace. Review from the repository root."), nil
+			}
+			return tool.Text(string(patch)), nil
+		}
+	} else if discard {
+		var count int
+		count, err = checkout.DiscardPending(ctx, "")
+		if err == nil {
+			return tool.Text(fmt.Sprintf("Discarded the changes of agent %s to %s.", id, plural(count, "file"))), nil
+		}
+	} else {
+		applied, err = checkout.Apply(ctx, ws.Root, paths, "")
+	}
 	if errors.Is(err, worktree.ErrInUse) {
-		return tool.Result{}, fmt.Errorf("agent %s is still running; wait for its report", id)
+		return tool.Result{}, fmt.Errorf("agent %s is still running. Wait for its report", id)
 	}
 	if err != nil {
 		return tool.Result{}, err
 	}
-	if pending == nil {
-		return tool.Result{}, fmt.Errorf("agent %s has no pending changes: it changed no files in a worktree, or they were applied or discarded", id)
-	}
-	if discard {
-		if err := checkout.Discard(ctx); err != nil {
-			return tool.Result{}, err
-		}
-		return tool.Text(fmt.Sprintf("Discarded the changes of agent %s to %s.", id, plural(len(pending.Changes), "file"))), nil
-	}
 
-	updates, conflicts, err := checkout.Merge(ctx, ws.Root, paths)
-	if err != nil {
-		return tool.Result{}, err
+	result := tool.Text(describeApplied(id, applied))
+	result.IsError = len(applied.Applied) == 0
+	result.Metadata = map[string]any{"workspace_snapshot_complete": applied.Complete}
+	if len(applied.Written) > 0 {
+		result.Metadata[tool.FileChangesMetadata] = applied.Written
 	}
-	var files []fs.Replacement
-	for _, update := range updates {
-		if sandboxpolicy.CheckWrite(ws.RootPath, filepath.FromSlash(update.Path)) != nil {
-			conflicts = append(conflicts, worktree.Conflict{Path: update.Path, Reason: "protected configuration"})
-			continue
-		}
-		files = append(files, fs.Replacement(update))
-	}
-	written, complete, err := fs.ReplaceFiles(ctx, ws.Root, files)
-	if err != nil {
-		return tool.Result{}, fmt.Errorf("nothing was applied: %w", err)
-	}
-
-	if len(paths) == 0 {
-		for _, change := range pending.Changes {
-			paths = append(paths, change.Path)
-		}
-	}
-	applied := slices.DeleteFunc(paths, func(path string) bool {
-		return slices.ContainsFunc(conflicts, func(c worktree.Conflict) bool { return c.Path == path })
-	})
-	var recordErr error
-	// The files are written, so a cancellation must not leave them pending.
-	switch ctx := context.WithoutCancel(ctx); {
-	case len(applied) == len(pending.Changes):
-		recordErr = checkout.Applied(ctx, nil)
-	case len(applied) > 0:
-		recordErr = checkout.Applied(ctx, applied)
-	}
-
-	result := tool.Text(describeApplied(id, pending, applied, files, conflicts))
-	result.IsError = len(applied) == 0
-	result.Metadata = map[string]any{"workspace_snapshot_complete": complete}
-	if len(written) > 0 {
-		result.Metadata[tool.FileChangesMetadata] = written
-	}
-	if recordErr != nil {
-		result.Content.AppendText(fmt.Sprintf("\nThe files are written, but the pending changes could not be updated: %v", recordErr))
+	if applied.RecordError != nil {
+		result.Content.AppendText(fmt.Sprintf("\nThe files are written, but the pending changes could not be updated: %v", applied.RecordError))
 	}
 	return result, nil
 }
 
-func describeApplied(id string, pending *worktree.Pending, applied []string, files []fs.Replacement, conflicts []worktree.Conflict) string {
+func describeApplied(id string, result *worktree.ApplyResult) string {
+	pending, applied, conflicts := result.Pending, result.Applied, result.Conflicts
 	var b strings.Builder
 	if len(applied) > 0 {
 		fmt.Fprintf(&b, "Applied the changes of agent %s to %s:\n", id, plural(len(applied), "file"))
@@ -267,7 +265,7 @@ func describeApplied(id string, pending *worktree.Pending, applied []string, fil
 				break
 			}
 			note := ""
-			if !slices.ContainsFunc(files, func(f fs.Replacement) bool { return f.Path == path }) {
+			if !slices.Contains(result.Updated, path) {
 				note = " (the same here already)"
 			}
 			fmt.Fprintf(&b, "  %s%s\n", path, note)
@@ -282,9 +280,12 @@ func describeApplied(id string, pending *worktree.Pending, applied []string, fil
 		for _, conflict := range conflicts {
 			fmt.Fprintf(&b, "  %s: %s\n", conflict.Path, conflict.Reason)
 		}
-		fmt.Fprintf(&b, "See each edit with `git diff %.12s %.12s -- PATH`, make it here yourself, then discard the rest.", pending.Base, pending.Head)
+		fmt.Fprintf(&b, "Review each edit with %s using id %s, preview=true and paths. Resolve conflicts here and check the remaining files before discarding them.", subagent.ApplyToolName, id)
 	} else if rest := len(pending.Changes) - len(applied); rest > 0 {
 		fmt.Fprintf(&b, "\n%s still pending.", plural(rest, "other file"))
+	}
+	if pending.Outside > 0 {
+		fmt.Fprintf(&b, "\n%s outside this workspace still pending. Review from the repository root.", plural(pending.Outside, "file"))
 	}
 	return b.String()
 }

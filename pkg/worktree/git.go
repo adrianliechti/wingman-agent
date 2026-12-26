@@ -1,221 +1,121 @@
-// Package worktree gives work a Git checkout of its own: a private one for an
-// agent, whose changes are collected and merged back, or a named one with a
-// branch for a session. It runs the Git command line, because go-git cannot
-// create linked worktrees.
+// Package worktree gives a session or agent a linked Git checkout. All local
+// operations use go-git and the filesystem, including on hosts without Git.
 package worktree
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
+	"io"
 	"path/filepath"
-	"strings"
+	"sort"
+	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/filemode"
+	"github.com/go-git/go-git/v6/plumbing/object"
 )
 
-// repository runs Git in one checkout. Agents can write the repository's
-// configuration, and these commands run outside their sandbox, so nothing the
-// configuration names is executed: no hooks, no file system monitor and no
-// content filters.
 type repository struct {
-	state   changes.State
-	options []string
+	state    changes.State
+	repo     *git.Repository
+	autoCRLF string
+	fileMode bool
 }
 
-// Available reports whether dir is in a repository and Git is installed.
+// Available reports whether dir is in a Git checkout.
 func Available(dir string) bool {
-	if _, err := exec.LookPath("git"); err != nil {
-		return false
-	}
 	_, err := changes.ReadState(dir)
 	return err == nil
 }
 
 func openRepository(ctx context.Context, dir string) (*repository, error) {
-	if _, err := exec.LookPath("git"); err != nil {
-		return nil, errors.New("worktrees need the git command, which is not installed")
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	state, err := changes.ReadState(dir)
 	if err != nil {
 		return nil, err
 	}
-	r := &repository{state: state, options: []string{
-		"-c", "core.hooksPath=" + os.DevNull,
-		"-c", "core.fsmonitor=false",
-		"-c", "core.quotePath=false",
-		"-c", "commit.gpgSign=false",
-		"-c", "gc.auto=0",
-		"-c", "maintenance.auto=false",
-		"-c", "submodule.recurse=false",
-		"-c", "advice.addEmbeddedRepo=false",
-	}}
-	// Exit status 1 means that no filter is configured.
-	names, err := r.run(ctx, call{args: []string{"config", "--name-only", "-z", "--get-regexp", `^filter\.`}})
-	if err != nil && exitCode(err) != 1 {
+	repo, err := git.PlainOpen(state.Root)
+	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	for name := range strings.SplitSeq(string(names), "\x00") {
-		dot := strings.LastIndex(name, ".")
-		if dot < len("filter.") || seen[name[:dot]] {
-			continue
-		}
-		driver := name[:dot]
-		seen[driver] = true
-		for _, setting := range []string{".clean=", ".smudge=", ".process=", ".required=false"} {
-			r.options = append(r.options, "-c", driver+setting)
-		}
-	}
-	return r, nil
-}
-
-type call struct {
-	dir   string // Empty for the top of the checkout.
-	env   []string
-	stdin []byte
-	args  []string
-}
-
-type gitError struct {
-	args   []string
-	stderr string
-	err    error
-}
-
-func (e *gitError) Error() string {
-	message := strings.TrimSpace(e.stderr)
-	if message == "" {
-		message = e.err.Error()
-	}
-	return fmt.Sprintf("git %s: %s", e.args[0], message)
-}
-
-func (e *gitError) Unwrap() error { return e.err }
-
-func exitCode(err error) int {
-	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-		return exit.ExitCode()
-	}
-	return -1
-}
-
-func (r *repository) run(ctx context.Context, c call) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append(append([]string{}, r.options...), c.args...)...)
-	cmd.Dir = c.dir
-	if cmd.Dir == "" {
-		cmd.Dir = r.state.Root
-	}
-	for _, entry := range os.Environ() {
-		name, _, _ := strings.Cut(entry, "=")
-		// Where the configuration lives still applies; a repository, index or
-		// command chosen by whoever started this process does not.
-		if strings.HasPrefix(strings.ToUpper(name), "GIT_") && name != "GIT_CONFIG_GLOBAL" && name != "GIT_CONFIG_SYSTEM" && name != "GIT_CONFIG_NOSYSTEM" {
-			continue
-		}
-		cmd.Env = append(cmd.Env, entry)
-	}
-	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_LITERAL_PATHSPECS=1", "LC_ALL=C")
-	cmd.Env = append(cmd.Env, c.env...)
-	if c.stdin != nil {
-		cmd.Stdin = bytes.NewReader(c.stdin)
-	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return stdout.Bytes(), &gitError{args: c.args, stderr: stderr.String(), err: err}
-	}
-	return stdout.Bytes(), nil
-}
-
-func (r *repository) git(ctx context.Context, args ...string) (string, error) {
-	output, err := r.run(ctx, call{args: args})
-	return strings.TrimSpace(string(output)), err
-}
-
-// snapshotTree writes the files of the checkout, with untracked ones but
-// without ignored ones, as a tree. The index of the checkout is not touched.
-func (r *repository) snapshotTree(ctx context.Context) (string, error) {
-	if err := r.checkUntracked(ctx); err != nil {
-		return "", err
-	}
-	dir, err := os.MkdirTemp("", "wingman-index-")
+	cfg, err := repo.Config()
 	if err != nil {
-		return "", err
+		repo.Close()
+		return nil, err
 	}
-	defer os.RemoveAll(dir)
-	index := filepath.Join(dir, "index")
-	env := []string{"GIT_INDEX_FILE=" + index}
-	// The copy keeps the file times Git needs to skip unchanged files.
-	if data, err := os.ReadFile(filepath.Join(r.state.GitDir, "index")); err == nil {
-		if err := os.WriteFile(index, data, 0o600); err != nil {
-			return "", err
-		}
-	} else if r.state.Head != "" {
-		if _, err := r.run(ctx, call{env: env, args: []string{"read-tree", "HEAD"}}); err != nil {
-			return "", err
-		}
-	}
-	if _, err := r.run(ctx, call{env: env, args: []string{"add", "-A"}}); err != nil {
-		return "", err
-	}
-	tree, err := r.run(ctx, call{env: env, args: []string{"write-tree"}})
-	return strings.TrimSpace(string(tree)), err
+	return &repository{state: state, repo: repo, autoCRLF: cfg.Core.AutoCRLF, fileMode: cfg.Core.FileMode}, nil
 }
 
-// maxUntracked bounds the untracked files a snapshot copies into the
-// repository. More is almost always data or build output that nobody ignored.
-const maxUntracked = 256 << 20
+// A .git file alone could point to the metadata of a different checkout.
+// Check Git's reverse link before adopting or deleting a worktree.
+func (r *repository) owns(root string, state changes.State) bool {
+	if !state.Linked() || state.Root != root || state.CommonDir != r.state.CommonDir ||
+		filepath.Dir(state.GitDir) != filepath.Join(r.state.CommonDir, "worktrees") {
+		return false
+	}
+	target, err := linkedPath(state.GitDir)
+	return err == nil && target == root
+}
 
-func (r *repository) checkUntracked(ctx context.Context) error {
-	output, err := r.run(ctx, call{args: []string{"ls-files", "-z", "--others", "--exclude-standard"}})
-	if err != nil {
-		return err
+func (r *repository) store(o object.Object) (plumbing.Hash, error) {
+	encoded := r.repo.Storer.NewEncodedObject()
+	if err := o.Encode(encoded); err != nil {
+		return plumbing.ZeroHash, err
 	}
-	var total, largest int64
-	var name string
-	for path := range strings.SplitSeq(string(output), "\x00") {
-		if path == "" {
-			continue
-		}
-		if info, err := os.Lstat(filepath.Join(r.state.Root, filepath.FromSlash(path))); err == nil && info.Mode().IsRegular() {
-			total += info.Size()
-			if info.Size() > largest {
-				largest, name = info.Size(), path
-			}
-		}
+	if r.repo.Storer.HasEncodedObject(encoded.Hash()) == nil {
+		return encoded.Hash(), nil
 	}
-	if total > maxUntracked {
-		return fmt.Errorf("untracked files take %d MB, more than the %d MB a worktree carries over; ignore or commit them (largest: %s)", total>>20, int64(maxUntracked)>>20, name)
-	}
-	return nil
+	return r.repo.Storer.SetEncodedObject(encoded)
 }
 
 func (r *repository) commitTree(ctx context.Context, tree, parent, message string) (string, error) {
-	output, err := r.run(ctx, call{
-		env: []string{
-			"GIT_AUTHOR_NAME=Wingman", "GIT_AUTHOR_EMAIL=" + changes.SnapshotEmail,
-			"GIT_COMMITTER_NAME=Wingman", "GIT_COMMITTER_EMAIL=" + changes.SnapshotEmail,
-		},
-		args: []string{"commit-tree", tree, "-p", parent, "-m", message},
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	author := object.Signature{Name: "Wingman", Email: changes.SnapshotEmail, When: time.Now()}
+	hash, err := r.store(&object.Commit{
+		Author: author, Committer: author, Message: message + "\n",
+		TreeHash: plumbing.NewHash(tree), ParentHashes: []plumbing.Hash{plumbing.NewHash(parent)},
 	})
-	return strings.TrimSpace(string(output)), err
+	return hash.String(), err
 }
 
-// snapshotCommit is the commit that holds the files of the checkout: parent
-// itself when they are the same.
+// tree accepts a snapshot tree or a commit. Only full object ids supplied by
+// this package are used as revisions.
+func (r *repository) tree(revision string) (*object.Tree, error) {
+	obj, err := r.repo.Object(plumbing.AnyObject, plumbing.NewHash(revision))
+	if err != nil {
+		return nil, err
+	}
+	switch v := obj.(type) {
+	case *object.Commit:
+		return v.Tree()
+	case *object.Tree:
+		return v, nil
+	default:
+		return nil, fmt.Errorf("%s does not name a commit or tree", revision)
+	}
+}
+
+func (r *repository) commitTreeID(revision string) (string, error) {
+	commit, err := r.repo.CommitObject(plumbing.NewHash(revision))
+	if err != nil {
+		return "", err
+	}
+	return commit.TreeHash.String(), nil
+}
+
 func (r *repository) snapshotCommit(ctx context.Context, parent, message string) (string, error) {
 	tree, err := r.snapshotTree(ctx)
 	if err != nil {
 		return "", err
 	}
-	current, err := r.git(ctx, "rev-parse", "--verify", parent+"^{tree}")
+	current, err := r.commitTreeID(parent)
 	if err != nil {
 		return "", err
 	}
@@ -225,14 +125,18 @@ func (r *repository) snapshotCommit(ctx context.Context, parent, message string)
 	return r.commitTree(ctx, tree, parent, message)
 }
 
-// entry is one side of a changed path.
-type entry struct{ mode, hash string }
+type entry struct {
+	mode filemode.FileMode
+	hash plumbing.Hash
+}
 
-func (e entry) exists() bool  { return e.mode != "000000" && e.mode != "" }
-func (e entry) regular() bool { return e.mode == "100644" || e.mode == "100755" }
+func (e entry) exists() bool { return e.mode != filemode.Empty }
+func (e entry) regular() bool {
+	return e.mode == filemode.Regular || e.mode == filemode.Executable || e.mode == filemode.Deprecated
+}
 
 type treeChange struct {
-	path     string // Slash-separated, from the top of the checkout.
+	path     string
 	from, to entry
 }
 
@@ -247,31 +151,89 @@ func (c treeChange) status() string {
 	}
 }
 
-// diffTrees lists the paths that differ between two commits or trees.
-// Nested repositories are left alone: a checkout has no files of them.
-func (r *repository) diffTrees(ctx context.Context, from, to string) ([]treeChange, error) {
-	output, err := r.run(ctx, call{args: []string{"diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv", "--full-index", "--no-commit-id", from, to}})
+func (r *repository) diff(ctx context.Context, from, to string) (object.Changes, error) {
+	a, err := r.tree(from)
 	if err != nil {
 		return nil, err
 	}
-	fields := strings.Split(strings.TrimSuffix(string(output), "\x00"), "\x00")
+	b, err := r.tree(to)
+	if err != nil {
+		return nil, err
+	}
+	delta, err := object.DiffTreeContext(ctx, a, b)
+	if err != nil {
+		return nil, err
+	}
+	sort.Sort(delta)
+	return delta, nil
+}
+
+func (r *repository) diffTrees(ctx context.Context, from, to string) ([]treeChange, error) {
+	delta, err := r.diff(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
 	var list []treeChange
-	for i := 0; i+1 < len(fields); i += 2 {
-		parts := strings.Fields(strings.TrimPrefix(fields[i], ":"))
-		if len(parts) != 5 {
-			return nil, fmt.Errorf("unexpected git diff-tree output %q", fields[i])
-		}
-		c := treeChange{path: fields[i+1], from: entry{parts[0], parts[2]}, to: entry{parts[1], parts[3]}}
-		if c.from.mode == "160000" || c.to.mode == "160000" {
+	for _, d := range delta {
+		a, b := d.From.TreeEntry, d.To.TreeEntry
+		if a.Mode == filemode.Submodule || b.Mode == filemode.Submodule {
 			continue
 		}
-		list = append(list, c)
+		name := d.From.Name
+		if name == "" {
+			name = d.To.Name
+		}
+		list = append(list, treeChange{name, entry{a.Mode, a.Hash}, entry{b.Mode, b.Hash}})
 	}
 	return list, nil
 }
 
-// fileContent is a blob as a checkout has it at path, with line endings
-// converted.
-func (r *repository) fileContent(ctx context.Context, path, hash string) ([]byte, error) {
-	return r.run(ctx, call{args: []string{"cat-file", "--filters", "--path=" + path, hash}})
+// A nonnegative limit is for the read-only preview. Test object size before
+// opening the blob, as even opening one can populate go-git's object cache.
+func (r *repository) fileContent(ctx context.Context, hash plumbing.Hash, limit int) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit >= 0 {
+		size, err := r.repo.Storer.EncodedObjectSize(hash)
+		if err != nil {
+			return nil, err
+		}
+		if size > int64(limit) {
+			return nil, errPreviewLimit
+		}
+	}
+	blob, err := r.repo.BlobObject(hash)
+	if err != nil {
+		return nil, err
+	}
+	reader, err := blob.Reader()
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (r *repository) mergeBase(other *repository) (string, error) {
+	ours, err := r.repo.CommitObject(plumbing.NewHash(r.state.Head))
+	if err != nil {
+		return "", err
+	}
+	theirs, err := r.repo.CommitObject(plumbing.NewHash(other.state.Head))
+	if err != nil {
+		return "", err
+	}
+	bases, err := ours.MergeBase(theirs)
+	if err != nil {
+		return "", err
+	}
+	if len(bases) == 0 {
+		return "", errors.New("branches have no common ancestor")
+	}
+	return bases[0].Hash.String(), nil
 }

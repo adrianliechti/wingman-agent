@@ -10,12 +10,16 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/filelock"
+	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/format/index"
+	"github.com/go-git/go-git/v6/storage"
 )
 
 const branchPrefix = "wingman/"
@@ -26,14 +30,14 @@ var ErrInUse = errors.New("the worktree is in use")
 // Worktree is one checkout below Wingman's state directory, or the collected
 // work of an agent whose checkout is gone.
 type Worktree struct {
-	Name    string
-	Path    string // Top of the checkout, empty when it is gone.
-	Branch  string // Empty while HEAD is detached.
-	Head    string
-	Agent   bool // Private checkout of an agent.
-	InUse   bool
-	Changes int // Files with unsaved changes, or changed by the agent.
-	Created time.Time
+	Name    string    `json:"name"`
+	Path    string    `json:"path"`   // Top of the checkout, empty when it is gone.
+	Branch  string    `json:"branch"` // Empty while HEAD is detached.
+	Head    string    `json:"head"`
+	Agent   bool      `json:"agent"` // Private checkout of an agent.
+	InUse   bool      `json:"inUse"`
+	Changes int       `json:"changes"` // Files with unsaved changes, or changed by the agent.
+	Created time.Time `json:"created"`
 }
 
 var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
@@ -51,17 +55,38 @@ type Session struct {
 	unlock func()
 }
 
+// SessionOrigin recognizes a managed path restored from a window or a saved
+// session. The caller must still check the reciprocal links and acquire the
+// session lock just as it would when opening the worktree by name.
+func SessionOrigin(dir string) (source, name string, ok bool) {
+	base, err := layout.WingmanPath("worktrees")
+	if err != nil {
+		return "", "", false
+	}
+	base, err = filepath.EvalSymlinks(base)
+	if err != nil {
+		return "", "", false
+	}
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", "", false
+	}
+	state, err := changes.ReadState(dir)
+	if err != nil || !state.Linked() || state.MainRoot() == "" || filepath.Dir(filepath.Dir(state.Root)) != base {
+		return "", "", false
+	}
+	name = filepath.Base(filepath.Dir(state.Root))
+	prefix, err := filepath.Rel(state.Root, dir)
+	if err != nil || !filepath.IsLocal(prefix) || !validName.MatchString(name) {
+		return "", "", false
+	}
+	return filepath.Join(state.MainRoot(), prefix), name, true
+}
+
 // OpenSession creates the named worktree of the repository that contains dir,
 // on a branch of its own that starts at HEAD, or reopens it. An empty name
 // creates one with a generated name.
 func OpenSession(ctx context.Context, dir, name string) (*Session, error) {
-	repo, err := openRepository(ctx, dir)
-	if err != nil {
-		return nil, err
-	}
-	if repo.state.Head == "" {
-		return nil, errors.New("the repository has no commit yet; a worktree needs one")
-	}
 	if name == "" {
 		random := make([]byte, 4)
 		_, _ = rand.Read(random)
@@ -69,76 +94,144 @@ func OpenSession(ctx context.Context, dir, name string) (*Session, error) {
 	} else if !validName.MatchString(name) {
 		return nil, fmt.Errorf("invalid worktree name %q; use letters, digits, - and _", name)
 	}
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = resolved
-	}
-	prefix, err := filepath.Rel(repo.state.Root, dir)
+	c, err := Open(ctx, dir, name)
 	if err != nil {
 		return nil, err
 	}
-	root, err := checkoutPath(repo, name)
+	unlock, err := lockCheckout(c.root)
 	if err != nil {
-		return nil, err
-	}
-	unlock, err := lockCheckout(root)
-	if err != nil {
+		c.Close()
 		return nil, fmt.Errorf("worktree %s: %w", name, err)
 	}
-	s := &Session{Name: name, Dir: filepath.Join(root, prefix), source: repo, root: root, unlock: unlock}
+	s := &Session{Name: name, Dir: c.Dir, source: c.source, root: c.root, unlock: unlock}
 	if err := s.open(ctx); err != nil {
-		s.unlock()
-		dropLock(root)
+		s.Release()
 		return nil, err
 	}
 	return s, nil
 }
 
+func (r *repository) checkSessionName(ctx context.Context, name string) error {
+	for _, kind := range []string{"base", "head"} {
+		hash, err := r.hash(refPrefix + name + "/" + kind)
+		if err != nil {
+			return err
+		}
+		if hash != "" {
+			return fmt.Errorf("%s is reserved for an agent's changes", name)
+		}
+	}
+	return ctx.Err()
+}
+
+// sessionRepository verifies the on-disk checkout, even if a window of the
+// same name is already open. Repositories can share a directory basename.
+func (c *Checkout) sessionRepository(ctx context.Context) (*repository, error) {
+	if err := c.source.checkSessionName(ctx, c.ID); err != nil {
+		return nil, err
+	}
+	other, err := openRepository(ctx, c.root)
+	if err != nil {
+		return nil, err
+	}
+	if other.state.Root == c.source.state.Root || !c.source.owns(c.root, other.state) {
+		other.repo.Close()
+		return nil, errors.New("select another named worktree of this repository")
+	}
+	return other, nil
+}
+
+// CheckSession verifies an existing managed workspace before reusing it.
+func (c *Checkout) CheckSession(ctx context.Context) error {
+	other, err := c.sessionRepository(ctx)
+	if err != nil {
+		return err
+	}
+	defer other.repo.Close()
+	if resolved, err := filepath.EvalSymlinks(c.Dir); err != nil || resolved != c.Dir {
+		return fmt.Errorf("worktree directory changed: %s", c.Dir)
+	}
+	return nil
+}
+
+// CheckRemoval lets a host refuse to close a dirty workspace. Remove checks
+// again under the checkout lock after the host releases its session.
+func (c *Checkout) CheckRemoval(ctx context.Context) error {
+	other, err := c.sessionRepository(ctx)
+	if err != nil {
+		return err
+	}
+	defer other.repo.Close()
+	return other.checkRemoval(ctx, c.ID)
+}
+
 func (s *Session) open(ctx context.Context) error {
+	if err := s.source.checkSessionName(ctx, s.Name); err != nil {
+		return err
+	}
 	if _, err := os.Stat(filepath.Join(s.root, ".git")); err == nil {
 		existing, err := openRepository(ctx, s.root)
 		if err != nil {
 			return err
 		}
-		if existing.state.CommonDir != s.source.state.CommonDir {
-			return fmt.Errorf("worktree %s belongs to another repository", s.Name)
+		defer existing.repo.Close()
+		if !s.source.owns(s.root, existing.state) {
+			return fmt.Errorf("worktree %s does not belong to this repository", s.Name)
 		}
 		s.Branch = existing.state.Branch
-		return os.MkdirAll(s.Dir, 0o755)
-	}
-	s.New, s.Branch = true, branchPrefix+s.Name
-	args := []string{"worktree", "add", "--quiet"}
-	if _, err := s.source.git(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+s.Branch); err == nil {
-		args = append(args, s.root, s.Branch)
-	} else {
-		args = append(args, "--no-track", "-b", s.Branch, s.root, s.source.state.Head)
-	}
-	if _, err := s.source.git(ctx, args...); err != nil {
+		return ensureDirectory(s.root, s.Dir)
+	} else if !os.IsNotExist(err) {
 		return err
 	}
-	err := copyIncluded(ctx, s.source, s.root)
-	if err == nil {
-		err = os.MkdirAll(s.Dir, 0o755)
-	}
+	return s.create(ctx)
+}
+
+// A subdirectory can be a link in another branch. Keep the workspace in the
+// same location inside the worktree, even if it does not exist there yet.
+func ensureDirectory(root, path string) error {
+	dir, err := os.OpenRoot(root)
 	if err != nil {
-		return errors.Join(err, removeCheckout(s.source, s.root))
+		return err
+	}
+	defer dir.Close()
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return err
+	}
+	if err := dir.MkdirAll(rel, 0o755); err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err != nil || resolved != path {
+		return fmt.Errorf("worktree directory is a symbolic link: %s", path)
 	}
 	return nil
+}
+
+// Release unlocks a worktree that should remain available for later sessions.
+// Web projects use it on close because users explicitly manage their lifetime.
+func (s *Session) Release() {
+	if s.unlock != nil {
+		s.source.repo.Close()
+		s.unlock()
+		s.unlock = nil
+	}
 }
 
 // SourceChanges counts uncommitted files of the checkout the session was
 // opened from, which a new worktree does not have.
 func (s *Session) SourceChanges(ctx context.Context) int {
-	count, _ := s.source.dirty(ctx)
+	count, _ := s.source.dirty(ctx, false)
 	return count
 }
 
 // Close ends the use of the worktree. One that holds no work is removed.
 func (s *Session) Close(ctx context.Context) (removed bool, err error) {
-	defer s.unlock()
+	defer s.Release()
 	checkout, err := openRepository(ctx, s.root)
 	if err != nil {
 		return false, err
 	}
+	defer checkout.repo.Close()
 	reason, err := checkout.unsaved(ctx)
 	if err != nil || reason != "" {
 		return false, err
@@ -157,6 +250,7 @@ func List(ctx context.Context, dir string) ([]Worktree, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer repo.repo.Close()
 	base, err := layout.WingmanPath("worktrees")
 	if err != nil {
 		return nil, err
@@ -164,53 +258,21 @@ func List(ctx context.Context, dir string) ([]Worktree, error) {
 	if resolved, err := filepath.EvalSymlinks(base); err == nil {
 		base = resolved
 	}
-	agents := map[string]*Worktree{}
-	output, err := repo.git(ctx, "for-each-ref", "--format=%(refname) %(objectname) %(committerdate:unix)", refPrefix)
+	agents, err := repo.agentRefs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for line := range strings.Lines(output) {
-		fields := strings.Fields(line)
-		if len(fields) != 3 {
-			continue
-		}
-		id, name, ok := strings.Cut(strings.TrimPrefix(fields[0], refPrefix), "/")
-		if !ok {
-			continue
-		}
-		agent := agents[id]
-		if agent == nil {
-			agent = &Worktree{Name: id, Agent: true}
-			agents[id] = agent
-		}
-		if seconds, err := strconv.ParseInt(fields[2], 10, 64); err == nil && (name == "head" || agent.Created.IsZero()) {
-			agent.Created = time.Unix(seconds, 0)
-		}
-		if name == "head" {
-			agent.Head = fields[1]
-			if list, err := repo.diffTrees(ctx, refPrefix+id+"/base", fields[1]); err == nil {
-				agent.Changes = len(list)
-			}
-		}
-	}
-	output, err = repo.git(ctx, "worktree", "list", "--porcelain")
+	dirs, err := repo.linkedDirs()
 	if err != nil {
 		return nil, err
 	}
-	var list []Worktree
-	for block := range strings.SplitSeq(output, "\n\n") {
-		item := Worktree{}
-		for line := range strings.Lines(block) {
-			key, value, _ := strings.Cut(strings.TrimRight(line, "\r\n"), " ")
-			switch key {
-			case "worktree":
-				item.Path = filepath.FromSlash(value)
-			case "HEAD":
-				item.Head = value
-			case "branch":
-				item.Branch = strings.TrimPrefix(value, "refs/heads/")
-			}
+	list := []Worktree{}
+	for _, dir := range dirs {
+		path, err := linkedPath(dir)
+		if err != nil {
+			continue
 		}
+		item := Worktree{Path: path}
 		rel, err := filepath.Rel(base, item.Path)
 		if item.Path == "" || err != nil || strings.HasPrefix(rel, "..") {
 			continue
@@ -220,23 +282,54 @@ func List(ctx context.Context, dir string) ([]Worktree, error) {
 			continue
 		}
 		item.Name = filepath.Dir(rel)
+		if !validName.MatchString(item.Name) {
+			continue
+		}
+		expected, err := checkoutPath(repo, item.Name)
+		if err != nil || expected != item.Path {
+			continue
+		}
+		checkout, err := openRepository(ctx, item.Path)
+		if err != nil {
+			continue
+		}
+		if !repo.owns(item.Path, checkout.state) || checkout.state.GitDir != dir {
+			checkout.repo.Close()
+			continue
+		}
+		item.Head, item.Branch = checkout.state.Head, checkout.state.Branch
 		item.Created = info.ModTime()
 		item.InUse = checkoutLocked(item.Path)
-		if checkout, err := openRepository(ctx, item.Path); err == nil {
-			item.Changes, _ = checkout.dirty(ctx)
-		}
-		if agents[item.Name] != nil {
+		item.Changes, _ = checkout.dirty(ctx, false)
+		checkout.repo.Close()
+		if _, ok := agents[item.Name]; ok {
 			item.Agent = true
 			delete(agents, item.Name)
 		}
 		list = append(list, item)
 	}
-	for _, agent := range agents {
-		if agent.Head != "" {
-			list = append(list, *agent)
+	for name, agent := range agents {
+		if agent.Head == "" {
+			continue
 		}
+		item := Worktree{Name: name, Head: agent.Head, Agent: true}
+		if root, err := checkoutPath(repo, name); err == nil {
+			item.InUse = checkoutLocked(root)
+		}
+		if head, err := repo.repo.CommitObject(plumbing.NewHash(agent.Head)); err == nil {
+			item.Created = head.Committer.When
+		}
+		if delta, err := repo.diffTrees(ctx, agent.Base, agent.Head); err == nil {
+			item.Changes = len(delta)
+		}
+		list = append(list, item)
 	}
-	slices.SortFunc(list, func(a, b Worktree) int { return b.Created.Compare(a.Created) })
+	slices.SortFunc(list, func(a, b Worktree) int {
+		if byAge := b.Created.Compare(a.Created); byAge != 0 {
+			return byAge
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	return list, nil
 }
 
@@ -256,41 +349,52 @@ func Remove(ctx context.Context, dir, name string, force bool) error {
 	if err != nil {
 		return err
 	}
+	defer repo.repo.Close()
 	item := list[index]
-	if item.Path != "" {
-		if repo.state.Root == item.Path {
-			return errors.New("this is the current worktree; run the command from another checkout")
-		}
-		unlock, err := lockCheckout(item.Path)
+	if repo.state.Root == item.Path {
+		return errors.New("this is the current worktree. Run the command from another checkout")
+	}
+	if item.Agent {
+		agent, err := Open(ctx, dir, name)
 		if err != nil {
 			return err
 		}
-		defer unlock()
-	}
-	if item.Agent {
-		if !force && item.Changes > 0 {
-			return fmt.Errorf("agent %s has changes to %d files that were not applied; use --force to lose them", name, item.Changes)
+		defer agent.Close()
+		if err := agent.lock(); err != nil {
+			return err
 		}
-		agent := &Checkout{ID: name, source: repo, root: item.Path}
-		if item.Path == "" {
-			return agent.forget(ctx)
+		if !force {
+			return fmt.Errorf("agent %s has work that was not applied. Review it first or use --force to lose it", name)
 		}
-		return errors.Join(removeCheckout(repo, item.Path), agent.forget(ctx))
+		return agent.Discard(ctx)
 	}
+	unlock, err := lockCheckout(item.Path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	checkout, err := openRepository(ctx, item.Path)
 	if err != nil {
 		return err
 	}
+	defer checkout.repo.Close()
 	if !force {
-		reason, err := checkout.unsaved(ctx)
-		if err != nil {
+		if err := checkout.checkRemoval(ctx, name); err != nil {
 			return err
-		}
-		if reason != "" {
-			return fmt.Errorf("worktree %s has %s; use --force to lose them", name, reason)
 		}
 	}
 	return repo.removeSession(ctx, item.Path, checkout.state.Branch, checkout.state.Head)
+}
+
+func (r *repository) checkRemoval(ctx context.Context, name string) error {
+	reason, err := r.unsaved(ctx)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return fmt.Errorf("worktree %s has %s. Use --force to lose them", name, reason)
+	}
+	return nil
 }
 
 // removeSession deletes the checkout, and its branch when that was made for
@@ -303,21 +407,58 @@ func (r *repository) removeSession(ctx context.Context, root, branch, head strin
 	if err := removeCheckout(r, root); err != nil {
 		return err
 	}
-	if merged && strings.HasPrefix(branch, branchPrefix) {
-		_, err = r.git(ctx, "update-ref", "-d", "refs/heads/"+branch, head)
+	name := filepath.Base(filepath.Dir(root))
+	if merged && branch == branchPrefix+name && r.checkBranch(branch) == nil {
+		err = r.updateRefs(ctx, refEdit{"refs/heads/" + branch, head, ""})
 	}
 	return err
 }
 
+// A status summary can trust cached size and mtime, but deleting a checkout
+// cannot. An unknown index timestamp makes go-git hash the actual files.
+// Use a private index view so this check never writes the user's index.
+type verifyContents struct{ storage.Storer }
+
+func (s verifyContents) Index() (*index.Index, error) {
+	idx, err := s.Storer.Index()
+	if err != nil {
+		return nil, err
+	}
+	view := *idx
+	view.ModTime = time.Time{}
+	return &view, nil
+}
+
 // dirty counts files with uncommitted changes, untracked ones included.
-func (r *repository) dirty(ctx context.Context) (int, error) {
-	output, err := r.run(ctx, call{args: []string{"status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"}})
-	return strings.Count(string(output), "\x00"), err
+func (r *repository) dirty(ctx context.Context, verify bool) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	wt, err := r.repo.Worktree()
+	if err != nil {
+		return 0, err
+	}
+	if verify {
+		view, err := git.Open(verifyContents{r.repo.Storer}, wt.Filesystem())
+		if err != nil {
+			return 0, err
+		}
+		defer view.Close()
+		wt, err = view.Worktree()
+		if err != nil {
+			return 0, err
+		}
+	}
+	status, err := wt.Status()
+	return len(status), err
 }
 
 // unsaved names what removing this checkout would lose, or returns "".
 func (r *repository) unsaved(ctx context.Context) (string, error) {
-	count, err := r.dirty(ctx)
+	if err := checkGitLock(r.state.GitDir); err != nil {
+		return "", err
+	}
+	count, err := r.dirty(ctx, true)
 	if err != nil {
 		return "", err
 	}
@@ -339,20 +480,6 @@ func (r *repository) unsaved(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// mergedElsewhere reports whether a branch or tag other than branch holds head.
-func (r *repository) mergedElsewhere(ctx context.Context, head, branch string) (bool, error) {
-	output, err := r.git(ctx, "for-each-ref", "--format=%(refname)", "--contains", head, "refs/heads", "refs/remotes", "refs/tags")
-	if err != nil {
-		return false, err
-	}
-	for name := range strings.Lines(output) {
-		if name = strings.TrimSpace(name); name != "" && name != "refs/heads/"+branch {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
 // checkoutPath is where the checkout of the given name belongs. The last part
 // is the repository's name, which tools and prompts show.
 func checkoutPath(repo *repository, name string) (string, error) {
@@ -371,7 +498,15 @@ func checkoutPath(repo *repository, name string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved
 	}
-	return filepath.Join(root, name, base), nil
+	path := filepath.Join(root, name, base)
+	for _, dir := range []string{filepath.Dir(path), path} {
+		if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
+			return "", fmt.Errorf("expected a worktree directory at %s", dir)
+		} else if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+	}
+	return path, nil
 }
 
 func lockPath(root string) string { return filepath.Join(filepath.Dir(root), "lock") }
@@ -382,6 +517,9 @@ func lockCheckout(root string) (unlock func(), err error) {
 	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
 		return nil, err
 	}
+	if info, err := os.Lstat(lockPath(root)); err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("invalid worktree lock file at %s", lockPath(root))
+	}
 	file, err := os.OpenFile(lockPath(root), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -391,12 +529,21 @@ func lockCheckout(root string) (unlock func(), err error) {
 		file.Close()
 		return nil, ErrInUse
 	}
-	return func() {
+	// An earlier holder may have removed its lock file between open and lock.
+	// Do not proceed on an unlinked inode while a new holder owns the path.
+	held, err := file.Stat()
+	current, statErr := os.Stat(lockPath(root))
+	if err != nil || statErr != nil || !os.SameFile(held, current) {
 		release()
 		file.Close()
+		return nil, ErrInUse
+	}
+	return func() {
 		if _, err := os.Stat(root); os.IsNotExist(err) {
 			dropLock(root)
 		}
+		release()
+		file.Close()
 	}, nil
 }
 

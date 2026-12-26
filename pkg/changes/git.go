@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v6/plumbing"
 )
 
 var ErrNotGitRepository = errors.New("workspace is not a Git repository")
@@ -309,7 +309,7 @@ func (m *Manager) Pull(ctx context.Context) (string, error) {
 		RemoteName:    branchConfig.Remote,
 		ReferenceName: branchConfig.Merge,
 		SingleBranch:  true,
-		Auth:          auth,
+		ClientOptions: auth,
 	})
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return "Already up to date", nil
@@ -358,7 +358,7 @@ func (m *Manager) Push(ctx context.Context) (string, error) {
 	}
 
 	refspec := config.RefSpec(head.Name().String() + ":" + remoteBranch.String())
-	err = m.repo.PushContext(ctx, &git.PushOptions{RemoteName: remoteName, RefSpecs: []config.RefSpec{refspec}, Auth: auth})
+	err = m.repo.PushContext(ctx, &git.PushOptions{RemoteName: remoteName, RefSpecs: []config.RefSpec{refspec}, ClientOptions: auth})
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return "", fmt.Errorf("push %s: %w", remoteName, err)
 	}
@@ -397,7 +397,7 @@ func (m *Manager) fetchAllLocked(ctx context.Context) error {
 			fetchErrors = append(fetchErrors, fmt.Errorf("refresh %s: %w", name, err))
 			continue
 		}
-		err = m.repo.FetchContext(ctx, &git.FetchOptions{RemoteName: name, Auth: auth, Prune: true})
+		err = m.repo.FetchContext(ctx, &git.FetchOptions{RemoteName: name, ClientOptions: auth, Prune: true})
 		if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 			fetchErrors = append(fetchErrors, fmt.Errorf("refresh %s: %w", name, err))
 		}

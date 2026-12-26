@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,9 +13,11 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/go-git/go-git/v5/config"
-	"github.com/go-git/go-git/v5/plumbing/transport"
-	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+	"github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v6/plumbing/client"
+	"github.com/go-git/go-git/v6/plumbing/transport"
+	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
+	"github.com/kballard/go-shellquote"
 
 	"github.com/adrianliechti/wingman-agent/internal/process"
 )
@@ -22,7 +25,7 @@ import (
 // authForRemote bridges go-git with the credential helpers already configured
 // for the user's Git installation. Repository traffic still goes through
 // go-git; only credential lookup is delegated to the configured helper.
-func (m *Manager) authForRemote(ctx context.Context, remoteName string) (transport.AuthMethod, error) {
+func (m *Manager) authForRemote(ctx context.Context, remoteName string) ([]client.Option, error) {
 	cfg, err := m.repo.ConfigScoped(config.SystemScope)
 	if err != nil {
 		return nil, fmt.Errorf("read Git configuration: %w", err)
@@ -31,21 +34,21 @@ func (m *Manager) authForRemote(ctx context.Context, remoteName string) (transpo
 	if remote == nil || len(remote.URLs) == 0 {
 		return nil, fmt.Errorf("remote %q has no URL", remoteName)
 	}
-	endpoint, err := transport.NewEndpoint(remote.URLs[0])
+	endpoint, err := transport.ParseURL(remote.URLs[0])
 	if err != nil {
 		return nil, fmt.Errorf("parse %s remote URL: %w", remoteName, err)
 	}
-	if endpoint.Protocol != "http" && endpoint.Protocol != "https" {
+	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
 		// SSH transport uses go-git's default SSH-agent authentication and
-		// known_hosts verification when Auth is nil.
+		// known_hosts verification when no client options are specified.
 		return nil, nil
 	}
-	if endpoint.Password != "" {
-		username := endpoint.User
+	if password, _ := endpoint.User.Password(); password != "" {
+		username := endpoint.User.Username()
 		if username == "" {
 			username = "git"
 		}
-		return &githttp.BasicAuth{Username: username, Password: endpoint.Password}, nil
+		return []client.Option{client.WithHTTPAuth(&githttp.BasicAuth{Username: username, Password: password})}, nil
 	}
 
 	helperCfg := credentialConfigForEndpoint(cfg, endpoint)
@@ -64,12 +67,12 @@ func (m *Manager) authForRemote(ctx context.Context, remoteName string) (transpo
 	}
 	username := credential.username
 	if username == "" {
-		username = endpoint.User
+		username = endpoint.User.Username()
 	}
 	if username == "" {
 		username = "git"
 	}
-	return &githttp.BasicAuth{Username: username, Password: credential.password}, nil
+	return []client.Option{client.WithHTTPAuth(&githttp.BasicAuth{Username: username, Password: credential.password})}, nil
 }
 
 type gitCredentialConfig struct {
@@ -83,7 +86,7 @@ type gitCredential struct {
 	password string
 }
 
-func credentialConfigForEndpoint(cfg *config.Config, endpoint *transport.Endpoint) gitCredentialConfig {
+func credentialConfigForEndpoint(cfg *config.Config, endpoint *url.URL) gitCredentialConfig {
 	result := gitCredentialConfig{}
 	if cfg.Raw == nil {
 		return result
@@ -114,15 +117,15 @@ func applyCredentialOptions(result *gitCredentialConfig, helpers []string, usern
 	}
 }
 
-func credentialScopeMatches(scope string, endpoint *transport.Endpoint) bool {
-	wanted, err := transport.NewEndpoint(scope)
-	if err != nil || wanted.Protocol != endpoint.Protocol || !strings.EqualFold(wanted.Host, endpoint.Host) {
+func credentialScopeMatches(scope string, endpoint *url.URL) bool {
+	wanted, err := transport.ParseURL(scope)
+	if err != nil || wanted.Scheme != endpoint.Scheme || !strings.EqualFold(wanted.Hostname(), endpoint.Hostname()) {
 		return false
 	}
-	if wanted.User != "" && wanted.User != endpoint.User {
+	if wanted.User.Username() != "" && wanted.User.Username() != endpoint.User.Username() {
 		return false
 	}
-	if wanted.Port != 0 && wanted.Port != endpoint.Port {
+	if wanted.Port() != "" && wanted.Port() != endpoint.Port() {
 		return false
 	}
 	if wanted.Path != "" {
@@ -135,7 +138,7 @@ func credentialScopeMatches(scope string, endpoint *transport.Endpoint) bool {
 	return true
 }
 
-func fillCredential(ctx context.Context, endpoint *transport.Endpoint, cfg gitCredentialConfig) (gitCredential, error) {
+func fillCredential(ctx context.Context, endpoint *url.URL, cfg gitCredentialConfig) (gitCredential, error) {
 	if len(cfg.helpers) == 0 {
 		return gitCredential{}, nil
 	}
@@ -182,21 +185,17 @@ func installedSystemCredentialHelpers() []string {
 	}
 	for _, helper := range candidates {
 		if path, err := findCredentialHelper("git-credential-" + helper); err == nil {
-			return []string{"!" + shellQuote(path)}
+			return []string{path}
 		}
 	}
 	return nil
 }
 
-func credentialInput(endpoint *transport.Endpoint, cfg gitCredentialConfig) string {
+func credentialInput(endpoint *url.URL, cfg gitCredentialConfig) string {
 	var input strings.Builder
-	fmt.Fprintf(&input, "protocol=%s\n", endpoint.Protocol)
-	host := endpoint.Host
-	if endpoint.Port != 0 {
-		host += ":" + strconv.Itoa(endpoint.Port)
-	}
-	fmt.Fprintf(&input, "host=%s\n", host)
-	username := endpoint.User
+	fmt.Fprintf(&input, "protocol=%s\n", endpoint.Scheme)
+	fmt.Fprintf(&input, "host=%s\n", endpoint.Host)
+	username := endpoint.User.Username()
 	if username == "" {
 		username = cfg.username
 	}
@@ -231,48 +230,41 @@ func parseCredential(output []byte) (gitCredential, bool) {
 }
 
 func runCredentialHelper(ctx context.Context, helper, input string) ([]byte, error) {
-	shell, err := findGitShell()
-	if err != nil {
-		return nil, errors.New("Git credential helpers require a POSIX-compatible shell")
-	}
 	helper = strings.TrimSpace(helper)
-	if helper == "" {
-		return nil, errors.New("empty Git credential helper")
+	var cmd *exec.Cmd
+	if script, ok := strings.CutPrefix(helper, "!"); ok {
+		// Only an explicitly configured script needs a shell. Named helpers
+		// run directly, including installations without the Git CLI.
+		shell, err := exec.LookPath("sh")
+		if err != nil {
+			return nil, errors.New("Git credential helper scripts require a POSIX-compatible shell")
+		}
+		cmd = exec.CommandContext(ctx, shell, "-c", script+` "$@"`, "git-credential-helper", "get")
+	} else {
+		args := []string{helper}
+		if info, err := os.Stat(helper); !filepath.IsAbs(helper) || err != nil || info.IsDir() {
+			// Git uses sh quoting for helper arguments even on Windows.
+			args, err = shellquote.Split(helper)
+			if err != nil || len(args) == 0 || args[0] == "" {
+				return nil, errors.New("invalid Git credential helper")
+			}
+		}
+		name := args[0]
+		if !filepath.IsAbs(name) {
+			if strings.ContainsAny(name, `/\`) {
+				return nil, errors.New("credential helper paths must be absolute")
+			}
+			name = "git-credential-" + name
+		}
+		program, err := findCredentialHelper(name)
+		if err != nil {
+			return nil, errors.New("Git credential helper was not found")
+		}
+		cmd = exec.CommandContext(ctx, program, append(args[1:], "get")...)
 	}
-	command := helper
-	switch {
-	case strings.HasPrefix(helper, "!"):
-		command = strings.TrimPrefix(helper, "!")
-	case !filepath.IsAbs(helper):
-		command = "git credential-" + helper
-	}
-	cmd := exec.CommandContext(ctx, shell, "-c", command+` "$@"`, "git-credential-helper", "get")
 	process.Hide(cmd)
 	cmd.Stdin = strings.NewReader(input)
 	return credentialHelperOutput(cmd)
-}
-
-func findGitShell() (string, error) {
-	if shell, err := exec.LookPath("sh"); err == nil {
-		return shell, nil
-	}
-	if runtime.GOOS == "windows" {
-		if gitPath, err := exec.LookPath("git"); err == nil {
-			for _, candidate := range []string{
-				filepath.Join(filepath.Dir(gitPath), "..", "bin", "sh.exe"),
-				filepath.Join(filepath.Dir(gitPath), "..", "usr", "bin", "sh.exe"),
-			} {
-				if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
-					return candidate, nil
-				}
-			}
-		}
-	}
-	return "", errors.New("Git shell was not found")
-}
-
-func shellQuote(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", `'"'"'`) + "'"
 }
 
 func credentialHelperOutput(cmd *exec.Cmd) ([]byte, error) {
@@ -302,12 +294,12 @@ func findCredentialHelper(program string) (string, error) {
 		"/Library/Developer/CommandLineTools/usr/libexec/git-core",
 		"/Applications/Xcode.app/Contents/Developer/usr/libexec/git-core",
 	}
-	if gitPath, err := exec.LookPath("git"); err == nil {
-		binDir := filepath.Dir(gitPath)
-		dirs = append(dirs,
-			filepath.Clean(filepath.Join(binDir, "..", "libexec", "git-core")),
-			filepath.Clean(filepath.Join(binDir, "..", "mingw64", "libexec", "git-core")),
-		)
+	if runtime.GOOS == "windows" {
+		for _, prefix := range []string{os.Getenv("ProgramFiles"), os.Getenv("LOCALAPPDATA")} {
+			if filepath.IsAbs(prefix) {
+				dirs = append(dirs, filepath.Join(prefix, "Git", "mingw64", "libexec", "git-core"))
+			}
+		}
 	}
 	for _, dir := range dirs {
 		candidate := filepath.Join(dir, program)

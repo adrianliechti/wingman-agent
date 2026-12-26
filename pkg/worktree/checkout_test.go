@@ -39,17 +39,17 @@ func read(t *testing.T, dir, name string) string {
 
 const lines = "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
 
-// testRepo has two commits' worth of files and a state directory of its own.
+// Leave the Git CLI to tests which specifically exercise interoperability.
 func testRepo(t *testing.T) string {
 	t.Helper()
-	t.Setenv("WINGMAN_HOME", t.TempDir())
-	dir := testenv.GitRepo(t)
+	testenv.UserHome(t)
+	testenv.WingmanHome(t)
+	dir := t.TempDir()
 	write(t, dir, "a.txt", lines)
 	write(t, dir, "b.txt", lines)
 	write(t, dir, "sub/c.txt", lines)
 	write(t, dir, ".gitignore", "*.log\n.env\nbuild/\n")
-	testenv.Git(t, dir, "add", ".")
-	testenv.Git(t, dir, "commit", "-qm", "first")
+	testenv.InitRepository(t, dir)
 	return dir
 }
 
@@ -59,6 +59,7 @@ func open(t *testing.T, dir, id string) *Checkout {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { c.Close() })
 	return c
 }
 
@@ -483,7 +484,7 @@ func TestCheckoutIsRecoveredAfterACrash(t *testing.T) {
 	if _, err := other.Recover(t.Context()); !errors.Is(err, ErrInUse) {
 		t.Fatalf("a checkout in use must not be collected, got %v", err)
 	}
-	crashed.unlock() // The system does this when a process dies.
+	crashed.release() // The system does this when a process dies.
 
 	pending, err := other.Recover(t.Context())
 	if err != nil || summary(pending) != "M a.txt" {

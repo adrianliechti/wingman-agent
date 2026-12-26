@@ -40,20 +40,31 @@ type Pending struct {
 	// Outside counts changes beyond the source directory, which its agent
 	// could not have made itself. They are never applied.
 	Outside int
+
+	entries []treeChange // Scoped to this checkout, in the same order as Changes.
 }
 
 const refPrefix = "refs/wingman/agents/"
 
 // Open names the private checkout of agent id for work in source, whether or
 // not it exists now.
-func Open(ctx context.Context, source, id string) (*Checkout, error) {
+func Open(ctx context.Context, source, id string) (_ *Checkout, err error) {
 	if !validName.MatchString(id) {
 		return nil, fmt.Errorf("invalid worktree id %q", id)
+	}
+	source, err = filepath.Abs(source)
+	if err != nil {
+		return nil, err
 	}
 	repo, err := openRepository(ctx, source)
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if err != nil {
+			repo.repo.Close()
+		}
+	}()
 	if repo.state.Head == "" {
 		return nil, errors.New("the repository has no commit yet; a worktree needs one")
 	}
@@ -63,6 +74,9 @@ func Open(ctx context.Context, source, id string) (*Checkout, error) {
 	prefix, err := filepath.Rel(repo.state.Root, source)
 	if err != nil {
 		return nil, err
+	}
+	if !filepath.IsLocal(prefix) {
+		return nil, fmt.Errorf("workspace is outside %s", repo.state.Root)
 	}
 	root, err := checkoutPath(repo, id)
 	if err != nil {
@@ -75,10 +89,20 @@ func Open(ctx context.Context, source, id string) (*Checkout, error) {
 	return c, nil
 }
 
+// Close releases local handles. Collect and Discard decide what happens to
+// the files. An uncollected checkout can be recovered by the next owner.
+func (c *Checkout) Close() error {
+	c.release()
+	return c.source.repo.Close()
+}
+
 func (c *Checkout) ref(name string) string { return refPrefix + c.ID + "/" + name }
 
 func (c *Checkout) resolve(ctx context.Context, name string) string {
-	hash, err := c.source.git(ctx, "rev-parse", "--verify", "--quiet", c.ref(name)+"^{commit}")
+	if ctx.Err() != nil {
+		return ""
+	}
+	hash, err := c.source.hash(c.ref(name))
 	if err != nil {
 		return ""
 	}
@@ -108,26 +132,49 @@ func (c *Checkout) Create(ctx context.Context) (resumed bool, err error) {
 			return false, err
 		}
 	}
-	start := c.resolve(ctx, "head")
+	if _, err := os.Lstat(c.root); err == nil {
+		return false, fmt.Errorf("the worktree directory %s already exists", c.root)
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	start, err := c.source.hash(c.ref("head"))
+	if err != nil {
+		return false, err
+	}
 	resumed = start != ""
 	if !resumed {
 		if start, err = c.source.snapshotCommit(ctx, c.source.state.Head, "Files when agent "+c.ID+" started"); err != nil {
 			return false, fmt.Errorf("record the current files: %w", err)
 		}
-		if _, err := c.source.git(ctx, "update-ref", c.ref("base"), start); err != nil {
+		if err := c.changeRefs(ctx, Pending{}, Pending{Base: start}); err != nil {
 			return false, err
 		}
 	}
-	if _, err := c.source.git(ctx, "worktree", "add", "--quiet", "--force", "--detach", c.root, start); err != nil {
-		return false, errors.Join(err, c.remove())
+	created := false
+	defer func() {
+		if err == nil {
+			return
+		}
+		// Failed setup has no work to collect. Only drop a base we
+		// just created and only once its checkout has been removed.
+		if created {
+			if cleanup := c.remove(); cleanup != nil {
+				err = errors.Join(err, cleanup)
+				return
+			}
+		}
+		if !resumed {
+			err = errors.Join(err, c.changeRefs(context.WithoutCancel(ctx), Pending{Base: start}, Pending{}))
+		}
+	}()
+	if err := c.source.addWorktree(ctx, c.root, start, ""); err != nil {
+		return resumed, err
 	}
+	created = true
 	if err := copyIncluded(ctx, c.source, c.root); err != nil {
-		return false, errors.Join(err, c.remove())
+		return resumed, err
 	}
-	if err := os.MkdirAll(c.Dir, 0o755); err != nil {
-		return false, errors.Join(err, c.remove())
-	}
-	return resumed, nil
+	return resumed, ensureDirectory(c.root, c.Dir)
 }
 
 func (c *Checkout) lock() error {
@@ -149,6 +196,11 @@ func (c *Checkout) release() {
 // Collect records the files of the checkout and removes it. It returns nil
 // when nothing changed. Ignored files are lost, as they would be in a commit.
 func (c *Checkout) Collect(ctx context.Context) (*Pending, error) {
+	if c.unlock == nil {
+		if err := c.lock(); err != nil {
+			return nil, err
+		}
+	}
 	defer c.release()
 	return c.collect(ctx)
 }
@@ -156,9 +208,6 @@ func (c *Checkout) Collect(ctx context.Context) (*Pending, error) {
 // Recover returns the collected work, after collecting a checkout that a
 // process left behind when it ended. It fails while the checkout is in use.
 func (c *Checkout) Recover(ctx context.Context) (*Pending, error) {
-	if !c.exists() {
-		return c.Pending(ctx)
-	}
 	if err := c.lock(); err != nil {
 		return nil, err
 	}
@@ -169,19 +218,34 @@ func (c *Checkout) collect(ctx context.Context) (*Pending, error) {
 	if !c.exists() {
 		return c.Pending(ctx)
 	}
-	base := c.resolve(ctx, "base")
-	if base == "" {
+	before, err := c.refs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if before.Base == "" {
 		return nil, fmt.Errorf("the start of agent %s's work is unknown; its files are in %s", c.ID, c.root)
 	}
 	checkout, err := openRepository(ctx, c.root)
 	if err != nil {
 		return nil, err
 	}
+	defer checkout.repo.Close()
+	if !c.source.owns(c.root, checkout.state) || checkout.state.Root == c.source.state.Root {
+		return nil, fmt.Errorf("cannot collect %s as a private worktree of this repository", c.root)
+	}
+	if err := checkGitLock(checkout.state.GitDir); err != nil {
+		return nil, err
+	}
+	// go-git publishes the index after checking out all files. If setup
+	// was interrupted before that, absent paths are not agent deletions.
+	if info, err := os.Lstat(filepath.Join(checkout.state.GitDir, "index")); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, fmt.Errorf("cannot recover an incomplete worktree without a Git index. Files remain in %s", c.root)
+	}
 	tree, err := checkout.snapshotTree(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("collect the agent's files, which remain in %s: %w", c.root, err)
 	}
-	if err := c.record(ctx, base, tree); err != nil {
+	if err := c.record(ctx, before, before.Base, tree); err != nil {
 		return nil, err
 	}
 	pending, err := c.Pending(ctx)
@@ -193,31 +257,43 @@ func (c *Checkout) collect(ctx context.Context) (*Pending, error) {
 
 // record makes tree the collected result, or forgets the work if tree brings
 // nothing beyond base.
-func (c *Checkout) record(ctx context.Context, base, tree string) error {
-	baseTree, err := c.source.git(ctx, "rev-parse", "--verify", base+"^{tree}")
+func (c *Checkout) record(ctx context.Context, before Pending, base, tree string) error {
+	baseTree, err := c.source.commitTreeID(base)
 	if err != nil {
 		return err
 	}
 	if tree == baseTree {
-		return c.forget(ctx)
+		return c.changeRefs(ctx, before, Pending{})
 	}
 	head, err := c.source.commitTree(ctx, tree, base, "Changes by agent "+c.ID)
 	if err != nil {
 		return err
 	}
-	if _, err := c.source.git(ctx, "update-ref", c.ref("base"), base); err != nil {
-		return err
+	return c.changeRefs(ctx, before, Pending{Base: base, Head: head})
+}
+
+func (c *Checkout) refs(ctx context.Context) (Pending, error) {
+	if err := ctx.Err(); err != nil {
+		return Pending{}, err
 	}
-	_, err = c.source.git(ctx, "update-ref", c.ref("head"), head)
-	return err
+	base, err := c.source.hash(c.ref("base"))
+	if err != nil {
+		return Pending{}, err
+	}
+	head, err := c.source.hash(c.ref("head"))
+	return Pending{Base: base, Head: head}, err
 }
 
 // Pending returns the collected work, or nil when there is none.
 func (c *Checkout) Pending(ctx context.Context) (*Pending, error) {
-	base, head := c.resolve(ctx, "base"), c.resolve(ctx, "head")
-	if base == "" || head == "" {
-		return nil, ctx.Err()
+	p, err := c.refs(ctx)
+	if err != nil || p.Base == "" || p.Head == "" {
+		return nil, err
 	}
+	return c.changes(ctx, p.Base, p.Head)
+}
+
+func (c *Checkout) changes(ctx context.Context, base, head string) (*Pending, error) {
 	list, err := c.source.diffTrees(ctx, base, head)
 	if err != nil {
 		return nil, err
@@ -229,6 +305,7 @@ func (c *Checkout) Pending(ctx context.Context) (*Pending, error) {
 			p.Outside++
 			continue
 		}
+		p.entries = append(p.entries, change)
 		p.Changes = append(p.Changes, Change{Path: path, Status: change.status()})
 	}
 	return p, nil
@@ -242,37 +319,52 @@ func (c *Checkout) Discard(ctx context.Context) error {
 		}
 	}
 	defer c.release()
-	return errors.Join(c.remove(), c.forget(ctx))
-}
-
-func (c *Checkout) forget(ctx context.Context) error {
-	var errs []error
-	for _, name := range []string{"head", "base"} {
-		if c.resolve(ctx, name) != "" {
-			_, err := c.source.git(ctx, "update-ref", "-d", c.ref(name))
-			errs = append(errs, err)
+	before, err := c.refs(ctx)
+	if err != nil {
+		return err
+	}
+	if c.exists() {
+		if before.Base == "" {
+			return fmt.Errorf("no private worktree named %s", c.ID)
+		}
+		if err := c.remove(); err != nil {
+			return err
 		}
 	}
-	return errors.Join(errs...)
+	return c.changeRefs(ctx, before, Pending{})
 }
 
 func (c *Checkout) remove() error { return removeCheckout(c.source, c.root) }
+
+// A lock in the worktree's Git metadata is separate from the session lock.
+// Respect it even if a caller allows discarding uncommitted changes.
+func checkGitLock(gitDir string) error {
+	if _, err := os.Lstat(filepath.Join(gitDir, "locked")); err == nil {
+		return errors.New("the worktree is locked in Git")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
 
 // removeCheckout deletes a checkout without looking at its contents, and Git's
 // record of it. Pruning instead would also drop the records of the user's own
 // worktrees whose disk is not mounted.
 func removeCheckout(repo *repository, root string) error {
-	record := ""
-	if state, err := changes.ReadState(root); err == nil && state.Root == root && state.CommonDir == repo.state.CommonDir && state.Linked() {
-		record = state.GitDir
+	if _, err := os.Lstat(root); os.IsNotExist(err) {
+		return nil
+	}
+	state, err := changes.ReadState(root)
+	if err != nil || state.Root == repo.state.Root || !repo.owns(root, state) {
+		return fmt.Errorf("refusing to remove %s outside this repository's linked worktrees", root)
+	}
+	if err := checkGitLock(state.GitDir); err != nil {
+		return err
 	}
 	if err := removeAll(root); err != nil {
 		return fmt.Errorf("remove worktree: %w", err)
 	}
-	if record == "" {
-		return nil
-	}
-	return os.RemoveAll(record)
+	return os.RemoveAll(state.GitDir)
 }
 
 // removeAll also deletes directories a build tool made read-only, such as
