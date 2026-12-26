@@ -219,12 +219,16 @@ select,
 	padding-bottom: 58px;
 }
 .session-greeting h1 {
-	font:
-		400 clamp(26px, 6.5cqw, 38px) / 1.15 Georgia,
-		"Times New Roman",
-		serif;
-	letter-spacing: -0.035em;
-	text-wrap: balance;
+	font: 400 min(0.6875rem, 2.2cqw) / 1.1 var(--font-mono);
+	white-space: pre;
+	background-image: linear-gradient(var(--color-fg), var(--color-fg-dim));
+	background-clip: text;
+	color: transparent;
+}
+@media (forced-colors: active) {
+	.session-greeting h1 {
+		color: CanvasText;
+	}
 }
 @container session (width < 380px) {
 	.turn-file-directory {

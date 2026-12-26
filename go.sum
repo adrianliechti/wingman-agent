@@ -10,10 +10,10 @@ github.com/adrianliechti/go-cli v0.2.0 h1:kOvYSd45NAGPNk3kI7AChcjq8O5Xo25fq31HuJ
 github.com/adrianliechti/go-cli v0.2.0/go.mod h1:yUc+Nguq7Wsn+DbY+b2pxF9NbW95o7fvcsGHDxahECQ=
 github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d h1:gbLDqwohC0PwDo8Cjo35un3hTgbiavoFKALNZk5wyNM=
 github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d/go.mod h1:DgBGm0+OlEie7bQKx9V0/MHjGgeBhtlnbfgFlkJ94U4=
-github.com/adrianliechti/go-shell v0.1.13-0.20261226124954-e59a1d2e563c h1:fKditEyCCsZM7LxU3NI+4+AxEnzAvbUjVeQA5JQX5Cs=
-github.com/adrianliechti/go-shell v0.1.13-0.20261226124954-e59a1d2e563c/go.mod h1:S3kSSQpozLZJR+dsS8ceVEgr4vXWTLG1+5PXPrUz8YU=
-github.com/adrianliechti/scout v0.1.12 h1:zwHWh14300ObvuBFe+HJNteJ9hFEDPyBBtoe0Rmyn20=
-github.com/adrianliechti/scout v0.1.12/go.mod h1:aBjDSOF9N5mJA/gD5mQZWjoNUyvv5R1mdfV75l+bqRo=
+github.com/adrianliechti/go-shell v0.1.13-0.20261226134114-47d45ec6ef00 h1:i9IwfX4uMOakJToU6tlP4UK8FOf3aTwk5iE/lm3WK9s=
+github.com/adrianliechti/go-shell v0.1.13-0.20261226134114-47d45ec6ef00/go.mod h1:S3kSSQpozLZJR+dsS8ceVEgr4vXWTLG1+5PXPrUz8YU=
+github.com/adrianliechti/scout v0.3.2 h1:RJtk9DXAxWRuk3WW0ErIQvt76r2CYiiPKVxipodiqDA=
+github.com/adrianliechti/scout v0.3.2/go.mod h1:aBjDSOF9N5mJA/gD5mQZWjoNUyvv5R1mdfV75l+bqRo=
 github.com/alecthomas/assert/v2 v2.11.0 h1:2Q9r3ki8+JYXvGsDyBXwH3LcJ+WK5D0gc5E8vS6K3D0=
 github.com/alecthomas/assert/v2 v2.11.0/go.mod h1:Bze95FyfUr7x34QZrjL+XP+0qgp/zg8yS+TtBj1WA3k=
 github.com/alecthomas/chroma/v2 v2.27.0 h1:FodwmyOBgJULFYmDqibcp9pvfDLWdtPRh9v/r5BXYZs=
@@ -52,8 +52,8 @@ github.com/aws/aws-sdk-go-v2/service/sts v1.53.2 h1:nLsYkVhvseSf0aBwvXwEjoYn9vN3
 github.com/aws/aws-sdk-go-v2/service/sts v1.53.2/go.mod h1:7f/XsI45+GK2yL0Gg0gojsNXVlXx9+qtCSYk2HdE308=
 github.com/aws/smithy-go v1.28.11 h1:2aArhkXe0dFld6IFMlaVy47SbSdU/ZGbDaE7X2DjZkI=
 github.com/aws/smithy-go v1.28.11/go.mod h1:YE2RhdIuDbA5E5bTdciG9KrW3+TiEONeUWCqxX9i1Fc=
-github.com/bmatcuk/doublestar/v4 v4.10.7 h1:zcFCzVP2tosKRCXLXISX2dQ9YWXAvB3u7bhc1CDLc64=
-github.com/bmatcuk/doublestar/v4 v4.10.7/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
+github.com/bmatcuk/doublestar/v4 v4.10.8 h1:+PItOoF1eWaEkuY5NOIJ62VI49uRHMKEftDYK9FR38Y=
+github.com/bmatcuk/doublestar/v4 v4.10.8/go.mod h1:xBQ8jztBU6kakFMg+8WGxn0c6z1fTSPVIjEY1Wr7jzc=
 github.com/cenkalti/backoff/v7 v7.1.0 h1:eqtaQ8cYSj5ciA+AOsvDMZxv1mZCV6Wym647QsFRwvA=
 github.com/cenkalti/backoff/v7 v7.1.0/go.mod h1:qcKBGwsu4hpxHtQ8tWYsQ+ifzx2+sS+Xx/3jfe30lI8=
 github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
@@ -118,8 +118,8 @@ github.com/microsoft/agent-host-protocol/clients/go v1.1.0 h1:t7RjrATv/GVBhRyXVd
 github.com/microsoft/agent-host-protocol/clients/go v1.1.0/go.mod h1:5eYn2TLN5zKxj6zSyIpA1pHUKzQrX/rQB4M9vl0lSLE=
 github.com/modelcontextprotocol/go-sdk v1.9.1 h1:rNIV7/c0NLIZpknHmxmdQsl8APoJOUpH/L+vf0NChvI=
 github.com/modelcontextprotocol/go-sdk v1.9.1/go.mod h1:dL7u98E/zjJTGzEq+j30jQ8K2k1mb6LeAH4inEcSGts=
-github.com/openai/openai-go/v4 v4.15.0 h1:a0za3y6IWTIXFHxxVIu1WY4beAc7ZvYwtFB3WJQLt2A=
-github.com/openai/openai-go/v4 v4.15.0/go.mod h1:WXBGmfwnwGfn8/kyIMr2kAEEnXWFdJ+H2P2Tv357E0E=
+github.com/openai/openai-go/v4 v4.16.1 h1:7Eda6PLOpVs5PTeTAxXvDxRvnCxB5Hp+ADEAui5t56c=
+github.com/openai/openai-go/v4 v4.16.1/go.mod h1:5o5YleDbWHJ9f84nSxO6nt31bvBij/aD1mB0Ust0eTI=
 github.com/pjbgf/sha1cd v0.8.0 h1:DaMqV3j5helL3+K5evP+0WuAc/FFrzZJhOkSKjFrkBU=
 github.com/pjbgf/sha1cd v0.8.0/go.mod h1:pKR5Li+qTCo+ebqITZfwPlJGoCFCvSO00qxjbNtTUFQ=
 github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=

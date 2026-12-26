@@ -5,10 +5,10 @@ go 1.27.5
 require (
 	github.com/adrianliechti/go-cli v0.2.0
 	github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d
-	github.com/adrianliechti/go-shell v0.1.13-0.20261226124954-e59a1d2e563c
-	github.com/adrianliechti/scout v0.1.12
+	github.com/adrianliechti/go-shell v0.1.13-0.20261226134114-47d45ec6ef00
+	github.com/adrianliechti/scout v0.3.2
 	github.com/alecthomas/chroma/v2 v2.27.0
-	github.com/bmatcuk/doublestar/v4 v4.10.7
+	github.com/bmatcuk/doublestar/v4 v4.10.8
 	github.com/coder/websocket v1.8.17
 	github.com/fswatcher/fswatcher v0.1.0
 	github.com/go-chi/chi/v5 v5.5.0
@@ -20,7 +20,7 @@ require (
 	github.com/hashicorp/yamux v0.1.2
 	github.com/microsoft/agent-host-protocol/clients/go v1.1.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
-	github.com/openai/openai-go/v4 v4.15.0
+	github.com/openai/openai-go/v4 v4.16.1
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/sergi/go-diff v1.4.5

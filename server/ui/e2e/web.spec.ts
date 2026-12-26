@@ -1227,7 +1227,7 @@ test.describe("desktop windows", () => {
 		).toHaveCount(0);
 		expect(new URL(page.url()).searchParams.get("project")).toBe(original);
 		const greeting = page.getByRole("heading", {
-			name: "What are we building?",
+			name: "WINGMAN",
 		});
 		const position = await greeting.boundingBox();
 		await page.reload();
@@ -1397,7 +1397,7 @@ test("switching agents keeps the empty composer centered while the agent starts"
 		const input = await composer(page);
 		await input.fill("Keep this draft");
 		const greeting = page.getByRole("heading", {
-			name: "What are we building?",
+			name: "WINGMAN",
 		});
 		const top = (await input.boundingBox())!.y;
 		const wingman = page.getByRole("button", { name: "Harness: Wingman" });

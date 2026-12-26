@@ -120,6 +120,16 @@ export interface ChatPanelProps {
 const PIN_TOP_GAP = 16;
 const FOLLOW_SLACK = 32;
 
+// Match the terminal wordmark in pkg/tui/format.go.
+const sessionWordmark = [
+	"██╗    ██╗██╗███╗   ██╗ ██████╗ ███╗   ███╗ █████╗ ███╗   ██╗",
+	"██║    ██║██║████╗  ██║██╔════╝ ████╗ ████║██╔══██╗████╗  ██║",
+	"██║ █╗ ██║██║██╔██╗ ██║██║  ███╗██╔████╔██║███████║██╔██╗ ██║",
+	"██║███╗██║██║██║╚██╗██║██║   ██║██║╚██╔╝██║██╔══██║██║╚██╗██║",
+	"╚███╔███╔╝██║██║ ╚████║╚██████╔╝██║ ╚═╝ ██║██║  ██║██║ ╚████║",
+	" ╚══╝╚══╝ ╚═╝╚═╝  ╚═══╝ ╚═════╝ ╚═╝     ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝",
+].join("\n");
+
 // slashTokenAt returns the /command token the caret sits in: the index of its
 // leading slash and the typed query behind it. A token starts at the beginning
 // of the text or after whitespace and contains no whitespace, so paths and
@@ -1120,10 +1130,12 @@ export function ChatPanel({
 				<div className="chat-column mx-auto w-full">
 					{starting && (
 						<div className="session-greeting relative text-center">
-							<h1>What are we building?</h1>
+							<h1 aria-label="WINGMAN">
+								<span aria-hidden="true">{sessionWordmark}</span>
+							</h1>
 							<img
 								src="/wingman.png"
-								alt="Wingman"
+								alt=""
 								className="absolute -bottom-1 right-6 size-14"
 							/>
 						</div>
