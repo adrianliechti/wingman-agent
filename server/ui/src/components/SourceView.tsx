@@ -2,10 +2,8 @@ import { useFileSettings } from "../hooks/useFileSettings";
 import { useFileMatches } from "../hooks/useFileMatches";
 import { FindButtons } from "./FindOptions";
 import { defaultFindOptions, type FileSearch } from "../api/search";
-import { createPortal } from "react-dom";
-import { ChevronDown, ChevronUp, ExternalLink, Search, X } from "lucide-react";
+import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { CodeRows } from "./CodeRows";
 
 export interface SourceLocation {
@@ -18,7 +16,6 @@ export interface SourceLocation {
 export function SourceView({
 	path,
 	text,
-	toolbar,
 	line,
 	column,
 	navigationKey,
@@ -26,7 +23,6 @@ export function SourceView({
 }: SourceLocation & {
 	path: string;
 	text: string;
-	toolbar: HTMLDivElement | null;
 }) {
 	const scroll = useRef<HTMLDivElement>(null);
 	const input = useRef<HTMLInputElement>(null);
@@ -36,7 +32,6 @@ export function SourceView({
 	const [finding, setFinding] = useState(!!initialFind);
 	const [index, setIndex] = useState<number>();
 	const { wordWrap: wrap, scrollPastEnd } = useFileSettings();
-	const workspace = useWorkspaceInfo();
 	const content = useMemo(() => text.replace(/\r\n?/g, "\n"), [text]);
 	const lines = useMemo(() => content.split("\n"), [content]);
 	const matches = useFileMatches(
@@ -91,47 +86,8 @@ export function SourceView({
 		window.addEventListener("keydown", key);
 		return () => window.removeEventListener("keydown", key);
 	}, []);
-	const local =
-		window.shell ||
-		["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
-	const absolute =
-		workspace?.path.replaceAll("\\", "/").replace(/\/$/, "") + "/" + path;
-	const uri =
-		"vscode://file/" +
-		absolute.replace(/^\//, "").split("/").map(encodeURIComponent).join("/") +
-		(focus ? ":" + focus : "") +
-		(current
-			? ":" + (current.start + 1)
-			: column && focus === line
-				? ":" + column
-				: "");
 	return (
 		<div className="flex h-full min-h-0 flex-col" data-source-view={path}>
-			{toolbar &&
-				createPortal(
-					<>
-						<button
-							type="button"
-							title="Find in file"
-							aria-label="Find in file"
-							className="toolbar-button"
-							onClick={find}
-						>
-							<Search size={14} />
-						</button>
-						{local && workspace?.path && (
-							<a
-								className="toolbar-button"
-								title="Open in VS Code"
-								aria-label="Open in VS Code"
-								href={uri}
-							>
-								<ExternalLink size={14} />
-							</a>
-						)}
-					</>,
-					toolbar,
-				)}
 			{finding && (
 				<div
 					className="@container shrink-0 border-b border-border bg-bg-surface px-2 py-1 text-[13px] text-fg-dim"

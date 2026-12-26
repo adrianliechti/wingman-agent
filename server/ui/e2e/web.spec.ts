@@ -6689,7 +6689,9 @@ test("source actions support ranges, attachment, finding text and disk refresh",
 	await expect(card).toContainText("Context · range.ts:1-2");
 	await card.locator("summary").click();
 	await expect(card.locator("pre")).toContainText("const end = 2;");
-	await page.getByRole("button", { name: "Find in file" }).click();
+	await page
+		.getByRole("region", { name: "Source of range.ts" })
+		.press("ControlOrMeta+f");
 	await page.getByRole("textbox", { name: "Find in file" }).fill("end");
 	await expect(code.locator("mark")).toHaveText("end");
 	await lines.first().click({ button: "right" });
