@@ -1,4 +1,4 @@
-import { workspaceURL } from "./http.ts";
+import { fetchJSON, workspaceURL } from "./http.ts";
 import { queryOptions } from "@tanstack/react-query";
 import type { FileContent } from "../types/protocol";
 import { queryKeys } from "./query.ts";
@@ -21,6 +21,20 @@ export function designPreviewURL(path: string): string {
 
 export function workspaceFileDownloadURL(path: string): string {
 	return workspaceURL(`/content?path=${encodeURIComponent(path)}`);
+}
+
+/** Adds a file, or a folder if the path ends in a slash. Returns its path, which
+ * has a suffix if the name was taken.
+ */
+export async function addWorkspaceFile(
+	path: string,
+	content?: File,
+): Promise<string> {
+	const added = await fetchJSON<{ path: string }>(
+		`/content?path=${encodeURIComponent(path)}`,
+		{ method: "POST", body: content },
+	);
+	return added.path;
 }
 
 export function isWorkspaceFileConflict(error: unknown): boolean {

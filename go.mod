@@ -5,7 +5,7 @@ go 1.27.5
 require (
 	github.com/adrianliechti/go-cli v0.2.0
 	github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d
-	github.com/adrianliechti/go-shell v0.1.13-0.20261226134114-47d45ec6ef00
+	github.com/adrianliechti/go-shell v0.1.13-0.20261226225245-c05ffba3e232
 	github.com/adrianliechti/scout v0.3.2
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bmatcuk/doublestar/v4 v4.10.8

@@ -164,6 +164,13 @@ Choose **Show source** to see numbered lines. The **File view settings**
 menu controls word wrap, tab size, preview tabs, indent guides, whitespace
 and scrolling past the end.
 
+Drop files or folders on the tree to add them to the folder under the
+pointer, or on the open file to add them to the project root. A name that
+is already taken gets a new one, so nothing is overwritten. Drag a file
+from the tree, or its name above the open file, to copy it to another app
+or attach it to the chat. Images dropped on the chat are attached
+directly. Other files and folders are added to the project root first.
+
 In source files and diffs, hover over a line or select several lines and
 choose **+**. Describe the change and press Enter to add a comment card to
 the chat draft. You can collect several comments, remove individual cards

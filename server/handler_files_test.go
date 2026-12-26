@@ -2,14 +2,18 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 )
@@ -106,6 +110,53 @@ func TestWorkspaceContentSearchRegexReplacementAndValidation(t *testing.T) {
 	}
 	if _, err := newWorkspaceSearchConfig(workspaceSearchRequest{Query: "cat", Include: "["}); err == nil {
 		t.Fatal("invalid glob was accepted")
+	}
+}
+
+func TestFileUploadAddsWithoutReplacing(t *testing.T) {
+	dir := t.TempDir()
+	app := newEditorTestServer(t, dir)
+	upload := func(path string, body io.Reader) (int, string) {
+		w := httptest.NewRecorder()
+		app.handleFileUpload(w, httptest.NewRequest(http.MethodPost, "/content?path="+url.QueryEscape(path), body))
+		var added struct{ Path string }
+		_ = json.Unmarshal(w.Body.Bytes(), &added)
+		return w.Code, added.Path
+	}
+	large := strings.Repeat("x", resourceLimit+1)
+	for _, tc := range []struct{ path, body, want string }{
+		{"docs/", "", "docs"},
+		{"docs/", "", "docs copy"},
+		{"docs/ü a.tar.gz", "first", "docs/ü a.tar.gz"},
+		{"docs/ü a.tar.gz", "second", "docs/ü a.tar copy.gz"},
+		{"docs/ü a.tar.gz", "third", "docs/ü a.tar copy 2.gz"},
+		{".env", "one", ".env"},
+		{".env", "two", ".env copy"},
+		{"docs", "a file", "docs copy 2"},
+		{"large.bin", large, "large.bin"},
+	} {
+		if code, got := upload(tc.path, strings.NewReader(tc.body)); code != http.StatusOK || got != tc.want {
+			t.Fatalf("upload %q = %d %q, want %q", tc.path, code, got, tc.want)
+		}
+		if strings.HasSuffix(tc.path, "/") {
+			continue
+		}
+		if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(tc.want))); err != nil || string(data) != tc.body {
+			t.Fatalf("%s holds %d bytes, %v", tc.want, len(data), err)
+		}
+	}
+
+	for _, path := range []string{"", "/", "../outside.txt", "/etc/outside.txt", "missing/file.txt"} {
+		if code, _ := upload(path, strings.NewReader("no")); code == http.StatusOK {
+			t.Errorf("upload to %q was accepted", path)
+		}
+	}
+	broken := io.MultiReader(strings.NewReader("part"), iotest.ErrReader(errors.New("connection lost")))
+	if code, _ := upload("partial.txt", broken); code == http.StatusOK {
+		t.Error("an interrupted upload was accepted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "partial.txt")); !os.IsNotExist(err) {
+		t.Errorf("an interrupted upload left its file: %v", err)
 	}
 }
 

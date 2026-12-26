@@ -11,7 +11,16 @@ import type {
 } from "../src/types/session.ts";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	realpath,
+	unlink,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -2959,6 +2968,150 @@ test("moves and copies files and creates folders in the file tree", async ({
 	expect(((await copiedFile.json()) as { content: string }).content).toBe(
 		((await originalCopySource.json()) as { content: string }).content,
 	);
+});
+
+// Drags real files through the browser, as another application would.
+async function dragFiles(page: Page, files: string[], target: Locator) {
+	const browser = await page.context().newCDPSession(page);
+	const box = (await target.boundingBox())!;
+	const send = (type: "dragEnter" | "dragOver" | "drop") =>
+		browser.send("Input.dispatchDragEvent", {
+			type,
+			x: box.x + box.width / 2,
+			y: box.y + box.height / 2,
+			data: { items: [], files, dragOperationsMask: 1 },
+		});
+	await send("dragEnter");
+	// The first event raises the drop zone, which takes the next.
+	await send("dragOver");
+	await page.evaluate(() => new Promise(requestAnimationFrame));
+	await send("dragOver");
+	return { drop: () => send("drop") };
+}
+
+test("adds files and folders dropped on the file tree and the open file", async ({
+	page,
+}) => {
+	const outside = await mkdtemp(join(tmpdir(), "wingman-drop-"));
+	await mkdir(join(outside, "drop-assets", "deep", "empty"), {
+		recursive: true,
+	});
+	await writeFile(join(outside, "drop-assets", ".DS_Store"), "finder");
+	await writeFile(join(outside, "drop-assets", "deep", "leaf.txt"), "leaf\n");
+	await writeFile(join(outside, "drop note.txt"), "dropped\n");
+	const note = join(outside, "drop note.txt");
+	await mkdir(workspacePath("drop-target"));
+	await composer(page);
+	await openFiles(page);
+
+	// A collapsed folder takes the drop, opens, and shows the file.
+	const folder = page.getByRole("treeitem", { name: "drop-target" });
+	await (await dragFiles(page, [note], folder)).drop();
+	await expect(folder).toHaveAttribute("aria-expanded", "true");
+	await expect(
+		page.getByRole("tab", { name: /drop note\.txt/ }),
+	).toHaveAttribute("aria-selected", "true");
+	expect(
+		await readFile(workspacePath("drop-target/drop note.txt"), "utf8"),
+	).toBe("dropped\n");
+
+	// The open HTML preview is another document, which must not take the file.
+	await page.getByRole("treeitem", { name: "theme-preview.html" }).click();
+	await page.getByRole("button", { name: "Show browser preview" }).click();
+	const preview = page.locator('iframe[title="Preview of theme-preview.html"]');
+	await expect(preview).toBeVisible();
+	const tree = page.getByRole("tree", { name: "Workspace files" });
+	await dragFiles(page, [note], tree);
+	await (await dragFiles(page, [note], preview)).drop();
+	await expect(
+		page.getByRole("treeitem", { name: "drop note.txt" }),
+	).toHaveCount(2);
+	expect(await readFile(workspacePath("drop note.txt"), "utf8")).toBe(
+		"dropped\n",
+	);
+
+	// Dropping it again keeps both, and folders arrive whole.
+	const row = page.getByRole("treeitem", { name: "completion.go" });
+	await (
+		await dragFiles(page, [note, join(outside, "drop-assets")], row)
+	).drop();
+	await expect(
+		page.getByRole("treeitem", { name: "drop note copy.txt" }),
+	).toBeVisible();
+	await expect(
+		page.getByRole("treeitem", { name: "drop-assets" }),
+	).toBeVisible();
+	expect(
+		await readFile(workspacePath("drop-assets/deep/leaf.txt"), "utf8"),
+	).toBe("leaf\n");
+	expect(await readdir(workspacePath("drop-assets"))).toEqual(["deep"]);
+	expect(await readdir(workspacePath("drop-assets/deep/empty"))).toEqual([]);
+
+	// A miss leaves the app in place.
+	await (
+		await dragFiles(page, [note], page.getByRole("tab", { name: /theme/ }))
+	).drop();
+	await expect(tree).toBeVisible();
+});
+
+test("attaches dropped files to the chat and drags workspace files out", async ({
+	page,
+}) => {
+	const outside = await mkdtemp(join(tmpdir(), "wingman-drop-"));
+	const report = join(outside, "chat-report.csv");
+	await writeFile(report, "a,b\n");
+	const image = join(outside, "chat-pixel.gif");
+	await writeFile(
+		image,
+		Buffer.from(
+			"R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==",
+			"base64",
+		),
+	);
+	const input = await composer(page);
+	const drag = await dragFiles(page, [report, image], input);
+	await expect(page.getByText("Drop to attach")).toBeVisible();
+	await drag.drop();
+	await expect(page.getByText("Drop to attach")).toHaveCount(0);
+	const surface = page.locator("[data-composer-surface]");
+	await expect(surface.getByTitle("chat-report.csv")).toBeVisible();
+	await expect(surface.getByTitle("chat-pixel.gif")).toBeVisible();
+	expect(await readFile(workspacePath("chat-report.csv"), "utf8")).toBe(
+		"a,b\n",
+	);
+	await expect(readFile(workspacePath("chat-pixel.gif"))).rejects.toThrow();
+
+	await openFiles(page);
+	await page.evaluate(() =>
+		window.addEventListener("dragstart", (event) => {
+			document.body.dataset.download =
+				event.dataTransfer!.getData("DownloadURL");
+		}),
+	);
+	await page.getByRole("treeitem", { name: "readme-preview.md" }).hover();
+	await page.mouse.down();
+	const target = (await input.boundingBox())!;
+	await page.mouse.move(target.x + 20, target.y + 10, { steps: 5 });
+	await expect(page.getByText("Drop to attach")).toBeVisible();
+	// WebKit reports the end of a drag that carries a file before its drop.
+	await page.evaluate(
+		() =>
+			new Promise((resolve) => {
+				window.dispatchEvent(new DragEvent("dragend"));
+				setTimeout(resolve, 20);
+			}),
+	);
+	await page.mouse.up();
+	await expect(surface.getByTitle("readme-preview.md")).toBeVisible();
+	// Other applications fetch the file from the address in the drag.
+	const download = await page.evaluate(() => document.body.dataset.download!);
+	expect(download).toMatch(
+		/^application\/octet-stream:readme-preview\.md:http:/,
+	);
+	const response = await page.request.get(
+		download.split(":").slice(2).join(":"),
+	);
+	expect(await response.text()).toContain("# Markdown preview");
 });
 
 test("syntax-highlights shell scripts without a language server", async ({

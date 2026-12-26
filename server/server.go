@@ -266,6 +266,7 @@ func (s *Server) Run(ctx context.Context, port int) error {
 func (s *Server) registerRoutes(r chi.Router) {
 	r.Get("/ahp", s.Project.host.handleAHP)
 	r.Get("/content", s.handleFileDownload)
+	r.Post("/content", s.handleFileUpload)
 	r.Get("/preview", s.handleFilePreview)
 	r.Route("/api", func(r chi.Router) {
 

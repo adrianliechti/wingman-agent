@@ -258,7 +258,9 @@ editor HTTP routes are removed. HTTP still serves the UI, workspace discovery,
 settings, skills, reviews, tasks/schedules, Git history/commands, downloads,
 and isolated website previews.
 `/content?path=…` retains browser range/streaming support; `/preview?path=…` redirects to the existing
-isolated preview origin. Both URLs retain the workspace instance check.
+isolated preview origin. `POST /content?path=…` streams a new file into the workspace without a size
+limit and returns the `path` it got: a taken name gets a new one, and a path ending in `/` adds a folder.
+All of these URLs retain the workspace instance check.
 
 `GET /api/workspace` replaces `/api/v2/bootstrap`, `/api/capabilities`, and
 `/api/terminals/shells`. It supplies `workspaceId`, `instanceId`, `protocol`,
@@ -489,7 +491,8 @@ returns content-hash `etag` values for files up to 16 MiB, and saves use `ifMatc
 to reject stale contents. The browser derives the same SHA-256 revision from the
 exact bytes read or saved, avoiding a later metadata read racing another writer.
 Reads and writes are bounded to 16 MiB; binary reads use base64. Larger binary
-files remain available through the streaming content URL. The file tree derives
+files remain available through the streaming content URL, and dropped files are
+added through it. The file tree derives
 paths and directory flags, applies its UI filtering locally, and no longer
 transfers unused entry sizes. Language and text sizes are derived locally.
 
