@@ -15,6 +15,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
 	"github.com/adrianliechti/wingman-agent/pkg/watch"
+	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 )
 
@@ -23,6 +24,8 @@ type Project struct {
 	*harness.Config
 
 	workspace *code.Workspace
+	checkout  *worktree.Session // held for the lifetime of a managed worktree window
+	origin    string            // directory to return to from that worktree
 	telemetry *telemetry.Telemetry
 
 	ctx    context.Context
@@ -204,6 +207,9 @@ func (s *Project) close() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = s.telemetry.Shutdown(shutdownCtx)
 		cancel()
+		if s.checkout != nil {
+			s.checkout.Release()
+		}
 		if s.temporary != nil {
 			if s.host != nil {
 				s.host.forgetTemporary(s.dir)

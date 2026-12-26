@@ -52,11 +52,12 @@ type Host struct {
 	web         *Project // the project the host's web UI shows; it stays open and hears of its files
 	projects    map[string]*Project
 	open        func(dir string) (*Project, error)
-	projectMu   sync.Mutex // serializes project startup and teardown, outside mu
-	terminalMu  sync.Mutex // orders terminal creation: a name is claimed in every project at once
-	aliasWrites aliasStore // pending writes of aliases, of open and closed projects
-	home        string     // where clients start choosing a folder, and sessions that name none work
-	folder      string     // the only folder a server started in it shows; a host without one opens every folder
+	projectMu   sync.Mutex               // serializes project startup and teardown, outside mu
+	worktrees   map[string]worktreeGrant // explicitly opened linked projects, protected by projectMu
+	terminalMu  sync.Mutex               // orders terminal creation: a name is claimed in every project at once
+	aliasWrites aliasStore               // pending writes of aliases, of open and closed projects
+	home        string                   // where clients start choosing a folder, and sessions that name none work
+	folder      string                   // the only folder a server started in it shows; a host without one opens every folder
 
 	everywhereMu sync.Mutex
 	everywhere   map[string]*everywhereListing // agents' sessions of every folder, by provider
@@ -134,6 +135,7 @@ func newHost(ctx context.Context) *Host {
 		chatAliases: map[string]sessionAlias{},
 		versions:    map[string]clientVersion{},
 		projects:    map[string]*Project{},
+		worktrees:   map[string]worktreeGrant{},
 		everywhere:  map[string]*everywhereListing{},
 	}
 }

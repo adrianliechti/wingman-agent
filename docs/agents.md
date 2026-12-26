@@ -17,6 +17,9 @@ agent resumes with what it knew before.
 
 ## Worktrees
 
+Wingman uses go-git to create and manage linked checkouts. The repository
+needs at least one commit. You can use these controls without a Git executable.
+
 ### For agents
 
 Agents that edit in parallel, or build and test while others edit, can work in
@@ -25,17 +28,57 @@ this per agent; you can ask for it ("use a worktree for each"), and a custom
 agent in `.wingman/agents/` always gets one with `isolation: worktree` in its
 front matter.
 
-- The copy holds your files as they are, uncommitted and untracked ones
-  included. Files that Git ignores are left out.
+- The copy holds the working versions of your files, including staged,
+  unstaged and untracked edits. The source index stays intact. Ignore
+  patterns apply unless you [include a file](#ignored-files). A snapshot
+  can carry up to 256 MiB of untracked files.
 - Nothing changes in your project until the lead applies the agent's work.
   Files that changed on both sides are merged. A file with conflicts is left
   alone and reported, and the agent's version is kept.
 - The copy is removed when the agent finishes. Work that was not applied stays
-  in the repository under `refs/wingman/agents/`, so `git log --all` shows it.
-  `wingman worktree list` lists it, and `wingman worktree remove` deletes it.
+  in the repository under `refs/wingman/agents/`. It survives a restart and
+  the task leaving the recent history. All checkouts of the repository share
+  these references.
 
-Commits, branches and pushes stay yours: applied work arrives as uncommitted
-changes.
+### Recover agent changes
+
+Open **Worktrees** from **Changes**, or choose **Manage worktrees** in the
+command palette. On a phone, open **Worktrees** from the sessions menu.
+A finished agent with saved edits also has a **Review worktree changes**
+button in its task tab.
+
+1. Pick **Review** next to the agent. **Recover and review** first saves an
+   interrupted checkout and removes its temporary copy. Running agents keep
+   their checkout locked.
+2. Review how each file would change in this workspace. For a conflict,
+   the diff shows the agent's original edit. Conflicts, protected files and
+   unsaved editor buffers are skipped. Binary and large files need an
+   explicit selection.
+3. Apply the selected files as uncommitted edits. Rerun your checks on the
+   combined result. If a reviewed file changed, refresh and review it again.
+   Unselected changes stay pending. Closing the dialog keeps them too.
+4. Choose **Discard all…** only to forget the remaining saved changes. It
+   asks for confirmation and leaves previously applied files alone.
+
+You can also recover from the command line. Substitute the ID from the list.
+
+```bash
+wingman worktree list
+wingman worktree diff abcde123-9876
+wingman worktree apply abcde123-9876 src/login.go
+wingman worktree apply abcde123-9876
+```
+
+`diff` shows the original patch. `apply` without paths selects everything
+inside the current directory. It leaves conflicting files pending, reports
+them and exits with a failure status. From a subdirectory, use the repository
+root to see and apply changes elsewhere. Eight-character task IDs work when
+they identify exactly one saved result. The lead agent can use `agent_apply`
+with `preview: true` to inspect a patch before applying it.
+
+To delete an agent's saved work from the CLI, use
+`wingman worktree remove --force abcde123-9876` with the full ID. This
+discards **all** its remaining files, including those outside a subdirectory.
 
 ### For a session
 
@@ -45,25 +88,36 @@ wingman exec -w login-fix "Fix the login test"
 ```
 
 The session works in a checkout of its own, on the branch `wingman/login-fix`
-that starts at your current commit. The same name opens it again. A worktree
-without changes is removed when the session ends; otherwise Wingman prints
-where your work is and how to continue it. Sessions of all worktrees of a
+that starts at your current commit. Uncommitted edits stay in the original
+workspace. The same name reopens the checkout or its retained branch.
+The CLI removes a clean worktree when the session ends if its commits are
+already held elsewhere. Otherwise Wingman prints where your work is and how
+to continue it. Sessions of all worktrees of a
 repository share one list, so you can resume them from any of them.
+
+In the web and desktop apps choose **New → Worktree**, give it a name and
+choose **Create and open**. Use **Original workspace** to go back. Named
+worktrees stay available until you remove them. Choose **Review** from the
+destination workspace to copy selected changes since the common ancestor,
+including commits and work in progress. The source files and branch stay
+intact. The app only removes clean, inactive worktrees.
 
 ```bash
 wingman worktree list
 wingman worktree remove login-fix
 ```
 
-`remove` refuses a worktree that is in use or holds uncommitted files, unless
-you add `--force` for the files. The branch stays while it has commits that
-exist nowhere else.
+`remove` refuses a worktree that is in use or locked. The CLI also refuses
+uncommitted changes or unreferenced detached commits unless you add
+`--force`. The branch stays while it has commits that exist nowhere else.
 
 ### Ignored files
 
 List ignored files that a new worktree needs, such as `.env`, in
 `.worktreeinclude` at the top of the repository. It uses the syntax of
-`.gitignore`. Worktrees are kept in `~/.wingman/worktrees`.
+`.gitignore`. Ignored files are never part of a saved agent result, and
+are deleted with the worktree. Keep important data elsewhere. Worktrees
+are kept in `~/.wingman/worktrees` or under the configured `WINGMAN_HOME`.
 
 ## Changes in the repository
 

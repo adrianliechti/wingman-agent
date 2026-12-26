@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useState } from "react";
+import { useContext, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	ChevronRight,
@@ -18,10 +18,7 @@ import {
 import { statusColor } from "../../utils/diffStatus";
 import { useToast } from "../ui/Feedback";
 import { TurnReviewsContext } from "./turnReviewContext";
-const ReviewDiff = lazy(async () => {
-	await import("../../monacoRuntime");
-	return { default: (await import("./TurnReviewDiff")).TurnReviewDiff };
-});
+import { ReviewDiff } from "./ReviewDiff";
 const validations: Record<string, { label: string; icon: React.ReactNode }> = {
 	passed: {
 		label: "Validation passed",
@@ -297,11 +294,7 @@ function ReviewFile({
 					{(!content || change?.before || change?.after) && (
 						<div className="h-80 overflow-hidden rounded border border-border-subtle">
 							{change ? (
-								<Suspense
-									fallback={<p className="p-2 text-fg-dim">Loading diff…</p>}
-								>
-									<ReviewDiff file={change} />
-								</Suspense>
+								<ReviewDiff file={change} />
 							) : (
 								<p role="status" className="p-2 text-fg-dim">
 									Loading diff…

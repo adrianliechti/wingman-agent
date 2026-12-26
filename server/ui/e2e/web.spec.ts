@@ -27,7 +27,7 @@ import {
 } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { createHash } from "node:crypto";
-import { realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -7019,5 +7019,212 @@ test.describe("session list on the host", () => {
 			await expectOpen(page, first, "render markdown first");
 			await openSessions(page);
 		}
+	});
+});
+
+test.describe("worktree controls", () => {
+	test.use({ extraHTTPHeaders: {} });
+
+	async function openWorktrees(page: Page) {
+		await page
+			.getByRole("tablist", { name: "Side panel views" })
+			.getByRole("tab", { name: "Changes", exact: true })
+			.click();
+		await page.getByRole("button", { name: "Worktrees", exact: true }).click();
+		const dialog = page.getByRole("dialog", { name: "Worktrees", exact: true });
+		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
+		return dialog;
+	}
+
+	test.describe("phone", () => {
+		test.use({
+			viewport: { width: 390, height: 700 },
+			hasTouch: true,
+			isMobile: true,
+			colorScheme: "dark",
+		});
+		test("opens a saved agent diff from the sessions menu", async ({
+			page,
+		}) => {
+			const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+			await page.goto(`/?project=${encodeURIComponent(dir)}`);
+			await page
+				.getByRole("button", { name: "Show sessions", exact: true })
+				.click();
+			await page
+				.getByRole("button", { name: "Worktrees", exact: true })
+				.click();
+			const dialog = page.getByRole("dialog", {
+				name: "Worktrees",
+				exact: true,
+			});
+			await expect(dialog.getByText("abcde123-9876")).toBeVisible();
+			await dialog.getByRole("button", { name: "Review", exact: true }).click();
+			await expect(dialog.locator(".monaco-diff-editor")).toBeVisible();
+			await expect(
+				dialog.getByRole("button", { name: "Apply 2 files" }),
+			).toBeInViewport();
+			await dialog.getByRole("button", { name: "Back to worktrees" }).click();
+			await dialog.getByRole("button", { name: "Close worktrees" }).click();
+			await expect(dialog).toHaveCount(0);
+		});
+	});
+
+	test("opens the worktree browser from New and the command palette", async ({
+		page,
+	}) => {
+		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+		await page.goto(`/?project=${encodeURIComponent(dir)}`);
+		const menu = await openNewMenu(page);
+		await menu.getByRole("menuitem", { name: "Worktree", exact: true }).click();
+		const dialog = page.getByRole("dialog", { name: "Worktrees", exact: true });
+		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(dialog).toHaveCount(0);
+		await page.keyboard.press("Control+k");
+		await page
+			.getByRole("combobox", { name: "Search commands" })
+			.fill("Manage worktrees");
+		await page.getByRole("option", { name: /Manage worktrees/ }).click();
+		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
+	});
+
+	test("excludes unsaved editor changes from the worktree selection", async ({
+		page,
+	}) => {
+		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+		await page.goto(`/?project=${encodeURIComponent(dir)}`);
+		await page.getByRole("treeitem", { name: "notes.txt" }).click();
+		await page.locator(".monaco-editor").click();
+		await page.keyboard.press("Control+End");
+		await page.keyboard.insertText("draft in editor");
+		await expect(
+			page.getByRole("tab", { name: /notes.txt, unsaved changes/ }),
+		).toBeVisible();
+		const dialog = await openWorktrees(page);
+		await dialog.getByRole("button", { name: "Review", exact: true }).click();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply notes.txt" }),
+		).toBeDisabled();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply readme.txt" }),
+		).toBeChecked();
+		await expect(
+			dialog.getByRole("button", { name: "Apply 1 file", exact: true }),
+		).toBeEnabled();
+		await dialog.getByRole("button", { name: "Close worktrees" }).click();
+		await expect(
+			page.getByRole("tab", { name: /notes.txt, unsaved changes/ }),
+		).toBeVisible();
+		expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe(
+			"Keep this note\n",
+		);
+	});
+
+	test("reviews saved edits, applies one file and discards the rest", async ({
+		page,
+	}) => {
+		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+		await page.goto(`/?project=${encodeURIComponent(dir)}`);
+		const dialog = await openWorktrees(page);
+		await expect(dialog.getByText("abcde123-9876")).toBeVisible();
+		await dialog.getByRole("button", { name: "Review", exact: true }).click();
+		await dialog.getByRole("checkbox", { name: "Apply notes.txt" }).uncheck();
+		await dialog.getByRole("button", { name: /readme.txt/ }).click();
+		await expect(dialog.locator(".monaco-diff-editor")).toBeVisible();
+		await dialog
+			.getByRole("button", { name: "Apply 1 file", exact: true })
+			.click();
+		await expect(dialog.getByRole("status")).toContainText("Applied 1 file");
+		expect(await readFile(join(dir, "readme.txt"), "utf8")).toBe(
+			"Updated heading\n",
+		);
+		expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe(
+			"Keep this note\n",
+		);
+		await dialog.getByRole("button", { name: "Review", exact: true }).click();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply notes.txt" }),
+		).toBeVisible();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply readme.txt" }),
+		).toHaveCount(0);
+		await dialog.getByRole("button", { name: "Discard all…" }).click();
+		await dialog.getByRole("button", { name: "Cancel" }).click();
+		await dialog.getByRole("button", { name: "Discard all…" }).click();
+		await dialog.getByRole("button", { name: "Discard changes" }).click();
+		await expect(dialog.getByRole("status")).toContainText("Discarded");
+		await expect(
+			dialog.getByText("abcde123-9876", { exact: true }),
+		).toHaveCount(0);
+	});
+
+	test("creates a named branch, reviews it again after an edit, applies, reopens and removes it", async ({
+		page,
+	}) => {
+		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
+		await page.goto(`/?project=${encodeURIComponent(dir)}`);
+		const dialog = await openWorktrees(page);
+		await dialog.getByLabel("Worktree name").fill("../wrong");
+		await expect(
+			dialog.getByRole("button", { name: "Create and open" }),
+		).toBeDisabled();
+		await dialog.getByLabel("Worktree name").fill("login-fix");
+		await dialog.getByRole("button", { name: "Create and open" }).click();
+		await expect(page).toHaveURL(/login-fix/);
+		const linked = new URL(page.url()).searchParams.get("project")!;
+		const draft = join(linked, "branch-only.txt");
+		await writeFile(draft, "first draft\n");
+		await openWorktrees(page);
+		await expect(
+			dialog.getByTitle("wingman/login-fix", { exact: true }),
+		).toBeVisible();
+		await dialog.getByRole("button", { name: "Original workspace" }).click();
+		await expect
+			.poll(() => new URL(page.url()).searchParams.get("project"))
+			.toBe(dir);
+		await openWorktrees(page);
+		await expect(
+			dialog.getByRole("button", { name: "Remove login-fix" }),
+		).toBeDisabled();
+		await dialog.getByRole("button", { name: "Review login-fix" }).click();
+		await expect(
+			dialog.getByRole("checkbox", { name: "Apply branch-only.txt" }),
+		).toBeChecked();
+		await writeFile(draft, "revised draft\n");
+		const apply = dialog.getByRole("button", {
+			name: "Apply 1 file",
+			exact: true,
+		});
+		await apply.click();
+		await expect(dialog.getByRole("alert")).toContainText(
+			"changed since the preview",
+		);
+		await expect(apply).toBeDisabled();
+		await expect(readFile(join(dir, "branch-only.txt"))).rejects.toThrow(
+			/ENOENT/,
+		);
+		await dialog.getByRole("button", { name: "Refresh worktrees" }).click();
+		await expect(apply).toBeEnabled();
+		await apply.click();
+		await expect(dialog.getByRole("status")).toContainText("Applied 1 file");
+		expect(await readFile(join(dir, "branch-only.txt"), "utf8")).toBe(
+			"revised draft\n",
+		);
+		expect(await readFile(draft, "utf8")).toBe("revised draft\n");
+		await unlink(draft);
+		await dialog.getByRole("button", { name: "Open", exact: true }).click();
+		await expect(page).toHaveURL(/login-fix/);
+		await openWorktrees(page);
+		await dialog.getByRole("button", { name: "Original workspace" }).click();
+		await expect
+			.poll(() => new URL(page.url()).searchParams.get("project"))
+			.toBe(dir);
+		await openWorktrees(page);
+		await dialog.getByRole("button", { name: "Remove login-fix" }).click();
+		await dialog.getByRole("button", { name: "Remove worktree" }).click();
+		await expect(dialog.getByRole("status")).toContainText(
+			"Removed worktree login-fix",
+		);
 	});
 });

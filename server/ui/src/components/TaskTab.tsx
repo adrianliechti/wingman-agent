@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { GitFork, Loader2 } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { queryKeys } from "../api/query";
 import { getTask } from "../api/tasks";
@@ -10,11 +10,12 @@ import { buildTurns } from "./chat/turns";
 interface Props {
 	sessionId: string;
 	taskId: string;
+	onReviewWorktree?: (name: string) => void;
 }
 
 const noAnchor = () => {};
 
-export function TaskTab({ sessionId, taskId }: Props) {
+export function TaskTab({ sessionId, taskId, onReviewWorktree }: Props) {
 	const query = useQuery({
 		queryKey: queryKeys.tasks.detail(sessionId, taskId),
 		enabled: !!sessionId,
@@ -62,6 +63,14 @@ export function TaskTab({ sessionId, taskId }: Props) {
 				{error ? (
 					<div className="max-w-sm px-4 text-center text-[12px] text-fg-dim">
 						{error}
+						{onReviewWorktree && (
+							<button
+								className="mx-auto mt-3 flex items-center gap-2 rounded-md border border-border px-3 py-2 font-medium text-fg hover:bg-bg-hover"
+								onClick={() => onReviewWorktree("")}
+							>
+								<GitFork size={14} /> Find saved worktree changes
+							</button>
+						)}
 					</div>
 				) : (
 					<Loader2 size={16} className="text-fg-dim animate-spin" />
@@ -86,6 +95,14 @@ export function TaskTab({ sessionId, taskId }: Props) {
 						applyPendingAnchor={noAnchor}
 					/>
 				))}
+				{detail.worktree && onReviewWorktree && (
+					<button
+						className="my-3 inline-flex items-center gap-2 rounded-md border border-border px-3 py-2 text-[12px] font-medium text-fg hover:bg-bg-hover"
+						onClick={() => onReviewWorktree(detail.worktree!)}
+					>
+						<GitFork size={14} /> Review worktree changes
+					</button>
+				)}
 				{detail.status === "running" && (
 					<div className="flex items-center gap-2 pl-3 text-[12px] text-fg-dim font-mono italic">
 						<Loader2 size={12} className="animate-spin shrink-0" />

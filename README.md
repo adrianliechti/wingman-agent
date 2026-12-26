@@ -12,6 +12,10 @@ run commands, and help you review changes.
 
 ## Install
 
+Wingman handles local Git operations, including linked worktrees, without a
+Git executable. See [runtime dependencies](docs/runtime-dependencies.md) for
+optional programs used by individual features.
+
 ### CLI
 
 macOS and Linux, with a current Homebrew version:
@@ -264,6 +268,8 @@ See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 [reviewing changes](docs/reviewing-changes.md) for validation and undo.
 
 Start a session in a Git worktree of its own with `wingman --worktree NAME`.
+In the web or desktop app, use **New → Worktree** or **Manage worktrees**
+in the command palette to open a branch or review saved agent changes.
 [Agents, worktrees and monitoring](docs/agents.md) explains this, parallel
 agents, and how to have Wingman watch a command.
 

@@ -2,7 +2,11 @@ import { DiffEditor } from "@monaco-editor/react";
 import type { TurnFileChange } from "../../api/turnReviews";
 import { useColorScheme } from "../../hooks/useColorScheme";
 import { defineWingmanThemes, wingmanThemeName } from "../../monacoThemes";
-export function TurnReviewDiff({ file }: { file: TurnFileChange }) {
+export function TurnReviewDiff({
+	file,
+}: {
+	file: Pick<TurnFileChange, "before" | "after">;
+}) {
 	const scheme = useColorScheme();
 	return (
 		<DiffEditor

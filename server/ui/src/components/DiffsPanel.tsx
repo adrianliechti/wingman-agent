@@ -10,6 +10,7 @@ import {
 	Code2,
 	FileText,
 	GitBranch,
+	GitFork,
 	GitCompareArrows,
 	GitCommitHorizontal,
 	Loader2,
@@ -74,6 +75,7 @@ interface Props {
 		disposition?: TabDisposition,
 	) => void;
 	onOpenInsights?: () => void;
+	onWorktrees?: () => void;
 	onOpenFile?: (path: string, disposition?: TabDisposition) => void;
 }
 
@@ -106,6 +108,7 @@ export function DiffsPanel({
 	onOpenDiff,
 	onOpenCompare,
 	onOpenInsights,
+	onWorktrees,
 	onOpenFile,
 }: Props) {
 	const queryClient = useQueryClient();
@@ -211,6 +214,7 @@ export function DiffsPanel({
 					onOpenDiff={onOpenDiff}
 					onOpenCompare={onOpenCompare}
 					onOpenInsights={onOpenInsights}
+					onWorktrees={onWorktrees}
 					onOpenFile={onOpenFile}
 					onCommit={async () => {
 						if (await request({ type: "commit", message })) updateMessage("");
@@ -392,6 +396,7 @@ function GitChanges({
 	onOpenDiff,
 	onOpenCompare,
 	onOpenInsights,
+	onWorktrees,
 	onOpenFile,
 	onCommit,
 	onRevert,
@@ -416,6 +421,7 @@ function GitChanges({
 		disposition?: TabDisposition,
 	) => void;
 	onOpenInsights?: () => void;
+	onWorktrees?: () => void;
 	onOpenFile?: (path: string, disposition?: TabDisposition) => void;
 	onCommit: () => Promise<void>;
 	onRevert: (file: GitFileStatus) => void;
@@ -511,6 +517,16 @@ function GitChanges({
 							onCompare={onOpenCompare}
 						/>
 						<div className="flex-1" />
+						{onWorktrees && (
+							<SyncButton
+								label="Worktrees"
+								title="Worktrees"
+								icon={<GitFork size={13} />}
+								disabled={disabled}
+								loading={false}
+								onClick={onWorktrees}
+							/>
+						)}
 						<SyncButton
 							label={status.behind ? `Pull ${status.behind}` : "Pull"}
 							title={

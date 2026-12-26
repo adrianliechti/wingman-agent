@@ -21,6 +21,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 )
 
@@ -660,5 +661,45 @@ func TestStartPageOpensTemporaryChat(t *testing.T) {
 	}
 	if rec := serve(app, "GET", "/app/workspaces", ""); strings.TrimSpace(rec.Body.String()) != "null" {
 		t.Fatalf("temporary chat became a recent workspace: %s", rec.Body.String())
+	}
+}
+
+// The native window uses the same instance-scoped requests as a browser,
+// through the launcher's authenticated connection to the background host.
+func TestLauncherWorktrees(t *testing.T) {
+	testenv.UserHome(t)
+	testenv.WingmanHome(t)
+	testGateway(t)
+	t.Setenv("PATH", t.TempDir())
+	dir := t.TempDir()
+	testenv.InitRepository(t, dir)
+	app := newTestApp(newTestHosts(t, hostsThatStay))
+	openFolder(t, app, dir)
+	start := app.host.Load()
+	var workspace struct {
+		Instance string `json:"instanceId"`
+		Host     string `json:"host"`
+	}
+	rec := serve(app, "GET", "/api/workspace?project="+url.QueryEscape(dir), "")
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &workspace) != nil || workspace.Instance == "" {
+		t.Fatalf("discover: %d %s", rec.Code, rec.Body.String())
+	}
+	request := httptest.NewRequest("POST", "http://localhost/api/workspace/worktrees/open", strings.NewReader(`{"name":"test-window"}`))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Wingman-Instance", workspace.Instance)
+	rec = httptest.NewRecorder()
+	app.ServeHTTP(rec, request)
+	var linked struct{ Path string }
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &linked) != nil || linked.Path == "" {
+		t.Fatalf("open: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := windowPath(t, app, linked.Path); got != canonical(t, linked.Path)+" "+workspace.Host || app.host.Load() != start {
+		t.Fatalf("linked window changed host: %s", got)
+	}
+	for path, want := range map[string]string{linked.Path: "wingman/test-window", dir: "main"} {
+		state, err := changes.ReadState(path)
+		if err != nil || state.Branch != want {
+			t.Fatalf("branch = %q, want %q: %v", state.Branch, want, err)
+		}
 	}
 }

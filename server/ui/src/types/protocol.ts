@@ -151,6 +151,7 @@ export interface ScheduleEntry {
 }
 
 export interface TaskDetail extends TaskEntry {
+	worktree?: string;
 	result?: string;
 	transcript: ChatEntry[];
 }

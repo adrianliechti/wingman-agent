@@ -76,7 +76,11 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 	if err != nil {
 		return nil, err
 	}
-	p, err := h.newProject(workDir)
+	// Preserve the path the user opened for display and clipboard actions.
+	// Project identity and worktree ownership use its resolved path.
+	h.projectMu.Lock()
+	p, err := h.startFolder(workDir)
+	h.projectMu.Unlock()
 	if err != nil {
 		h.Close()
 		return nil, err
@@ -289,6 +293,14 @@ func (s *Server) registerRoutes(r chi.Router) {
 		r.Get("/workspace/terminals/{terminal}/status", s.handleTerminalStatus)
 		r.Get("/workspace", s.handleWorkspace)
 		r.Get("/workspace/insights", s.handleWorkspaceInsights)
+		r.Route("/workspace/worktrees", func(r chi.Router) {
+			r.Get("/", s.handleWorktrees)
+			r.Post("/open", worktreeAction(s.openWorktree))
+			r.Post("/preview", worktreeAction(s.previewWorktree))
+			r.Post("/apply", worktreeAction(s.applyWorktree))
+			r.Post("/discard", worktreeAction(s.discardWorktree))
+			r.Post("/remove", worktreeAction(s.removeWorktree))
+		})
 		r.Route("/workspace/git", func(r chi.Router) {
 			r.Get("/", s.handleWorkspaceGit)
 			r.Get("/commits", s.handleGitCommits)
