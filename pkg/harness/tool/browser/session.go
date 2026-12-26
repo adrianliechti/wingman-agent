@@ -4,7 +4,6 @@ package browser
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -33,7 +32,7 @@ func New(ctx context.Context) *Session {
 }
 
 // WindowOptions supplies the optional native facilities of a desktop tab.
-// All tabs use the same transport, origin checks and script limits.
+// All tabs use the same transport and script limits.
 type WindowOptions struct {
 	FilePicker browser.FilePicker
 	Download   func(context.Context, browser.Download) error
@@ -46,9 +45,8 @@ func NewWindow(ctx context.Context, opts WindowOptions) *Session {
 	ctx, cancel := context.WithCancel(ctx)
 	s := &Session{ctx: ctx, cancel: cancel, gate: make(chan struct{}, 1), allowed: make(map[string]bool)}
 	b := browser.New(browser.Options{
-		// Renderer fetches visible images itself. Loading every img in the
-		// parser as well can duplicate downloads on image-heavy sites.
-		Transport: s, AllowFileURLs: false, ScriptTimeout: 3 * time.Second,
+		// Without LoadImages, scripts see every image as loaded but 0 pixels wide.
+		Transport: s, AllowFileURLs: false, LoadImages: true, ScriptTimeout: 3 * time.Second,
 		ViewportWidth: 1024, ViewportHeight: 720,
 		FilePicker: opts.FilePicker, Download: opts.Download, Video: opts.Video, Audio: opts.Audio,
 	})
@@ -128,7 +126,7 @@ func (s *Session) approved(key string) bool {
 }
 
 // A top-level visit can be redirected between a site's bare and www
-// addresses, or upgraded to HTTPS. Only follow actual document redirects,
+// addresses, or upgraded to HTTPS. Only approve actual document redirects,
 // never requests made by a script or an embedded resource. Check the
 // registrable domain so a public suffix cannot grant access to a tenant.
 func (s *Session) siteRedirect(req *http.Request) bool {
@@ -153,8 +151,8 @@ func (s *Session) siteRedirect(req *http.Request) bool {
 	return err == nil && (src == site && dst == "www."+site || src == "www."+site && dst == site)
 }
 
-// Scout installs its own redirect handler. Enforce the allowlist here for every
-// hop, including scripts, frames, popups and WebSocket handshakes.
+// Pages can reach any host, as in other browsers. Approved origins only save the
+// agent another review.
 func (s *Session) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := s.ctx.Err(); err != nil {
 		return nil, err
@@ -163,10 +161,7 @@ func (s *Session) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !s.approved(key) {
-		if !s.siteRedirect(req) {
-			return nil, fmt.Errorf("blocked %s; navigate to that origin directly to allow it", key)
-		}
+	if !s.approved(key) && s.siteRedirect(req) {
 		s.allow(key)
 	}
 	ctx, cancel := context.WithCancel(req.Context())

@@ -101,7 +101,7 @@ func (s *Session) execute(ctx context.Context, a *agent.Session, elicit *tool.El
 			return tool.Result{}, err
 		}
 		if !s.approved(key) {
-			if err := approve(ctx, elicit, "Allow browser requests to "+key+" and its HTTPS or www redirects until this tab closes?\n"+u.String(), map[string]any{"type": "browser", "action": action, "url": u.String(), "origin": key, "scope": "all requests to this origin and its canonical HTTPS or www redirects until the tab closes"}); err != nil {
+			if err := approve(ctx, elicit, "Allow opening "+key+" in the browser until this tab closes? Its pages can use and lead to other sites, including local ones.\n"+u.String(), map[string]any{"type": "browser", "action": action, "url": u.String(), "origin": key, "scope": "all requests to this origin and its canonical HTTPS or www redirects until the tab closes; its pages can load from, send to and lead to any host, including local ones"}); err != nil {
 				return tool.Result{}, err
 			}
 			s.allow(key)

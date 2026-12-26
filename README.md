@@ -190,12 +190,10 @@ downloads, and the system clipboard for copy, cut and paste. The first
 window in each process can draw Scout directly and play supported media.
 Other windows use the same image stream as the web UI.
 
-The address bar allows requests to the origin you enter for the life of the
-tab. A page can redirect to HTTPS or between the bare domain and its
-`www` address on standard ports. Agent visits to new origins and form
-interactions go through Wingman's review policy. Other origins, including
-embedded resources, stay blocked until visited directly. External
-agents can use their own tools but cannot drive this tab.
+Pages can load from, link to and redirect to any site, including addresses on the
+machine Scout runs on and its private network. Agent visits to new origins and
+form interactions go through Wingman's review policy. External agents can use
+their own tools but cannot drive this tab.
 
 Use the `browser` tool's `read` action to read the current tab as Markdown
 without reloading it. Use `find`, `offset` and `limit` for numbered excerpts.

@@ -1,8 +1,11 @@
 package browser
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/scout/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
@@ -74,16 +78,19 @@ func TestBrowserControlsAndClose(t *testing.T) {
 	}
 }
 
-func TestBrowserRestrictsOrigins(t *testing.T) {
+func TestBrowserReviewsAgentOrigins(t *testing.T) {
 	var requests atomic.Int32
-	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, "<!doctype html><title>Other</title>")
+	}))
 	defer other.Close()
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/redirect" {
 			http.Redirect(w, r, other.URL, http.StatusFound)
 			return
 		}
-		fmt.Fprintf(w, `<!doctype html><script src="%s"></script><p>Source</p>`, other.URL)
+		fmt.Fprint(w, "<!doctype html><p>Source</p>")
 	}))
 	defer source.Close()
 	tab := New(t.Context())
@@ -105,14 +112,105 @@ func TestBrowserRestrictsOrigins(t *testing.T) {
 	if err := visit(source.URL); err != nil {
 		t.Fatal(err)
 	}
-	if err := visit(source.URL + "/redirect"); err == nil || !strings.Contains(err.Error(), "blocked") {
-		t.Fatalf("redirect: %v", err)
-	}
 	if err := visit(other.URL); err == nil || !strings.Contains(err.Error(), "declined") {
 		t.Fatalf("denial: %v", err)
 	}
 	if requests.Load() != 0 || approvals != 2 {
 		t.Fatalf("requests=%d approvals=%d", requests.Load(), approvals)
+	}
+	if err := visit(source.URL + "/redirect"); err != nil || requests.Load() != 1 {
+		t.Fatalf("redirect: requests=%d, %v", requests.Load(), err)
+	}
+	// Following a redirect does not let the agent choose that origin itself.
+	if err := visit(other.URL); err == nil || approvals != 3 {
+		t.Fatalf("after redirect: approvals=%d, %v", approvals, err)
+	}
+}
+
+func TestBrowserLoadsOtherOrigins(t *testing.T) {
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewRGBA(image.Rect(0, 0, 80, 40))); err != nil {
+		t.Fatal(err)
+	}
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/image.png":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(data.Bytes())
+		case "/script.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprint(w, `document.title += " script"`)
+		}
+	}))
+	defer other.Close()
+	// Another host name makes the requests cross-site.
+	otherURL := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `<!doctype html><title>Page</title>
+<img src="%[1]s/image.png" onload="document.title += ' image=' + this.naturalWidth">
+<img src="data:image/png," onerror="document.title += ' error'">
+<script src="%[1]s/script.js"></script>`, otherURL)
+	}))
+	defer source.Close()
+	tab := New(t.Context())
+	defer tab.Close()
+	if err := tab.Open(t.Context(), source.URL); err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if err := tab.Use(t.Context(), func(a *agent.Session) error {
+			title = a.Active().Page.Title()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(title, "image=80") && strings.Contains(title, "error") && strings.Contains(title, "script") {
+			return
+		}
+	}
+	t.Fatalf("title %q", title)
+}
+
+// Pages reach any host, so only CORS keeps them from reading other sites.
+func TestBrowserEnforcesCORS(t *testing.T) {
+	var writes atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			writes.Add(1)
+		}
+		if r.URL.Path == "/open" {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
+		fmt.Fprint(w, "secret")
+	}))
+	defer other.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `<!doctype html><title>Page</title><iframe id="frame" src="%[1]s/frame"></iframe><script>
+const read = async (path, init) => { try { return await (await fetch("%[1]s" + path, init)).text() || "empty" } catch { return "blocked" } }
+onload = async () => {
+	const results = [await read("/open"), await read("/closed"), await read("/closed", { mode: "no-cors" }), await read("/closed", { method: "PUT" }), frame.contentDocument]
+	document.title = "Done " + results.join(" ")
+}</script>`, strings.Replace(other.URL, "127.0.0.1", "localhost", 1))
+	}))
+	defer source.Close()
+	tab := New(t.Context())
+	defer tab.Close()
+	if err := tab.Open(t.Context(), source.URL); err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && !strings.HasPrefix(title, "Done"); time.Sleep(10 * time.Millisecond) {
+		if err := tab.Use(t.Context(), func(a *agent.Session) error {
+			title = a.Active().Page.Title()
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Joining an array turns the null document into an empty string.
+	if strings.TrimSpace(title) != "Done secret blocked empty blocked" || writes.Load() != 0 {
+		t.Fatalf("title %q, writes=%d", title, writes.Load())
 	}
 }
 
