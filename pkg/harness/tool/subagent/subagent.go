@@ -652,6 +652,10 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 					}
 					childTools = toolsForType(childTools, typ)
 				}
+				if background {
+					// Its task, bound later, adds the tool itself.
+					childTools = append(childTools, tool.Tool{Name: messageToolName})
+				}
 				if c := strings.TrimSpace(sharedContext(childTools)); c != "" {
 					instructions.WriteString("\n\n" + c)
 				}

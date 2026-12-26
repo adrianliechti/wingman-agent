@@ -112,6 +112,29 @@ func (r *Registry) wakeLocked() {
 	r.stateCh = make(chan struct{})
 }
 
+// takeQueuedMessages moves messages sent before the Wait into its inbox. The
+// host may not have read them yet, or not read events at all.
+func (r *Registry) takeQueuedMessages() {
+	var messages, rest []Event
+	for range len(r.events) {
+		select {
+		case ev := <-r.events:
+			if ev.Kind == KindMessage {
+				messages = append(messages, ev)
+			} else {
+				rest = append(rest, ev)
+			}
+		default:
+		}
+	}
+	for _, ev := range rest {
+		r.send(ev)
+	}
+	r.mu.Lock()
+	r.inbox = append(messages, r.inbox...)
+	r.mu.Unlock()
+}
+
 func (r *Registry) takeInbox() []Event {
 	r.mu.Lock()
 	defer r.mu.Unlock()

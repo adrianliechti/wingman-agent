@@ -98,3 +98,31 @@ func TestReportNeedsABackgroundRun(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestWaitReturnsAMessageSentBeforeIt(t *testing.T) {
+	r := NewRegistry()
+	defer r.Close()
+	tk, err := r.Launch("d", "explore", func(ctx context.Context, _ *Task) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Report(tk, "which prefix?"); err != nil {
+		t.Fatal(err)
+	}
+	r.Publish(Event{ID: "exec-1", Kind: KindCommand})
+	result, err := r.Wait(t.Context(), []string{tk.ID}, true, 10*time.Second)
+	if err != nil || result.TimedOut || len(result.Messages) != 1 || result.Messages[0].Result != "which prefix?" {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	if ev := <-r.Events(); ev.ID != "exec-1" {
+		t.Fatalf("event = %+v", ev)
+	}
+	select {
+	case ev := <-r.Events():
+		t.Fatalf("the message is delivered twice: %+v", ev)
+	default:
+	}
+}

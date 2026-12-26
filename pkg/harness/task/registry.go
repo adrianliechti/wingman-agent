@@ -931,6 +931,7 @@ func (r *Registry) Wait(ctx context.Context, ids []string, waitAll bool, timeout
 	r.waiters++
 	r.mu.Unlock()
 	defer func() { r.endWait(targets, result.Infos, err) }()
+	r.takeQueuedMessages()
 
 	snapshot := func() (snapshots []Info, allDone, anyDone bool) {
 		snapshots = make([]Info, len(targets))

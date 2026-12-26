@@ -32,11 +32,13 @@ func validateMessage(raw any) (string, error) {
 	return message, nil
 }
 
+const messageToolName = "agent_message"
+
 // messageTool lets a tracked agent talk to the agent that launched it and to
 // the other agents that run beside it.
 func messageTool(tasks *task.Registry, self *task.Task) tool.Tool {
 	return tool.Tool{
-		Name: "agent_message",
+		Name: messageToolName,
 		Description: strings.Join([]string{
 			fmt.Sprintf("Send a message to an agent while you work. You are agent %s. Replies reach you as agent messages before your next step.", self.ID),
 			"Use it when it changes what the receiver does: a decision you are blocked on, a file you both need to edit, a finding others depend on. Your result belongs in the final report.",

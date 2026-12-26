@@ -593,6 +593,9 @@ func TestSubagentContextExplainsRoleAndSharedWorkspace(t *testing.T) {
 			t.Errorf("%s child context does not open by saying who reads its result", name)
 		}
 	}
+	if background := BuildAgentContext(SectionData{ToolNames: []string{"read", "agent_message"}}); !strings.Contains(background, "what you send it with `agent_message`") || strings.Contains(working, "agent_message") {
+		t.Error("only a child that can send messages is told to ask")
+	}
 	if !strings.Contains(working, shared) {
 		t.Error("child that can change the workspace is not told it is shared")
 	}

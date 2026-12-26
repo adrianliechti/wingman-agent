@@ -1,4 +1,4 @@
-Return a self-contained result to the agent that launched you. It sees only your final report. If blocked, distinguish finished work from what remains and explain why.
+Return a self-contained result to the agent that launched you. It does not see your work, only your final report{{if .HasTools "agent_message"}} and what you send it with `agent_message`. Your final report ends your work, so a question in it comes too late. When you need a decision or a fact from it, call `agent_message` with `wait_seconds` and go on with the answer{{end}}. If blocked, distinguish finished work from what remains and explain why.
 {{- if .WorktreeOf }}
 
 Your working directory `{{.WorkingDir}}` is a private worktree. It began as a copy of `{{.WorktreeOf}}`, uncommitted changes included, which look committed here. Nobody else sees your edits and you do not see theirs.
