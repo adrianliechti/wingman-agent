@@ -252,6 +252,7 @@ In the terminal UI, use `@` to attach files and `Ctrl+P` to find commands.
 | `/model` | Choose a model and reasoning effort |
 | `/agent` or `/plan` | Switch to Agent or Plan mode |
 | `/agents` | Watch agents and view scheduled tasks |
+| `/chat` | Add another chat as context for the next message |
 | `/btw <question>` | Ask a side question; the answer stays out of the conversation |
 | `/diff` | Review working tree changes |
 | `/mcp` | Show MCP servers, their state, and their tools |
@@ -261,6 +262,10 @@ In the terminal UI, use `@` to attach files and `Ctrl+P` to find commands.
 
 See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 [reviewing changes](docs/reviewing-changes.md) for validation and undo.
+
+Start a session in a Git worktree of its own with `wingman --worktree NAME`.
+[Agents, worktrees and monitoring](docs/agents.md) explains this, parallel
+agents, and how to have Wingman watch a command.
 
 Use `/init` to create project instructions and `/review` to review changes in the current session.
 
@@ -364,7 +369,8 @@ for command options.
   `~/.wingman/plugins/` to add its skills, MCP servers, and hooks. A plugin in
   `~/.wingman/plugins/` can also add [language servers](#language-servers).
 - **Custom agents:** add specialist instructions in `.wingman/agents/*.md` or
-  `~/.wingman/agents/`.
+  `~/.wingman/agents/`. With `isolation: worktree` in its front matter, an agent
+  works in a [private worktree](docs/agents.md#worktrees).
 
 Wingman lists your project, personal, and plugin skills in the model prompt.
 The only built-in listed is `skill-creator`. Ask Wingman to create, improve, or

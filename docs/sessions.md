@@ -156,6 +156,7 @@ session's synchronous and background agents, including finished runs. Select an
 agent and press Enter to watch its transcript; press Escape to return to chat.
 The viewer is read-only and stays available while the main agent is working.
 The `/agents` picker also lists scheduled tasks; select one to view its details.
+See [agents, worktrees and monitoring](agents.md) for how agents work together.
 
 `/agent` selects Agent mode, and `/plan` selects Plan mode. Tab toggles between
 these modes.

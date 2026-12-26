@@ -441,7 +441,8 @@ A message may attach a chat of any session (`type: "chat"`). The host resolves
 the chat's turns through `endTurn`, or all it has, when it accepts the message,
 and rejects an unknown chat and a turn that is unknown, running or cut away. The
 transcript holds the user texts and markdown answers; attachments inside it stay
-references.
+references. A transcript that would exceed 160 KB keeps its latest turns. The web
+UI offers the host's chats in its context picker.
 
 What an attachment gives the model and not the transcript (a chat's transcript,
 a `simple` attachment's `modelRepresentation`, a selection, an embedded text
