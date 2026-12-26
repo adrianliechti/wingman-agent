@@ -9,6 +9,7 @@ import {
 	saveFile,
 	withFile,
 } from "../state/designFolder";
+import { structure } from "../state/designSource";
 import { errorText } from "../utils/errorText";
 
 interface Step {
@@ -69,7 +70,12 @@ export function useDesign(path: string) {
 				client.setQueryData<Design>(
 					queryKey,
 					(latest) =>
-						latest && withFile(latest, { path: file, content, revision }, live),
+						latest &&
+						withFile(
+							latest,
+							{ path: file, content, revision },
+							live && structure(content) === structure(current.content),
+						),
 				);
 				if (record) {
 					history.current.done.push({

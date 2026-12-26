@@ -11,8 +11,8 @@ import type {
 } from "../src/types/session.ts";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, realpath, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 test.use({
@@ -7097,4 +7097,215 @@ test("importing a CSV starts a data design", async ({ page }) => {
 			"utf8",
 		),
 	).toBe("month,orders\n2026-01,3\n");
+});
+
+async function openDesign(
+	page: Page,
+	name: string,
+	files: Record<string, string>,
+) {
+	const folder = join(process.env.E2E_WORKSPACE!, "designs", name);
+	for (const [file, content] of Object.entries(files)) {
+		await mkdir(dirname(join(folder, file)), { recursive: true });
+		await writeFile(join(folder, file), content);
+	}
+	const chat = await composer(page);
+	const menu = await openWorkspaceMenuViews(page);
+	await menu.getByRole("menuitem", { name: "Design", exact: true }).click();
+	await page.getByRole("button", { name, exact: true }).click();
+	const content = (board: string) =>
+		page.locator(`[data-artboard="${board}"] iframe`).contentFrame();
+	const at = async (
+		target: Locator,
+		action: "click" | "dblclick" = "click",
+	) => {
+		const box = (await target.boundingBox())!;
+		await page.mouse[action](box.x + 8, box.y + 8);
+	};
+	return {
+		chat,
+		content,
+		at,
+		source: (file: string) => readFile(join(folder, file), "utf8"),
+		write: (file: string, text: string) => writeFile(join(folder, file), text),
+	};
+}
+
+test("the design canvas edits headings with markup and leaves data to scripts", async ({
+	page,
+}) => {
+	const { content, at, source, write } = await openDesign(page, "report", {
+		"data/sales.csv": "month,sales\n1,120\n",
+		"overview.html": `<!doctype html>
+<html><head><title>Overview</title>
+<meta name="artboard" content="width=600, height=400"></head>
+<body>
+<h1>Good<br>things <em>today</em></h1>
+<p>Total <b id="total"></b></p>
+<div id="rows"></div>
+<script>
+fetch("data/sales.csv").then((response) => response.text()).then((text) => {
+	document.querySelector("#total").textContent = text.split(",").at(-1).trim();
+	document.querySelector("#rows").innerHTML = '<div style="height: 700px">Rows</div>';
+});
+</script>
+</body></html>`,
+	});
+	const overview = content("overview");
+	await expect(overview.getByText("120")).toBeVisible();
+	// The artboard grows with what the script draws.
+	await expect
+		.poll(async () =>
+			page
+				.locator('[data-artboard="overview"]')
+				.evaluate((element) => (element as HTMLElement).offsetHeight),
+		)
+		.toBeGreaterThan(700);
+
+	const heading = overview.getByRole("heading");
+	await at(heading, "dblclick");
+	await expect(heading).toBeFocused();
+	await page.keyboard.press("End");
+	await page.keyboard.type("!");
+	await page.keyboard.press("Enter");
+	const saved = async () =>
+		/<h1>(.*)<\/h1>/.exec(await source("overview.html"))![1];
+	await expect.poll(saved).toContain("!");
+	expect((await saved()).replace("!", "")).toBe(
+		"Good<br>things <em>today</em>",
+	);
+
+	await at(overview.getByText("120"), "dblclick");
+	await expect(
+		page.getByText("The page fills in this text itself."),
+	).toBeVisible();
+	expect(await source("overview.html")).toContain('<b id="total"></b>');
+
+	// Another element of the same kind now has the selected element's id.
+	await at(heading);
+	await expect(page.locator("[data-design-selection]")).toBeVisible();
+	await write(
+		"overview.html",
+		(await source("overview.html")).replace("<h1>", "<h1>New</h1><h1>"),
+	);
+	await expect(overview.getByRole("heading", { name: "New" })).toBeVisible();
+	await expect(page.locator("[data-design-selection]")).toHaveCount(0);
+});
+
+test("the design canvas reports broken pages and accepts images", async ({
+	page,
+}) => {
+	const { chat, content, source } = await openDesign(page, "problems", {
+		"01-broken.html": `<title>Broken</title><meta name="artboard" content="width=600, height=400"><p style="width: 900px">Wide</p><script>missing()</script>`,
+		"02-fine.html": `<title>Fine</title><meta name="artboard" content="width=600, height=400"><a href="#">Link</a>`,
+	});
+	const problems = page.getByRole("button", { name: "Problems in Broken" });
+	await expect(problems).toHaveAttribute("title", /missing is not defined/);
+	await expect(problems).toHaveAttribute("title", /wider than the artboard/);
+	await expect(
+		page.getByRole("button", { name: "Problems in Fine" }),
+	).toHaveCount(0);
+	await problems.click();
+	await expect(chat).toHaveValue(/^Fix these problems in 01-broken\.html:/);
+
+	await page.locator('[data-artboard="02-fine"]').evaluate((element) => {
+		const bytes = Uint8Array.from(
+			atob(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+			),
+			(character) => character.charCodeAt(0),
+		);
+		const dataTransfer = new DataTransfer();
+		dataTransfer.items.add(
+			new File([bytes], "My Photo.png", { type: "image/png" }),
+		);
+		const { x, y } = element.getBoundingClientRect();
+		element.dispatchEvent(
+			new DragEvent("drop", {
+				bubbles: true,
+				cancelable: true,
+				clientX: x + 30,
+				clientY: y + 30,
+				dataTransfer,
+			}),
+		);
+	});
+	await expect
+		.poll(() => source("02-fine.html"))
+		.toContain('<img src="images/my-photo.png"');
+	await expect
+		.poll(() =>
+			content("02-fine")
+				.locator("img")
+				.evaluate((image) => (image as HTMLImageElement).naturalWidth),
+		)
+		.toBe(1);
+
+	await page
+		.locator('[data-artboard="02-fine"]')
+		.getByText("Fine", { exact: true })
+		.dblclick();
+	const name = page.getByRole("textbox", { name: "Artboard name" });
+	await expect(name).toBeFocused();
+	await name.fill("Better");
+	await name.press("Enter");
+	await expect(name).toHaveCount(0);
+	await expect
+		.poll(() => source("02-fine.html"))
+		.toContain("<title>Better</title>");
+
+	// The arrow keys still turn pages after a click into the page.
+	await page.getByRole("button", { name: "Present Better" }).click();
+	const presented = page.locator('iframe[title="Better"]').contentFrame();
+	await presented.getByRole("link", { name: "Link" }).click();
+	await page.keyboard.press("ArrowLeft");
+	await expect(page.locator('iframe[title="Broken"]')).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.locator("[data-design-canvas]")).toBeVisible();
+});
+
+test("exported designs work without their folder", async ({
+	page,
+	context,
+}) => {
+	await context.addInitScript(() => {
+		window.print = () => {};
+	});
+	const { content, write } = await openDesign(page, "shareable", {
+		"tokens.css": ":root { --accent: rgb(1, 2, 3); }",
+		"data/sales.csv": "month,sales\n1,120\n",
+		"sales.js": `fetch("data/sales.csv").then((response) => response.text()).then((text) => {
+	document.querySelector("#total").textContent = "Total " + text.split(",").at(-1).trim();
+});`,
+		"01-sales.html": `<!doctype html><html><head><title>Sales</title><meta name="artboard" content="width=600, height=400"><link rel="stylesheet" href="tokens.css"><script src="sales.js" defer></script></head><body><p id="total" style="color: var(--accent)">Loading</p></body></html>`,
+	});
+	await expect(content("01-sales").getByText("Total 120")).toBeVisible();
+
+	const menu = page.getByRole("button", { name: "Export" });
+	await menu.click();
+	const download = page.waitForEvent("download");
+	await page.getByRole("menuitem", { name: /^Download HTML/ }).click();
+	const shared = await context.newPage();
+	const file = join(process.env.E2E_WORKSPACE!, "shared-design.html");
+	await (await download).saveAs(file);
+	await shared.goto(pathToFileURL(file).href);
+	const total = shared.getByText("Total 120");
+	await expect(total).toBeVisible();
+	await expect(total).toHaveCSS("color", "rgb(1, 2, 3)");
+	await shared.close();
+
+	await menu.click();
+	await page.getByRole("menuitem", { name: /^Print or save as PDF/ }).click();
+	const printed = page
+		.locator('iframe[aria-hidden="true"]')
+		.contentFrame()
+		.locator("iframe")
+		.contentFrame();
+	await expect(printed.locator("#total")).toHaveText("Total 120");
+
+	await write(
+		"sales.js",
+		'document.querySelector("#total").textContent = "New script";',
+	);
+	await expect(content("01-sales").getByText("New script")).toBeVisible();
 });

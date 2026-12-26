@@ -7,14 +7,19 @@ import {
 } from "react";
 import { designPreviewURL } from "../../api/files";
 import type { PlacedBoard } from "../../state/designFolder";
-import { annotate, type StyleChange } from "../../state/designSource";
+import {
+	addToHead,
+	annotate,
+	type StyleChange,
+} from "../../state/designSource";
 import bridge from "./bridge.js?raw";
 
 /** A rendered element as the page reports it, in artboard pixels. */
 export interface PageElement {
 	id: number;
 	tag: string;
-	text: boolean;
+	/** The markup inside, when it holds nothing but text. */
+	text: string;
 	x: number;
 	y: number;
 	width: number;
@@ -39,21 +44,30 @@ interface Frame {
 	height?: number;
 }
 
+export interface PageLayout {
+	height: number;
+	problems: string[];
+}
+
 const pageFor = (content: string) =>
-	`${annotate(content)}<script data-origin="${location.origin}">${bridge}</script>`;
+	addToHead(
+		annotate(content),
+		`<script data-origin="${location.origin}">${bridge}</script>`,
+	);
 
 export function Artboard({
 	board,
 	assets,
 	editing,
-	onReady,
+	onLayout,
 	onText,
 	ref,
 }: {
 	board: PlacedBoard;
 	assets: number;
 	editing: boolean;
-	onReady: (height: number) => void;
+	/** `loaded` is set the first time a new version reports. */
+	onLayout: (layout: PageLayout, loaded: boolean) => void;
 	onText: (id: number, text: string, changed: boolean) => void;
 	ref: Ref<ArtboardHandle>;
 }) {
@@ -78,8 +92,9 @@ export function Artboard({
 				case "load":
 					(source as Window).postMessage({ html: frame.html }, origin);
 					break;
-				case "ready": {
+				case "layout": {
 					const height = Math.min(Number(data.height) || 0, 20_000);
+					const loaded = target.current?.key !== frame.key;
 					target.current = { key: frame.key, origin };
 					setFrames((current) =>
 						current
@@ -88,7 +103,7 @@ export function Artboard({
 								item.key === frame.key ? { ...item, height } : item,
 							),
 					);
-					onReady(height);
+					onLayout({ height, problems: data.problems.map(String) }, loaded);
 					break;
 				}
 				case "element":
@@ -101,7 +116,7 @@ export function Artboard({
 		};
 		window.addEventListener("message", receive);
 		return () => window.removeEventListener("message", receive);
-	}, [frames, onReady, onText]);
+	}, [frames, onLayout, onText]);
 
 	useImperativeHandle(ref, () => {
 		const post = (message: object) => {

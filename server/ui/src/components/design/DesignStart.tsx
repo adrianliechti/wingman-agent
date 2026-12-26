@@ -4,12 +4,17 @@ import {
 	Folder,
 	Palette,
 	Presentation,
+	SwatchBook,
 	Upload,
 	type LucideIcon,
 } from "lucide-react";
 import { useState } from "react";
 import { queryKeys } from "../../api/query";
-import { listDesigns } from "../../state/designFolder";
+import {
+	DESIGN_SYSTEM,
+	hasDesignSystem,
+	listDesigns,
+} from "../../state/designFolder";
 import {
 	artboardFormats,
 	dataFormats,
@@ -28,6 +33,9 @@ const card =
 	"group flex flex-col items-center gap-2.5 rounded-xl p-1 text-[13px] text-fg-dim hover:text-fg";
 const face =
 	"flex w-full items-center justify-center rounded-xl border border-border-strong transition-colors group-hover:border-fg-dim";
+
+const row =
+	"flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] hover:bg-bg-hover";
 
 export function FormatCards({
 	formats,
@@ -67,17 +75,25 @@ export function DesignStart({
 	onOpen,
 	onArtboard,
 	onData,
+	onSystem,
 	onImport,
 }: {
 	onOpen: (path: string) => void;
 	onArtboard: (kind: DesignKind, format: Format) => void;
 	onData: (request: string) => void;
+	onSystem: () => void;
 	onImport: () => void;
 }) {
 	const [kind, setKind] = useState<DesignKind>("design");
-	const designs = useQuery({
+	const { data: project } = useQuery({
 		queryKey: queryKeys.files.designs,
-		queryFn: ({ signal }) => listDesigns(signal),
+		queryFn: async ({ signal }) => {
+			const [designs, system] = await Promise.all([
+				listDesigns(signal),
+				hasDesignSystem(signal),
+			]);
+			return { designs, system };
+		},
 		staleTime: 0,
 		refetchInterval: 3000,
 	});
@@ -149,22 +165,28 @@ export function DesignStart({
 						/>
 					)}
 				</div>
-				{!!designs.data?.length && (
+				{project && (
 					<section className="mx-auto mt-9 max-w-[360px] text-left">
 						<h2 className="px-2.5 text-[12.5px] text-fg-dim">
 							In this project
 						</h2>
-						{designs.data.map((path) => (
-							<button
-								key={path}
-								type="button"
-								className="flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] hover:bg-bg-hover"
-								onClick={() => onOpen(path)}
-							>
-								<Folder size={15} className="shrink-0 text-fg-dim" />
-								<span className="truncate">{path.split("/").pop()}</span>
-							</button>
-						))}
+						{project.designs
+							.filter((path) => path !== DESIGN_SYSTEM)
+							.map((path) => (
+								<button
+									key={path}
+									type="button"
+									className={row}
+									onClick={() => onOpen(path)}
+								>
+									<Folder size={15} className="shrink-0 text-fg-dim" />
+									<span className="truncate">{path.split("/").pop()}</span>
+								</button>
+							))}
+						<button type="button" className={row} onClick={onSystem}>
+							<SwatchBook size={15} className="shrink-0 text-fg-dim" />
+							{project.system ? "Design system" : "Create a design system"}
+						</button>
 					</section>
 				)}
 			</div>

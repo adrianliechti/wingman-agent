@@ -1,6 +1,7 @@
 import {
 	ArrowUpRight,
 	ChevronDown,
+	Code2,
 	Copy,
 	Download,
 	Expand,
@@ -12,10 +13,13 @@ import {
 	MousePointer2,
 	Pencil,
 	Play,
+	Printer,
 	SlidersHorizontal,
 	Sparkles,
 	Square,
+	TextCursorInput,
 	Trash2,
+	TriangleAlert,
 	Type,
 	Upload,
 	type LucideIcon,
@@ -32,10 +36,12 @@ import {
 import { deleteWorkspaceFile, workspaceFilePreviewURL } from "../../api/files";
 import { useDesign } from "../../hooks/useDesign";
 import {
+	addImage,
 	arrange,
 	createFile,
+	dataFiles,
 	type PlacedBoard,
-	readFile,
+	sharedFiles,
 	unusedName,
 } from "../../state/designFolder";
 import {
@@ -43,14 +49,16 @@ import {
 	insertElement,
 	movedBy,
 	parseElements,
+	printable,
 	readArtboard,
 	removeElement,
 	setArtboard,
 	setStyle,
-	setText,
+	setContent,
 	setTitle,
 	setTweak,
 	standalone,
+	structure,
 	type StyleChange,
 } from "../../state/designSource";
 import {
@@ -70,11 +78,18 @@ import {
 	MenuSeparator,
 	MoreMenu,
 } from "../ui/Floating";
-import { Artboard, type ArtboardHandle, type PageElement } from "./Artboard";
+import {
+	Artboard,
+	type ArtboardHandle,
+	type PageElement,
+	type PageLayout,
+} from "./Artboard";
 import { TextField } from "./controls";
 import { FormatCards } from "./DesignStart";
 import { DesignInspector, ElementInspector } from "./Inspector";
+import { imageSize, sameMarkup } from "./markup";
 import { Presenter } from "./Presenter";
+import { printPage } from "./print";
 import { CommentForm, SelectionBar } from "./SelectionBar";
 import { Surface, type Tool } from "./Surface";
 
@@ -89,8 +104,13 @@ const tools: { id: Tool; label: string; key: string; icon: LucideIcon }[] = [
 interface Selection {
 	path: string;
 	version: number;
+	/** Tells whether the element's id is still valid in a later version. */
+	structure: string;
 	element: PageElement;
 }
+
+const imagesIn = ({ files }: DataTransfer) =>
+	[...files].filter((file) => file.type.startsWith("image/"));
 
 export function DesignCanvas({
 	path,
@@ -98,6 +118,7 @@ export function DesignCanvas({
 	onRename,
 	onArtboard,
 	onAsk,
+	onSystem,
 	onImport,
 	onOpenFile,
 }: {
@@ -106,6 +127,7 @@ export function DesignCanvas({
 	onRename: (name: string) => void;
 	onArtboard: (format: Format, position?: { x: number; y: number }) => void;
 	onAsk: (text?: string, files?: string[]) => void;
+	onSystem: () => void;
 	onImport: () => void;
 	onOpenFile: (path: string, line?: number) => void;
 }) {
@@ -121,12 +143,15 @@ export function DesignCanvas({
 	const [selection, setSelection] = useState<Selection | null>(null);
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 	const [commenting, setCommenting] = useState(false);
-	const [editing, setEditing] = useState<string | null>(null);
+	const [editing, setEditing] = useState<{ path: string; id: number } | null>(
+		null,
+	);
 	const [panel, setPanel] = useState(false);
 	const [presenting, setPresenting] = useState<string | null>(null);
 	const [renaming, setRenaming] = useState(false);
+	const [naming, setNaming] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<PlacedBoard | null>(null);
-	const [heights, setHeights] = useState<Record<string, number>>({});
+	const [layouts, setLayouts] = useState<Record<string, PageLayout>>({});
 	const [offset, setOffset] = useState<{
 		path: string;
 		x: number;
@@ -138,7 +163,7 @@ export function DesignCanvas({
 	const boards = arrange(
 		loaded.map((board) => ({
 			...board,
-			height: Math.max(board.height, heights[board.path] ?? 0),
+			height: Math.max(board.height, layouts[board.path]?.height ?? 0),
 		})),
 	);
 	const declared = (board: PlacedBoard) =>
@@ -155,11 +180,15 @@ export function DesignCanvas({
 			y: Math.min(...boards.map((board) => board.y), Infinity),
 		});
 
+	const selected = (board: PlacedBoard, element: PageElement): Selection => ({
+		path: board.path,
+		version: board.version,
+		structure: structure(board.content),
+		element,
+	});
 	const select = (board: PlacedBoard, element: PageElement | null) => {
 		void saveStyle();
-		setSelection(
-			element && { path: board.path, version: board.version, element },
-		);
+		setSelection(element && selected(board, element));
 		setCommenting(!!element && tool === "comment");
 	};
 	const clear = () => {
@@ -169,7 +198,7 @@ export function DesignCanvas({
 	};
 
 	const unsaved = useRef<
-		| (Omit<Selection, "element"> & {
+		| (Pick<Selection, "path" | "version"> & {
 				id: number;
 				style: StyleChange;
 		  })
@@ -246,8 +275,21 @@ export function DesignCanvas({
 	});
 	useEffect(() => () => saveOnLeave(), []);
 
-	const editText = (path: string, id: number) => {
-		setEditing(path);
+	const editText = async (path: string, { id, text }: PageElement) => {
+		await saveStyle();
+		const html = source(path);
+		const element = parseElements(html)[id];
+		if (
+			!element ||
+			!sameMarkup(html.slice(element.open, element.close), text)
+		) {
+			toast({
+				title: "The page fills in this text itself.",
+				description: "Change the data, or comment to have Wingman change it.",
+			});
+			return;
+		}
+		setEditing({ path, id });
 		pages.current.get(path)?.edit(id);
 	};
 	const inserted = useRef<{ path: string; id: number; edit: boolean } | null>(
@@ -255,38 +297,59 @@ export function DesignCanvas({
 	);
 	const insert = async (board: PlacedBoard, markup: string, edit: boolean) => {
 		setTool("select");
-		await change(
-			board.path,
-			(html) => {
-				const { source, id } = insertElement(html, markup);
-				inserted.current = { path: board.path, id, edit };
-				return source;
-			},
-			{ version: board.version },
-		);
+		await change(board.path, (html) => {
+			const { source, id } = insertElement(html, markup);
+			inserted.current = { path: board.path, id, edit };
+			return source;
+		});
 	};
-	/** A new page starts without a selection, so find the element again. */
-	const ready = async (board: PlacedBoard, height: number) => {
-		setHeights((latest) =>
-			latest[board.path] === height
-				? latest
-				: { ...latest, [board.path]: height },
-		);
+	const onLayout = async (
+		board: PlacedBoard,
+		layout: PageLayout,
+		loaded: boolean,
+	) => {
+		setLayouts((latest) => ({ ...latest, [board.path]: layout }));
 		const added =
-			inserted.current?.path === board.path ? inserted.current : null;
-		inserted.current = null;
-		const known = selection?.path === board.path ? selection.element : null;
-		const id = added?.id ?? known?.id;
+			loaded && inserted.current?.path === board.path ? inserted.current : null;
+		if (added) inserted.current = null;
+		const known = selection?.path === board.path ? selection : null;
+		const id = added?.id ?? known?.element.id;
 		if (id === undefined) return;
-		const element = await pages.current
-			.get(board.path)
-			?.request({ type: "get", id });
-		const same = element && (added || element.tag === known?.tag);
-		setSelection(
-			same ? { path: board.path, version: board.version, element } : null,
-		);
-		if (same && added?.edit) editText(board.path, id);
+		const next =
+			added || known?.structure === structure(board.content)
+				? await pages.current.get(board.path)?.request({ type: "get", id })
+				: null;
+		if (added && next) setSelection(selected(board, next));
+		else
+			setSelection((latest) =>
+				latest?.path !== board.path || latest.element.id !== id
+					? latest
+					: next
+						? selected(board, next)
+						: null,
+			);
+		if (next && added?.edit) void editText(board.path, next);
 	};
+	const addImages = (
+		images: File[],
+		board: PlacedBoard,
+		at = { x: board.width / 2, y: board.height / 2 },
+	) =>
+		run(async () => {
+			for (const image of images) {
+				const size = await imageSize(image);
+				const src = await addImage(path, image);
+				const width = Math.round(Math.min(size.width, board.width / 2));
+				const height = (size.height / size.width) * width;
+				const left = Math.max(0, Math.round(at.x - width / 2));
+				const top = Math.max(0, Math.round(at.y - height / 2));
+				await insert(
+					board,
+					`<img src="${src}" alt="" style="position: absolute; left: ${left}px; top: ${top}px; width: ${width}px">`,
+					false,
+				);
+			}
+		});
 
 	const remove = async () => {
 		if (!selection) return;
@@ -403,17 +466,7 @@ export function DesignCanvas({
 		});
 	const download = (board: PlacedBoard) =>
 		run(async () => {
-			const files = Object.fromEntries(
-				await Promise.all(
-					[
-						...(design?.tokens ? [design.tokens.path] : []),
-						...(design?.data.map((file) => file.path) ?? []),
-					].map(async (file) => [
-						file.slice(path.length + 1),
-						await readFile(file),
-					]),
-				),
-			);
+			const files = await sharedFiles(design!);
 			const url = URL.createObjectURL(
 				new Blob([standalone(source(board.path), files)], {
 					type: "text/html",
@@ -424,6 +477,20 @@ export function DesignCanvas({
 			link.download = `${board.name}.html`;
 			link.click();
 			window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+		});
+	const print = () =>
+		run(async () => {
+			const files = await sharedFiles(design!);
+			const byPath = new Map(boards.map((board) => [board.path, board]));
+			await printPage(
+				printable(
+					loaded.map(({ path, width }) => ({
+						html: standalone(source(path), files),
+						width,
+						height: byPath.get(path)!.height,
+					})),
+				),
+			);
 		});
 
 	const boardDrag = useRef<{ x: number; y: number; scale: number } | null>(
@@ -495,7 +562,7 @@ export function DesignCanvas({
 		} else if (element && (key === "delete" || key === "backspace"))
 			void remove();
 		else if (element?.text && key === "enter")
-			editText(selection!.path, element.id);
+			void editText(selection!.path, element);
 		else if (chosen) {
 			setTool(chosen.id);
 			if (chosen.id === "comment" && element) setCommenting(true);
@@ -555,6 +622,7 @@ export function DesignCanvas({
 		selectedElement &&
 		elementLines(selectedBoard!.content, selectedElement).start;
 	const empty = design && !boards.length;
+	const data = design ? dataFiles(design) : [];
 	const hud = (
 		<div
 			data-canvas-hud
@@ -609,6 +677,35 @@ export function DesignCanvas({
 				if (!(event.target as Element).closest("input, textarea, button"))
 					root.current?.focus({ preventScroll: true });
 			}}
+			onPaste={(event) => {
+				const images = imagesIn(event.clipboardData);
+				if (!images.length || !current) return;
+				event.preventDefault();
+				void addImages(images, current);
+			}}
+			onDrop={(event) => {
+				const images = imagesIn(event.dataTransfer);
+				const frame = (event.target as Element).closest("[data-artboard]");
+				const board =
+					boards.find(
+						(item) => item.name === frame?.getAttribute("data-artboard"),
+					) ?? current;
+				if (!images.length || !board) return;
+				event.preventDefault();
+				event.stopPropagation();
+				const rect = frame?.getBoundingClientRect();
+				const scale = rect && rect.width / board.width;
+				void addImages(
+					images,
+					board,
+					rect && scale
+						? {
+								x: (event.clientX - rect.left) / scale,
+								y: (event.clientY - rect.top) / scale,
+							}
+						: undefined,
+				);
+			}}
 		>
 			<div className="view-toolbar">
 				{renaming ? (
@@ -616,10 +713,8 @@ export function DesignCanvas({
 						label="Design name"
 						value={name}
 						className="w-48"
-						onCommit={(value) => {
-							setRenaming(false);
-							onRename(value);
-						}}
+						onCommit={onRename}
+						onDone={() => setRenaming(false)}
 					/>
 				) : (
 					<button
@@ -706,7 +801,19 @@ export function DesignCanvas({
 						{item("Open in browser", ArrowUpRight, () =>
 							window.open(workspaceFilePreviewURL(current.path), "_blank"),
 						)}
-						{item("Download HTML", Download, () => void download(current))}
+						{item(
+							"Download HTML",
+							Download,
+							() => void download(current),
+							current.name,
+						)}
+						{!window.shell &&
+							item(
+								"Print or save as PDF",
+								Printer,
+								() => void print(),
+								boards.length > 1 ? `${boards.length} artboards` : undefined,
+							)}
 					</>
 				)}
 			</FloatingMenu>
@@ -720,11 +827,11 @@ export function DesignCanvas({
 						<div className="flex h-full flex-col items-center justify-center gap-1 overflow-y-auto p-6 text-center text-[13px]">
 							<div>Nothing here yet</div>
 							<p className="mb-5 text-fg-dim">
-								{design.data.length
-									? `${design.data.map((file) => file.name).join(", ")} is ready. Say in the chat what to show.`
+								{data.length
+									? `${data.map((file) => file.name).join(", ")} is ready. Say in the chat what to show.`
 									: "Describe it in the chat, or choose a first artboard."}
 							</p>
-							{!design.data.length && (
+							{!data.length && (
 								<div className="flex flex-wrap justify-center gap-2">
 									<FormatCards
 										formats={artboardFormats}
@@ -769,15 +876,56 @@ export function DesignCanvas({
 												transform: "scale(calc(1 / var(--canvas-zoom)))",
 											}}
 										>
-											<span
-												className="min-w-0 flex-1 cursor-move truncate"
-												title={`${board.title} · ${board.path}`}
-												onPointerDown={(event) => moveBoard.down(event, board)}
-												onPointerMove={(event) => moveBoard.move(event, board)}
-												onPointerUp={() => void moveBoard.up(board)}
-											>
-												{board.title}
-											</span>
+											{naming === board.path ? (
+												<TextField
+													label="Artboard name"
+													value={board.title}
+													className="flex-1"
+													onCommit={(title) =>
+														void change(
+															board.path,
+															(html) => setTitle(html, title),
+															{ live: true },
+														)
+													}
+													onDone={() => setNaming(null)}
+												/>
+											) : (
+												<span
+													className="min-w-0 flex-1 cursor-move truncate"
+													title={`${board.title} · ${board.path}`}
+													onDoubleClick={() => setNaming(board.path)}
+													onPointerDown={(event) =>
+														moveBoard.down(event, board)
+													}
+													onPointerMove={(event) =>
+														moveBoard.move(event, board)
+													}
+													onPointerUp={() => void moveBoard.up(board)}
+												>
+													{board.title}
+												</span>
+											)}
+											{!!layouts[board.path]?.problems.length && (
+												<button
+													type="button"
+													className="toolbar-button size-7! text-warning!"
+													title={`${layouts[board.path].problems.join("\n")}\n\nAsk Wingman to fix this`}
+													aria-label={`Problems in ${board.title}`}
+													onClick={() =>
+														onAsk(
+															`Fix these problems in ${board.name}.html:\n${layouts[
+																board.path
+															].problems
+																.map((problem) => `- ${problem}`)
+																.join("\n")}`,
+															[board.path],
+														)
+													}
+												>
+													<TriangleAlert size={13} />
+												</button>
+											)}
 											<button
 												type="button"
 												className="toolbar-button size-7!"
@@ -791,6 +939,25 @@ export function DesignCanvas({
 												{(close) => (
 													<>
 														<MenuItem
+															icon={<Sparkles size={15} />}
+															label="Ask for more options"
+															onClick={() => {
+																close();
+																onAsk(
+																	`Make two more options based on "${board.title}".`,
+																	[board.path],
+																);
+															}}
+														/>
+														<MenuItem
+															icon={<TextCursorInput size={15} />}
+															label="Rename"
+															onClick={() => {
+																close();
+																setNaming(board.path);
+															}}
+														/>
+														<MenuItem
 															icon={<Copy size={15} />}
 															label="Duplicate"
 															onClick={() => {
@@ -799,7 +966,7 @@ export function DesignCanvas({
 															}}
 														/>
 														<MenuItem
-															icon={<Pencil size={15} />}
+															icon={<Code2 size={15} />}
 															label="Open source"
 															onClick={() => {
 																close();
@@ -826,21 +993,26 @@ export function DesignCanvas({
 											}}
 											board={board}
 											assets={design?.assets ?? 0}
-											editing={editing === board.path}
-											onReady={(height) => void ready(board, height)}
+											editing={editing?.path === board.path}
+											onLayout={(layout, loaded) =>
+												void onLayout(board, layout, loaded)
+											}
 											onText={(id, text, changed) => {
+												// A page must not save text that nobody edited.
+												if (editing?.path !== board.path || editing.id !== id)
+													return;
 												setEditing(null);
 												root.current?.focus({ preventScroll: true });
 												if (changed)
 													void change(
 														board.path,
 														(html) =>
-															setText(html, parseElements(html)[id], text),
+															setContent(html, parseElements(html)[id], text),
 														{ live: true, version: board.version },
 													);
 											}}
 										/>
-										{tool !== "hand" && editing !== board.path && (
+										{tool !== "hand" && editing?.path !== board.path && (
 											<Surface
 												board={board}
 												height={board.height}
@@ -855,7 +1027,7 @@ export function DesignCanvas({
 												onSelect={(element) => select(board, element)}
 												onEditText={(element) => {
 													select(board, element);
-													editText(board.path, element.id);
+													void editText(board.path, element);
 												}}
 												onStyle={(style) => void applyStyle(style)}
 												onInsert={(box, sized) =>
@@ -920,6 +1092,7 @@ export function DesignCanvas({
 									)
 								}
 								onOpenFile={onOpenFile}
+								onSystem={onSystem}
 								onImport={onImport}
 							/>
 						)}

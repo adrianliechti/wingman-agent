@@ -195,7 +195,12 @@ export function movedBy(
 	return { translate: `${px(x, dx)} ${px(y, dy)}` };
 }
 
-export function setText(html: string, element: SourceElement, text: string) {
+/** Replaces what is inside an element and keeps the whitespace around it. */
+export function setContent(
+	html: string,
+	element: SourceElement,
+	markup: string,
+) {
 	const current = html.slice(element.open, element.close);
 	const before = /^\s*/.exec(current)![0];
 	const after = current.trim() ? /\s*$/.exec(current)![0] : "";
@@ -203,8 +208,20 @@ export function setText(html: string, element: SourceElement, text: string) {
 		html,
 		element.open,
 		element.close,
-		before + escapeText(text.trim()) + after,
+		before + markup.trim() + after,
 	);
+}
+
+/** Element ids stay valid while this does. */
+export const structure = (html: string) =>
+	parseElements(html)
+		.map(({ tag, parent }) => tag + parent)
+		.join();
+
+export function addToHead(html: string, markup: string) {
+	const head = parseElements(html).find(({ tag }) => tag === "head");
+	const at = head?.open ?? /^\s*<!doctype[^>]*>/i.exec(html)?.[0].length ?? 0;
+	return splice(html, at, at, markup);
 }
 
 /** Adds markup as the last child of the body and returns its element id. */
@@ -304,7 +321,9 @@ export function setArtboard(html: string, info: Omit<ArtboardInfo, "title">) {
 
 export function setTitle(html: string, title: string) {
 	const element = parseElements(html).find(({ tag }) => tag === "title");
-	return element ? setText(html, element, title) : html;
+	return element
+		? setContent(html, element, escapeText(title))
+		: addToHead(html, `\n\t<title>${escapeText(title)}</title>`);
 }
 
 /** A custom property the agent offers as a control. */
@@ -364,13 +383,19 @@ export function setTweak(css: string, name: string, value: string) {
 	return css;
 }
 
-/** One file with its stylesheets and data inside, to share without the folder. */
-export function standalone(html: string, files: Record<string, string>) {
-	const elements = parseElements(html);
-	for (const element of elements.toReversed()) {
+/** Puts shared files into the page. Scripts and images are data URLs, which
+ * keeps the order in which deferred scripts run. */
+export function standalone(
+	html: string,
+	{
+		text = {},
+		binary = {},
+	}: { text?: Record<string, string>; binary?: Record<string, string> },
+) {
+	for (const element of parseElements(html).toReversed()) {
 		if (element.tag !== "link") continue;
 		const href = findAttribute(html, element, "href")?.value ?? "";
-		const css = files[href.replace(/^\.\//, "")];
+		const css = text[href.replace(/^\.\//, "")];
 		if (css === undefined) continue;
 		html = splice(
 			html,
@@ -379,14 +404,36 @@ export function standalone(html: string, files: Record<string, string>) {
 			`<style>\n${css.replaceAll("</", "<\\/")}\n</style>`,
 		);
 	}
-	const data = Object.entries(files).filter(([path]) => !path.endsWith(".css"));
+	for (const [path, url] of Object.entries(binary)) {
+		const name = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		html = html.replace(
+			new RegExp(`(src=["']|url\\(["']?)(?:\\./)?${name}(?=["')])`, "g"),
+			(_, before: string) => before + url,
+		);
+	}
+	const data = Object.entries(text).filter(([path]) => !path.endsWith(".css"));
 	if (!data.length) return html;
 	const json = JSON.stringify(Object.fromEntries(data)).replaceAll(
 		"<",
 		"\\u003c",
 	);
-	const script = `<script>{const files=${json},load=window.fetch;window.fetch=(url,options)=>{const file=files[String(url).replace(/^\\.\\//,"")];return file===undefined?load(url,options):Promise.resolve(new Response(file))}}</script>`;
-	const head = parseElements(html).find(({ tag }) => tag === "head");
-	const at = head?.open ?? 0;
-	return splice(html, at, at, `\n${script}`);
+	return addToHead(
+		html,
+		`\n<script>{const files=${json},load=window.fetch;window.fetch=(url,options)=>{const file=files[String(url).replace(/^\\.\\//,"")];return file===undefined?load(url,options):Promise.resolve(new Response(file))}}</script>`,
+	);
+}
+
+/** One printed page for each artboard. The pages run in their own origin. */
+export function printable(
+	pages: { html: string; width: number; height: number }[],
+) {
+	const sizes = pages.map(
+		({ width, height }, index) =>
+			`@page p${index} { size: ${width}px ${height}px; margin: 0 }`,
+	);
+	const sheets = pages.map(
+		({ html, width, height }, index) =>
+			`<iframe sandbox="allow-scripts" style="page: p${index}; width: ${width}px; height: ${height}px" srcdoc="${escapeAttribute(html)}"></iframe>`,
+	);
+	return `<!doctype html><style>${sizes.join(" ")} body { margin: 0 } iframe { display: block; border: 0; break-after: page } iframe:last-child { break-after: auto }</style>${sheets.join("")}`;
 }

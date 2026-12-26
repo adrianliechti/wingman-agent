@@ -10,7 +10,10 @@ import {
 	removeElement,
 	setArtboard,
 	setStyle,
-	setText,
+	setContent,
+	setTitle,
+	structure,
+	printable,
 	setTweak,
 	standalone,
 } from "../src/state/designSource.ts";
@@ -74,7 +77,7 @@ test("a style change touches one attribute and leaves the rest alone", () => {
 test("text is escaped and keeps its indentation", () => {
 	const html = "<p>\n\tOld\n</p>";
 	assert.equal(
-		setText(html, find(html, "p"), "a < b & c"),
+		setContent(html, find(html, "p"), "a &lt; b &amp; c"),
 		"<p>\n\ta &lt; b &amp; c\n</p>",
 	);
 });
@@ -147,10 +150,43 @@ test("tweaks come from annotated custom properties", () => {
 test("a standalone page carries its stylesheet and data", () => {
 	const html = `<html><head><link rel="stylesheet" href="tokens.css"></head><body></body></html>`;
 	const result = standalone(html, {
-		"tokens.css": ":root{--a:1}",
-		"data/a.csv": "x,</script>",
+		text: { "tokens.css": ":root{--a:1}", "data/a.csv": "x,</script>" },
 	});
 	assert.match(result, /<style>\n:root\{--a:1\}\n<\/style>/);
 	assert.doesNotMatch(result, /<link/);
 	assert.equal(result.match(/<\/script>/g)?.length, 1);
+});
+
+test("a standalone page carries its images", () => {
+	const html = `<img src="images/a.png"><img src='./images/a.png'><i style="background: url(images/a.png)">images/a.png</i><img src="images/a.png.webp">`;
+	assert.equal(
+		standalone(html, { binary: { "images/a.png": "data:1" } }),
+		`<img src="data:1"><img src='data:1'><i style="background: url(data:1)">images/a.png</i><img src="images/a.png.webp">`,
+	);
+});
+
+test("a title is added when the page has none", () => {
+	assert.equal(
+		setTitle("<!doctype html><p>x</p>", "A & B"),
+		"<!doctype html>\n\t<title>A &amp; B</title><p>x</p>",
+	);
+	assert.match(setTitle(page, "New"), /<title>New<\/title>/);
+});
+
+test("the structure changes with elements, not with their content", () => {
+	const styled = setStyle(page, find(page, "h1"), { color: "red" });
+	assert.equal(structure(styled), structure(page));
+	const { source } = insertElement(page, "<p>x</p>");
+	assert.notEqual(structure(source), structure(page));
+});
+
+test("printing gives each artboard a page in its own size", () => {
+	const html = printable([
+		{ html: `<p title="a">1</p>`, width: 390, height: 844 },
+		{ html: "2", width: 1920, height: 1080 },
+	]);
+	assert.match(html, /@page p0 \{ size: 390px 844px/);
+	assert.match(html, /@page p1 \{ size: 1920px 1080px/);
+	assert.match(html, /srcdoc="<p title=&quot;a&quot;>1<\/p>"/);
+	assert.doesNotMatch(html, /allow-same-origin/);
 });

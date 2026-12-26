@@ -7,9 +7,13 @@ import { queryKeys } from "../../api/query";
 import {
 	createFile,
 	type Design,
+	DESIGN_SYSTEM,
 	DESIGNS,
+	fileName,
+	hasDesignSystem,
 	listDesigns,
 	replaceFile,
+	systemTokens,
 	unusedName,
 } from "../../state/designFolder";
 import {
@@ -42,13 +46,6 @@ const designAttachment = (path: string): SimpleMessageAttachment => ({
 	label: path,
 	modelRepresentation: `The user has the design canvas open on the folder ${path}/. Create and edit its files there.\n\n${guide}`,
 });
-
-const fileName = (name: string) =>
-	name
-		.trim()
-		.toLowerCase()
-		.replace(/[^\p{L}\p{N}._]+/gu, "-")
-		.replace(/^[-.]+|[-.]+$/g, "");
 
 export function DesignView({
 	path,
@@ -97,10 +94,19 @@ export function DesignView({
 				queryKeys.files.design(target),
 			);
 			if (!design?.tokens)
-				await createFile(`${target}/tokens.css`, starterTokens);
+				await createFile(
+					`${target}/tokens.css`,
+					(await systemTokens()) ?? starterTokens,
+				);
+			const names = design?.boards.map((board) => board.name) ?? [];
+			// Slides are shown in the order of their numbers.
+			const last = Math.max(
+				0,
+				...names.map((name) => Number(/^\d+(?=-)/.exec(name)?.[0] ?? 0)),
+			);
 			const name = unusedName(
-				format.id,
-				design?.boards.map((board) => board.name) ?? [],
+				format.id.replace(/^01/, String(last + 1).padStart(2, "0")),
+				names,
 			);
 			const page = starterPage(format);
 			await createFile(
@@ -111,6 +117,15 @@ export function DesignView({
 			if (path) return;
 			onPath(target);
 			ask(target);
+		});
+	const openSystem = () =>
+		run(async () => {
+			const exists = await hasDesignSystem();
+			const shown = (await listDesigns()).includes(DESIGN_SYSTEM);
+			if (exists && !shown) return onOpenFile("DESIGN.md");
+			onPath(DESIGN_SYSTEM);
+			if (!exists)
+				ask(DESIGN_SYSTEM, "Create a design system from this project.");
 		});
 	const importData = (files: File[]) =>
 		run(async () => {
@@ -185,6 +200,7 @@ export function DesignView({
 						void addArtboard(format, "design", position)
 					}
 					onAsk={(text, files) => ask(path, text, files)}
+					onSystem={() => void openSystem()}
 					onImport={() => picker.current?.click()}
 					onOpenFile={onOpenFile}
 				/>
@@ -199,6 +215,7 @@ export function DesignView({
 							ask(target, `${request} that shows `);
 						})
 					}
+					onSystem={() => void openSystem()}
 					onImport={() => picker.current?.click()}
 				/>
 			)}

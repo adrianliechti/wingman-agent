@@ -9,7 +9,7 @@ import {
 	useCallback,
 } from "react";
 
-const MIN_ZOOM = 0.15;
+const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 2.5;
 const FIT_PADDING = 96;
 const UNFIT = Symbol("unfit");

@@ -1,5 +1,5 @@
 import { AlignCenter, AlignLeft, AlignRight } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { StyleChange } from "../../state/designSource";
 
 /** Color inputs accept only `#rrggbb`; pages use every CSS color syntax. */
@@ -43,14 +43,24 @@ export function TextField({
 	label,
 	value,
 	onCommit,
+	onDone,
 	className = "w-20",
 }: {
 	label: string;
 	value: string;
 	onCommit: (value: string) => void;
+	/** Makes this a rename field: it takes the focus and ends when it loses it. */
+	onDone?: () => void;
 	className?: string;
 }) {
 	const [draft, setDraft] = useState<string>();
+	const input = useRef<HTMLInputElement>(null);
+	const renames = !!onDone;
+	useEffect(() => {
+		// The menu that opened this field first returns the focus to its button.
+		const timer = window.setTimeout(() => renames && input.current?.select());
+		return () => window.clearTimeout(timer);
+	}, [renames]);
 	const commit = () => {
 		if (draft !== undefined && draft.trim() && draft !== value)
 			onCommit(draft.trim());
@@ -58,17 +68,27 @@ export function TextField({
 	};
 	return (
 		<input
+			ref={input}
 			aria-label={label}
 			title={label}
 			value={draft ?? value}
 			spellCheck={false}
 			className={`h-7 min-w-0 rounded-md bg-bg-input px-2 text-[12.5px] text-fg tabular-nums outline-none focus:ring-1 focus:ring-info ${className}`}
 			onChange={(event) => setDraft(event.target.value)}
-			onBlur={commit}
+			onBlur={() => {
+				commit();
+				onDone?.();
+			}}
 			onKeyDown={(event) => {
 				event.stopPropagation();
-				if (event.key === "Enter") commit();
-				if (event.key === "Escape") setDraft(undefined);
+				if (event.key === "Enter") {
+					commit();
+					onDone?.();
+				}
+				if (event.key === "Escape") {
+					setDraft(undefined);
+					onDone?.();
+				}
 			}}
 		/>
 	);

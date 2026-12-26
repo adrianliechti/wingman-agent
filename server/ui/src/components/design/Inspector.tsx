@@ -3,10 +3,11 @@ import {
 	CornerLeftUp,
 	FileText,
 	MessageSquarePlus,
+	SwatchBook,
 	Trash2,
 	Upload,
 } from "lucide-react";
-import type { Design } from "../../state/designFolder";
+import { type Design, dataFiles } from "../../state/designFolder";
 import {
 	readTweaks,
 	type StyleChange,
@@ -93,6 +94,7 @@ export function DesignInspector({
 	onTweak,
 	onAskTweaks,
 	onOpenFile,
+	onSystem,
 	onImport,
 }: {
 	design: Design;
@@ -101,6 +103,7 @@ export function DesignInspector({
 	onTweak: (name: string, value: string) => void;
 	onAskTweaks: () => void;
 	onOpenFile: (path: string) => void;
+	onSystem: () => void;
 	onImport: () => void;
 }) {
 	const tweaks = readTweaks(design.tokens?.content ?? "");
@@ -123,8 +126,18 @@ export function DesignInspector({
 					{tweaks.length ? "Ask for other controls" : "Ask for controls"}
 				</button>
 			</Section>
+			<Section title="Design system">
+				<button
+					type="button"
+					className={`${action} -ml-2`}
+					onClick={() => (design.system ? onOpenFile("DESIGN.md") : onSystem())}
+				>
+					<SwatchBook size={14} />
+					{design.system ? "DESIGN.md" : "Create from this project"}
+				</button>
+			</Section>
 			<Section title="Data">
-				{design.data.map((file) => (
+				{dataFiles(design).map((file) => (
 					<button
 						key={file.path}
 						type="button"

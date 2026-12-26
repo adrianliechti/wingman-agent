@@ -1,8 +1,12 @@
 import { ArrowLeft, ChevronLeft, ChevronRight, Expand } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { workspaceFilePreviewURL } from "../../api/files";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { designPreviewURL } from "../../api/files";
 import type { Board } from "../../state/designFolder";
+import { addToHead } from "../../state/designSource";
 import { Choice } from "./controls";
+
+/** Passes on the keys that turn pages, after a click moved the focus. */
+const forwardKeys = `<script data-origin="${location.origin}">{const{origin}=document.currentScript.dataset;addEventListener("keydown",(event)=>{if(!event.defaultPrevented&&!event.target.closest("input,textarea,select,[contenteditable]"))parent.postMessage({type:"key",key:event.key},origin)})}</script>`;
 
 /** Shows one artboard as a working page, without editing. */
 export function Presenter({
@@ -19,6 +23,7 @@ export function Presenter({
 	onClose: () => void;
 }) {
 	const stage = useRef<HTMLDivElement>(null);
+	const page = useRef<HTMLIFrameElement>(null);
 	const [size, setSize] = useState({ width: 0, height: 0 });
 	const [view, setView] = useState("fit");
 	useEffect(() => {
@@ -27,27 +32,44 @@ export function Presenter({
 			setSize({ width: element.clientWidth, height: element.clientHeight }),
 		);
 		observer.observe(element);
-		element.focus();
 		return () => observer.disconnect();
 	}, []);
+	// The page that had the focus is gone once another one is shown.
+	useEffect(() => stage.current?.focus(), [path]);
 	const index = Math.max(
 		0,
 		boards.findIndex((board) => board.path === path),
 	);
 	const board = boards[index];
-	if (!board) return null;
 	const show = (next: number) => {
 		if (boards[next]) onPath(boards[next].path);
 	};
+	const press = (key: string) => {
+		if (key === "ArrowRight" || key === "PageDown") show(index + 1);
+		if (key === "ArrowLeft" || key === "PageUp") show(index - 1);
+		if (key === "Escape") onClose();
+	};
+	const receive = useEffectEvent(({ source, origin, data }: MessageEvent) => {
+		const target = page.current?.contentWindow;
+		if (!target || source !== target || !board) return;
+		if (data?.type === "load")
+			target.postMessage(
+				{ html: addToHead(board.content, forwardKeys) },
+				origin,
+			);
+		if (data?.type === "key") press(String(data.key));
+	});
+	useEffect(() => {
+		const listen = (event: MessageEvent) => receive(event);
+		window.addEventListener("message", listen);
+		return () => window.removeEventListener("message", listen);
+	}, []);
+	if (!board) return null;
 	const scale = Math.min(size.width / board.width, size.height / board.height);
 	return (
 		<div
 			className="flex h-full flex-col"
-			onKeyDown={(event) => {
-				if (event.key === "ArrowRight") show(index + 1);
-				if (event.key === "ArrowLeft") show(index - 1);
-				if (event.key === "Escape") onClose();
-			}}
+			onKeyDown={(event) => press(event.key)}
 		>
 			<div className="view-toolbar">
 				<button
@@ -113,7 +135,8 @@ export function Presenter({
 			>
 				<iframe
 					key={`${board.path}:${board.version}:${assets}`}
-					src={workspaceFilePreviewURL(board.path)}
+					ref={page}
+					src={designPreviewURL(board.path)}
 					title={board.title}
 					sandbox="allow-scripts allow-same-origin"
 					referrerPolicy="no-referrer"

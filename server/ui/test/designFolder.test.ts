@@ -28,3 +28,19 @@ test("saved positions stay and new artboards go beside them", () => {
 		["cart", 260, 10],
 	]);
 });
+
+test("a deck wraps into rows until its artboards have positions", () => {
+	const names = ["01-a", "02-b", "03-c", "04-d", "05-e"];
+	assert.deepEqual(positions(...names.map((name) => board(name))).at(-1), [
+		"05-e",
+		0,
+		170,
+	]);
+	assert.deepEqual(
+		positions(
+			board("01-a", ", x=0, y=0"),
+			...names.slice(1).map((name) => board(name)),
+		).at(-1),
+		["05-e", 880, 0],
+	);
+});

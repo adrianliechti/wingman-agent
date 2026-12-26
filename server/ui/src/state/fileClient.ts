@@ -138,7 +138,7 @@ export class FileClient {
 	}
 	async create(
 		path: string,
-		options: { content?: string; directory?: boolean } = {},
+		options: { content?: string; base64?: string; directory?: boolean } = {},
 	) {
 		const uri = await this.uri(path);
 		if (options.directory) {
@@ -148,8 +148,10 @@ export class FileClient {
 		await this.ahp.request("resourceWrite", {
 			channel: rootChannel,
 			uri,
-			encoding: "utf-8" as ContentEncoding,
-			data: options.content ?? "",
+			encoding: (options.base64 === undefined
+				? "utf-8"
+				: "base64") as ContentEncoding,
+			data: options.base64 ?? options.content ?? "",
 			createOnly: true,
 		});
 		return options.content === undefined

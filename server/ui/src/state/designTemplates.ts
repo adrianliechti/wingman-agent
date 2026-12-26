@@ -13,8 +13,8 @@ export const artboardFormats: Format[] = [
 	{ id: "letter", label: "Letter", width: 816, height: 1056 },
 ];
 export const slideFormats: Format[] = [
-	{ id: "slide", label: "Widescreen", width: 1920, height: 1080 },
-	{ id: "slide", label: "Classic", width: 1440, height: 1080 },
+	{ id: "01-slide", label: "Widescreen", width: 1920, height: 1080 },
+	{ id: "01-slide", label: "Classic", width: 1440, height: 1080 },
 ];
 export const dataFormats = [
 	{
@@ -59,13 +59,15 @@ export function starterPage({ label, width, height }: Format) {
 			min-height: ${height}px;
 			margin: 0;
 			padding: ${margin}px;
-			background: var(--background);
-			color: var(--text);
-			font: calc(${Math.round(size / 4) + 4}px * var(--scale)) / 1.4 var(--font);
+			background: var(--background, #ffffff);
+			color: var(--text, #171717);
+			font-family: var(--font, system-ui, sans-serif);
+			font-size: calc(${Math.round(size / 4) + 4}px * var(--scale, 1));
+			line-height: 1.4;
 		}
 		h1 {
 			margin: 0;
-			font-size: calc(${size}px * var(--scale));
+			font-size: calc(${size}px * var(--scale, 1));
 			line-height: 1.1;
 			letter-spacing: -0.02em;
 		}
@@ -75,9 +77,9 @@ export function starterPage({ label, width, height }: Format) {
 		}
 		a {
 			padding: 0.6em 1.2em;
-			border-radius: var(--radius);
-			background: var(--accent);
-			color: var(--background);
+			border-radius: var(--radius, 8px);
+			background: var(--accent, #171717);
+			color: var(--background, #ffffff);
 			font-weight: 600;
 			text-decoration: none;
 		}
