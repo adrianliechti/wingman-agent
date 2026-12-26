@@ -50,7 +50,6 @@ type ServerOptions struct {
 // project, fronts a window server for each other project a window opens.
 type Server struct {
 	Project         *Project
-	editor          editorState
 	searches        atomic.Int32
 	noBrowser       bool
 	mux             chi.Router
@@ -266,15 +265,12 @@ func (s *Server) Run(ctx context.Context, port int) error {
 
 func (s *Server) registerRoutes(r chi.Router) {
 	r.Get("/ahp", s.Project.host.handleAHP)
-	r.Get("/lsp", s.handleLSP)
 	r.Get("/content", s.handleFileDownload)
 	r.Get("/preview", s.handleFilePreview)
 	r.Route("/api", func(r chi.Router) {
 
 		s.registerSessionRoutes(r)
 
-		// Workspace setup and external source retrieval are host services; editor
-		// operations use the LSP WebSocket gateway.
 		r.Post("/settings/window.sidebar.position", s.handleWindowSidebarSettings)
 		r.Get("/workspace/skills", s.handleSkills)
 		r.Get("/workspace/mcp", s.handleMCPServers)
@@ -285,7 +281,6 @@ func (s *Server) registerRoutes(r chi.Router) {
 		r.Get("/workspace/terminals", s.handleTerminals)
 		r.Get("/workspace/terminals/{terminal}/status", s.handleTerminalStatus)
 		r.Get("/workspace", s.handleWorkspace)
-		r.Get("/workspace/insights", s.handleWorkspaceInsights)
 		r.Route("/workspace/worktrees", func(r chi.Router) {
 			r.Get("/", s.handleWorktrees)
 			r.Post("/open", worktreeAction(s.openWorktree))

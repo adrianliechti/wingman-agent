@@ -4,10 +4,10 @@ An AI coding assistant for your terminal and browser. Ask Wingman to explain a
 codebase, fix bugs, write tests, or implement features. It can read and edit files,
 run commands, and help you review changes.
 
-- Work in a terminal UI or a browser with an editor, Git diffs, and terminals.
+- Work in a terminal UI or a browser with file previews, Git diffs, and terminals.
 - Use an OpenAI-compatible API, OpenRouter, Ollama, or a Wingman gateway.
 - Connect the installed Claude, Codex, and Pi CLIs, or an external agent that speaks ACP v2.
-- Get code navigation from the language servers you have installed.
+- Let the agent look up symbols with your installed language servers.
 - Extend your workflow with skills, plugins, and MCP servers.
 
 ## Install
@@ -150,7 +150,13 @@ the conversation. **Hide workspace** keeps the tabs open. On phones, use
 **Back to session** to return to the conversation.
 
 In **Files**, choose **Search in files** to find text across the project.
-You can also use `Ctrl+Shift+F` (`⇧⌘F` on macOS).
+You can also use `Ctrl+Shift+F` (`⇧⌘F` on macOS). Markdown opens as a
+preview. Choose **Show source** to see numbered lines.
+
+In source files and diffs, hover over a line or select several lines and
+choose **+**. Describe the change and press Enter to send the request to the
+current chat with the file path, line numbers and code. To create a new
+file, ask the agent in chat and include the desired path.
 
 After a turn edits files, select the [change summary](docs/reviewing-changes.md)
 to inspect that turn in **Changes**. Select a file to jump to its diff.
@@ -191,9 +197,6 @@ needs you first. In the desktop app it holds the sessions of every project, and
 opening a session of another project moves the window there while all agents
 keep running; see [sessions and recovery](docs/sessions.md#resume-a-conversation).
 
-Code navigation in the editor, and for the agent's `lsp` tool, comes from the
-[language servers](#language-servers) on your `PATH`.
-
 For access from a phone or another computer, see [remote web access](docs/remote-control.md).
 
 To use Wingman in VS Code's Agents window, connect to the server's
@@ -203,11 +206,10 @@ directory, at `ws://localhost:9100/ahp`.
 
 ## Language servers
 
-Wingman uses language servers for the editor's code intelligence and for the
-agent's `lsp` tool: definitions, references, hover, symbols, implementations,
-and call hierarchies. It does not install them. A server starts the first time
-a file with one of its extensions is opened in the editor, queried, or edited
-by the agent, and only if its command is on your `PATH` or in a usual tool
+The agent's `lsp` tool uses installed language servers for definitions,
+references, hover, symbols, implementations and call hierarchies. A server
+starts when the agent first queries or edits a file it handles,
+and only if its command is on your `PATH` or in a usual tool
 directory such as `~/go/bin`, `~/.cargo/bin`, or Homebrew's. After an agent
 edit, the errors and warnings the server reports for the file within two
 seconds are added to the edit result.

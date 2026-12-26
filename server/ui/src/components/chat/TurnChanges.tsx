@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight, GitCompareArrows } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { useMemo } from "react";
 import {
 	getTurnReview,
@@ -64,19 +64,15 @@ export function TurnChanges({
 					onOpenFile={onOpenFile}
 					toolbar={
 						<>
-							<GitCompareArrows
-								size={15}
-								className="mx-1 shrink-0 text-fg-muted"
-							/>
 							<span className="min-w-0 flex-1 truncate">
 								Turn changes{review?.undone ? " · Undone" : ""}
 							</span>
 							<button
 								type="button"
-								className="flex items-center gap-1 rounded-md px-2 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg"
+								className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-fg-muted hover:bg-bg-hover hover:text-fg"
 								onClick={onAllChanges}
 							>
-								All changes <ChevronRight size={14} />
+								<ArrowLeft size={14} /> All changes
 							</button>
 						</>
 					}

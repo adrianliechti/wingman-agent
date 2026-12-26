@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/odvcencio/gotreesitter"
-	"github.com/odvcencio/gotreesitter/grammars"
 )
 
 // Keep grammar availability under test while AST-backed policy is developed.
@@ -17,10 +16,10 @@ func TestTreeSitterShellGrammarAvailability(t *testing.T) {
 		lang *gotreesitter.Language
 		bad  bool
 	}{
-		{"bash", `echo ${a="$"}${b="$a(touch /tmp/pwned)"}${b@P}`, grammars.BashLanguage(), false},
-		{"bash malformed", `echo "unterminated`, grammars.BashLanguage(), true},
-		{"powershell", `Write-Output $(Get-ChildItem $env:HOME)`, grammars.PowershellLanguage(), false},
-		{"powershell malformed", `Write-Output "unterminated`, grammars.PowershellLanguage(), true},
+		{"bash", `echo ${a="$"}${b="$a(touch /tmp/pwned)"}${b@P}`, bashLanguage(), false},
+		{"bash malformed", `echo "unterminated`, bashLanguage(), true},
+		{"powershell", `Write-Output $(Get-ChildItem $env:HOME)`, powerShellLanguage(), false},
+		{"powershell malformed", `Write-Output "unterminated`, powerShellLanguage(), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tree, err := gotreesitter.NewParser(tc.lang).Parse([]byte(tc.cmd))

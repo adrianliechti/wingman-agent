@@ -8,7 +8,8 @@ import (
 	"sync"
 
 	"github.com/odvcencio/gotreesitter"
-	"github.com/odvcencio/gotreesitter/grammars"
+	"github.com/odvcencio/gotreesitter/grammars/bash"
+	"github.com/odvcencio/gotreesitter/grammars/powershell"
 )
 
 type shellDialect uint8
@@ -36,10 +37,10 @@ type shellSyntax struct {
 }
 
 var (
-	bashLanguage = sync.OnceValue(grammars.BashLanguage)
+	bashLanguage = sync.OnceValue(bash.Language)
 	bashParsers  = sync.Pool{New: func() any { return gotreesitter.NewParser(bashLanguage()) }}
 
-	powerShellLanguage = sync.OnceValue(grammars.PowershellLanguage)
+	powerShellLanguage = sync.OnceValue(powershell.Language)
 	powerShellParsers  = sync.Pool{New: func() any { return gotreesitter.NewParser(powerShellLanguage()) }}
 )
 

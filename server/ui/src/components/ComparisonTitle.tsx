@@ -1,3 +1,4 @@
+import { ArrowRight } from "lucide-react";
 import type { GitCompare } from "../types/protocol";
 import { ChangeCounts } from "./ChangeList";
 
@@ -14,13 +15,15 @@ export function ComparisonTitle({ comparison }: { comparison: GitCompare }) {
 		<>
 			<div className="flex min-w-0 flex-1 items-center gap-2 text-[13px]">
 				<RevisionLabel label={base} hash={base_hash} />
-				<span className="shrink-0 text-fg-dim">→</span>
+				<ArrowRight size={14} className="shrink-0 text-fg-dim" />
 				<RevisionLabel label={head} hash={head_hash} />
 			</div>
-			<span className="truncate px-1 text-[11px] text-fg-dim">
+			<span className="truncate px-1 text-[12.5px] text-fg-dim">
 				{files.length} changed {files.length === 1 ? "file" : "files"}
 			</span>
-			<ChangeCounts file={totals} />
+			<span className="mr-2">
+				<ChangeCounts file={totals} />
+			</span>
 		</>
 	);
 }
@@ -36,7 +39,7 @@ function RevisionLabel({ label, hash }: { label: string; hash: string }) {
 					: label;
 	return (
 		<span
-			className="truncate text-fg-muted"
+			className="truncate text-fg"
 			title={hash ? `${text} (${hash})` : text}
 		>
 			{text}

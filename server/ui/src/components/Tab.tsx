@@ -1,24 +1,24 @@
 import {
 	Bot,
-	FileText,
-	FolderOpen,
-	GitCompareArrows,
+	File,
+	Folder,
 	GitCompare,
-	Globe2,
-	SquareTerminal,
+	Globe,
+	Terminal,
 	X,
 } from "lucide-react";
 
 import type { WorkspaceTab } from "../mainLayout";
+import { SquareDiff } from "./ui/icons";
 
 const icons = {
-	file: FileText,
-	files: FolderOpen,
-	changes: GitCompareArrows,
-	diff: GitCompare,
+	file: File,
+	files: Folder,
+	changes: SquareDiff,
+	diff: SquareDiff,
 	compare: GitCompare,
-	browser: Globe2,
-	terminal: SquareTerminal,
+	browser: Globe,
+	terminal: Terminal,
 	tasks: Bot,
 	task: Bot,
 };
@@ -29,7 +29,7 @@ export function Tab({
 	label,
 	active,
 	preview,
-	dirty,
+
 	position,
 	count,
 	onActivate,
@@ -44,7 +44,7 @@ export function Tab({
 	label: string;
 	active: boolean;
 	preview: boolean;
-	dirty: boolean;
+
 	position: number;
 	count: number;
 	onActivate: () => void;
@@ -72,10 +72,10 @@ export function Tab({
 			}}
 			onDragEnd={onDragEnd}
 			className={
-				"group relative flex h-8 max-w-full shrink-0 items-center gap-1.5 rounded-lg border border-transparent pl-2.5 pr-1.5 text-[13px] transition-colors " +
+				"group relative flex h-8 max-w-full shrink-0 items-center gap-1.5 rounded-lg border pl-2.5 pr-1.5 text-[13px] transition-colors " +
 				(active
-					? "bg-bg-hover border-border-strong text-fg"
-					: "text-fg-dim hover:bg-bg-surface hover:text-fg") +
+					? "border-border-strong bg-bg-elevated text-fg"
+					: "border-transparent text-fg-dim hover:bg-bg-surface hover:text-fg") +
 				(preview ? " italic" : "")
 			}
 			onClick={(event) => {
@@ -101,7 +101,7 @@ export function Tab({
 			}}
 			onDoubleClick={onKeepOpen}
 			title={label}
-			aria-label={`${label}${preview ? ", preview" : ""}${dirty ? ", unsaved changes" : ""}. Press Delete to close.`}
+			aria-label={`${label}${preview ? ", preview" : ""}. Press Delete to close.`}
 		>
 			<Icon size={15} className="shrink-0" />
 			<span className="max-w-[220px] truncate">{label}</span>
@@ -111,13 +111,7 @@ export function Tab({
 				title={"Close " + label}
 				className="flex size-[19px] shrink-0 items-center justify-center rounded-md text-fg-dim transition-colors hover:bg-bg-active hover:text-fg"
 			>
-				{dirty && (
-					<span className="size-1.5 rounded-full bg-fg-muted group-hover:hidden" />
-				)}
-				<X
-					size={13}
-					className={dirty ? "hidden group-hover:block" : undefined}
-				/>
+				<X size={13} />
 			</span>
 		</button>
 	);

@@ -1,0 +1,200 @@
+import { LineRequestContext, type Draft } from "../state/lineRequestContext";
+import { LineForm } from "./LineForm";
+import { Plus } from "lucide-react";
+import { useContext, useState, useRef, type MouseEvent } from "react";
+import {
+	lineMessage,
+	locateTarget,
+	lineTarget,
+	lineContext,
+	type LineTarget,
+} from "../state/lineRequest";
+import type { ReviewLine } from "../state/reviewLines";
+import { FloatingMenu } from "./ui/Floating";
+import { useToast } from "./ui/Feedback";
+
+function rowOf(node: Node | null) {
+	const element = node instanceof Element ? node : node?.parentElement;
+	return element?.closest<HTMLElement>("[data-code-row]");
+}
+
+// Only use a range from this file. Adjacent comparisons can show the
+// same path with a different set of line numbers.
+function selectedRows(element: HTMLElement, index: number) {
+	const selection = window.getSelection();
+	if (!selection || selection.isCollapsed) return;
+	const range = selection.getRangeAt(0);
+	const start = rowOf(range.startContainer);
+	const end = rowOf(range.endContainer);
+	const root = element.closest("[data-code-rows]");
+	if (!start || !end || !root?.contains(start) || !root.contains(end)) return;
+	const first = Number(start.dataset.codeRow);
+	const last = Number(end.dataset.codeRow);
+	if (index < first || index > last) return;
+	return { first, last, text: selection.toString() };
+}
+
+export function useLineRequest(
+	path: string,
+	source: string | undefined,
+	row: (index: number) => ReviewLine,
+	count: number,
+	rows?: ReviewLine[],
+) {
+	const chat = useContext(LineRequestContext);
+	const toast = useToast();
+	const focusNextRef = useRef(false);
+	const id = JSON.stringify([chat?.scope, source, path]);
+	const active = chat?.drafts.get(id);
+	function setDraft(draft: Draft | null, expected?: Draft) {
+		chat?.setDrafts((current) => {
+			if (expected && current.get(id) !== expected) return current;
+			const next = new Map(current);
+			if (draft) next.set(id, draft);
+			else next.delete(id);
+			return next;
+		});
+	}
+	const [menu, setMenu] = useState<{
+		x: number;
+		y: number;
+		index: number;
+		target: LineTarget;
+		copy: string;
+	} | null>(null);
+	const position =
+		active &&
+		locateTarget(active.target, active.anchor, active.index, row, count, rows);
+	function targetFor(element: HTMLElement, index: number) {
+		const range = selectedRows(element, index);
+		const target = lineTarget(
+			path,
+			source,
+			row,
+			index,
+			range?.first,
+			range?.last,
+		);
+		if (!target && range)
+			toast({ title: "Expand the hidden lines before selecting this range." });
+		return target;
+	}
+	function open(index: number, target: LineTarget, suggestion = false) {
+		if (!chat) return;
+		setMenu(null);
+		if (active && (active.pending || active.text.trim())) {
+			toast({ title: "Finish or cancel the open comment first." });
+			return;
+		}
+		const line = row(index);
+		if (line.kind === "gap") return;
+		focusNextRef.current = true;
+		setDraft({
+			target,
+			index,
+			suggestion,
+			text: "",
+			anchor: (target.removed ? line.old : line.next) ?? target.start,
+		});
+	}
+	function contextMenu(event: MouseEvent<HTMLElement>, index: number) {
+		if (!chat) return;
+		const target = targetFor(event.currentTarget, index);
+		if (!target) return;
+		event.preventDefault();
+		setMenu({
+			x: event.clientX,
+			y: event.clientY,
+			index,
+			target,
+			copy: selectedRows(event.currentTarget, index)?.text ?? target.text,
+		});
+	}
+	async function submit() {
+		if (!active || !chat || active.pending || !active.text.trim()) return;
+		const sending = { ...active, pending: true, failed: false };
+		setDraft(sending);
+		const ok = await chat.send(
+			lineMessage(active.target, active.text, active.suggestion),
+		);
+		setDraft(ok ? null : { ...active, failed: true }, sending);
+	}
+	return {
+		contextMenu,
+		gutter(index: number, number: number) {
+			if (!chat) return null;
+			return (
+				<button
+					type="button"
+					aria-label={"Add comment on line " + number}
+					title="Add comment"
+					className="line-add flex h-5 w-5 shrink-0 items-center justify-center self-start rounded-full bg-blue-500 text-white opacity-0 transition-opacity group-hover/line:opacity-100 focus-visible:opacity-100"
+					onMouseDown={(event) => event.preventDefault()}
+					onClick={(event) => {
+						const target = targetFor(event.currentTarget, index);
+						if (target) open(index, target);
+					}}
+				>
+					<Plus size={14} strokeWidth={2.4} />
+				</button>
+			);
+		},
+		form(index: number) {
+			if (!active || position?.index !== index) return null;
+			return (
+				<LineForm
+					key={index}
+					draft={active}
+					focusNextRef={focusNextRef}
+					changed={position.changed}
+					onChange={(text) => setDraft({ ...active, text, failed: false })}
+					onCancel={() => setDraft(null)}
+					onSend={() => void submit()}
+				/>
+			);
+		},
+		menu: menu && chat && (
+			<FloatingMenu
+				open
+				reference={menu}
+				label="Line actions"
+				returnFocus={false}
+				onOpenChange={(visible) => {
+					if (!visible) setMenu(null);
+				}}
+				className="z-[150] min-w-44 rounded-lg border border-border bg-bg-elevated p-1 font-sans text-[13px] text-fg shadow-xl"
+			>
+				{["Attach as context", "Add comment", "Suggest change", "Copy"].map(
+					(label) => (
+						<button
+							key={label}
+							role="menuitem"
+							type="button"
+							className="block w-full rounded px-3 py-1.5 text-left hover:bg-bg-hover focus:bg-bg-hover"
+							onClick={() => {
+								setMenu(null);
+								switch (label) {
+									case "Attach as context":
+										chat.attach(lineContext(menu.target));
+										break;
+									case "Copy":
+										void navigator.clipboard.writeText(menu.copy).catch(() =>
+											toast({
+												title: "Could not copy selection",
+												tone: "error",
+											}),
+										);
+										break;
+									default:
+										open(menu.index, menu.target, label === "Suggest change");
+								}
+							}}
+						>
+							{label}
+						</button>
+					),
+				)}
+			</FloatingMenu>
+		),
+	};
+}

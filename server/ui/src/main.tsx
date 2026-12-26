@@ -1,4 +1,3 @@
-import type * as monaco from "monaco-editor";
 import {
 	setWorkspaceClient,
 	workspaceClient,
@@ -13,13 +12,11 @@ import {
 	loadComposerDrafts,
 	type ComposerDrafts,
 } from "./state/composerDrafts.ts";
-import { closeDocumentModels } from "./state/documentModels.ts";
 import type { WorkspaceInfo } from "./api/workspace.ts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import "./devicon-slim.css";
 import "./index.css";
 import App from "./App.tsx";
 import { createServerQueryClient, queryKeys } from "./api/query.ts";
@@ -30,11 +27,8 @@ import { AppCrashed, ProjectUnavailable } from "./AppCrashed.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { ToastProvider } from "./components/ui/Feedback.tsx";
 
-// monaco-editor declares MonacoEnvironment inside its own module, so the name
-// never reaches the global scope we assign it on.
 declare global {
 	interface Window {
-		MonacoEnvironment?: monaco.Environment;
 		shell?: Readonly<{
 			platform: "macos" | "windows";
 			titleBar: Readonly<{
@@ -73,7 +67,6 @@ function showWorkspace(
 	const oldQueries = queries;
 	if (previous) {
 		client.fleetView.inherit(previous.fleetView);
-		closeDocumentModels();
 	}
 	const queryClient = createServerQueryClient();
 	queries = queryClient;

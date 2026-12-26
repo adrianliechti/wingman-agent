@@ -1,6 +1,5 @@
-import { ListTree, Search } from "lucide-react";
+import { FoldVertical, List, Search } from "lucide-react";
 import { Activity, type ReactNode, useState } from "react";
-import { createPortal } from "react-dom";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { useNarrowPanel } from "../hooks/useNarrowPanel";
 import type { WorkspaceTab } from "../mainLayout";
@@ -20,9 +19,10 @@ function navigatorFor(tab?: WorkspaceTab): NavigatorView | undefined {
 	}
 }
 
-/** Each explorer can take the whole workspace, or sit beside its document.
- * Keep the same tree and change list when switching between the two, so a
- * selection doesn't clear expanded folders, searches or the commit message.
+/** An explorer sits beside its document, or takes the whole workspace when it
+ * has none or there is no room for both. Keep the same tree and change list
+ * throughout, so a selection doesn't clear expanded folders, searches or the
+ * commit message.
  */
 export function WorkspaceBody({
 	tab,
@@ -30,28 +30,34 @@ export function WorkspaceBody({
 	files,
 	changes,
 	children,
-	fileToolbar,
 	documentActions,
 	searching,
 	onSearch,
 	onBrowse,
+	onCollapseFolders,
 }: {
 	tab?: WorkspaceTab;
 	position: "left" | "right";
 	files: ReactNode;
 	changes: ReactNode;
 	children: ReactNode;
-	fileToolbar: HTMLElement | null;
 	documentActions?: ReactNode;
 	searching: boolean;
 	onSearch: (open: boolean) => void;
 	onBrowse: (view: NavigatorView) => void;
+	onCollapseFolders: () => void;
 }) {
 	const [ref, narrow] = useNarrowPanel(520);
 	const [hidden, setHidden] = useState({ files: false, changes: false });
 	const view = navigatorFor(tab);
-	const browsing = !!view && (tab?.type === view || tab?.type === "compare");
-	const alongside = !!view && !browsing && !narrow && !hidden[view];
+	// Files keeps its tree beside the empty document; Changes has its own list.
+	const browsing =
+		!!view &&
+		(tab?.type === "changes" ||
+			tab?.type === "compare" ||
+			(tab?.type === "files" && narrow));
+	const alongside =
+		!!view && !browsing && !narrow && (tab?.type === "files" || !hidden[view]);
 	const showList = browsing || alongside;
 	const listName = view === "files" ? "file tree" : "change list";
 	const toggleLabel = `${alongside ? "Hide" : "Show"} ${listName}`;
@@ -60,7 +66,7 @@ export function WorkspaceBody({
 	const searchLabel = searchVisible
 		? "Close workspace search"
 		: "Search in files";
-	const listToggle = view && !browsing && (
+	const listToggle = view && !browsing && tab?.type !== "files" && (
 		<button
 			type="button"
 			className="toolbar-button"
@@ -72,7 +78,7 @@ export function WorkspaceBody({
 				else setHidden((current) => ({ ...current, [view]: !current[view] }));
 			}}
 		>
-			<ListTree size={16} />
+			<List size={16} />
 		</button>
 	);
 	const list = (
@@ -82,9 +88,9 @@ export function WorkspaceBody({
 			data-workspace-list={view}
 			data-panel-side={position}
 			data-pane-visible={showList}
-			minSize="218px"
+			minSize="190px"
 			maxSize="55%"
-			defaultSize="250px"
+			defaultSize="232px"
 			groupResizeBehavior="preserve-pixel-size"
 			className={`overflow-hidden ${alongside ? (left ? "border-r border-border-subtle" : "border-l border-border-subtle") : ""}`}
 		>
@@ -113,16 +119,8 @@ export function WorkspaceBody({
 			className="flex min-w-0 flex-col overflow-hidden"
 		>
 			{view === "changes" && !browsing && (
-				<div className="flex h-10 shrink-0 items-center gap-1 border-b border-border-subtle px-2 text-[12px] text-fg-muted">
-					<span
-						className="min-w-0 flex-1 truncate pl-1.5"
-						dir="auto"
-						title={tab?.path ?? tab?.label}
-					>
-						{tab?.path?.startsWith("untitled:")
-							? tab.label
-							: (tab?.path ?? tab?.label)}
-					</span>
+				<div className="view-toolbar">
+					<DocumentName tab={tab} />
 					{listToggle}
 				</div>
 			)}
@@ -132,38 +130,70 @@ export function WorkspaceBody({
 		</Panel>
 	);
 	return (
-		<Group
-			id="workspace-layout"
-			orientation="horizontal"
-			elementRef={ref}
-			className="pane-group h-full min-w-0 overflow-hidden"
-			data-split={alongside}
-			disabled={!alongside}
-		>
-			{view === "files" &&
-				fileToolbar &&
-				createPortal(
-					<>
+		<div ref={ref} className="flex h-full min-w-0 flex-col overflow-hidden">
+			{view === "files" && (
+				<div className="view-toolbar" data-view-toolbar>
+					<DocumentName tab={tab} />
+					{documentActions}
+					<button
+						type="button"
+						className="toolbar-button"
+						title={searchLabel}
+						aria-label={searchLabel}
+						aria-pressed={searchVisible}
+						aria-keyshortcuts="Control+Shift+F Meta+Shift+F"
+						onClick={() => {
+							if (!showList) onBrowse("files");
+							onSearch(!searchVisible);
+						}}
+					>
+						<Search size={16} />
+					</button>
+					{showList && !searchVisible && (
 						<button
 							type="button"
-							className="toolbar-button aria-pressed:bg-bg-hover aria-pressed:text-fg"
-							title={searchLabel}
-							aria-label={searchLabel}
-							aria-pressed={searchVisible}
-							aria-keyshortcuts="Control+Shift+F Meta+Shift+F"
-							onClick={() => {
-								if (!showList) onBrowse("files");
-								onSearch(!searchVisible);
-							}}
+							className="toolbar-button"
+							title="Collapse all folders"
+							aria-label="Collapse all folders"
+							onClick={onCollapseFolders}
 						>
-							<Search size={16} />
+							<FoldVertical size={16} />
 						</button>
-						{documentActions}
-						{listToggle}
-					</>,
-					fileToolbar,
-				)}
-			{left ? [list, divider, content] : [content, divider, list]}
-		</Group>
+					)}
+					{listToggle}
+				</div>
+			)}
+			<Group
+				id="workspace-layout"
+				orientation="horizontal"
+				className="pane-group min-h-0 min-w-0 flex-1 overflow-hidden"
+				data-split={alongside}
+				disabled={!alongside}
+			>
+				{left ? [list, divider, content] : [content, divider, list]}
+			</Group>
+		</div>
+	);
+}
+
+function DocumentName({ tab }: { tab?: WorkspaceTab }) {
+	const path = tab?.path;
+	const slash = path?.lastIndexOf("/") ?? -1;
+	return (
+		<span
+			className="flex min-w-0 flex-1 items-baseline gap-1.5"
+			title={path ?? tab?.label}
+		>
+			{tab?.type !== "files" && (
+				<span className="max-w-full shrink-0 truncate" dir="auto">
+					{path?.slice(slash + 1) ?? tab?.label}
+				</span>
+			)}
+			{slash > 0 && (
+				<span className="min-w-0 truncate text-[12px] text-fg-dim">
+					{path?.slice(0, slash)}
+				</span>
+			)}
+		</span>
 	);
 }

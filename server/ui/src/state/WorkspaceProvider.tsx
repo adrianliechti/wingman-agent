@@ -53,7 +53,7 @@ export function WorkspaceProvider({
 					className="fixed bottom-4 left-1/2 z-[150] flex max-w-lg -translate-x-1/2 items-center gap-4 rounded-lg border border-border bg-bg-elevated p-4 text-sm text-fg shadow-xl"
 				>
 					<span>
-						This workspace was reopened. Copy any unsaved edits before
+						This workspace was reopened. Copy any unsent messages before
 						reloading.
 					</span>
 					<button

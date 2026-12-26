@@ -4,7 +4,6 @@ import { Tab } from "./Tab";
 
 export function TabStrip({
 	tabs,
-	dirtyPaths,
 	activeTabId,
 	dragTabId,
 	onActivate,
@@ -16,7 +15,6 @@ export function TabStrip({
 	onDropTab,
 }: {
 	tabs: WorkspaceTab[];
-	dirtyPaths: ReadonlySet<string>;
 	activeTabId: string;
 	dragTabId: string | null;
 	onActivate: (tab: WorkspaceTab) => void;
@@ -118,9 +116,6 @@ export function TabStrip({
 						label={tab.label}
 						active={tab.id === activeTabId}
 						preview={!!tab.preview}
-						dirty={
-							tab.type === "file" && !!tab.path && dirtyPaths.has(tab.path)
-						}
 						position={index}
 						count={tabs.length}
 						onActivate={() => onActivate(tab)}

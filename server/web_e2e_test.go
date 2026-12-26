@@ -287,6 +287,8 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 			m.handleSteer(w, r)
 		case strings.Contains(string(body), "pick a color"):
 			m.handleElicit(w, body)
+		case strings.Contains(string(body), "explain this selected line") && strings.Contains(string(body), "editable.txt:1") && strings.Contains(string(body), "original"):
+			emitE2ETextResponse(w, "msg_line", "Received line context.")
 		case strings.Contains(string(body), "render markdown"):
 			emitE2ETextResponse(w, "msg_markdown", "# Migration result\n\n- [x] Streaming\n\n| Language | Status |\n| --- | --- |\n| Go | ready |\n\n```go\npackage main\n\nfunc main() { println(\"ok\") }\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\n```mermaid\nC4Context\n    Person(dev, \"Developer\", \"Uses the app\")\n    System(app, \"Application\", \"Does useful work\")\n    Rel(dev, app, \"Uses\")\n```\n\nMath stays literal: $x^2$.\n\n[Documentation](https://example.com/docs)")
 		default:
@@ -406,7 +408,6 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 		StaticFS = os.DirFS(dir)
 		t.Cleanup(func() { StaticFS = previous })
 	}
-	useInstalledGopls(t)
 	workDir := t.TempDir()
 	if err := os.WriteFile(
 		filepath.Join(workDir, "theme-preview.html"),
@@ -460,20 +461,6 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	if err := os.WriteFile(
 		filepath.Join(workDir, "completion.go"),
 		[]byte("package main\n"),
-		0o644,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(workDir, "organize-imports.go"),
-		[]byte("package main\n"),
-		0o644,
-	); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(
-		filepath.Join(workDir, "standalone-diagnostics.tsx"),
-		[]byte("import { createRoot } from \"react-dom/client\";\nconst view = <main>Hello</main>;\ncreateRoot(document.body).render(view);\n"),
 		0o644,
 	); err != nil {
 		t.Fatal(err)

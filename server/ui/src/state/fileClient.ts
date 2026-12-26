@@ -1,6 +1,6 @@
 import type { AHPConnection } from "./ahpConnection.ts";
 import { fetchJSON, fetchOK } from "../api/http.ts";
-import { lspSourceScheme, type LSPClient } from "./lspClient.ts";
+
 import type { FileContent, FileEntry } from "../types/protocol.ts";
 import type { ContentEncoding } from "@microsoft/agent-host-protocol";
 
@@ -35,10 +35,9 @@ export async function contentRevision(text: string): Promise<string> {
 }
 export class FileClient {
 	readonly ahp: AHPConnection;
-	readonly lsp: LSPClient;
-	constructor(ahp: AHPConnection, lsp: LSPClient) {
+
+	constructor(ahp: AHPConnection) {
 		this.ahp = ahp;
-		this.lsp = lsp;
 	}
 	async uri(path: string) {
 		await this.ahp.ready();
@@ -79,21 +78,10 @@ export class FileClient {
 	}
 	async read(
 		path: string,
-		external = false,
 		signal?: AbortSignal,
+		previous?: FileContent,
 	): Promise<FileContent> {
 		signal?.throwIfAborted();
-		if (external) {
-			const uri = path.startsWith(`${lspSourceScheme}:`)
-				? path
-				: absoluteFileURI(path);
-			const result = await this.lsp.connection.request<{ text: string }>(
-				"workspace/textDocumentContent",
-				{ uri },
-				signal,
-			);
-			return textFile(path, result.text);
-		}
 		const uri = await this.uri(path);
 		const metadata = await this.ahp.request("resourceResolve", {
 			channel: rootChannel,
@@ -101,6 +89,12 @@ export class FileClient {
 		});
 		signal?.throwIfAborted();
 		if (metadata.type !== "file") throw new Error("Resource is not a file");
+		if (
+			metadata.etag &&
+			previous?.path === path &&
+			previous.revision === metadata.etag
+		)
+			return previous;
 		const mime = metadata.contentType ?? "application/octet-stream";
 		if (
 			(metadata.size ?? 0) > 16 * 1024 * 1024 ||
@@ -216,13 +210,6 @@ export class FileClient {
 		});
 	}
 }
-export function absoluteFileURI(path: string) {
-	const normalized = path.replaceAll("\\", "/");
-	const pathname = /^[A-Za-z]:\//.test(normalized)
-		? `/${normalized}`
-		: normalized;
-	return `file://${pathname.split("/").map(encodeURIComponent).join("/")}`;
-}
 async function textFile(path: string, content: string): Promise<FileContent> {
 	return {
 		path,
@@ -237,8 +224,8 @@ const languages: Record<string, string> = {
 	".go": "go",
 	".js": "javascript",
 	".ts": "typescript",
-	".tsx": "typescript",
-	".jsx": "javascript",
+	".tsx": "tsx",
+	".jsx": "jsx",
 	".py": "python",
 	".rs": "rust",
 	".java": "java",
@@ -269,8 +256,8 @@ const languages: Record<string, string> = {
 	".sql": "sql",
 	".md": "markdown",
 	".markdown": "markdown",
-	".mmd": "plaintext",
-	".mermaid": "plaintext",
+	".mmd": "mermaid",
+	".mermaid": "mermaid",
 	".toml": "toml",
 	".ini": "ini",
 	".cfg": "ini",

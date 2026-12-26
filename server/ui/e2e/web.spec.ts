@@ -1,16 +1,7 @@
 import { mockWorkspace } from "./workspaceFixture.ts";
-import {
-	readSavedFile,
-	writeSavedFile,
-	createSavedFile,
-} from "./fileFixture.ts";
+import { readSavedFile } from "./fileFixture.ts";
 import { loseFirstInputReceipt } from "./ahpFaults.ts";
 import { mockGit } from "./gitFixture.ts";
-import {
-	mockLanguage,
-	waitLanguageResult,
-	probeLanguageCapabilities,
-} from "./lspFixture.ts";
 import { ahpFixture, mockResource, waitResource } from "./ahpFixture.ts";
 import { canonicalChatURI, emptySession } from "../src/state/sessionStore.ts";
 import type {
@@ -18,15 +9,8 @@ import type {
 	PendingPrompt,
 	PendingTurnInput,
 } from "../src/types/session.ts";
-import {
-	expect,
-	test,
-	type APIRequestContext,
-	type Locator,
-	type Page,
-} from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
-import { createHash } from "node:crypto";
 import { readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -410,17 +394,6 @@ async function openSessions(page: Page) {
 	await expect(sessionsPanel(page)).toBeVisible();
 }
 
-async function resetCompletionFile(_request: APIRequestContext) {
-	// Browser contexts are isolated, but these tests share the saved workspace.
-	const original = await readSavedFile("completion.go");
-	expect(original.ok()).toBeTruthy();
-	const { revision } = await original.json();
-	const reset = await writeSavedFile({
-		data: { path: "completion.go", content: "package main\n", revision },
-	});
-	expect(reset.ok()).toBeTruthy();
-}
-
 async function openWorkspaceMenu(page: Page) {
 	await page
 		.getByRole("tree", { name: "Workspace files" })
@@ -559,7 +532,7 @@ test("reveals scrollbars only for direct user scrolling", async ({ page }) => {
 	await expect(history).not.toHaveClass(/scrollbar-active/, { timeout: 2_000 });
 });
 
-test("keeps diagrams and their follow-up answer visible in a finished turn", async ({
+test("keeps diagram source and their follow-up answer visible in a finished turn", async ({
 	page,
 }) => {
 	const id = "multipart-answer";
@@ -594,14 +567,9 @@ test("keeps diagrams and their follow-up answer visible in a finished turn", asy
 	await sessionRow(page, id).click();
 	for (const entryId of ["flowchart-answer", "sequence-answer"]) {
 		const diagram = page.locator(
-			`[data-entry-id="${entryId}"] [data-mermaid-preview] img`,
+			`[data-entry-id="${entryId}"] [data-language="mermaid"] code`,
 		);
 		await expect(diagram).toBeVisible();
-		await expect
-			.poll(() =>
-				diagram.evaluate((image: HTMLImageElement) => image.naturalWidth),
-			)
-			.toBeGreaterThan(0);
 	}
 	await expect(page.locator('[data-entry-id="summary-answer"]')).toContainText(
 		"The flowchart and sequence diagram are shown above.",
@@ -744,11 +712,14 @@ test("the session is always present and workspace tabs close independently", asy
 	const file = tabs.getByRole("tab", { name: /^editable\.txt/ });
 	await expect(file).toBeVisible();
 	await expect(input).toBeVisible();
-	const editor = page.locator(".monaco-editor").first();
-	await expect(editor).toBeVisible();
-	expect((await editor.boundingBox())!.x).toBeGreaterThan(
+	const viewer = page.locator("[data-source-view]").first();
+	await expect(viewer).toBeVisible();
+	expect((await viewer.boundingBox())!.x).toBeGreaterThan(
 		(await input.boundingBox())!.x,
 	);
+	await expect(tabs.getByRole("tab")).toHaveCount(1);
+	await openView(page, "Changes");
+	await expect(tabs.getByRole("tab")).toHaveCount(2);
 	await file.click({ button: "right" });
 	await page
 		.getByRole("menuitem", { name: "Close Others", exact: true })
@@ -784,9 +755,9 @@ test("reuses and promotes preview tabs while browsing files", async ({
 	await expect(completionTab).toHaveAttribute("data-tab-preview", "true");
 	await expect(tabs).toHaveCount(initialTabs + 1);
 
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
+	const viewer = page.locator("[data-source-view]");
+	await expect(viewer).toBeVisible();
+	await completionTab.dblclick();
 	await expect(completionTab).not.toHaveAttribute("data-tab-preview", "true");
 
 	await themeFile.click();
@@ -867,7 +838,7 @@ test("switches a single session from the list while keeping the workspace", asyn
 	await page.getByRole("button", { name: "An unsent draft" }).click();
 	await expect(input).toHaveValue("An unsent draft");
 	await expect(page.locator("[data-session-title]")).toHaveCount(0);
-	await expect(page.getByRole("tab")).toHaveCount(2);
+	await expect(page.getByRole("tab")).toHaveCount(1);
 });
 test("a slow session switch keeps the current chat and a later choice wins", async ({
 	page,
@@ -1301,7 +1272,7 @@ test.describe("desktop windows", () => {
 		});
 		await expect(result).toBeVisible();
 		await expect(
-			page.getByRole("button", { name: /Changed 1 file.*\+1.*−0/ }),
+			page.getByRole("button", { name: /Changed 1 file.*\+1/ }),
 		).toBeVisible();
 		await expect(
 			page.getByRole("button", { name: "Browse files in Session files" }),
@@ -1325,7 +1296,7 @@ test.describe("desktop windows", () => {
 		expect(new URL(page.url()).searchParams.get("project")).toBe(
 			pathToFileURL(folders[0]).href,
 		);
-		await page.getByRole("button", { name: /Changed 1 file.*\+1.*−0/ }).click();
+		await page.getByRole("button", { name: /Changed 1 file.*\+1/ }).click();
 		await expect(
 			page
 				.getByRole("region", { name: "Turn changes" })
@@ -1500,7 +1471,7 @@ test("new ACP chats load mode and model before the first message", async ({
 
 for (const action of [
 	"keep composing",
-	"open an editor",
+	"open a file",
 	"switch session",
 	"send early",
 ] as const) {
@@ -2042,20 +2013,6 @@ test("stages and unstages the whole list once and keeps the header flush while s
 		staged = route.params.operationId === "stage";
 		await route.fulfill({ json: {} });
 	});
-	await page.route("**/api/workspace/insights", (route) =>
-		route.fulfill({
-			json: {
-				commits: 8,
-				total_authors: 2,
-				weeks: [],
-				author_weeks: [],
-				authors: [],
-				punch: [],
-				modules: [],
-				churn: [],
-			},
-		}),
-	);
 	await composer(page);
 	await openView(page, "Changes");
 	const list = page.locator("[data-change-list]");
@@ -2075,12 +2032,9 @@ test("stages and unstages the whole list once and keeps the header flush while s
 	await expect(header).toHaveCSS("background-color", /^rgb\(/);
 	const message = page.getByRole("textbox", { name: "Commit message" });
 	await message.fill("Keep this commit draft");
-	await page.getByRole("button", { name: "Open insights" }).click();
-	await expect(page.getByRole("region", { name: "Insights" })).toContainText(
-		"8 commits",
-	);
-	await expect(page.getByRole("tab", { name: /^Insights/ })).toHaveCount(0);
-	await page.getByRole("button", { name: "Back to changes" }).click();
+	await openView(page, "Files");
+	await expect(list).toBeHidden();
+	await openView(page, "Changes");
 	await expect(message).toHaveValue("Keep this commit draft");
 	await expect
 		.poll(async () => await list.evaluate((el) => el.scrollTop))
@@ -2113,7 +2067,7 @@ test("uses each Git status slot for its stage action", async ({ page }) => {
 				files: [
 					{
 						path: "src/staged.ts",
-						index_status: "M",
+						index_status: "A",
 						worktree_status: "",
 						staged: true,
 						changed: false,
@@ -2148,39 +2102,33 @@ test("uses each Git status slot for its stage action", async ({ page }) => {
 	await expect(branches).toBeHidden();
 
 	for (const entry of [
-		{ path: "src/staged.ts", action: "Unstage" },
-		{ path: "src/changed.ts", action: "Stage" },
+		{ path: "src/staged.ts", action: "Unstage", letter: "A" },
+		{ path: "src/changed.ts", action: "Stage", letter: "" },
 	]) {
 		const row = page.locator(`[data-change-row="${entry.path}"]`);
 		const status = row.locator("[data-change-status]");
 		const action = row.locator("[data-change-action]");
 		const directory = row.locator("[data-change-directory]");
-		const statusBox = await status.boundingBox();
+		const slot = row.getByRole("button", {
+			name: `${entry.action} ${entry.path}`,
+		});
 
 		await expect(row).toBeVisible();
-		await expect(status).toHaveText("M");
-		await expect(status).toBeVisible();
+		await expect(status).toHaveText(entry.letter);
 		await expect(action).not.toBeVisible();
-		await expect(
-			row.getByRole("button", { name: `${entry.action} ${entry.path}` }),
-		).toBeVisible();
-		await expect(row.locator("[data-change-content]")).toHaveCSS(
-			"padding-right",
-			"12px",
-		);
+		await expect(slot).toBeVisible();
+		const slotBox = await slot.boundingBox();
 
 		await row.hover();
 		await expect(status).not.toBeVisible();
 		await expect(action).toBeVisible();
 		await expect(directory).toBeVisible();
 		const actionBox = await action.boundingBox();
-		expect(statusBox).not.toBeNull();
+		expect(slotBox).not.toBeNull();
 		expect(actionBox).not.toBeNull();
 		expect(
 			Math.abs(
-				actionBox!.x +
-					actionBox!.width / 2 -
-					(statusBox!.x + statusBox!.width / 2),
+				actionBox!.x + actionBox!.width / 2 - (slotBox!.x + slotBox!.width / 2),
 			),
 		).toBeLessThanOrEqual(1);
 	}
@@ -2420,7 +2368,7 @@ test("compares branches and commits in a main content tab", async ({
 		});
 	});
 
-	await composer(page);
+	const comparisonComposer = await composer(page);
 	await openView(page, "Changes");
 
 	await page.getByTitle("feature", { exact: true }).click();
@@ -2464,7 +2412,45 @@ test("compares branches and commits in a main content tab", async ({
 	await expect
 		.poll(() => page.locator("[data-compare-file]").count())
 		.toBeLessThan(16);
-	await expect(virtualList.locator(".monaco-diff-editor")).toHaveCount(0);
+	const deleted = virtualList.locator(
+		'[data-code-rows="src/deleted.ts"] [data-diff-line="remove"]',
+	);
+	await deleted.hover();
+	await deleted.getByRole("button", { name: "Add comment on line 1" }).click();
+	const field = page.getByRole("textbox", {
+		name: "Tell Wingman what to change",
+	});
+	await expect(field).toBeFocused();
+	await expect(
+		virtualList.getByText("Line 1 · removed · src/deleted.ts"),
+	).toBeVisible();
+	await field.fill("Restore this line");
+	await field.click({ trial: true });
+	await expect
+		.poll(async () => {
+			const next = await page
+				.locator('[data-compare-file="src/renamed.ts"]')
+				.boundingBox();
+			const input = await field.boundingBox();
+			return !!next && !!input && next.y > input.y + input.height;
+		})
+		.toBe(true);
+	await page.screenshot({ path: test.info().outputPath("diff-comment.png") });
+	await virtualList.evaluate((element) => {
+		element.scrollTop = element.scrollHeight;
+	});
+	await expect(deleted).toHaveCount(0);
+	await virtualList.evaluate((element) => {
+		element.scrollTop = 0;
+	});
+	await expect(field).toHaveValue("Restore this line");
+	await field.press("Escape");
+	await expect(field).toHaveCount(0);
+	await deleted.locator("[data-line-text]").click({ button: "right" });
+	await page.getByRole("menuitem", { name: "Attach as context" }).click();
+	await expect(comparisonComposer).toHaveValue(
+		/src\/deleted.ts:1 \(comparison, removed lines, original version\)[\s\S]*old/,
+	);
 	for (let index = 0; index < 20; index++) {
 		await virtualList.evaluate(
 			(element, scrollToEnd) => {
@@ -2528,11 +2514,11 @@ test("compares branches and commits in a main content tab", async ({
 		.toBe(1);
 
 	const historyToggle = page.getByRole("button", {
-		name: "History",
+		name: "Commits",
 		exact: true,
 	});
 	await historyToggle.click();
-	await expect(historyToggle).toHaveText("History");
+	await expect(historyToggle).toHaveText("Commits");
 	await expect(page.getByText("Unreferenced work")).toBeVisible();
 	await expect.poll(() => historyQueries.length).toBeGreaterThan(0);
 	expect(
@@ -2835,7 +2821,7 @@ test("shows file actions above panel clipping", async ({ page }) => {
 	const folderMenu = page.getByRole("menu", { name: "Actions for nested" });
 	await expect(
 		folderMenu.getByRole("menuitem", { name: "New File…" }),
-	).toBeVisible();
+	).toHaveCount(0);
 	await expect(
 		folderMenu.getByRole("menuitem", { name: "New Folder…" }),
 	).toBeVisible();
@@ -2844,43 +2830,13 @@ test("shows file actions above panel clipping", async ({ page }) => {
 	const workspaceMenu = await openWorkspaceMenu(page);
 	await expect(
 		workspaceMenu.getByRole("menuitem", { name: "New File…" }),
-	).toBeVisible();
+	).toHaveCount(0);
 	await expect(
 		workspaceMenu.getByRole("menuitem", { name: "New Folder…" }),
 	).toBeVisible();
 });
 
-test("background file refresh preserves the language server's unsaved buffer", async ({
-	page,
-}) => {
-	await ahpFixture(page);
-	await writeFile(workspacePath("review-lsp.txt"), "on disk\n");
-	const events: { event: string; path: string; content: string }[] = [];
-	await mockLanguage(page, /textDocument\/did/, async (route) => {
-		events.push(route.presentation());
-		await route.fulfill({ status: 204 });
-	});
-	await composer(page);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: "review-lsp.txt" }).click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.insertText("unsaved change");
-	await expect.poll(() => events.at(-1)?.content).toContain("unsaved change");
-	const refresh = waitResource(page, "resourceRead", "review-lsp.txt", true);
-	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-	await refresh;
-	// Allow the document refresh and debounced LSP queue to finish.
-	await page.waitForTimeout(250);
-	expect(events.at(-1)?.content).toContain("unsaved change");
-	await expect(
-		page.getByRole("tab", { name: /review-lsp.txt/ }),
-	).toHaveAttribute("aria-label", /unsaved changes/);
-});
-
-test("renaming a file while it loads completes the editor at its new path", async ({
+test("renaming a file while it loads loads the viewer at its new path", async ({
 	page,
 }) => {
 	await writeFile(workspacePath("review-loading.txt"), "loaded after rename\n");
@@ -2913,149 +2869,19 @@ test("renaming a file while it loads completes the editor at its new path", asyn
 		page.getByRole("tab", { name: /review-loaded.txt/ }),
 	).toBeVisible();
 	releaseRead();
-	await expect(page.locator(".monaco-editor .view-lines")).toContainText(
+	await expect(page.locator("[data-code-rows]")).toContainText(
 		"loaded after rename",
 	);
 });
 
-test("saving preserves edits made while the write is pending", async ({
-	page,
-}) => {
-	await writeFile(workspacePath("review-save.txt"), "original\n");
-	let releaseWrite!: () => void;
-	const held = new Promise<void>((resolve) => {
-		releaseWrite = resolve;
-	});
-	let writes = 0;
-	await mockResource(page, "resourceWrite", async (route) => {
-		writes++;
-		const response = await route.fetch();
-		if (writes === 1) await held;
-		await route.fulfill({ response });
-	});
-	const events: { event: string; content: string }[] = [];
-	await mockLanguage(page, /textDocument\/did/, async (route) => {
-		events.push(route.presentation());
-		await route.fulfill({ status: 204 });
-	});
-	await composer(page);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: "review-save.txt" }).click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.insertText("first edit");
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect.poll(() => writes).toBe(1);
-	await page.keyboard.insertText(" and newer edit");
-	await expect.poll(() => events.at(-1)?.content).toContain("newer edit");
-	await page.keyboard.press("ControlOrMeta+S");
-	releaseWrite();
-	await expect
-		.poll(() => events.filter((event) => event.event === "save").length)
-		.toBeGreaterThan(0);
-	await expect.poll(() => events.at(-1)?.content).toContain("newer edit");
-	const tab = page.getByRole("tab", { name: /review-save.txt/ });
-	await expect(tab).toHaveAttribute("aria-label", /unsaved changes/);
-	await expect(
-		page.getByRole("dialog", { name: "Overwrite newer file?" }),
-	).toHaveCount(0);
-	expect(writes).toBe(1);
-	const firstSave = await (await readSavedFile("review-save.txt")).json();
-	expect(firstSave.content).toBe("original\nfirst edit");
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect(tab).not.toHaveAttribute("aria-label", /unsaved changes/);
-	const finalSave = await (await readSavedFile("review-save.txt")).json();
-	expect(finalSave.content).toContain("and newer edit");
-});
-
-test("creates, saves, refreshes, and protects files changed on disk", async ({
+test("moves and copies files and creates folders in the file tree", async ({
 	page,
 }) => {
 	await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
 	await composer(page);
+	await writeFile(workspacePath("web-created.go"), "package main\n");
 	await openFiles(page);
-	let workspaceMenu = await openWorkspaceMenu(page);
-	await workspaceMenu.getByRole("menuitem", { name: "New File…" }).click();
-	const nameInput = page.getByRole("textbox", {
-		name: "New file name in workspace",
-	});
-	await nameInput.fill("web-created.go");
-	await nameInput.press("Enter");
-
-	await expect(
-		page.getByRole("tab", { name: /web-created\.go/ }),
-	).toBeVisible();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.insertText("package main\n\nfunc initialVersion() {}\n");
-	const createdTab = page.getByRole("tab", { name: /web-created\.go/ });
-	await expect(createdTab).toHaveAttribute("aria-label", /unsaved changes/);
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect(createdTab).not.toHaveAttribute("aria-label", /unsaved changes/);
-
-	let read = await readSavedFile("web-created.go");
-	expect(read.ok()).toBeTruthy();
-	let file = (await read.json()) as { content: string; revision: string };
-	expect(file.content).toContain("initialVersion");
-
-	const refreshedContent = "package main\n\nfunc refreshedFromDisk() {}\n";
-	await writeFile(workspacePath("web-created.go"), refreshedContent);
-	await expect(page.locator(".view-lines")).toContainText("refreshedFromDisk");
-
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.insertText("\nfunc localVersion() {}\n");
-	await expect(page.locator(".view-lines")).toContainText("localVersion");
-	await writeFile(
-		workspacePath("web-created.go"),
-		"package main\n\nfunc newerDiskVersion() {}\n",
-	);
-	const conflictBanner = page.getByText(
-		"This file changed on disk while you had unsaved edits.",
-	);
-	await expect(conflictBanner).toBeVisible();
-	await writeFile(workspacePath("web-created.go"), refreshedContent);
-	await expect(conflictBanner).not.toBeVisible();
-	await writeFile(
-		workspacePath("web-created.go"),
-		"package main\n\nfunc newerDiskVersion() {}\n",
-	);
-	await expect(conflictBanner).toBeVisible();
-
-	await editor.click();
-	await page.keyboard.press("ControlOrMeta+S");
-	const overwriteDialog = page.getByRole("dialog", {
-		name: "Overwrite newer file?",
-	});
-	await expect(overwriteDialog).toBeVisible();
-	await overwriteDialog.getByRole("button", { name: "Overwrite" }).click();
-	await expect(overwriteDialog).not.toBeVisible();
-
-	read = await readSavedFile("web-created.go");
-	file = (await read.json()) as { content: string; revision: string };
-	expect(file.content).toContain("localVersion");
-	expect(file.content).not.toContain("newerDiskVersion");
-
-	await page
-		.getByRole("treeitem", { name: "nested" })
-		.click({ button: "right" });
-	await page
-		.getByRole("menu", { name: "Actions for nested" })
-		.getByRole("menuitem", { name: "New File…" })
-		.click();
-	const nestedName = page.getByRole("textbox", {
-		name: "New file name in nested",
-	});
-	await nestedName.fill("child.go");
-	await nestedName.press("Enter");
-	await expect(page.getByRole("tab", { name: /child\.go/ })).toBeVisible();
-	const nestedRead = await readSavedFile("nested%2Fchild.go");
-	expect(nestedRead.ok()).toBeTruthy();
-
-	workspaceMenu = await openWorkspaceMenu(page);
+	const workspaceMenu = await openWorkspaceMenu(page);
 	await workspaceMenu.getByRole("menuitem", { name: "New Folder…" }).click();
 	const folderName = page.getByRole("textbox", {
 		name: "New folder name in workspace",
@@ -3099,17 +2925,10 @@ test("creates, saves, refreshes, and protects files changed on disk", async ({
 	await expect(
 		page.getByRole("tab", { name: /web-created\.go/ }),
 	).toHaveAttribute("aria-selected", "true");
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.type("\nfunc savedAfterMove() {}\n");
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect(
-		page.getByRole("tab", { name: /web-created\.go/ }),
-	).not.toHaveAttribute("aria-label", /unsaved changes/);
 	const movedRead = await readSavedFile("web-folder%2Fweb-created.go");
 	expect(movedRead.ok()).toBeTruthy();
 	expect(((await movedRead.json()) as { content: string }).content).toContain(
-		"savedAfterMove",
+		"package main",
 	);
 	const oldRead = await readSavedFile("web-created.go");
 	expect(oldRead.status()).toBe(404);
@@ -3137,537 +2956,15 @@ test("creates, saves, refreshes, and protects files changed on disk", async ({
 	);
 });
 
-test("uses Monaco's live buffer for automatic completion and parameter hints", async ({
-	page,
-}) => {
-	let completionContent = "";
-	let signatureContent = "";
-	await mockLanguage(page, "textDocument/completion", async (route) => {
-		const body = route.presentation() as { content?: string };
-		completionContent = body.content ?? "";
-		await route.fulfill({
-			json: {
-				isIncomplete: false,
-				items: [
-					{ label: "Done", kind: 2, detail: "func()", insertText: "Done" },
-				],
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/signatureHelp", async (route) => {
-		const body = route.presentation() as { content?: string };
-		signatureContent = body.content ?? "";
-		await route.fulfill({
-			json: {
-				signatures: [
-					{
-						label: "consume(name string, count int)",
-						parameters: [{ label: "name string" }, { label: "count int" }],
-					},
-				],
-				activeSignature: 0,
-				activeParameter: 0,
-			},
-		});
-	});
-
-	await composer(page);
-	const workspaceResponse = waitLanguageResult(
-		page,
-		"wingman/documentCapabilities",
-	);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	await workspaceResponse;
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click({ button: "right" });
-	const editorMenu = page.getByRole("menu", { name: "Editor actions" });
-	await expect(
-		editorMenu.getByRole("menuitem", { name: "Go to Definition" }),
-	).toBeEnabled();
-	await page.keyboard.press("Escape");
-	await editor.click();
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.type("ctx.");
-	await expect.poll(() => completionContent).toContain("ctx.");
-	await expect(page.locator(".suggest-widget:visible")).toContainText("Done");
-
-	await page.keyboard.press("Escape");
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.type("consume(");
-	await expect.poll(() => signatureContent).toContain("consume(");
-	await expect(page.locator(".parameter-hints-widget:visible")).toContainText(
-		"consume(name string, count int)",
-	);
-});
-
 test("syntax-highlights shell scripts without a language server", async ({
 	page,
 }) => {
 	await composer(page);
 	await openFiles(page);
 	await page.getByRole("treeitem", { name: /syntax-highlight\.sh/ }).click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await expect
-		.poll(async () =>
-			editor.locator(".view-lines").evaluate((lines) => {
-				const tokenClasses = new Set<string>();
-				for (const element of lines.querySelectorAll<HTMLElement>("span")) {
-					for (const name of element.classList) {
-						if (/^mtk\d+$/.test(name)) tokenClasses.add(name);
-					}
-				}
-				return tokenClasses.size;
-			}),
-		)
-		.toBeGreaterThan(1);
-});
-
-test("leaves TypeScript project diagnostics to the active language server", async ({
-	page,
-}) => {
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		await route.fulfill({
-			json: {
-				workspace_uri: "file:///workspace",
-				language_server: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		await route.fulfill({ json: [] });
-	});
-
-	await composer(page);
-	await openFiles(page);
-	await page
-		.getByRole("treeitem", { name: /standalone-diagnostics\.tsx/ })
-		.click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
 	await expect(
-		editor.locator(".squiggly-error, .squiggly-warning"),
-	).toHaveCount(0);
-});
-
-test("shows diagnostics that are ready only after the first pulls", async ({
-	page,
-}) => {
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		await route.fulfill({
-			json: {
-				workspace_uri: "file:///workspace",
-				language_server: true,
-			},
-		});
-	});
-	// The language server has no result while it starts; nothing edits the file meanwhile.
-	let firstPull = 0;
-	let pulls = 0;
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		pulls++;
-		firstPull ||= Date.now();
-		if (Date.now() - firstPull < 800) {
-			await route.fulfill({ status: 500 });
-			return;
-		}
-		await route.fulfill({
-			json: [
-				{
-					line: 1,
-					column: 1,
-					end_line: 1,
-					end_column: 6,
-					severity: "error",
-					message: "late problem",
-				},
-			],
-		});
-	});
-
-	await composer(page);
-	await openFiles(page);
-	await page
-		.getByRole("treeitem", { name: /standalone-diagnostics\.tsx/ })
-		.click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await expect(editor.locator(".squiggly-error")).not.toHaveCount(0);
-	expect(pulls).toBeGreaterThan(1);
-});
-
-test("shows one project-aware TypeScript hover", async ({ page }) => {
-	let hoverRequests = 0;
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		await route.fulfill({
-			json: {
-				workspace_uri: "file:///workspace",
-				language_server: true,
-				hover: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		await route.fulfill({ json: [] });
-	});
-	await mockLanguage(page, "textDocument/hover", async (route) => {
-		hoverRequests++;
-		await route.fulfill({
-			json: {
-				contents: '```typescript\nconst view: "Hello"\n```',
-			},
-		});
-	});
-
-	await composer(page);
-	await openFiles(page);
-	await page
-		.getByRole("treeitem", { name: /standalone-diagnostics\.tsx/ })
-		.click();
-	const line = page.locator(".view-line", { hasText: "const view" });
-	await expect(line).toBeVisible();
-	await line.hover({ position: { x: 48, y: 8 } });
-	const hover = page.locator(".monaco-hover:visible");
-	await expect(hover).toContainText('const view: "Hello"');
-	await expect.poll(() => hoverRequests).toBe(1);
-	await expect(hover.locator(".hover-row")).toHaveCount(1);
-});
-
-test("does not flash standalone diagnostics while the project LSP starts", async ({
-	page,
-}) => {
-	let capabilitiesRequested = false;
-	let releaseCapabilities = () => {};
-	const capabilitiesReady = new Promise<void>((resolve) => {
-		releaseCapabilities = resolve;
-	});
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		capabilitiesRequested = true;
-		await capabilitiesReady;
-		await route.fulfill({
-			json: {
-				workspace_uri: "file:///workspace",
-				language_server: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		await route.fulfill({ json: [] });
-	});
-
-	await composer(page);
-	await openFiles(page);
-	await page
-		.getByRole("treeitem", { name: /standalone-diagnostics\.tsx/ })
-		.click();
-	const diagnostics = page
-		.locator(".monaco-editor")
-		.locator(".squiggly-error, .squiggly-warning");
-	try {
-		await expect.poll(() => capabilitiesRequested).toBe(true);
-		await page.waitForTimeout(1000);
-		expect(await diagnostics.count()).toBe(0);
-	} finally {
-		releaseCapabilities();
-	}
-	await expect(diagnostics).toHaveCount(0);
-});
-
-test("save awaits LSP actions that add and remove Go imports", async ({
-	page,
-}) => {
-	let workspaceURI = "";
-	const sourceActions: string[] = [];
-	let releaseActions!: () => void;
-	const actionsHeld = new Promise<void>((resolve) => {
-		releaseActions = resolve;
-	});
-	let writes = 0;
-	await mockResource(page, "resourceWrite", async (route) => {
-		writes++;
-		await route.continue();
-	});
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		const response = await route.fetch();
-		const capabilities = (await response.json()) as Record<string, unknown>;
-		workspaceURI = String(capabilities.workspace_uri ?? "");
-		await route.fulfill({
-			response,
-			json: {
-				...capabilities,
-				language_server: true,
-				code_actions: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/codeAction", async (route) => {
-		const body = route.presentation() as {
-			content: string;
-			only?: string[];
-		};
-		const kind = body.only?.[0] ?? "";
-		if (kind) {
-			sourceActions.push(kind);
-			await actionsHeld;
-		}
-		const documentURI = `${workspaceURI.replace(/\/$/, "")}/completion.go`;
-		const edit =
-			kind === "source.addMissingImports"
-				? {
-						changes: {
-							[documentURI]: [
-								{
-									range: {
-										start: { line: 2, character: 0 },
-										end: { line: 2, character: 0 },
-									},
-									newText: 'import "fmt"\n',
-								},
-							],
-						},
-					}
-				: {
-						changes: {
-							[documentURI]: [
-								{
-									range: {
-										start: { line: 2, character: 0 },
-										end: { line: 4, character: 0 },
-									},
-									newText: 'import "fmt"\n',
-								},
-							],
-						},
-					};
-		await route.fulfill({
-			json: {
-				actions: [
-					{
-						title: kind,
-						kind,
-						edit,
-					},
-				],
-				documents: {
-					[documentURI]: {
-						path: "completion.go",
-						revision: createHash("sha256").update(body.content).digest("hex"),
-						exists: true,
-					},
-				},
-			},
-		});
-	});
-
-	await composer(page);
-	const workspaceResponse = waitLanguageResult(
-		page,
-		"wingman/documentCapabilities",
-	);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	await workspaceResponse;
-	const editor = page.locator(".monaco-editor").first();
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.insertText(
-		'package main\n\nimport "os"\n\nfunc main() { fmt.Println("ok") }\n',
-	);
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect.poll(() => sourceActions.length).toBe(1);
-	await page.keyboard.press("ControlOrMeta+S");
-	releaseActions();
-	await expect
-		.poll(() => sourceActions)
-		.toEqual(["source.addMissingImports", "source.organizeImports"]);
-	await expect(
-		page.getByRole("tab", { name: /completion\.go/ }),
-	).not.toHaveAttribute("aria-label", /unsaved changes/);
-	expect(writes).toBe(1);
-	const read = await readSavedFile("completion.go");
-	const saved = (await read.json()) as { content: string };
-	expect(saved.content).toContain('import "fmt"');
-	expect(saved.content).not.toContain('import "os"');
-});
-
-test("applies one command-driven quick action without moving the cursor", async ({
-	page,
-	request,
-}) => {
-	await resetCompletionFile(request);
-	let workspaceURI = "";
-	let invokedRequests = 0;
-	let commandExecutions = 0;
-	await mockLanguage(page, "wingman/documentCapabilities", async (route) => {
-		const response = await route.fetch();
-		const capabilities = (await response.json()) as Record<string, unknown>;
-		workspaceURI = String(capabilities.workspace_uri ?? "");
-		await route.fulfill({
-			response,
-			json: {
-				...capabilities,
-				language_server: true,
-				code_actions: true,
-			},
-		});
-	});
-	await mockLanguage(page, "textDocument/diagnostic", async (route) => {
-		await route.fulfill({
-			json: [
-				{
-					path: "completion.go",
-					line: 1,
-					column: 1,
-					end_line: 1,
-					end_column: 8,
-					severity: "warning",
-					message: "Generated marker is missing",
-					source: "test",
-				},
-			],
-		});
-	});
-	await mockLanguage(page, "textDocument/codeAction", async (route) => {
-		const body = route.presentation() as {
-			content: string;
-			trigger_kind?: number;
-			only?: string[];
-		};
-		if (body.only?.length) {
-			await route.fulfill({ json: { actions: [], documents: {} } });
-			return;
-		}
-		if (body.trigger_kind === 1) invokedRequests++;
-		await route.fulfill({
-			json: {
-				actions: [
-					{
-						title: "Add generated marker",
-						kind: "quickfix",
-						command: {
-							title: "Add generated marker",
-							command: "applyModCommand",
-							arguments: [],
-						},
-					},
-				],
-				documents: {},
-			},
-		});
-	});
-	await mockLanguage(page, "workspace/executeCommand", async (route) => {
-		commandExecutions++;
-		const body = route.presentation() as { content: string };
-		const documentURI = `${workspaceURI.replace(/\/$/, "")}/completion.go`;
-		await route.fulfill({
-			json: {
-				edits: [
-					{
-						label: "Add generated marker",
-						edit: {
-							changes: {
-								[documentURI]: [
-									{
-										range: {
-											start: { line: 0, character: 0 },
-											end: { line: 0, character: 0 },
-										},
-										newText: "// generated\n",
-									},
-								],
-							},
-						},
-						documents: {
-							[documentURI]: {
-								path: "completion.go",
-								revision: createHash("sha256")
-									.update(body.content)
-									.digest("hex"),
-								exists: true,
-							},
-						},
-					},
-				],
-			},
-		});
-	});
-
-	await composer(page);
-	const workspaceResponse = waitLanguageResult(
-		page,
-		"wingman/documentCapabilities",
-	);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	await workspaceResponse;
-	const editor = page.locator(".monaco-editor").first();
-	const packageLine = editor.locator(".view-line", { hasText: "package main" });
-	await expect(packageLine).toBeVisible();
-	await expect(editor.locator(".squiggly-warning")).toBeVisible();
-	await packageLine.click();
-	await page.keyboard.press("End");
-	await page.keyboard.press("ControlOrMeta+.");
-	await expect.poll(() => invokedRequests).toBe(1);
-	const actionRows = page
-		.locator(".action-widget:visible .monaco-list-row.action")
-		.filter({ hasText: "Add generated marker" });
-	await expect(actionRows).toHaveCount(1);
-	await page.keyboard.press("Enter");
-	await expect(editor.locator(".view-lines")).toContainText("// generated");
-	expect(commandExecutions).toBe(1);
-	await page.keyboard.insertText("X");
-	await expect(editor.locator(".view-lines")).toContainText("package mainX");
-	await expect(page.getByRole("tab", { name: /completion\.go/ })).toHaveCount(
-		1,
-	);
-	await expect(
-		page.getByRole("tab", { name: /completion\.go/ }),
-	).toHaveAttribute("aria-label", /unsaved changes/);
-
-	const beforeSave = await readSavedFile("completion.go");
-	expect(((await beforeSave.json()) as { content: string }).content).toBe(
-		"package main\n",
-	);
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect(
-		page.getByRole("tab", { name: /completion\.go/ }),
-	).not.toHaveAttribute("aria-label", /unsaved changes/);
-	const afterSave = await readSavedFile("completion.go");
-	expect(((await afterSave.json()) as { content: string }).content).toBe(
-		"// generated\npackage mainX\n",
-	);
-});
-
-test("save applies real gopls organize-imports edits", async ({ page }) => {
-	const capabilities = await probeLanguageCapabilities("organize-imports.go");
-
-	test.skip(
-		!capabilities.language_server || !capabilities.code_actions,
-		"gopls is not available in this environment",
-	);
-
-	await composer(page);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /organize-imports\.go/ }).click();
-	const editor = page.locator(".monaco-editor").first();
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.insertText(
-		'package main\n\nimport "os"\n\nfunc main() { fmt.Println("ok") }\n',
-	);
-	await page.keyboard.press("ControlOrMeta+S");
-	await expect
-		.poll(async () => {
-			const response = await readSavedFile("organize-imports.go");
-			return ((await response.json()) as { content: string }).content;
-		})
-		.toBe(
-			'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("ok") }\n',
-		);
+		page.locator("[data-code-rows] .th-keyword").first(),
+	).toBeVisible();
 });
 
 test("keeps the command palette mounted while filtering commands", async ({
@@ -4231,7 +3528,7 @@ test("a session opens a resizable workspace, enters fullscreen, and restores its
 		.toBeCloseTo(resized, 0);
 });
 
-test("keeps unsaved edits and the file tree while searching and switching workspace views", async ({
+test("keeps the open file and the file tree while searching and switching workspace views", async ({
 	page,
 }) => {
 	const input = await composer(page);
@@ -4243,15 +3540,12 @@ test("keeps unsaved edits and the file tree while searching and switching worksp
 	await folder.click();
 	await expect(folder).toHaveAttribute("aria-expanded", "true");
 	await tree.getByRole("treeitem", { name: "editable.txt" }).click();
-	const editor = page.locator(".monaco-editor").first();
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.insertText("keep-unsaved");
+	const viewer = page.locator("[data-source-view]").first();
 	const fileTab = page.getByRole("tab", {
-		name: /editable\.txt, unsaved changes/,
+		name: /editable\.txt/,
 	});
 	await expect(fileTab).toBeVisible();
-	const toolbar = page.locator("[data-titlebar-workspace]");
+	const toolbar = page.locator("[data-view-toolbar]");
 	await toolbar.getByRole("button", { name: "Hide file tree" }).click();
 	await expect(tree).toBeHidden();
 	await toolbar.getByRole("button", { name: "Show file tree" }).click();
@@ -4268,7 +3562,7 @@ test("keeps unsaved edits and the file tree while searching and switching worksp
 		list.getByRole("button", { name: /module example\.com\/wingman-e2e/ }),
 	).toBeVisible();
 	await expect(fileTab).toHaveAttribute("aria-selected", "true");
-	await expect(editor).toContainText("keep-unsaved");
+	await expect(viewer).toContainText("original");
 	await toolbar.getByRole("button", { name: "Close workspace search" }).click();
 	await expect(folder).toHaveAttribute("aria-expanded", "true");
 	await page.keyboard.press("Control+Alt+d");
@@ -4281,7 +3575,7 @@ test("keeps unsaved edits and the file tree while searching and switching worksp
 	await page.getByRole("button", { name: "Hide workspace" }).click();
 	await expect(input).toHaveValue("Keep this unsent message");
 	await openWorkspace(page);
-	await expect(editor).toContainText("keep-unsaved");
+	await expect(viewer).toContainText("original");
 	await expect(list).toHaveAttribute("data-panel-side", "right");
 	await page.keyboard.press("Control+Shift+f");
 	await expect(search).toBeFocused();
@@ -4506,7 +3800,7 @@ test("runs a coding tool and renders its result", async ({ page }) => {
 	await expect(usage).toHaveCount(0);
 
 	const changes = page.getByRole("region", { name: "Turn changes" });
-	await page.getByRole("button", { name: /Changed 1 file.*\+1.*−0/ }).click();
+	await page.getByRole("button", { name: /Changed 1 file.*\+1/ }).click();
 	await expect(changes.locator("[data-active-file-header]")).toHaveAttribute(
 		"data-compare-file",
 		"e2e-result.txt",
@@ -4546,23 +3840,13 @@ test("renders streaming Markdown with TanStack highlighting", async ({
 	const mermaidBlock = markdown
 		.locator('[data-markdown-code][data-language="mermaid"]')
 		.first();
-	await expect(mermaidBlock.locator("[data-mermaid-preview]")).toBeVisible();
-	await mermaidBlock
-		.getByRole("button", { name: "Show Mermaid source" })
-		.click();
 	await expect(mermaidBlock.locator("pre > code")).toBeVisible();
 	await expect(mermaidBlock).toContainText("graph TD; A-->B");
 
 	const c4Block = markdown
 		.locator('[data-markdown-code][data-language="mermaid"]')
 		.nth(1);
-	const c4Image = c4Block.locator("[data-mermaid-preview] img");
-	await expect(c4Image).toBeVisible();
-	await expect
-		.poll(() =>
-			c4Image.evaluate((image: HTMLImageElement) => image.naturalWidth),
-		)
-		.toBeGreaterThan(0);
+	await expect(c4Block.locator("code")).toContainText("C4Context");
 	await expect(c4Block.getByRole("alert")).toHaveCount(0);
 	await expect(markdown).toContainText("Math stays literal: $x^2$.");
 	await expect(
@@ -4830,7 +4114,7 @@ test("Scout browser shares the rendered tab only while open", async ({
 	const menu = await openWorkspaceMenuViews(page);
 	await menu.getByRole("menuitem", { name: "Browser", exact: true }).click();
 	const panel = page.getByRole("tabpanel", { name: "Browser" });
-	await expect(panel.getByText("Enter a URL to browse.")).toBeVisible();
+	await expect(panel.getByText("Type a URL to open a site.")).toBeVisible();
 	const address = panel.getByRole("textbox", { name: "Browser address" });
 	await address.fill(`${controlURL()}/scout-test`);
 	await address.press("Enter");
@@ -5044,7 +4328,6 @@ test("renders markdown files in a browser preview", async ({ page }) => {
 	await composer(page);
 	await openFiles(page);
 	await page.getByRole("treeitem", { name: /readme-preview\.md/ }).click();
-	await page.getByTitle("Show Markdown preview").click();
 
 	const preview = page.getByRole("article", {
 		name: "Preview of readme-preview.md",
@@ -5055,284 +4338,8 @@ test("renders markdown files in a browser preview", async ({ page }) => {
 	).toBeVisible();
 	await expect(preview.getByText("Rendered in the browser.")).toBeVisible();
 
-	await page.getByTitle("Show code editor").click();
-	await expect(page.locator(".monaco-editor")).toBeVisible();
-});
-
-test("uses Wingman's dynamic editor context menu", async ({
-	page,
-	request,
-}) => {
-	await resetCompletionFile(request);
-	await page.setViewportSize({ width: 640, height: 400 });
-	let definitionRequested = false;
-	await mockLanguage(page, "textDocument/definition", async (route) => {
-		definitionRequested = true;
-		await route.fulfill({ json: [] });
-	});
-	await composer(page);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	const editor = page.locator(".monaco-editor");
-	await editor.click();
-
-	for (const shortcut of ["F1", "Control+Shift+P"]) {
-		await page.keyboard.press(shortcut);
-		await expect(page.locator(".quick-input-widget")).not.toBeVisible();
-		const wingmanPalette = page.getByRole("dialog", {
-			name: "Command palette",
-		});
-		if (await wingmanPalette.isVisible()) await page.keyboard.press("Escape");
-	}
-
-	await editor.click({ button: "right" });
-	const menu = page.getByRole("menu", { name: "Editor actions" });
-	await expect(menu).toBeVisible();
-	for (const item of ["Undo", "Redo", "Cut", "Copy", "Paste"]) {
-		await expect(
-			menu.getByRole("menuitem", { name: item, exact: true }),
-		).toBeVisible();
-	}
-	for (const item of ["Toggle Line Comment", "Toggle Block Comment"]) {
-		const action = menu.getByRole("menuitem", { name: item, exact: true });
-		await expect(action).toBeVisible();
-		await expect(action).toBeEnabled();
-	}
-	for (const item of [
-		"Go to Definition",
-		"Go to Implementations",
-		"Find All References",
-	]) {
-		const action = menu.getByRole("menuitem", { name: item, exact: true });
-		await expect(action).toBeVisible();
-		await expect(action).toBeEnabled();
-	}
-	await expect(
-		menu.getByRole("menuitem", { name: "Go to Type Definition" }),
-	).toBeVisible();
-	await expect(
-		menu.getByRole("menuitem", { name: "Change All Occurrences" }),
-	).toBeVisible();
-	for (const item of [
-		"Peek Definition",
-		"Peek Type Definition",
-		"Peek Implementations",
-	]) {
-		await expect(
-			menu.getByRole("menuitem", { name: item, exact: true }),
-		).toHaveCount(0);
-	}
-
-	const editorMenuBox = await menu.boundingBox();
-	await page.keyboard.down("Alt");
-	for (const item of [
-		"Peek Definition",
-		"Peek Type Definition",
-		"Peek Implementations",
-		"Find All References",
-	]) {
-		const action = menu.getByRole("menuitem", { name: item, exact: true });
-		await expect(action).toBeVisible();
-		await expect(action).toBeEnabled();
-	}
-	await expect(
-		menu.getByRole("menuitem", { name: "Change All Occurrences" }),
-	).toBeVisible();
-	for (const item of [
-		"Go to Definition",
-		"Go to Type Definition",
-		"Go to Implementations",
-	]) {
-		await expect(
-			menu.getByRole("menuitem", { name: item, exact: true }),
-		).toHaveCount(0);
-	}
-	await expect.poll(() => menu.boundingBox()).toEqual(editorMenuBox);
-	await page.keyboard.up("Alt");
-	await expect(
-		menu.getByRole("menuitem", { name: "Go to Definition", exact: true }),
-	).toBeVisible();
-	await expect(
-		menu.getByRole("menuitem", { name: "Peek Definition", exact: true }),
-	).toHaveCount(0);
-	await expect(
-		page.getByRole("menuitem", { name: "Command Palette", exact: true }),
-	).toHaveCount(0);
-	await expectFloatingInViewport(page, menu, 4);
-	await expectFloatingNotScrollable(menu);
-
-	await menu
-		.getByRole("menuitem", { name: "Go to Definition", exact: true })
-		.click();
-	await expect.poll(() => definitionRequested).toBe(true);
-	const viewLines = editor.locator(".view-lines");
-	const packageLine = editor
-		.locator(".view-line")
-		.filter({ hasText: "package main" })
-		.first();
-	await packageLine.click();
-	await page.keyboard.press("Home");
-	await page.keyboard.press("Shift+F10");
-	await expect(menu).toBeVisible();
-
-	await menu
-		.getByRole("menuitem", { name: "Toggle Line Comment", exact: true })
-		.click();
-	await expect(viewLines).toContainText("// package main");
-
-	await packageLine.click();
-	await page.keyboard.press("Home");
-	await page.keyboard.press("Shift+F10");
-	await menu
-		.getByRole("menuitem", { name: "Toggle Line Comment", exact: true })
-		.click();
-	await expect(viewLines).not.toContainText("// package main");
-	await expect(viewLines).toContainText("package main");
-
-	await editor.focus();
-	await page.keyboard.press("ControlOrMeta+A");
-	await page.keyboard.press("Shift+F10");
-	await menu
-		.getByRole("menuitem", { name: "Toggle Block Comment", exact: true })
-		.click();
-	await expect(viewLines).toContainText(/\/\*\s*package\s+main/);
-	await expect(viewLines).toContainText(/\*\//);
-
-	await editor.focus();
-	await page.keyboard.press("Shift+F10");
-	await menu
-		.getByRole("menuitem", { name: "Toggle Block Comment", exact: true })
-		.click();
-	await expect(viewLines).not.toContainText(/\/\*|\*\//);
-	await expect(viewLines).toContainText("package main");
-});
-
-test("hands the editor selection to chat", async ({ page }) => {
-	await composer(page);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	const editor = page.locator(".monaco-editor").first();
-	const original = editor
-		.locator(".view-line", { hasText: "original" })
-		.first();
-	await expect(original).toBeVisible();
-	const selectOriginal = async () => {
-		await original.click();
-		await page.keyboard.press("Home");
-		await page.keyboard.press("Shift+End");
-	};
-
-	await selectOriginal();
-	await page.keyboard.press("Shift+F10");
-	const menu = page.getByRole("menu", { name: "Editor actions" });
-	await expect(menu.locator('[role="menuitem"]:enabled').first()).toBeFocused();
-	await page.keyboard.press("Escape");
-	await expect(menu).toBeHidden();
-	await expect(
-		editor.getByRole("textbox", { name: "Editor content", exact: true }),
-	).toBeFocused();
-	await page.keyboard.press("ControlOrMeta+K");
-	const palette = page.getByRole("dialog", { name: "Command palette" });
-	await expect(
-		palette.getByRole("option", { name: "Chat about this… Selected text" }),
-	).toBeVisible();
-	await palette
-		.getByRole("option", { name: "Chat about this… Selected text" })
-		.click();
-	const chatInput = page
-		.getByPlaceholder("Message Wingman…")
-		.filter({ visible: true });
-	await expect(chatInput).toBeVisible();
-	await expect(chatInput).toHaveValue(
-		/Help me with this selection from editable\.txt:1/,
-	);
-	await expect(chatInput).toHaveValue(/original/);
-	await expect(
-		page.locator("[data-chat-composer]").getByText("editable.txt", {
-			exact: true,
-		}),
-	).toBeVisible();
-});
-
-test("routes native File menu commands through shared file handling", async ({
-	page,
-}) => {
-	await page.addInitScript(() => {
-		const states: Array<{ command: string; enabled: boolean }> = [];
-		Reflect.set(window, "__shellCommandStates", states);
-		window.addEventListener("shell:command-state", (event) => {
-			states.push(
-				(event as CustomEvent<{ command: string; enabled: boolean }>).detail,
-			);
-		});
-	});
-	await composer(page);
-	const commandEnabled = (command: string) =>
-		page.evaluate((name) => {
-			const states = Reflect.get(window, "__shellCommandStates") as Array<{
-				command: string;
-				enabled: boolean;
-			}>;
-			return states.findLast((state) => state.command === name)?.enabled;
-		}, command);
-	await expect.poll(() => commandEnabled("save")).toBe(false);
-	await expect.poll(() => commandEnabled("save-as")).toBe(false);
-
-	await page.evaluate(() =>
-		window.dispatchEvent(
-			new CustomEvent("shell:command", { detail: "new-file" }),
-		),
-	);
-	await expect(page.getByRole("dialog", { name: "New File" })).toHaveCount(0);
-	await expect(page.getByRole("tab", { name: /Untitled/ })).toBeVisible();
-	await expect.poll(() => commandEnabled("save")).toBe(true);
-	await expect.poll(() => commandEnabled("save-as")).toBe(true);
-	const editor = page.locator(".monaco-editor");
-	await editor.click();
-	await page.keyboard.type("created through the File menu\n");
-
-	await page.evaluate(() =>
-		window.dispatchEvent(new CustomEvent("shell:command", { detail: "save" })),
-	);
-	const saveAs = page.getByRole("dialog", { name: "Save As" });
-	await expect(saveAs).toBeVisible();
-	await saveAs
-		.getByRole("textbox", { name: "File path" })
-		.pressSequentially("menu-created.txt");
-	await saveAs.getByRole("button", { name: "Save" }).click();
-	await expect(
-		page.getByRole("tab", { name: "menu-created.txt" }),
-	).toBeVisible();
-
-	await page.evaluate(() =>
-		window.dispatchEvent(
-			new CustomEvent("shell:command", { detail: "save-as" }),
-		),
-	);
-	await expect(saveAs).toBeVisible();
-	await saveAs
-		.getByRole("textbox", { name: "File path" })
-		.fill("menu-copy.txt");
-	await saveAs.getByRole("button", { name: "Save" }).click();
-
-	await expect(page.getByRole("tab", { name: "menu-copy.txt" })).toBeVisible();
-	let read = await readSavedFile("menu-copy.txt");
-	expect(read.ok()).toBeTruthy();
-	let file = (await read.json()) as { content: string };
-	expect(file.content).toContain("created through the File menu");
-
-	await editor.click();
-	await page.keyboard.type("saved in place\n");
-	await page.evaluate(() =>
-		window.dispatchEvent(new CustomEvent("shell:command", { detail: "save" })),
-	);
-	await expect
-		.poll(async () => {
-			read = await readSavedFile("menu-copy.txt");
-			file = (await read.json()) as { content: string };
-			return file.content;
-		})
-		.toContain("saved in place");
+	await page.getByTitle("Show source").click();
+	await expect(page.locator("[data-source-view]")).toBeVisible();
 });
 
 test("previews raster images at their intrinsic size and renders SVG", async ({
@@ -5352,8 +4359,8 @@ test("previews raster images at their intrinsic size and renders SVG", async ({
 	const svg = page.getByRole("img", { name: "logo-preview.svg" });
 	await expect(svg).toBeVisible();
 	await expect.poll(() => svg.evaluate((image) => image.naturalWidth)).toBe(40);
-	await page.getByTitle("Show code editor").click();
-	await expect(page.locator(".monaco-editor")).toBeVisible();
+	await page.getByTitle("Show source").click();
+	await expect(page.locator("[data-source-view]")).toBeVisible();
 });
 
 test("previews structured data and delimited tables", async ({ page }) => {
@@ -5399,157 +4406,9 @@ test("previews structured data and delimited tables", async ({ page }) => {
 		await expect(
 			preview.getByRole("columnheader", { name: "name" }),
 		).toHaveAttribute("aria-sort", "ascending");
-		await page.getByTitle("Show code editor").click();
-		await expect(page.locator(".monaco-editor")).toBeVisible();
+		await page.getByTitle("Show source").click();
+		await expect(page.locator("[data-source-view]")).toBeVisible();
 	}
-});
-
-test("renders Mermaid diagrams", async ({ page }) => {
-	await page.emulateMedia({ colorScheme: "light" });
-	const diagramRequests: string[] = [];
-	page.on("request", (request) => {
-		if (/\/assets\/.*(?:mermaid|elk)/.test(request.url())) {
-			diagramRequests.push(request.url());
-		}
-	});
-	await composer(page);
-	expect(diagramRequests).toHaveLength(0);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /flow-preview\.mmd/ }).click();
-	const preview = page.getByRole("img", {
-		name: "Preview of flow-preview.mmd",
-	});
-	await expect(preview).toBeVisible();
-	await expect
-		.poll(() => preview.evaluate((image) => image.naturalWidth))
-		.toBeGreaterThan(0);
-	expect(diagramRequests.some((url) => url.includes("elk"))).toBe(true);
-	const lightImage = await preview.getAttribute("src");
-	await page.emulateMedia({ colorScheme: "dark" });
-	await expect(preview).not.toHaveAttribute("src", lightImage!);
-	await expect
-		.poll(() => preview.evaluate((image) => image.naturalWidth))
-		.toBeGreaterThan(0);
-	await page.getByTitle("Show code editor").click();
-	await expect(page.locator(".monaco-editor")).toBeVisible();
-});
-
-test("Mermaid preview reports invalid diagrams and recovers after an edit", async ({
-	page,
-}) => {
-	const path = "invalid-diagram.mmd";
-	const created = await createSavedFile({
-		data: { path, content: "flowchart LR\n  A --> [\n" },
-	});
-	expect(created.ok()).toBeTruthy();
-	await composer(page);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: path }).click();
-	await expect(page.getByRole("alert")).toContainText(
-		`Could not preview ${path}`,
-	);
-	const original = await readSavedFile(`${path}`);
-	const { revision } = await original.json();
-	const written = await writeSavedFile({
-		data: {
-			path,
-			revision,
-			content: "flowchart LR\n  A --> B\n",
-		},
-	});
-	expect(written.ok()).toBeTruthy();
-	const preview = page.getByRole("img", { name: `Preview of ${path}` });
-	await expect(preview).toBeVisible();
-	await expect
-		.poll(() => preview.evaluate((image) => image.naturalWidth))
-		.toBeGreaterThan(0);
-	await expect(page.getByRole("alert")).toHaveCount(0);
-});
-
-test("protects unsaved file edits when closing a tab", async ({ page }) => {
-	await composer(page);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	const editor = page.locator(".monaco-editor");
-	await expect(editor).toBeVisible();
-	await editor.click();
-	await page.keyboard.press("Control+End");
-	await page.keyboard.type(" edited");
-
-	const editableTab = page.getByRole("tab", {
-		name: /editable\.txt, unsaved changes/,
-	});
-	await expect(editableTab).toBeVisible();
-	await editableTab.hover();
-	await page.getByTitle("Close editable.txt", { exact: true }).click();
-	const closeDialog = page.getByRole("dialog", {
-		name: "Save changes before closing?",
-	});
-	await expect(closeDialog).toBeVisible();
-	await expect(closeDialog.locator("..")).toHaveCSS("backdrop-filter", "none");
-	await closeDialog.getByRole("button", { name: "Cancel" }).click();
-	await expect(editor).toBeVisible();
-
-	await editableTab.hover();
-	await page.getByTitle("Close editable.txt", { exact: true }).click();
-	await closeDialog.getByRole("button", { name: "Discard" }).click();
-	await expect(page.getByRole("tab", { name: /editable\.txt/ })).toHaveCount(0);
-
-	const response = await readSavedFile("editable.txt");
-	expect(response.ok()).toBeTruthy();
-	expect((await response.json()).content).toBe("original\n");
-});
-
-test("closing multiple dirty tabs prompts in order and waits for pending saves", async ({
-	page,
-}) => {
-	await ahpFixture(page);
-	for (const name of ["review-close-a.txt", "review-close-b.txt"])
-		await writeFile(workspacePath(name), "original\n");
-	await composer(page);
-	await openFiles(page);
-	for (const name of ["review-close-a.txt", "review-close-b.txt"]) {
-		await page.getByRole("treeitem", { name }).click();
-		await page.locator(".monaco-editor").click();
-		await page.keyboard.press("Control+End");
-		await page.keyboard.insertText("unsaved");
-		await expect(
-			page.getByRole("tab", { name: new RegExp(name) }),
-		).toHaveAttribute("aria-label", /unsaved changes/);
-	}
-	const lastTab = page.getByRole("tab", { name: /review-close-b.txt/ });
-	await lastTab.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Close All", exact: true }).click();
-	const dialog = page.getByRole("dialog", {
-		name: "Save changes before closing?",
-	});
-	await expect(dialog).toContainText("review-close-a.txt");
-	await dialog.getByRole("button", { name: "Discard" }).click();
-	await expect(dialog).toContainText("review-close-b.txt");
-	await dialog.getByRole("button", { name: "Cancel" }).click();
-	await expect(
-		page.getByRole("tab", { name: /review-close-a.txt/ }),
-	).toHaveCount(0);
-	await expect(lastTab).toBeVisible();
-
-	let releaseWrite!: () => void;
-	const held = new Promise<void>((resolve) => {
-		releaseWrite = resolve;
-	});
-	await mockResource(page, "resourceWrite", async (route) => {
-		await held;
-		await route.continue();
-	});
-	await lastTab.press("Delete");
-	const write = waitResource(page, "resourceWrite");
-	await dialog.getByRole("button", { name: "Save", exact: true }).click();
-	await write;
-	await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
-	await page.keyboard.press("Escape");
-	await expect(dialog).toBeVisible();
-	releaseWrite();
-	await expect(lastTab).toHaveCount(0);
-	await expect(dialog).toHaveCount(0);
 });
 
 test("uses accessible desktop panels and command navigation", async ({
@@ -5748,11 +4607,11 @@ test.describe("phone navigation", () => {
 		).toHaveCount(0);
 		await page.getByRole("button", { name: "Files", exact: true }).tap();
 		await page.getByRole("treeitem", { name: "editable.txt" }).tap();
-		await expect(page.locator(".monaco-editor").first()).toBeVisible();
+		await expect(page.locator("[data-source-view]").first()).toBeVisible();
 		await page.getByRole("button", { name: "Back to session" }).tap();
 		await expect(input).toHaveValue("Mobile draft");
 		await page.getByRole("button", { name: "Open workspace" }).tap();
-		await expect(page.locator(".monaco-editor").first()).toBeVisible();
+		await expect(page.locator("[data-source-view]").first()).toBeVisible();
 		await page.getByRole("button", { name: "Add workspace view" }).tap();
 		const tools = page.getByRole("menu", { name: "Workspace views" });
 		await expectFloatingInViewport(page, tools);
@@ -6049,7 +4908,9 @@ test("recovery: typing keeps the visible stop action", async ({ page }) => {
 	});
 });
 
-test("recovery: finishing a turn preserves editor focus", async ({ page }) => {
+test("recovery: finishing a turn preserves inline request focus", async ({
+	page,
+}) => {
 	const { input, finish } = await reviewActive(page);
 	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
@@ -6058,24 +4919,15 @@ test("recovery: finishing a turn preserves editor focus", async ({ page }) => {
 	).toBeVisible();
 	await expect(input).toBeVisible();
 	await page
-		.locator(".monaco-editor .view-line", { hasText: "original" })
-		.first()
+		.getByRole("button", { name: "Add comment on line 1", exact: true })
 		.click();
-	await expect
-		.poll(() =>
-			page.evaluate(() =>
-				Boolean(document.activeElement?.closest(".monaco-editor")),
-			),
-		)
-		.toBe(true);
+	const box = page.getByRole("textbox", {
+		name: "Tell Wingman what to change",
+	});
+	await box.fill("my pending request");
 	finish();
-	await expect
-		.poll(() =>
-			page.evaluate(() =>
-				Boolean(document.activeElement?.closest(".monaco-editor")),
-			),
-		)
-		.toBe(true);
+	await expect(box).toBeFocused();
+	await expect(box).toHaveValue("my pending request");
 });
 
 test.describe("recovery: phone", () => {
@@ -6094,94 +4946,6 @@ test.describe("recovery: phone", () => {
 			path: test.info().outputPath("running-mobile.png"),
 		});
 	});
-});
-
-test("recovery: switching files preserves undo history", async ({ page }) => {
-	await composer(page);
-	await openFiles(page);
-	await page.getByRole("treeitem", { name: /editable\.txt/ }).dblclick();
-	await page
-		.locator(".monaco-editor .view-line", { hasText: "original" })
-		.first()
-		.click();
-	await page.keyboard.press("End");
-	await page.keyboard.insertText(" review-edit");
-	await expect(page.locator(".monaco-editor .view-lines")).toContainText(
-		"review-edit",
-	);
-	await page.keyboard.press("ControlOrMeta+z");
-	await expect(page.locator(".monaco-editor .view-lines")).not.toContainText(
-		"review-edit",
-	);
-	await page.keyboard.press("ControlOrMeta+Shift+z");
-	await expect(page.locator(".monaco-editor .view-lines")).toContainText(
-		"review-edit",
-	);
-	await page.getByRole("treeitem", { name: /completion\.go/ }).click();
-	await page.locator('[data-center-tab="file:editable.txt"]').click();
-	await page
-		.locator(".monaco-editor .view-line", { hasText: "review-edit" })
-		.first()
-		.click();
-	await page.keyboard.press("ControlOrMeta+z");
-	await expect(page.locator(".monaco-editor .view-lines")).not.toContainText(
-		"review-edit",
-	);
-});
-
-test("recovery: reusing a renamed file's path keeps editor contents and undo separate", async ({
-	page,
-}) => {
-	await writeFile(workspacePath("review-model-old.txt"), "first document\n");
-	await composer(page);
-	await openFiles(page);
-	const file = page.getByRole("treeitem", { name: "review-model-old.txt" });
-	await file.dblclick();
-	const lines = page.locator(".monaco-editor .view-lines");
-	await expect(lines).toContainText("first document");
-	await page.locator(".monaco-editor .view-line").first().click();
-	await page.keyboard.press("End");
-	await page.keyboard.insertText(" unsaved edit");
-	await expect(lines).toContainText("first document unsaved edit");
-
-	await file.click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Rename", exact: true }).click();
-	const name = page.getByRole("textbox", {
-		name: "Rename review-model-old.txt",
-	});
-	await name.fill("review-model-new.txt");
-	await name.press("Enter");
-	await expect(
-		page.getByRole("tab", { name: /review-model-new.txt/ }),
-	).toBeVisible();
-	await expect(lines).toContainText("first document unsaved edit");
-
-	const created = await createSavedFile({
-		data: { path: "review-model-old.txt", content: "second document\n" },
-	});
-	expect(created.ok()).toBeTruthy();
-	await file.dblclick();
-	await expect(lines).toContainText("second document");
-	await page.locator(".monaco-editor .view-line").first().click();
-	await page.keyboard.press("End");
-	await page.keyboard.insertText(" separate edit");
-	await expect(lines).toContainText("second document separate edit");
-	await page.keyboard.press("ControlOrMeta+z");
-	await expect(lines).toContainText("second document");
-	await expect(lines).not.toContainText("separate edit");
-
-	await page.locator('[data-center-tab="file:review-model-new.txt"]').click();
-	await expect(lines).toContainText("first document unsaved edit");
-	await page.locator(".monaco-editor .view-line").first().click();
-	await page.keyboard.press("ControlOrMeta+z");
-	await expect(lines).toContainText("first document");
-	await expect(lines).not.toContainText("unsaved edit");
-
-	await page.locator('[data-center-tab="file:review-model-old.txt"]').click();
-	await expect(lines).toContainText("second document");
-	await page.locator(".monaco-editor .view-line").first().click();
-	await page.keyboard.press("ControlOrMeta+Shift+z");
-	await expect(lines).toContainText("second document separate edit");
 });
 
 test("recovery: drafts survive reload with attachments and recover after switching sessions", async ({
@@ -6217,12 +4981,10 @@ test("recovery: drafts survive reload with attachments and recover after switchi
 	await expect(attachment).toHaveCount(1);
 });
 
-test("recovery: chat startup defers the editor until a file opens", async ({
-	page,
-}) => {
+test("recovery: file viewing never loads editor workers", async ({ page }) => {
 	const runtimes: string[] = [];
 	page.on("request", (request) => {
-		if (/\/assets\/monacoRuntime\.js(?:\?|$)/.test(request.url())) {
+		if (/\/assets\/(?:monacoRuntime\.js|workers\/)/.test(request.url())) {
 			runtimes.push(request.url());
 		}
 	});
@@ -6235,13 +4997,10 @@ test("recovery: chat startup defers the editor until a file opens", async ({
 	);
 	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
-	await expect(page.locator(".monaco-editor").first()).toBeVisible();
-	expect(runtimes).toHaveLength(1);
-	expect(
-		await page.evaluate(() => typeof window.MonacoEnvironment?.getWorker),
-	).toBe("function");
-});
+	await expect(page.locator("[data-source-view]").first()).toBeVisible();
 
+	expect(runtimes).toHaveLength(0);
+});
 for (const unavailable of [false, true]) {
 	test(`recovery: backup journals tolerate damaged data with IndexedDB ${unavailable ? "unavailable" : "available"}`, async ({
 		page,
@@ -6472,7 +5231,7 @@ test("recovery: disconnected workspace keeps drafting and loaded files usable", 
 	await input.fill("Keep this draft");
 	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).dblclick();
-	await expect(page.locator(".monaco-editor").first()).toBeVisible();
+	await expect(page.locator("[data-source-view]").first()).toBeVisible();
 	disconnect();
 	const warning = page.getByRole("status").filter({ hasText: "Reconnecting" });
 	await expect(warning).toBeVisible();
@@ -6480,15 +5239,7 @@ test("recovery: disconnected workspace keeps drafting and loaded files usable", 
 	await expect(
 		warning.getByRole("button", { name: "Retry", exact: true }),
 	).toBeVisible();
-	await page
-		.locator(".monaco-editor .view-line", { hasText: "original" })
-		.first()
-		.click();
-	await page.keyboard.press("End");
-	await page.keyboard.insertText(" offline edit");
-	await expect(page.locator(".monaco-editor .view-lines")).toContainText(
-		"offline edit",
-	);
+	await expect(page.locator("[data-code-rows]")).toContainText("original");
 	await input.click();
 	await expect(input).toHaveValue("Keep this draft");
 	await input.fill("Continue drafting while disconnected");
@@ -7342,7 +6093,7 @@ test.describe("session list across projects", () => {
 		await expect(pending.locator('[aria-busy="true"]')).toHaveCount(0);
 	});
 
-	test("a cross-project switch waits for permission to discard an unsaved file", async ({
+	test("a cross-project switch closes the previous file viewer", async ({
 		page,
 	}) => {
 		const fixture = await ahpFixture(page);
@@ -7358,22 +6109,11 @@ test.describe("session list across projects", () => {
 		await openSessions(page);
 		await openFiles(page);
 		await page.getByRole("treeitem", { name: "editable.txt" }).click();
-		const editor = page.locator(".monaco-editor").first();
-		await editor.click();
-		await page.keyboard.press("ControlOrMeta+a");
-		await page.keyboard.insertText("only in this editor");
-		await expect(editor).toContainText("only in this editor");
+		const viewer = page.locator("[data-source-view]").first();
 		const row = sessionRow(page, "other-project");
 		await row.click();
-		const dialog = page.getByRole("dialog", { name: "Switch to fleet-other?" });
-		await dialog.getByRole("button", { name: "Cancel" }).click();
-		await expect.poll(() => fixture.connections.size).toBe(1);
-		await expect(page).not.toHaveURL(/[?&]project=/);
-		await expect(editor).toContainText("only in this editor");
-		await row.click();
-		await dialog.getByRole("button", { name: "Discard and Switch" }).click();
 		await expectSession(page, "other-project");
-		await expect(editor).toHaveCount(0);
+		await expect(viewer).toHaveCount(0);
 		await expect.poll(() => fixture.connections.size).toBe(1);
 	});
 
@@ -7626,9 +6366,18 @@ test.describe("session list on the host", () => {
 test.describe("worktree controls", () => {
 	test.use({ extraHTTPHeaders: {} });
 
+	async function chooseWorktrees(page: Page) {
+		await page
+			.getByRole("button", { name: "More actions", exact: true })
+			.click();
+		await page
+			.getByRole("menuitem", { name: "Worktrees", exact: true })
+			.click();
+	}
+
 	async function openWorktrees(page: Page) {
 		await openView(page, "Changes");
-		await page.getByRole("button", { name: "Worktrees", exact: true }).click();
+		await chooseWorktrees(page);
 		const dialog = page.getByRole("dialog", { name: "Worktrees", exact: true });
 		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
 		return dialog;
@@ -7647,7 +6396,7 @@ test.describe("worktree controls", () => {
 			const dialog = await openWorktrees(page);
 			await expect(dialog.getByText("abcde123-9876")).toBeVisible();
 			await dialog.getByRole("button", { name: "Review", exact: true }).click();
-			await expect(dialog.locator(".monaco-diff-editor")).toBeVisible();
+			await expect(dialog.locator("[data-code-rows]")).toBeVisible();
 			await expect(
 				dialog.getByRole("button", { name: "Apply 2 files" }),
 			).toBeInViewport();
@@ -7665,11 +6414,11 @@ test.describe("worktree controls", () => {
 		const menu = await openWorkspaceMenuViews(page);
 		await expect(
 			menu.getByRole("menuitem", {
-				name: /Worktree|Insights|Connections|Search in files/,
+				name: /Worktree|Connections|Search in files/,
 			}),
 		).toHaveCount(0);
 		await menu.getByRole("menuitem", { name: "Changes", exact: true }).click();
-		await page.getByRole("button", { name: "Worktrees", exact: true }).click();
+		await chooseWorktrees(page);
 		const dialog = page.getByRole("dialog", { name: "Worktrees", exact: true });
 		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
 		await page.keyboard.press("Escape");
@@ -7682,39 +6431,6 @@ test.describe("worktree controls", () => {
 		await expect(dialog.getByLabel("Worktree name")).toBeVisible();
 	});
 
-	test("excludes unsaved editor changes from the worktree selection", async ({
-		page,
-	}) => {
-		const dir = await realpath(process.env.E2E_WORKTREE_PROJECT!);
-		await page.goto(`/?project=${encodeURIComponent(dir)}`);
-		await openFiles(page);
-		await page.getByRole("treeitem", { name: "notes.txt" }).click();
-		await page.locator(".monaco-editor").click();
-		await page.keyboard.press("Control+End");
-		await page.keyboard.insertText("draft in editor");
-		await expect(
-			page.getByRole("tab", { name: /notes.txt, unsaved changes/ }),
-		).toBeVisible();
-		const dialog = await openWorktrees(page);
-		await dialog.getByRole("button", { name: "Review", exact: true }).click();
-		await expect(
-			dialog.getByRole("checkbox", { name: "Apply notes.txt" }),
-		).toBeDisabled();
-		await expect(
-			dialog.getByRole("checkbox", { name: "Apply readme.txt" }),
-		).toBeChecked();
-		await expect(
-			dialog.getByRole("button", { name: "Apply 1 file", exact: true }),
-		).toBeEnabled();
-		await dialog.getByRole("button", { name: "Close worktrees" }).click();
-		await expect(
-			page.getByRole("tab", { name: /notes.txt, unsaved changes/ }),
-		).toBeVisible();
-		expect(await readFile(join(dir, "notes.txt"), "utf8")).toBe(
-			"Keep this note\n",
-		);
-	});
-
 	test("reviews saved edits, applies one file and discards the rest", async ({
 		page,
 	}) => {
@@ -7725,7 +6441,7 @@ test.describe("worktree controls", () => {
 		await dialog.getByRole("button", { name: "Review", exact: true }).click();
 		await dialog.getByRole("checkbox", { name: "Apply notes.txt" }).uncheck();
 		await dialog.getByRole("button", { name: /readme.txt/ }).click();
-		await expect(dialog.locator(".monaco-diff-editor")).toBeVisible();
+		await expect(dialog.locator("[data-code-rows]")).toBeVisible();
 		await dialog
 			.getByRole("button", { name: "Apply 1 file", exact: true })
 			.click();
@@ -7821,4 +6537,90 @@ test.describe("worktree controls", () => {
 			"Removed worktree login-fix",
 		);
 	});
+});
+
+test("line comments send a contextual chat request and preserve composer drafts", async ({
+	page,
+}) => {
+	const composerInput = await composer(page);
+	await composerInput.fill("Unsent draft");
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "editable.txt" }).click();
+	const first = page.locator('[data-code-row="0"]').first();
+	await first.hover();
+	await first.getByRole("button", { name: "Add comment on line 1" }).click();
+	const comment = page.getByRole("textbox", {
+		name: "Tell Wingman what to change",
+	});
+	await expect(comment).toBeFocused();
+	await comment.fill("explain this selected line");
+	await page.screenshot({ path: test.info().outputPath("comment.png") });
+	await comment.press("Enter");
+	await expect(page.getByText("Received line context.")).toBeVisible();
+	await expect(composerInput).toHaveValue("Unsent draft");
+	await expect(comment).toHaveCount(0);
+	expect(await readFile(workspacePath("editable.txt"), "utf8")).toBe(
+		"original\n",
+	);
+});
+
+test("source actions support ranges, attachment, finding text and disk refresh", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await input.fill("First question");
+	await writeFile(
+		workspacePath("range.ts"),
+		"const start = 1;\nconst end = 2;\n",
+	);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "range.ts" }).click();
+	const code = page.locator('[data-code-rows="range.ts"]');
+	const lines = code.locator("[data-line-text]");
+	await expect(lines.first()).toHaveText("const start = 1;");
+	await lines.evaluateAll((elements) => {
+		const range = document.createRange();
+		range.setStart(elements[0], 0);
+		range.setEnd(elements[1], elements[1].childNodes.length);
+		window.getSelection()!.removeAllRanges();
+		window.getSelection()!.addRange(range);
+	});
+	await lines
+		.first()
+		.dispatchEvent("contextmenu", { clientX: 600, clientY: 280 });
+	await page.getByRole("menuitem", { name: "Attach as context" }).click();
+	await expect(input).toHaveValue(
+		/First question[\s\S]*range.ts:1-2[\s\S]*const end = 2;/,
+	);
+	await page.getByRole("button", { name: "Find in file" }).click();
+	await page.getByRole("textbox", { name: "Find in file" }).fill("end");
+	await expect(code.locator("mark")).toHaveText("end");
+	await lines.first().click({ button: "right" });
+	await page.getByRole("menuitem", { name: "Suggest change" }).click();
+	const suggestion = page.getByRole("textbox", { name: "Suggest change" });
+	await expect(suggestion).toBeFocused();
+	await suggestion.fill("const start = 4;");
+	await writeFile(workspacePath("range.ts"), "const saved = true;\n");
+	await expect(code).toContainText("const saved = true;");
+	await expect(code).toContainText(
+		"This request includes the original selection",
+	);
+	await expect(suggestion).toHaveValue("const start = 4;");
+	await suggestion.press("Escape");
+});
+test("shows Mermaid source without fetching a diagram renderer", async ({
+	page,
+}) => {
+	const requests: string[] = [];
+	page.on("request", (request) => {
+		if (/\/assets\/.*(?:mermaid|elk)/.test(request.url()))
+			requests.push(request.url());
+	});
+	await composer(page);
+	await openFiles(page);
+	await page.getByRole("treeitem", { name: "flow-preview.mmd" }).click();
+	await expect(page.locator("[data-code-rows]")).toContainText(
+		"Source --> Preview",
+	);
+	expect(requests).toEqual([]);
 });

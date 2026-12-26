@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	ArrowDownToLine,
 	ArrowUpFromLine,
-	ChartColumn,
 	Check,
 	CheckCircle2,
 	ChevronDown,
@@ -57,7 +56,13 @@ import type {
 import type { TabDisposition } from "../types/tabs";
 import { PanelEmptyState } from "./ui/EmptyState";
 import { Dialog, dialogButtonClass } from "./ui/Feedback";
-import { FloatingMenu, FloatingSurface } from "./ui/Floating";
+import {
+	FloatingMenu,
+	FloatingSurface,
+	menuClass,
+	MenuItem,
+	MenuSeparator,
+} from "./ui/Floating";
 import { GitHistoryPanel } from "./GitCompareControls";
 import type { WorkspaceTab } from "../mainLayout";
 import { workspaceClient } from "../state/workspaceClient";
@@ -80,7 +85,7 @@ interface Props {
 		mode: CompareMode,
 		disposition?: TabDisposition,
 	) => void;
-	onOpenInsights?: () => void;
+	onWorkingTree?: () => void;
 	onWorktrees?: () => void;
 	onOpenFile?: (path: string, disposition?: TabDisposition) => void;
 }
@@ -211,22 +216,21 @@ function GitInitPrompt() {
 
 	return (
 		<div className="flex h-full flex-col overflow-hidden bg-transparent">
-			<div className="flex flex-1 flex-col items-center justify-center gap-3 overflow-y-auto px-5 text-center">
-				<GitBranch size={18} className="text-fg-dim" />
-				<p className="max-w-56 text-[11px] leading-5 text-fg-dim">
-					This folder is not a Git repository. Initialize one to track, review,
-					and commit changes.
-				</p>
+			<PanelEmptyState
+				icon={GitBranch}
+				title="Not a Git repository"
+				hint="Initialize one to track, review, and commit changes."
+			>
 				<button
 					type="button"
 					disabled={busy}
 					onClick={() => void init()}
-					className="h-7 px-3 flex items-center gap-1.5 rounded-md bg-accent text-bg text-[10.5px] font-medium disabled:opacity-40"
+					className="flex h-8 items-center gap-1.5 rounded-lg bg-bg-hover px-3 text-[13px] text-fg hover:bg-bg-active disabled:opacity-40"
 				>
-					{busy && <Loader2 size={11} className="animate-spin" />}
+					{busy && <Loader2 size={14} className="animate-spin" />}
 					Initialize Repository
 				</button>
-			</div>
+			</PanelEmptyState>
 			{error && <InlineMessage kind="error" text={error} />}
 		</div>
 	);
@@ -297,7 +301,7 @@ function GitChanges({
 	onRequest,
 	onOpenDiff,
 	onOpenCompare,
-	onOpenInsights,
+	onWorkingTree,
 	onWorktrees,
 	onOpenFile,
 	onCommit,
@@ -376,9 +380,11 @@ function GitChanges({
 		isStaged: boolean,
 	) => {
 		event.preventDefault();
+		const button = event.currentTarget.getBoundingClientRect();
+		const clicked = event.type === "click";
 		setMenu({
-			x: event.clientX,
-			y: event.clientY,
+			x: clicked ? button.left : event.clientX,
+			y: clicked ? button.bottom : event.clientY,
 			file,
 			staged: isStaged,
 		});
@@ -395,7 +401,7 @@ function GitChanges({
 		}
 	};
 	const handleHistoryResize = ({ inPixels }: PanelSize) => {
-		setHistoryOpen(inPixels > 33);
+		setHistoryOpen(inPixels > 38);
 	};
 	const measureCommitLayout = useCallback(() => {
 		const box = commitBoxRef.current;
@@ -440,49 +446,65 @@ function GitChanges({
 				onRequest={onRequest}
 				onCompare={onOpenCompare}
 			/>
+			{busy === "pull" || busy === "push" ? (
+				<span
+					role="status"
+					className="flex shrink-0 items-center gap-1.5 px-1 text-xs text-fg-dim"
+				>
+					<Loader2 size={13} className="animate-spin" />
+					{busy === "pull" ? "Pulling…" : "Pushing…"}
+				</span>
+			) : (
+				(status.ahead > 0 || status.behind > 0) && (
+					<span
+						className="shrink-0 rounded-full bg-bg-surface px-2 text-[11.5px] leading-5 text-fg-muted tabular-nums"
+						title={`${status.ahead} to push, ${status.behind} to pull`}
+					>
+						{status.ahead > 0 && `↑${status.ahead}`}
+						{status.ahead > 0 && status.behind > 0 && " "}
+						{status.behind > 0 && `↓${status.behind}`}
+					</span>
+				)
+			)}
 			<div className="flex-1" />
-			{onOpenInsights && (
-				<SyncButton
-					label="Open insights"
-					title="Insights"
-					icon={<ChartColumn size={14} />}
-					disabled={disabled}
-					loading={false}
-					onClick={onOpenInsights}
-				/>
-			)}
-			{onWorktrees && (
-				<SyncButton
-					label="Worktrees"
-					title="Worktrees"
-					icon={<GitFork size={13} />}
-					disabled={disabled}
-					loading={false}
-					onClick={onWorktrees}
-				/>
-			)}
-			<SyncButton
-				label={status.behind ? `Pull ${status.behind}` : "Pull"}
-				title={
-					status.upstream
-						? `Pull from ${status.upstream}`
-						: "No upstream branch"
-				}
-				icon={<ArrowDownToLine size={12} />}
+		</>
+	);
+	const toolbarMenu = (close: () => void) => (
+		<>
+			<MenuItem
+				icon={<ArrowDownToLine size={15} />}
+				label="Pull"
+				hint={status.behind || undefined}
 				disabled={disabled || !status.upstream}
-				loading={busy === "pull"}
-				onClick={() => void onRequest({ type: "pull" })}
+				onClick={() => {
+					close();
+					void onRequest({ type: "pull" });
+				}}
 			/>
-			<SyncButton
-				label={status.ahead ? `Push ${status.ahead}` : "Push"}
-				title={
-					status.upstream ? `Push to ${status.upstream}` : "Publish branch"
-				}
-				icon={<ArrowUpFromLine size={12} />}
+			<MenuItem
+				icon={<ArrowUpFromLine size={15} />}
+				label={status.upstream ? "Push" : "Publish branch"}
+				hint={status.ahead || undefined}
 				disabled={disabled || !status.has_remote}
-				loading={busy === "push"}
-				onClick={() => void onRequest({ type: "push" })}
+				onClick={() => {
+					close();
+					void onRequest({ type: "push" });
+				}}
 			/>
+			{onWorktrees && (
+				<>
+					<MenuSeparator />
+					<MenuItem
+						icon={<GitFork size={15} />}
+						label="Worktrees"
+						disabled={disabled}
+						onClick={() => {
+							close();
+							onWorktrees();
+						}}
+					/>
+				</>
+			)}
 		</>
 	);
 	const empty = comparison ? (
@@ -507,6 +529,7 @@ function GitChanges({
 			files={files}
 			channel={compared.data?.channel}
 			toolbar={toolbar}
+			menu={comparison ? undefined : toolbarMenu}
 			empty={empty}
 			disabled={disabled}
 			listOnly={listOnly}
@@ -558,9 +581,9 @@ function GitChanges({
 										e.preventDefault();
 										if (!disabled && message.trim()) void onCommit();
 									}}
-									className="px-2 py-2 border-t border-border-subtle bg-bg-surface/25 shrink-0"
+									className="shrink-0 border-t border-border-subtle p-2"
 								>
-									<div className="mb-1.5 px-0.5 flex items-center text-[10px] text-fg-dim">
+									<div className="mb-2 px-1.5 text-[12px] text-fg-dim">
 										<span>
 											Commit {stagedCount} staged{" "}
 											{stagedCount === 1 ? "file" : "files"}
@@ -568,7 +591,7 @@ function GitChanges({
 									</div>
 									<div
 										ref={commitBoxRef}
-										className={`relative min-h-8 rounded-md border border-border-subtle bg-bg transition-colors focus-within:border-border ${
+										className={`relative min-h-8 rounded-lg border border-transparent bg-bg-surface transition-colors focus-within:border-border-strong ${
 											stackCommitAction
 												? "flex flex-col items-stretch"
 												: "flex items-end"
@@ -581,7 +604,7 @@ function GitChanges({
 											aria-hidden="true"
 											tabIndex={-1}
 											rows={1}
-											className="pointer-events-none fixed left-0 top-0 -z-10 h-0 resize-none overflow-hidden px-2 py-1.5 text-[11.5px] leading-4 opacity-0"
+											className="pointer-events-none fixed left-0 top-0 -z-10 h-0 resize-none overflow-hidden px-2.5 py-1.5 text-[13px] leading-[18px] opacity-0"
 										/>
 										<textarea
 											value={message}
@@ -589,7 +612,7 @@ function GitChanges({
 											placeholder="Commit message…"
 											aria-label="Commit message"
 											rows={1}
-											className={`field-sizing-content min-h-7 max-h-24 min-w-0 resize-none overflow-y-auto bg-transparent px-2 py-1.5 text-[11.5px] leading-4 text-fg placeholder:text-fg-dim outline-none ${
+											className={`field-sizing-content min-h-7 max-h-24 min-w-0 resize-none overflow-y-auto bg-transparent px-2.5 py-1.5 text-[13px] leading-[18px] text-fg placeholder:text-fg-dim outline-none ${
 												stackCommitAction ? "w-full flex-none" : "flex-1"
 											}`}
 										/>
@@ -599,14 +622,14 @@ function GitChanges({
 												type="submit"
 												disabled={disabled}
 												title="Commit staged changes"
-												className={`mb-0.5 mr-0.5 flex h-7 shrink-0 items-center gap-1 rounded px-2 text-[10.5px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-25 ${
+												className={`mb-0.5 mr-0.5 flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12.5px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-25 ${
 													stackCommitAction ? "self-end" : ""
 												}`}
 											>
 												{busy === "commit" ? (
-													<Loader2 size={11} className="animate-spin" />
+													<Loader2 size={14} className="animate-spin" />
 												) : (
-													<GitCommitHorizontal size={11} />
+													<GitCommitHorizontal size={14} />
 												)}
 												Commit
 											</button>
@@ -620,10 +643,10 @@ function GitChanges({
 									onOpenChange={(open) => !open && setMenu(null)}
 									reference={{ x: menu.x, y: menu.y }}
 									label={`Actions for ${menu.file.path}`}
-									className="z-[100] min-w-[170px] rounded-md border border-border-subtle bg-bg-elevated py-1 text-[12px] shadow-2xl"
+									className={menuClass}
 								>
-									<DiffMenuItem
-										icon={<FileText size={12} />}
+									<MenuItem
+										icon={<FileText size={15} />}
 										label="Open Changes"
 										onClick={() => {
 											setMenu(null);
@@ -639,8 +662,8 @@ function GitChanges({
 										}}
 									/>
 									{gitStatusLabel(menu.file, menu.staged) !== "D" && (
-										<DiffMenuItem
-											icon={<Code2 size={12} />}
+										<MenuItem
+											icon={<Code2 size={15} />}
 											label="Open File"
 											onClick={() => {
 												setMenu(null);
@@ -648,9 +671,9 @@ function GitChanges({
 											}}
 										/>
 									)}
-									<DiffMenuItem
+									<MenuItem
 										icon={
-											menu.staged ? <Minus size={11} /> : <Plus size={11} />
+											menu.staged ? <Minus size={15} /> : <Plus size={15} />
 										}
 										label={menu.staged ? "Unstage Changes" : "Stage Changes"}
 										onClick={() => {
@@ -665,9 +688,9 @@ function GitChanges({
 									/>
 									{!menu.staged && (
 										<>
-											<div className="my-1 border-t border-border-subtle" />
-											<DiffMenuItem
-												icon={<RotateCcw size={12} />}
+											<MenuSeparator />
+											<MenuItem
+												icon={<RotateCcw size={15} />}
 												label="Discard Changes"
 												danger
 												onClick={() => {
@@ -694,10 +717,10 @@ function GitChanges({
 							<Panel
 								id="git-history"
 								panelRef={historyPanelRef}
-								defaultSize="32px"
+								defaultSize="37px"
 								minSize="120px"
 								maxSize="75%"
-								collapsedSize="32px"
+								collapsedSize="37px"
 								collapsible
 								groupResizeBehavior="preserve-pixel-size"
 								onResize={handleHistoryResize}
@@ -706,7 +729,9 @@ function GitChanges({
 								<GitHistoryPanel
 									open={historyOpen}
 									disabled={disabled}
+									shownCommit={comparison?.compareHead}
 									onCompare={onOpenCompare}
+									onWorkingTree={onWorkingTree}
 									onToggle={toggleHistory}
 								/>
 							</Panel>
@@ -814,7 +839,7 @@ function BranchPicker({
 	};
 
 	return (
-		<div className="relative min-w-0">
+		<div className="-ml-1.5 min-w-0">
 			<button
 				ref={setButton}
 				type="button"
@@ -823,11 +848,10 @@ function BranchPicker({
 				title={status.upstream || status.branch || "Git branches"}
 				aria-haspopup="dialog"
 				aria-expanded={open}
-				className="h-7 min-w-0 max-w-36 px-1.5 flex items-center gap-1 rounded text-[11px] text-fg-muted hover:text-fg hover:bg-bg-hover disabled:opacity-40 transition-colors"
+				className="flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-[13px] text-fg transition-colors hover:bg-bg-hover aria-expanded:bg-bg-hover disabled:opacity-40"
 			>
-				<GitBranch size={12} className="text-fg-dim shrink-0" />
 				<span className="truncate">{status.branch || "Git"}</span>
-				<ChevronDown size={10} className="text-fg-dim shrink-0" />
+				<ChevronDown size={14} className="shrink-0 text-fg-dim" />
 			</button>
 
 			<FloatingSurface
@@ -840,11 +864,11 @@ function BranchPicker({
 				placement="bottom-start"
 				role="dialog"
 				label="Git branches"
-				className="z-[100] w-[280px] overflow-hidden rounded-lg border border-border bg-bg-elevated shadow-2xl"
+				className="z-[100] w-[300px] overflow-hidden rounded-xl border border-border-strong bg-bg-elevated shadow-xl"
 			>
 				<div className="p-2 border-b border-border-subtle">
-					<div className="h-7 flex items-center rounded-md border border-border-subtle bg-bg focus-within:border-border">
-						<Search size={11} className="ml-2 text-fg-dim shrink-0" />
+					<div className="flex h-8 items-center rounded-lg bg-bg-hover">
+						<Search size={14} className="ml-2.5 shrink-0 text-fg-dim" />
 						<input
 							ref={searchRef}
 							autoCapitalize="none"
@@ -855,30 +879,30 @@ function BranchPicker({
 							onChange={(event) => setQuery(event.target.value)}
 							placeholder="Find a branch…"
 							aria-label="Find a branch"
-							className="min-w-0 flex-1 h-full px-1.5 bg-transparent outline-none text-[11px] text-fg placeholder:text-fg-dim"
+							className="h-full min-w-0 flex-1 bg-transparent px-2 text-[13px] text-fg outline-none placeholder:text-fg-dim"
 						/>
 						<button
 							type="button"
 							disabled={loading}
 							onClick={() => void refetchRemoteBranches()}
 							title="Fetch and refresh branches"
-							className="w-7 h-full flex items-center justify-center text-fg-dim hover:text-fg disabled:opacity-40"
+							className="flex h-full w-8 items-center justify-center text-fg-dim hover:text-fg disabled:opacity-40"
 						>
-							<RefreshCw size={11} className={loading ? "animate-spin" : ""} />
+							<RefreshCw size={14} className={loading ? "animate-spin" : ""} />
 						</button>
 					</div>
 				</div>
 
 				{warning && (
 					<div
-						className="px-3 py-2 text-[10px] leading-4 text-warning border-b border-border-subtle"
+						className="px-3 py-2 text-[12px] leading-4 text-warning border-b border-border-subtle"
 						title={warning}
 					>
 						Remote refresh failed. Showing cached branches.
 					</div>
 				)}
 				{loadError && (
-					<div className="px-3 py-2 text-[10px] leading-4 text-danger border-b border-border-subtle">
+					<div className="px-3 py-2 text-[12px] leading-4 text-danger border-b border-border-subtle">
 						{loadError}
 					</div>
 				)}
@@ -905,7 +929,7 @@ function BranchPicker({
 								onCompare={onCompare ? compare : undefined}
 							/>
 							{filtered.length === 0 && !loadError && (
-								<div className="px-3 py-5 text-center text-[10.5px] text-fg-dim">
+								<div className="px-3 py-5 text-center text-[12.5px] text-fg-dim">
 									No matching branches
 								</div>
 							)}
@@ -913,7 +937,7 @@ function BranchPicker({
 					)}
 				</div>
 
-				<div className="p-2 border-t border-border-subtle bg-bg-surface/20">
+				<div className="border-t border-border-subtle p-1.5">
 					{creating ? (
 						<form
 							onSubmit={(event) => {
@@ -932,12 +956,12 @@ function BranchPicker({
 								onChange={(event) => setNewBranch(event.target.value)}
 								placeholder="feature/name"
 								aria-label="New branch name"
-								className="h-7 min-w-0 flex-1 rounded-md border border-border-subtle bg-bg px-2 outline-none text-[11px] text-fg placeholder:text-fg-dim focus:border-border"
+								className="h-8 min-w-0 flex-1 rounded-lg bg-bg-hover px-2.5 text-[13px] text-fg outline-none placeholder:text-fg-dim"
 							/>
 							<button
 								type="submit"
 								disabled={disabled || !newBranch.trim()}
-								className="h-7 px-2 rounded-md bg-accent text-bg text-[10.5px] font-medium disabled:opacity-30"
+								className="h-8 rounded-lg bg-fg px-3 text-[13px] font-medium text-bg disabled:opacity-30"
 							>
 								Create
 							</button>
@@ -947,9 +971,9 @@ function BranchPicker({
 							type="button"
 							disabled={disabled}
 							onClick={() => setCreating(true)}
-							className="h-7 w-full px-2 flex items-center gap-1.5 rounded-md text-[10.5px] text-fg-muted hover:text-fg hover:bg-bg-hover disabled:opacity-35"
+							className="flex h-8 w-full items-center gap-2 rounded-lg px-2.5 text-[13px] text-fg-muted hover:bg-bg-hover hover:text-fg disabled:opacity-35"
 						>
-							<Plus size={11} />
+							<Plus size={15} />
 							Create new branch
 						</button>
 					)}
@@ -975,7 +999,7 @@ function BranchSection({
 	if (branches.length === 0) return null;
 	return (
 		<div className="py-1">
-			<div className="h-5 px-3 flex items-center text-[9px] font-medium uppercase tracking-wide text-fg-dim">
+			<div className="flex h-6 items-center px-3.5 text-[12px] text-fg-dim">
 				{title}
 			</div>
 			{branches.map((branch) => {
@@ -985,16 +1009,16 @@ function BranchSection({
 				return (
 					<div
 						key={`${branch.remote || "local"}:${branch.name}`}
-						className="group flex h-8 items-center px-1.5 hover:bg-bg-hover"
+						className="group mx-1.5 flex h-8 items-center rounded-lg hover:bg-bg-hover"
 					>
 						<button
 							type="button"
 							disabled={disabled && !branch.current}
 							onClick={() => void onSelect(branch)}
-							className="flex h-full min-w-0 flex-1 items-center gap-2 rounded px-1.5 text-left text-[11px] text-fg-muted hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+							className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left text-[13px] text-fg disabled:cursor-not-allowed disabled:opacity-40"
 						>
-							<span className="w-3 shrink-0 text-accent">
-								{branch.current && <Check size={11} />}
+							<span className="w-4 shrink-0 text-fg-muted">
+								{branch.current && <Check size={15} />}
 							</span>
 							<span className="truncate">
 								{branch.remote && (
@@ -1010,44 +1034,15 @@ function BranchSection({
 								onClick={() => onCompare(branch)}
 								title={`Compare ${label} with working tree`}
 								aria-label={`Compare ${label} with working tree`}
-								className="flex h-6 w-7 shrink-0 items-center justify-center rounded text-fg-dim hover:bg-bg-active hover:text-accent disabled:opacity-30"
+								className="mr-1 flex size-6 shrink-0 items-center justify-center rounded-md text-fg-dim hover:bg-bg-active hover:text-fg disabled:opacity-30"
 							>
-								<GitCompareArrows size={11} />
+								<GitCompareArrows size={14} />
 							</button>
 						)}
 					</div>
 				);
 			})}
 		</div>
-	);
-}
-
-function SyncButton({
-	label,
-	title,
-	icon,
-	disabled,
-	loading,
-	onClick,
-}: {
-	label: string;
-	title: string;
-	icon: React.ReactNode;
-	disabled: boolean;
-	loading: boolean;
-	onClick: () => void;
-}) {
-	return (
-		<button
-			type="button"
-			title={title}
-			aria-label={label}
-			disabled={disabled}
-			onClick={onClick}
-			className="flex h-6 w-7 items-center justify-center rounded text-fg-dim hover:bg-bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-30"
-		>
-			{loading ? <Loader2 size={12} className="animate-spin" /> : icon}
-		</button>
 	);
 }
 
@@ -1064,7 +1059,6 @@ function EmptyChanges({ loading }: { loading?: boolean }) {
 	return (
 		<PanelEmptyState
 			icon={CheckCircle2}
-			iconClassName="text-success/70"
 			title="Working tree clean"
 			hint="New, modified, and deleted files appear here."
 		/>
@@ -1080,7 +1074,7 @@ function InlineMessage({
 }) {
 	return (
 		<div
-			className={`mx-2 mb-1 px-2 py-1.5 rounded text-[10.5px] whitespace-pre-wrap max-h-20 overflow-auto ${kind === "error" ? "bg-danger/10 text-danger" : "bg-bg-surface text-fg-dim"}`}
+			className={`mx-2 mb-1 px-2 py-1.5 rounded-lg text-[12px] whitespace-pre-wrap max-h-20 overflow-auto ${kind === "error" ? "bg-danger/10 text-danger" : "bg-bg-surface text-fg-dim"}`}
 		>
 			{text}
 		</div>
@@ -1109,30 +1103,4 @@ function gitStatusLabel(file: GitFileStatus, staged: boolean) {
 	if (file.conflict) return "!";
 	const value = staged ? file.index_status : file.worktree_status;
 	return value && value !== "." ? value : "M";
-}
-
-function DiffMenuItem({
-	icon,
-	label,
-	onClick,
-	danger,
-}: {
-	icon: React.ReactNode;
-	label: string;
-	onClick: () => void;
-	danger?: boolean;
-}) {
-	return (
-		<button
-			type="button"
-			role="menuitem"
-			className={`w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-bg-hover ${danger ? "text-danger" : "text-fg-muted hover:text-fg"}`}
-			onClick={onClick}
-		>
-			<span className="w-3.5 flex items-center justify-center shrink-0">
-				{icon}
-			</span>
-			<span>{label}</span>
-		</button>
-	);
 }

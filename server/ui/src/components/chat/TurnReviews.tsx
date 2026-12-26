@@ -6,11 +6,6 @@ import {
 	CircleCheck,
 	CircleDashed,
 	CircleX,
-	FileCode2,
-	FileMinus2,
-	FilePlus2,
-	FileSymlink,
-	FileText,
 } from "lucide-react";
 import {
 	turnReviewKey,
@@ -20,6 +15,7 @@ import {
 } from "../../api/turnReviews";
 import { invalidateGitIndexQueries } from "../../api/query";
 import { useToast } from "../ui/Feedback";
+import { FileIcon } from "../ui/FileIcon";
 import { TurnReviewsContext } from "./turnReviewContext";
 
 const validations: Record<string, { label: string; icon: React.ReactNode }> = {
@@ -61,6 +57,9 @@ export function TurnReviewCard({ inputId }: { inputId?: string }) {
 	)
 		return null;
 	const count = review.files.length;
+	const largest = Math.max(
+		...review.files.map((file) => file.added + file.removed),
+	);
 	const added = review.files.reduce((sum, file) => sum + file.added, 0);
 	const removed = review.files.reduce((sum, file) => sum + file.removed, 0);
 	const undoDisabled =
@@ -127,7 +126,7 @@ export function TurnReviewCard({ inputId }: { inputId?: string }) {
 									title={file.path}
 									onClick={() => context.onOpenChanges?.(review.id, file.path)}
 								>
-									<ChangedFile file={file} />
+									<ChangedFile file={file} largest={largest} />
 								</button>
 							))}
 						{count > visibleFiles && (
@@ -200,26 +199,25 @@ export function LineCounts({
 }) {
 	return (
 		<span className="shrink-0 tabular-nums">
-			<span className="text-success">+{added}</span>{" "}
-			<span className="text-danger">−{removed}</span>
+			{(added > 0 || !removed) && (
+				<span className="text-success">+{added}</span>
+			)}{" "}
+			{removed > 0 && <span className="text-danger">−{removed}</span>}
 		</span>
 	);
 }
 
-function ChangedFile({ file }: { file: TurnFileStats }) {
+function ChangedFile({
+	file,
+	largest,
+}: {
+	file: TurnFileStats;
+	largest: number;
+}) {
 	const slash = file.path.lastIndexOf("/");
-	const Icon = file.movedFrom
-		? FileSymlink
-		: !file.afterExists
-			? FileMinus2
-			: !file.beforeExists
-				? FilePlus2
-				: /\.(md|txt|rst)$/i.test(file.path)
-					? FileText
-					: FileCode2;
 	return (
 		<>
-			<Icon size={14} className="shrink-0 text-fg-dim" />
+			<FileIcon path={file.path} className="text-fg-dim" />
 			<span className="flex min-w-0 flex-1 items-baseline gap-2">
 				<span className="max-w-full shrink-0 truncate">
 					{file.path.slice(slash + 1)}
@@ -232,7 +230,10 @@ function ChangedFile({ file }: { file: TurnFileStats }) {
 			</span>
 			{file.added || file.removed ? (
 				<span
-					className="flex w-5 shrink-0 items-center gap-0.5"
+					className="flex shrink-0 items-center gap-0.5"
+					style={{
+						width: Math.max(10, ((file.added + file.removed) / largest) * 48),
+					}}
 					title={`+${file.added} −${file.removed}`}
 				>
 					<span className="sr-only">

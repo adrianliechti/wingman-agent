@@ -26,26 +26,22 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AppWindow,
 	Bot,
-	ArrowLeft,
-	ChartColumn,
 	Compass,
 	Code2,
 	Eye,
 	FileText,
-	FilePlus,
 	FoldVertical,
+	Folder,
 	FolderOpen,
 	GitCompare,
-	GitCompareArrows,
 	GitFork,
-	Globe2,
+	Globe,
 	History,
 	Inbox,
 	Loader2,
 	SquarePen,
 	Maximize2,
 	Minimize2,
-	MessageSquare,
 	MessageSquarePlus,
 	Menu as MenuIcon,
 	PanelLeftClose,
@@ -53,9 +49,7 @@ import {
 	PanelRightOpen,
 	Plus,
 	Search,
-	Save,
-	SaveAll,
-	SquareTerminal,
+	Terminal,
 	Wrench,
 } from "lucide-react";
 import {
@@ -79,7 +73,7 @@ import {
 	Separator,
 	usePanelRef,
 } from "react-resizable-panels";
-import { createWorkspaceFile } from "./api/files";
+import { LineRequests } from "./components/LineForm";
 import { queryKeys } from "./api/query";
 import { deleteSession, forkSession } from "./api/sessions";
 import { setWindowSidebarPosition } from "./api/settings";
@@ -115,24 +109,17 @@ import { DiffsPanel } from "./components/DiffsPanel";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ErrorPanel } from "./components/ErrorScreen";
-import type {
-	EditorSelectionContext,
-	FileTabHandle,
-} from "./components/FileTab";
-import { InsightsView } from "./components/InsightsView";
 import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
 import { WorktreesDialog } from "./components/WorktreesDialog";
 import { BrowserView } from "./components/BrowserView";
-import { TerminalView } from "./components/TerminalView";
+import type { FileTreeHandle } from "./components/FileTree";
+
 import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
-import {
-	Dialog,
-	dialogButtonClass,
-	dialogPrimaryButtonClass,
-	useToast,
-} from "./components/ui/Feedback";
+import { Dialog, dialogButtonClass, useToast } from "./components/ui/Feedback";
+import { PanelEmptyState } from "./components/ui/EmptyState";
 import { FloatingMenu, FloatingSurface } from "./components/ui/Floating";
+import { SquareDiff } from "./components/ui/icons";
 import { SessionsPanel, SessionsToolbar } from "./components/SessionsPanel";
 import {
 	currentFleet,
@@ -148,7 +135,6 @@ import { nextAttention } from "./state/fleet.ts";
 import { useWorkspaceInfo } from "./hooks/useWorkspaceInfo";
 import { isAbsolutePath, workspaceFileTarget } from "./utils/workspacePath";
 import { useAutoHidingScrollbars } from "./hooks/useAutoHidingScrollbars";
-import { type OpenDocument, useOpenDocuments } from "./hooks/useOpenDocuments";
 import { useServerQueryInvalidation } from "./hooks/useServerQueryInvalidation";
 import { useSessions } from "./hooks/useSessions";
 import { useCanCompact } from "./hooks/useChatCommands";
@@ -166,43 +152,20 @@ import {
 	textPreviewKind,
 } from "./utils/filePreview";
 import {
-	summarizeWorkspaceEdit,
-	type WorkspaceEditEnvelope,
-	type WorkspaceEditSummary,
-} from "./workspaceEdit";
-import {
 	contextRemainingPercent,
 	formatTokens,
 	shouldShowContextIndicator,
 } from "./utils/usage";
+const TerminalView = lazy(async () => ({
+	default: (await import("./components/TerminalView")).TerminalView,
+}));
 const FileTab = lazy(async () => {
-	await import("./monacoRuntime");
 	return { default: (await import("./components/FileTab")).FileTab };
 });
 const DiffTab = lazy(async () => {
-	await import("./monacoRuntime");
 	return { default: (await import("./components/DiffTab")).DiffTab };
 });
-type CloseRequest = { kind: "file" | "terminal"; tab: WorkspaceTab } | null;
-type SaveConflictRequest = { path: string; closeTabId?: string } | null;
-type WorkspaceEditRequest = {
-	envelope: WorkspaceEditEnvelope;
-	label: string;
-	summary: WorkspaceEditSummary;
-	resolve: (applied: boolean) => void;
-	applying: boolean;
-} | null;
 type SessionDeleteRequest = { id: string; title: string } | null;
-type FilePathRequest = {
-	path: string;
-	sourcePath: string;
-	sourceTabId: string;
-	content: string;
-	untitled: boolean;
-	closeAfterSave?: boolean;
-	submitting: boolean;
-	error?: string;
-};
 const WORKSPACE_SPLIT_KEY = "wingman.workspace.width";
 function readWorkspaceWidth() {
 	const width = Number(readStored("local", WORKSPACE_SPLIT_KEY));
@@ -243,25 +206,6 @@ const IS_MAC =
 	window.shell?.platform === "macos" ||
 	(!window.shell && /Mac|iPhone|iPad/.test(navigator.platform));
 const TERMINAL_SHORTCUT = IS_MAC ? "⌃⌥T" : "Ctrl+Alt+T";
-
-function markdownFenceFor(text: string): string {
-	const fenceFor = (marker: "`" | "~") => {
-		let longest = 0;
-		let current = 0;
-		for (const character of text) {
-			if (character === marker) {
-				current++;
-				longest = Math.max(longest, current);
-			} else {
-				current = 0;
-			}
-		}
-		return marker.repeat(Math.max(3, longest + 1));
-	};
-	const backticks = fenceFor("`");
-	const tildes = fenceFor("~");
-	return backticks.length <= tildes.length ? backticks : tildes;
-}
 
 function moveWorkspacePath(path: string, from: string, to: string): string {
 	return path === from || path.startsWith(`${from}/`)
@@ -348,24 +292,11 @@ export default function App({
 	useServerQueryInvalidation(subscribe, connected);
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const {
-		documents,
-		dirtyPaths,
-		openDocument,
-		openCreatedDocument,
-		openUntitledDocument,
-		updateDraft,
-		saveDocument,
-		discardDocument,
-		reloadDocument,
-		closeDocument,
-		moveDocuments,
-		applyWorkspaceEdit,
-	} = useOpenDocuments(client);
 	const workspace = useWorkspaceInfo();
 	const [workspaceSearching, setWorkspaceSearching] = useState(false);
 	const [searchFocusKey, setSearchFocusKey] = useState(0);
-	const [fileToolbar, setFileToolbar] = useState<HTMLDivElement | null>(null);
+	const fileTree = useRef<FileTreeHandle>(null);
+	const [fileTools, setFileTools] = useState<HTMLDivElement | null>(null);
 	const sidebarPosition = workspace?.["window.sidebar.position"] ?? "right";
 	const sidebarOnRight = sidebarPosition === "right";
 	const [splitRef, narrowCenter] = useNarrowPanel(660);
@@ -395,7 +326,6 @@ export default function App({
 	};
 	const activateTab = (tab: WorkspaceTab) => activateTabId(tab.id);
 
-	const fileTabHandlesRef = useRef(new Map<string, FileTabHandle>());
 	const [dragTabId, setDragTabId] = useState<string | null>(null);
 	const workspaceOpen = workspaceMode !== "closed";
 	const fullscreen = workspaceMode === "fullscreen";
@@ -412,8 +342,6 @@ export default function App({
 		...gitStatusQuery,
 		enabled: paletteOpen || worktrees !== null || activeTab?.type === "task",
 	});
-	const [paletteEditorActions, setPaletteEditorActions] =
-		useState<FileTabHandle | null>(null);
 	const [composerSeed, setComposerSeed] = useState<{
 		text: string;
 		attachments?: MessageAttachment[];
@@ -421,127 +349,23 @@ export default function App({
 		append?: boolean;
 		nonce: number;
 	} | null>(null);
-	const [closeRequest, setCloseRequest] = useState<CloseRequest>(null);
+	const [closeRequest, setCloseRequest] = useState<WorkspaceTab | null>(null);
 	const [pendingTabCloses, setPendingTabCloses] = useState<string[]>([]);
 	const checkingTabCloseRef = useRef<string | null>(null);
 	const cancelTabClose = () => {
 		setPendingTabCloses([]);
 		setCloseRequest(null);
 	};
-	const [saveConflict, setSaveConflict] = useState<SaveConflictRequest>(null);
-	const [workspaceEditRequest, setWorkspaceEditRequest] =
-		useState<WorkspaceEditRequest>(null);
 	const [sessionDelete, setSessionDelete] =
 		useState<SessionDeleteRequest>(null);
-	const [filePathRequest, setFilePathRequest] =
-		useState<FilePathRequest | null>(null);
 	const {
 		opening,
 		workspaceSwitching,
-		discardRequest,
 		cancelNavigation,
 		requestFolderChange,
 		switchProject,
 		switchChat,
-	} = useSessionNavigation(changeProject, dirtyPaths.size > 0);
-
-	const openWorkspaceEditFiles = (paths: readonly string[]) => {
-		if (paths.length === 0) return;
-		const activeFile = tabs.find(
-			(tab) => tab.id === activeTabId && tab.type === "file",
-		);
-		const keepActive = !!activeFile?.path && paths.includes(activeFile.path);
-		const firstExisting = tabs.find(
-			(tab) => tab.type === "file" && tab.path === paths[0],
-		);
-		setTabs((current) => {
-			const next = [...current];
-			for (const path of paths) {
-				const index = next.findIndex(
-					(tab) => tab.type === "file" && tab.path === path,
-				);
-				if (index >= 0) {
-					if (next[index].preview) {
-						next[index] = { ...next[index], preview: undefined };
-					}
-					continue;
-				}
-				next.push({
-					id: `file:${path}`,
-					type: "file",
-					label: path.split("/").pop() || path,
-					path,
-				});
-			}
-			return next;
-		});
-		// Keep the initiating editor focused. In particular, promoting a preview
-		// tab must not create and activate a second editor for the same file.
-		if (!keepActive) activateTabId(firstExisting?.id ?? `file:${paths[0]}`);
-	};
-
-	const runWorkspaceEdit = async (
-		envelope: WorkspaceEditEnvelope,
-		label: string,
-	) => {
-		const result = await applyWorkspaceEdit(envelope);
-		if (!result.ok) {
-			toast({
-				title: `${label} failed`,
-				description: result.error,
-				tone: "error",
-			});
-		} else {
-			openWorkspaceEditFiles(result.paths ?? []);
-		}
-		return result.ok;
-	};
-
-	const requestWorkspaceEdit = (
-		envelope: WorkspaceEditEnvelope,
-		label: string,
-	): Promise<boolean> => {
-		let summary: WorkspaceEditSummary;
-		try {
-			summary = summarizeWorkspaceEdit(envelope);
-		} catch (error) {
-			toast({
-				title: `${label} failed`,
-				description: error instanceof Error ? error.message : String(error),
-				tone: "error",
-			});
-			return Promise.resolve(false);
-		}
-		if (!summary.requiresConfirmation) {
-			return runWorkspaceEdit(envelope, label);
-		}
-		return new Promise<boolean>((resolve) => {
-			setWorkspaceEditRequest({
-				envelope,
-				label,
-				summary,
-				resolve,
-				applying: false,
-			});
-		});
-	};
-
-	const closeWorkspaceEditPreview = () => {
-		if (workspaceEditRequest?.applying) return;
-		workspaceEditRequest?.resolve(false);
-		setWorkspaceEditRequest(null);
-	};
-
-	const confirmWorkspaceEdit = async () => {
-		const request = workspaceEditRequest;
-		if (!request || request.applying) return;
-		setWorkspaceEditRequest({ ...request, applying: true });
-		const applied = await runWorkspaceEdit(request.envelope, request.label);
-		request.resolve(applied);
-		setWorkspaceEditRequest((current) =>
-			current?.resolve === request.resolve ? null : current,
-		);
-	};
+	} = useSessionNavigation(changeProject);
 
 	const createTerminal = async () => {
 		if (terminalCreatingRef.current) return;
@@ -582,6 +406,7 @@ export default function App({
 		if (!terminalsQuery.data) return;
 		const entries = terminalsQuery.data;
 		const ids = new Set(entries.map((entry) => entry.id));
+		// oxlint-disable-next-line react/set-state-in-effect -- Synchronize tabs with terminal sessions created or closed by the host.
 		setTabs((prev) => {
 			const next = prev.filter(
 				(tab) => tab.type !== "terminal" || ids.has(tab.terminalId ?? ""),
@@ -601,59 +426,6 @@ export default function App({
 			return next;
 		});
 	}, [terminalsQuery.data, setTabs]);
-
-	const handleShortcutKey = useEffectEvent((e: KeyboardEvent) => {
-		// Ctrl/Cmd+P matches the TUI command center (and suppresses the
-		// browser print dialog); Cmd+K stays as the web-app convention.
-		if ((e.metaKey || e.ctrlKey) && ["k", "p"].includes(e.key.toLowerCase())) {
-			e.preventDefault();
-			e.stopPropagation();
-			if (paletteOpen) {
-				setPaletteOpen(false);
-				setPaletteEditorActions(null);
-			} else {
-				const editorActions = workspaceOpen
-					? fileTabHandlesRef.current.get(activeTabId)
-					: undefined;
-				setPaletteEditorActions(
-					editorActions?.hasSelection() ? editorActions : null,
-				);
-				setPaletteOpen(true);
-			}
-			return;
-		}
-		// Match on e.code: with Alt held macOS reports the composed character
-		// in e.key, and Backquote sits on a dead key in several EU layouts.
-		if (
-			e.ctrlKey &&
-			!e.metaKey &&
-			((e.altKey && e.code === "KeyT") || (!e.altKey && e.code === "Backquote"))
-		) {
-			e.preventDefault();
-			void createTerminal();
-		}
-		if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey) {
-			const action = new Map<string, () => void>([
-				["KeyN", goToNextAttention],
-				["KeyB", () => void openBrowser()],
-				["KeyD", () => showNavigator("changes")],
-				["KeyF", () => showNavigator("files")],
-				["KeyW", workspaceOpen ? hideWorkspace : showWorkspace],
-			]).get(e.code);
-			if (action) {
-				e.preventDefault();
-				e.stopPropagation();
-				if (!e.repeat) action();
-			}
-		}
-	});
-	useEffect(() => {
-		const onKey = (e: KeyboardEvent) => handleShortcutKey(e);
-		// Capture the palette shortcut before embedded editors can consume it as
-		// the start of one of their own key chords.
-		window.addEventListener("keydown", onKey, true);
-		return () => window.removeEventListener("keydown", onKey, true);
-	}, []);
 
 	const sessionId = session.sessionId || draftKey(session.backendId ?? agentId);
 	const activeTaskSessionId = session.sessionId ?? "";
@@ -697,45 +469,22 @@ export default function App({
 	useTitleCount(needsInput, workspace?.name);
 	const shownChats =
 		sessionVisible && session.sessionId ? [session.sessionId] : [];
-	const activeDocument =
-		workspaceOpen && activeTab?.type === "file" && activeTab.path
-			? documents[activeTab.path]
-			: undefined;
-	const canSaveFile = !!(
-		workspaceOpen &&
-		activeTab?.type === "file" &&
-		activeTab.path &&
-		activeDocument?.file &&
-		!activeDocument.external &&
-		!activeDocument.file.binary &&
-		!activeDocument.saving
-	);
-	const closingFileSaving = !!(
-		closeRequest?.kind === "file" &&
-		closeRequest.tab.path &&
-		documents[closeRequest.tab.path]?.saving
-	);
-	const conflictFileSaving = !!(
-		saveConflict && documents[saveConflict.path]?.saving
-	);
 	const activePreviewKind =
 		activeTab?.type === "file" ? textPreviewKind(activeTab.path ?? "") : null;
 	const activeFileView =
 		fileViews[activeTab?.id ?? ""] ?? defaultFileView(activeTab?.path ?? "");
 	const previewToggleLabel =
 		activeFileView === "preview"
-			? "Show code editor"
+			? "Show source"
 			: activePreviewKind === "html"
 				? "Show browser preview"
 				: activePreviewKind === "markdown"
 					? "Show Markdown preview"
 					: activePreviewKind === "svg"
 						? "Show image preview"
-						: activePreviewKind === "mermaid"
-							? "Show diagram preview"
-							: activePreviewKind === "csv" || activePreviewKind === "tsv"
-								? "Show table preview"
-								: "Show data preview";
+						: activePreviewKind === "csv" || activePreviewKind === "tsv"
+							? "Show table preview"
+							: "Show data preview";
 	const activeSession = sessionId ? sessions[sessionId] : undefined;
 
 	const phase = activeSession?.phase ?? "idle";
@@ -766,15 +515,7 @@ export default function App({
 		candidate: WorkspaceTab,
 		disposition: TabDisposition,
 	) => {
-		const placement = placeWorkspaceTab(
-			tabs,
-			candidate,
-			disposition,
-			dirtyPaths,
-		);
-		if (placement.replaced?.type === "file" && placement.replaced.path) {
-			closeDocument(placement.replaced.path);
-		}
+		const placement = placeWorkspaceTab(tabs, candidate, disposition);
 		if (placement.replaced) {
 			setFileViews((current) => {
 				if (!(placement.replaced!.id in current)) return current;
@@ -791,15 +532,20 @@ export default function App({
 		path: string,
 		line?: number,
 		column?: number,
-		external?: boolean,
 		disposition: TabDisposition = "preview",
 	) => {
 		// Tool locations and links carry absolute paths even inside the workspace.
-		if (!external && workspace?.path && isAbsolutePath(path))
-			({ path, external } = workspaceFileTarget(path, workspace.path));
-		// The workspace root itself is a folder, not a document.
+		if (workspace?.path && isAbsolutePath(path)) {
+			const target = workspaceFileTarget(path, workspace.path);
+			if (target.external) {
+				toast({ title: "This file is outside the workspace." });
+				return;
+			}
+			path = target.path;
+		}
 		if (!path) return;
-		openDocument(path, external ?? false);
+		if (line)
+			setFileViews((previous) => ({ ...previous, ["file:" + path]: "code" }));
 		const existing = tabs.find((t) => t.type === "file" && t.path === path);
 		if (existing) {
 			if (line) {
@@ -817,6 +563,7 @@ export default function App({
 				);
 			}
 			if (disposition === "keep") keepTab(existing.id);
+			setTabs((prev) => prev.filter((t) => t.type !== "files"));
 			activateTab(existing);
 			return;
 		}
@@ -829,26 +576,11 @@ export default function App({
 			line,
 			column,
 			navigationKey: line ? 1 : undefined,
-			external: external || undefined,
 		};
 		showWorkspaceTab(tab, disposition);
 	};
 
-	const openUntitledFile = () => {
-		const usedLabels = new Set(tabs.map((tab) => tab.label));
-		let sequence = 1;
-		let label = "Untitled";
-		while (usedLabels.has(label)) {
-			sequence++;
-			label = `Untitled ${sequence}`;
-		}
-		const path = `untitled:${crypto.randomUUID()}`;
-		openUntitledDocument(path);
-		showWorkspaceTab({ id: `file:${path}`, type: "file", label, path }, "keep");
-	};
-
 	const handleFileMove = (from: string, to: string) => {
-		moveDocuments(from, to);
 		const movedTabs = new Map(
 			tabs.map((tab) => [tab.id, moveWorkspaceTab(tab, from, to)]),
 		);
@@ -937,7 +669,6 @@ export default function App({
 		const idx = tabs.findIndex((t) => t.id === id);
 		if (idx < 0) return;
 		const closing = tabs[idx];
-		if (closing.type === "file" && closing.path) closeDocument(closing.path);
 		setTabs((prev) => prev.filter((tab) => tab.id !== id));
 		setFileViews((prev) => {
 			if (!(id in prev)) return prev;
@@ -963,11 +694,7 @@ export default function App({
 			});
 			return false;
 		}
-		setCloseRequest((current) =>
-			current?.kind === "terminal" && current.tab.id === tab.id
-				? null
-				: current,
-		);
+		setCloseRequest((current) => (current?.id === tab.id ? null : current));
 		queryClient.setQueryData<TerminalEntry[]>(
 			queryKeys.terminals.list,
 			(current = []) => current.filter((entry) => entry.id !== tab.terminalId),
@@ -976,144 +703,17 @@ export default function App({
 		return true;
 	};
 
-	const saveFile = async (path: string, closeTabId?: string) => {
-		const result = await saveDocument(path);
-		if (result.conflict) {
-			if (closeTabId) setCloseRequest(null);
-			setSaveConflict({ path, closeTabId });
-			return result;
-		}
-		if (!result.ok) {
-			toast({
-				title: "Could not save file",
-				description: result.error,
-				tone: "error",
-			});
-			return result;
-		}
-		if (closeTabId && !result.dirty) {
-			setCloseRequest(null);
-			closeTabNow(closeTabId);
-		}
-		return result;
-	};
-
-	const requestSaveAs = (
-		tab: WorkspaceTab,
-		document: OpenDocument,
-		closeAfterSave = false,
-	) => {
-		if (!tab.path) return;
-		setFilePathRequest({
-			path: document.untitled ? "" : tab.path,
-			sourcePath: tab.path,
-			sourceTabId: tab.id,
-			content: document.draft,
-			untitled: document.untitled,
-			closeAfterSave: closeAfterSave || undefined,
-			submitting: false,
-		});
-	};
-
-	const submitFilePath = async () => {
-		const request = filePathRequest;
-		if (!request || request.submitting) return;
-		const path = request.path.trim().replaceAll("\\", "/");
-		if (!path) {
-			setFilePathRequest({
-				...request,
-				error: "Enter a workspace-relative path.",
-			});
-			return;
-		}
-
-		if (!request.untitled && path === request.sourcePath) {
-			const result = await saveFile(request.sourcePath);
-			if (result?.ok || result?.conflict) setFilePathRequest(null);
-			return;
-		}
-
-		setFilePathRequest({
-			...request,
-			path,
-			submitting: true,
-			error: undefined,
-		});
-		let created: Awaited<ReturnType<typeof createWorkspaceFile>> | undefined;
-		let failure: unknown = null;
-		try {
-			created = await createWorkspaceFile(path, {
-				content: request.content,
-			});
-		} catch (error) {
-			failure = error;
-		}
-		if (!created) {
-			const message =
-				failure === null
-					? "The created file response was empty."
-					: failure instanceof Error
-						? failure.message
-						: String(failure);
-			setFilePathRequest((current) =>
-				current ? { ...current, submitting: false, error: message } : current,
-			);
-			return;
-		}
-		if (request.closeAfterSave) {
-			closeTabNow(request.sourceTabId);
-			setFilePathRequest(null);
-			return;
-		}
-
-		openCreatedDocument(created);
-		const nextId = `file:${created.path}`;
-		closeDocument(request.sourcePath);
-		setTabs((current) =>
-			current.map((tab) =>
-				tab.id === request.sourceTabId
-					? {
-							...tab,
-							id: nextId,
-							label: created.path.split("/").pop() || created.path,
-							path: created.path,
-							external: undefined,
-							preview: undefined,
-						}
-					: tab,
-			),
-		);
-		setFileViews((current) => {
-			if (!(request.sourceTabId in current)) return current;
-			const next = { ...current, [nextId]: current[request.sourceTabId] };
-			delete next[request.sourceTabId];
-			return next;
-		});
-		activateTabId(nextId);
-		setFilePathRequest(null);
-	};
-
 	useEffect(() => {
-		for (const [command, enabled] of [
-			["new-file", !workspaceSwitching],
-			["open-folder", !workspaceSwitching],
-			["save", canSaveFile],
-			["save-as", canSaveFile],
-		] as const) {
-			window.dispatchEvent(
-				new CustomEvent("shell:command-state", {
-					detail: { command, enabled },
-				}),
-			);
-		}
-	}, [canSaveFile, workspaceSwitching]);
+		window.dispatchEvent(
+			new CustomEvent("shell:command-state", {
+				detail: { command: "open-folder", enabled: !workspaceSwitching },
+			}),
+		);
+	}, [workspaceSwitching]);
 
 	const handleShellCommand = useEffectEvent((event: Event) => {
 		const command = (event as CustomEvent<unknown>).detail;
 		switch (command) {
-			case "new-file":
-				openUntitledFile();
-				break;
 			case "open-folder":
 				requestFolderChange();
 				break;
@@ -1126,20 +726,6 @@ export default function App({
 					}),
 				);
 				break;
-			case "save":
-				if (canSaveFile && activeTab?.path && activeDocument) {
-					if (activeDocument.untitled) {
-						requestSaveAs(activeTab, activeDocument);
-					} else {
-						void saveFile(activeTab.path);
-					}
-				}
-				break;
-			case "save-as":
-				if (canSaveFile && activeTab?.path && activeDocument) {
-					requestSaveAs(activeTab, activeDocument);
-				}
-				break;
 		}
 	});
 	useEffect(() => {
@@ -1149,13 +735,9 @@ export default function App({
 	}, []);
 
 	const requestCloseTab = async (id: string) => {
-		if (closeRequest || saveConflict || filePathRequest) return false;
+		if (closeRequest) return false;
 		const tab = tabs.find((item) => item.id === id);
 		if (!tab) return true;
-		if (tab.type === "file" && tab.path && dirtyPaths.has(tab.path)) {
-			setCloseRequest({ kind: "file", tab });
-			return true;
-		}
 		if (tab.type === "terminal" && tab.terminalId) {
 			let state: Awaited<ReturnType<typeof terminalCloseState>>;
 			try {
@@ -1173,7 +755,7 @@ export default function App({
 				return true;
 			}
 			if (state === "idle") return closeTerminal(tab);
-			setCloseRequest({ kind: "terminal", tab });
+			setCloseRequest(tab);
 			return true;
 		}
 		closeTabNow(id);
@@ -1196,14 +778,7 @@ export default function App({
 	const closePendingTab = useEffectEvent(requestCloseTab);
 	useEffect(() => {
 		const id = pendingTabCloses[0];
-		if (
-			!id ||
-			closeRequest ||
-			saveConflict ||
-			filePathRequest ||
-			checkingTabCloseRef.current
-		)
-			return;
+		if (!id || closeRequest || checkingTabCloseRef.current) return;
 		checkingTabCloseRef.current = id;
 		void closePendingTab(id).then((proceed) => {
 			checkingTabCloseRef.current = null;
@@ -1211,7 +786,7 @@ export default function App({
 				proceed ? current.filter((pending) => pending !== id) : [],
 			);
 		});
-	}, [pendingTabCloses, closeRequest, saveConflict, filePathRequest]);
+	}, [pendingTabCloses, closeRequest]);
 
 	const handleCloseTabKey = useEffectEvent((event: KeyboardEvent) => {
 		if (
@@ -1232,7 +807,6 @@ export default function App({
 
 	// Windows owns its app menu in the web title bar, so implement the same
 	// primary-modifier commands that the native macOS File menu dispatches. Use
-	// capture so Monaco and browser defaults cannot consume them first.
 	useEffect(() => {
 		const onKey = (event: KeyboardEvent) => {
 			if (window.shell?.platform === "macos") return;
@@ -1242,26 +816,14 @@ export default function App({
 			if (!primary || event.altKey) return;
 
 			const key = event.key.toLowerCase();
-			let command:
-				| "new-file"
-				| "new-window"
-				| "open-folder"
-				| "save"
-				| "save-as"
-				| null = null;
+			let command: "new-window" | "open-folder" | null = null;
 			let enabled = true;
 
 			if (key === "n" && event.shiftKey) {
 				command = "new-window";
-			} else if (key === "n") {
-				command = "new-file";
-				enabled = !workspaceSwitching;
 			} else if (key === "o" && !event.shiftKey) {
 				command = "open-folder";
 				enabled = !workspaceSwitching;
-			} else if (key === "s") {
-				command = event.shiftKey ? "save-as" : "save";
-				enabled = canSaveFile;
 			}
 
 			if (!command) return;
@@ -1275,41 +837,10 @@ export default function App({
 		};
 		window.addEventListener("keydown", onKey, true);
 		return () => window.removeEventListener("keydown", onKey, true);
-	}, [canSaveFile, workspaceSwitching]);
+	}, [workspaceSwitching]);
 
 	const terminateTerminal = async () => {
-		const request = closeRequest;
-		if (request?.kind !== "terminal" || !request.tab.terminalId) return;
-		await closeTerminal(request.tab);
-	};
-
-	const saveAndCloseFile = async () => {
-		const request = closeRequest;
-		if (request?.kind !== "file" || !request.tab.path) return;
-		const document = documents[request.tab.path];
-		if (document?.untitled) {
-			setCloseRequest(null);
-			requestSaveAs(request.tab, document, true);
-			return;
-		}
-		await saveFile(request.tab.path, request.tab.id);
-	};
-
-	const overwriteChangedFile = async () => {
-		const request = saveConflict;
-		if (!request) return;
-		const result = await saveDocument(request.path, true);
-		if (!result.ok) {
-			toast({
-				title: "Could not save file",
-				description: result.error,
-				tone: "error",
-			});
-			return;
-		}
-		setSaveConflict(null);
-		if (result.dirty) setPendingTabCloses([]);
-		if (request.closeTabId && !result.dirty) closeTabNow(request.closeTabId);
+		if (closeRequest?.terminalId) await closeTerminal(closeRequest);
 	};
 
 	const setTerminalTitle = (id: string, title: string) => {
@@ -1527,6 +1058,7 @@ export default function App({
 		setSession(draftSession(agentId));
 	});
 	useEffect(() => {
+		// oxlint-disable-next-line react/set-state-in-effect -- The session can be deleted in another window.
 		if (activeSession?.status === "deleted") noticeGone();
 		if (
 			tabs.some((tab) => sessions[tabSession(tab) ?? ""]?.status === "deleted")
@@ -1585,23 +1117,6 @@ export default function App({
 				tone: "error",
 			});
 		}
-	};
-	const askAboutEditorSelection = (selection: EditorSelectionContext) => {
-		showSession();
-		const fence = markdownFenceFor(selection.text);
-		const language = /^[a-z0-9_+.-]+$/i.test(selection.language)
-			? selection.language
-			: "";
-		const lines =
-			selection.range.start_line === selection.range.end_line
-				? `${selection.range.start_line}`
-				: `${selection.range.start_line}-${selection.range.end_line}`;
-		setComposerSeed({
-			text: `Help me with this selection from ${selection.path}:${lines}.\n\n${fence}${language}\n${selection.text}\n${fence}`,
-			files: [selection.path],
-			append: true,
-			nonce: Date.now(),
-		});
 	};
 	const consumeComposerSeed = (nonce: number) => {
 		setComposerSeed((current) => (current?.nonce === nonce ? null : current));
@@ -1689,7 +1204,7 @@ export default function App({
 			});
 		}
 	};
-	// One Changes tab holds the working tree, insights, or a turn's recorded edits.
+	// One Changes tab holds the working tree or a turn's recorded edits.
 	const showNavigator = (
 		type: NavigatorView,
 		changes?: WorkspaceTab["changes"],
@@ -1708,7 +1223,6 @@ export default function App({
 		);
 		activateTab(tab);
 	};
-	const openInsights = () => showNavigator("changes", "insights");
 	const focusFileSearch = () => {
 		setWorkspaceSearching(true);
 		setSearchFocusKey((value) => value + 1);
@@ -1732,40 +1246,74 @@ export default function App({
 	const workspaceActions: WorkspaceAction[] = [
 		{
 			label: "Changes",
-			icon: GitCompareArrows,
+			icon: SquareDiff,
 			shortcut: shortcut("D"),
 			run: () => showNavigator("changes"),
 		},
 		{
 			label: "Browser",
-			icon: Globe2,
+			icon: Globe,
 			shortcut: shortcut("B"),
 			run: () => void openBrowser(),
 		},
 		{
 			label: "Files",
-			icon: FolderOpen,
+			icon: Folder,
 			shortcut: shortcut("F"),
 			run: () => showNavigator("files"),
 		},
 		{
 			label: "Terminal",
-			icon: SquareTerminal,
+			icon: Terminal,
 			shortcut: TERMINAL_SHORTCUT,
 			run: () => void createTerminal(),
 		},
 		{ label: "Background tasks", icon: Bot, run: showTasks },
-		...(!workspaceSwitching
-			? [
-					{
-						label: "Text file",
-						icon: FilePlus,
-						secondary: true,
-						run: openUntitledFile,
-					},
-				]
-			: []),
 	];
+	const handleShortcutKey = useEffectEvent((e: KeyboardEvent) => {
+		// Ctrl/Cmd+P matches the TUI command center (and suppresses the
+		// browser print dialog); Cmd+K stays as the web-app convention.
+		if ((e.metaKey || e.ctrlKey) && ["k", "p"].includes(e.key.toLowerCase())) {
+			e.preventDefault();
+			e.stopPropagation();
+			if (paletteOpen) {
+				setPaletteOpen(false);
+			} else {
+				setPaletteOpen(true);
+			}
+			return;
+		}
+		// Match on e.code: with Alt held macOS reports the composed character
+		// in e.key, and Backquote sits on a dead key in several EU layouts.
+		if (
+			e.ctrlKey &&
+			!e.metaKey &&
+			((e.altKey && e.code === "KeyT") || (!e.altKey && e.code === "Backquote"))
+		) {
+			e.preventDefault();
+			void createTerminal();
+		}
+		if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey) {
+			const action = new Map<string, () => void>([
+				["KeyN", goToNextAttention],
+				["KeyB", () => void openBrowser()],
+				["KeyD", () => showNavigator("changes")],
+				["KeyF", () => showNavigator("files")],
+				["KeyW", workspaceOpen ? hideWorkspace : showWorkspace],
+			]).get(e.code);
+			if (action) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) action();
+			}
+		}
+	});
+	useEffect(() => {
+		const onKey = (e: KeyboardEvent) => handleShortcutKey(e);
+		window.addEventListener("keydown", onKey, true);
+		return () => window.removeEventListener("keydown", onKey, true);
+	}, []);
+
 	const handleSearchKey = useEffectEvent((event: KeyboardEvent) => {
 		if (
 			!(event.metaKey || event.ctrlKey) ||
@@ -1791,17 +1339,6 @@ export default function App({
 			icon: <History size={12} />,
 			run: () => selectSession(tab),
 		})),
-		...(paletteEditorActions
-			? [
-					{
-						id: "editor.chat-about-selection",
-						label: "Chat about this…",
-						hint: "Selected text",
-						icon: <MessageSquare size={12} className="text-fg-dim shrink-0" />,
-						run: () => void paletteEditorActions.chatAboutSelection(),
-					},
-				]
-			: []),
 		...agents.map((backend) => ({
 			alias: "New chat",
 			id: `new-session:${backend.id}`,
@@ -1908,18 +1445,12 @@ export default function App({
 						icon: <GitFork size={12} className="text-fg-dim shrink-0" />,
 						run: () => setWorktrees(""),
 					},
-					{
-						id: "insights",
-						label: "Show insights",
-						icon: <ChartColumn size={12} className="text-fg-dim shrink-0" />,
-						run: openInsights,
-					},
 				]
 			: []),
 		{
 			id: "new-browser",
 			label: "New Browser",
-			icon: <Globe2 size={12} className="text-fg-dim shrink-0" />,
+			icon: <Globe size={12} className="text-fg-dim shrink-0" />,
 			run: () => void openBrowser(),
 		},
 		{
@@ -1927,7 +1458,7 @@ export default function App({
 			label: "New Terminal",
 			alias: "New shell",
 			hint: TERMINAL_SHORTCUT,
-			icon: <SquareTerminal size={12} className="text-fg-dim shrink-0" />,
+			icon: <Terminal size={12} className="text-fg-dim shrink-0" />,
 			run: () => void createTerminal(),
 		},
 		{
@@ -2031,33 +1562,21 @@ export default function App({
 
 	const renderTabContent = (tab: WorkspaceTab): ReactNode => {
 		if (tab.type === "changes" && tab.changes) {
-			if (tab.changes === "insights") {
-				return (
-					<section aria-label="Insights" className="flex h-full flex-col">
-						<div className="flex h-10 shrink-0 items-center gap-2 border-b border-border-subtle px-2 text-[13px]">
-							<button
-								type="button"
-								className="toolbar-button"
-								title="Back to changes"
-								aria-label="Back to changes"
-								onClick={() => showNavigator("changes")}
-							>
-								<ArrowLeft size={16} />
-							</button>
-							Insights
-						</div>
-						<div className="min-h-0 flex-1">
-							<InsightsView onOpenFile={openFile} />
-						</div>
-					</section>
-				);
-			}
 			const turn = tab.changes;
 			return (
 				<TurnChanges
 					turn={turn}
 					onAllChanges={() => showNavigator("changes")}
 					onOpenFile={openFile}
+				/>
+			);
+		}
+		if (tab.type === "files") {
+			return (
+				<PanelEmptyState
+					icon={Folder}
+					title="Open files appear here"
+					hint="Pick a file in the tree, or click a file path in the conversation."
 				/>
 			);
 		}
@@ -2115,27 +1634,15 @@ export default function App({
 				/>
 			);
 		}
-		if (tab.path && documents[tab.path]) {
-			const document = documents[tab.path];
+		if (tab.type === "file" && tab.path) {
 			return (
 				<FileTab
-					key={`${tab.id}:${tab.path}`}
-					ref={(handle) => {
-						if (handle) fileTabHandlesRef.current.set(tab.id, handle);
-						else fileTabHandlesRef.current.delete(tab.id);
-					}}
-					document={document}
+					toolbar={fileTools}
+					key={tab.path}
+					path={tab.path}
 					line={tab.line}
 					column={tab.column}
 					navigationKey={tab.navigationKey}
-					onChange={(value) => {
-						keepTab(tab.id);
-						updateDraft(tab.path!, value);
-					}}
-					onReload={() => void reloadDocument(tab.path!, tab.external ?? false)}
-					onOpenFile={openFile}
-					onApplyWorkspaceEdit={requestWorkspaceEdit}
-					onAskSelection={askAboutEditorSelection}
 					view={fileViews[tab.id] ?? defaultFileView(tab.path)}
 				/>
 			);
@@ -2153,7 +1660,7 @@ export default function App({
 			<Suspense
 				fallback={
 					<div role="status" className="p-4 text-fg-dim">
-						Loading editor…
+						Loading…
 					</div>
 				}
 			>
@@ -2188,45 +1695,51 @@ export default function App({
 		</div>
 	);
 
-	const documentActions = activeTab?.type === "file" && activePreviewKind && (
-		<button
-			type="button"
-			className="toolbar-button"
-			onClick={() => {
-				keepTab(activeTab.id);
-				setFileViews((previous) => ({
-					...previous,
-					[activeTab.id]: activeFileView === "preview" ? "code" : "preview",
-				}));
-			}}
-			title={previewToggleLabel}
-			aria-label={previewToggleLabel}
-		>
-			{activeFileView === "preview" ? (
-				<Code2 size={16} />
-			) : activePreviewKind === "html" ? (
-				<Globe2 size={16} />
-			) : (
-				<Eye size={16} />
+	const documentActions = activeTab?.type === "file" && (
+		<>
+			{activePreviewKind && (
+				<button
+					type="button"
+					className="toolbar-button"
+					onClick={() => {
+						keepTab(activeTab.id);
+						setFileViews((previous) => ({
+							...previous,
+							[activeTab.id]: activeFileView === "preview" ? "code" : "preview",
+						}));
+					}}
+					title={previewToggleLabel}
+					aria-label={previewToggleLabel}
+				>
+					{activeFileView === "preview" ? (
+						<Code2 size={16} />
+					) : activePreviewKind === "html" ? (
+						<Globe size={16} />
+					) : (
+						<Eye size={16} />
+					)}
+				</button>
 			)}
-		</button>
+			<div ref={setFileTools} className="contents" />
+			<span className="toolbar-divider" />
+		</>
 	);
 	const filesPanel = tabs.some(
 		(tab) => tab.type === "file" || tab.type === "files",
 	) && (
 		<WorkspaceFilesPanel
+			treeRef={fileTree}
 			currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
 			searching={workspaceSearching}
 			searchFocusKey={searchFocusKey}
 			onCloseSearch={() => setWorkspaceSearching(false)}
 			onFileSelect={(path, disposition) =>
-				openFile(path, undefined, undefined, undefined, disposition)
+				openFile(path, undefined, undefined, disposition)
 			}
 			onFileMove={handleFileMove}
 			onOpenSearchResult={(path, line, column, disposition) =>
-				openFile(path, line, column, undefined, disposition)
+				openFile(path, line, column, disposition)
 			}
-			onApplyWorkspaceEdit={requestWorkspaceEdit}
 			platform={workspace?.platform}
 			subscribe={subscribe}
 		/>
@@ -2241,10 +1754,10 @@ export default function App({
 			onInteract={activeTab?.preview ? () => keepTab(activeTab.id) : undefined}
 			onOpenDiff={openDiff}
 			onOpenCompare={openCompare}
-			onOpenInsights={openInsights}
+			onWorkingTree={() => showNavigator("changes")}
 			onWorktrees={() => setWorktrees("")}
 			onOpenFile={(path, disposition) =>
-				openFile(path, undefined, undefined, undefined, disposition)
+				openFile(path, undefined, undefined, disposition)
 			}
 		/>
 	);
@@ -2298,7 +1811,6 @@ export default function App({
 							position={sidebarPosition}
 							files={filesPanel}
 							changes={changesPanel}
-							fileToolbar={fileToolbar}
 							documentActions={documentActions}
 							searching={workspaceSearching}
 							onSearch={(open) => {
@@ -2306,6 +1818,7 @@ export default function App({
 								else setWorkspaceSearching(false);
 							}}
 							onBrowse={showNavigator}
+							onCollapseFolders={() => fileTree.current?.collapseAll()}
 						>
 							{workspaceContent}
 						</WorkspaceBody>
@@ -2459,7 +1972,6 @@ export default function App({
 			{tabs.length > 0 && (
 				<TabStrip
 					tabs={tabs}
-					dirtyPaths={dirtyPaths}
 					activeTabId={activeTabId}
 					dragTabId={dragTabId}
 					onActivate={activateTab}
@@ -2473,7 +1985,6 @@ export default function App({
 			)}
 			<WorkspaceControls
 				actions={workspaceActions}
-				fileToolbarRef={setFileToolbar}
 				fullscreen={fullscreen}
 				onFullscreen={compact ? undefined : toggleFullscreen}
 				onHide={mobile ? undefined : hideWorkspace}
@@ -2538,425 +2049,219 @@ export default function App({
 	);
 
 	return (
-		<div
-			ref={appRef}
-			data-mobile-layout={mobile || undefined}
-			data-workspace-mode={workspaceMode}
-			className="relative flex h-dvh flex-col bg-bg text-fg"
-			style={
-				{
-					"--sessions-panel-width": `${savedSessions.width}px`,
-					"--right-pane-width": String(initialWidth) + "%",
-				} as CSSProperties
-			}
+		<LineRequests
+			value={{
+				scope: JSON.stringify([
+					session.id,
+					activeTab?.id,
+					activeTab?.changes?.id,
+					worktrees,
+				]),
+				attach(text) {
+					showSession();
+					setComposerSeed({ text, append: true, nonce: Date.now() });
+				},
+				async send(text) {
+					const sent = await handleSend(text);
+					if (sent) showSession();
+					return sent;
+				},
+			}}
 		>
-			<FleetWatch shown={shownChats} onOpen={(id) => openSession(id)} />
-			{mobile && (
-				<MobileNavigation
-					opening={opening}
-					title={sessionTitle}
-					onResumeDraft={selectSession}
-					connected={connected}
-					running={phase !== "idle"}
-					currentSessionId={sessionId}
-					needsInput={needsInput}
-					onSelectBackend={handleBackendSelect}
-					onSelectSession={(id) => openSession(id)}
-					onDeleteSession={(id, title) => setSessionDelete({ id, title })}
-					onForkSession={(id) => void handleSessionFork(id)}
-					onOpenProject={(uri, name) => void switchProject(uri, name)}
-					onNewSession={showNewSession ? () => handleNewSession() : undefined}
-					onOpenWorkspace={showWorkspace}
-					workspaceToolbar={workspaceToolbar}
-					onBackToSession={hideWorkspace}
-				/>
-			)}
-			{!mobile && (
-				<header
-					data-window-titlebar
-					className="window-titlebar relative z-10 flex shrink-0 items-stretch overflow-hidden border-b border-border bg-bg"
-					aria-label="Window toolbar"
-				>
-					{sessionsDocked && (
+			<div
+				ref={appRef}
+				data-mobile-layout={mobile || undefined}
+				data-workspace-mode={workspaceMode}
+				className="relative flex h-dvh flex-col bg-bg text-fg"
+				style={
+					{
+						"--sessions-panel-width": `${savedSessions.width}px`,
+						"--right-pane-width": String(initialWidth) + "%",
+					} as CSSProperties
+				}
+			>
+				<FleetWatch shown={shownChats} onOpen={(id) => openSession(id)} />
+				{mobile && (
+					<MobileNavigation
+						opening={opening}
+						title={sessionTitle}
+						onResumeDraft={selectSession}
+						connected={connected}
+						running={phase !== "idle"}
+						currentSessionId={sessionId}
+						needsInput={needsInput}
+						onSelectBackend={handleBackendSelect}
+						onSelectSession={(id) => openSession(id)}
+						onDeleteSession={(id, title) => setSessionDelete({ id, title })}
+						onForkSession={(id) => void handleSessionFork(id)}
+						onOpenProject={(uri, name) => void switchProject(uri, name)}
+						onNewSession={showNewSession ? () => handleNewSession() : undefined}
+						onOpenWorkspace={showWorkspace}
+						workspaceToolbar={workspaceToolbar}
+						onBackToSession={hideWorkspace}
+					/>
+				)}
+				{!mobile && (
+					<header
+						data-window-titlebar
+						className="window-titlebar relative z-10 flex shrink-0 items-stretch overflow-hidden border-b border-border bg-bg"
+						aria-label="Window toolbar"
+					>
+						{sessionsDocked && (
+							<div
+								aria-hidden
+								className="pointer-events-none absolute inset-y-0 left-0 border-r border-border bg-bg-surface"
+								style={{ width: "var(--sessions-panel-width)" }}
+							/>
+						)}
 						<div
-							aria-hidden
-							className="pointer-events-none absolute inset-y-0 left-0 border-r border-border bg-bg-surface"
-							style={{ width: "var(--sessions-panel-width)" }}
+							className="window-titlebar-controls-spacer shrink-0"
+							aria-hidden="true"
 						/>
-					)}
-					<div
-						className="window-titlebar-controls-spacer shrink-0"
-						aria-hidden="true"
+						<AppMenu canOpenFolder={!workspaceSwitching} />
+						{sessionsTitlebar}
+						{sessionVisible && sessionToolbar}
+						{workspaceToolbar}
+						<div
+							className="window-titlebar-controls-spacer-end shrink-0"
+							aria-hidden="true"
+						/>
+					</header>
+				)}
+				{tabMenu && (
+					<TabContextMenu
+						x={tabMenu.x}
+						y={tabMenu.y}
+						tabId={tabMenu.tabId}
+						tabCount={tabs.length}
+						preview={!!menuTab?.preview}
+						onClose={() => setTabMenu(null)}
+						onKeepOpen={keepTab}
+						onCloseTab={(id) => closeTabs([id])}
+						onCloseOthers={(id) =>
+							closeTabs(
+								tabs.filter((tab) => tab.id !== id).map((tab) => tab.id),
+							)
+						}
+						onCloseAll={() => closeTabs(tabs.map((tab) => tab.id))}
 					/>
-					<AppMenu
-						canCreateFile={!workspaceSwitching}
-						canOpenFolder={!workspaceSwitching}
-						canSave={canSaveFile}
-					/>
-					{sessionsTitlebar}
-					{sessionVisible && sessionToolbar}
-					{workspaceToolbar}
-					<div
-						className="window-titlebar-controls-spacer-end shrink-0"
-						aria-hidden="true"
-					/>
-				</header>
-			)}
-			{tabMenu && (
-				<TabContextMenu
-					x={tabMenu.x}
-					y={tabMenu.y}
-					tabId={tabMenu.tabId}
-					tabCount={tabs.length}
-					preview={!!menuTab?.preview}
-					onClose={() => setTabMenu(null)}
-					onKeepOpen={keepTab}
-					onCloseTab={(id) => closeTabs([id])}
-					onCloseOthers={(id) =>
-						closeTabs(tabs.filter((tab) => tab.id !== id).map((tab) => tab.id))
-					}
-					onCloseAll={() => closeTabs(tabs.map((tab) => tab.id))}
-				/>
-			)}
-			<Group
-				id="wingman-layout"
-				orientation="horizontal"
-				className="relative z-10 min-h-0 flex-1 overflow-hidden"
-			>
-				{!mobile && sessionsPanelElement}
-				{!mobile && sessionsResizeHandle}
-				{centerPanelElement}
-			</Group>
-
-			{worktrees !== null && (
-				<WorktreesDialog
-					initialName={worktrees}
-					git={gitState.data}
-					dirtyPaths={dirtyPaths}
-					onClose={() => setWorktrees(null)}
-					onOpenProject={(path, name) => {
-						setWorktrees(null);
-						void switchProject(path, name);
-					}}
-				/>
-			)}
-			{paletteOpen && (
-				<CommandPalette
-					settings={activeSettings}
-					setSettings={setActiveSettings}
-					sessionId={sessionId}
-					onClose={() => {
-						setPaletteOpen(false);
-						setPaletteEditorActions(null);
-					}}
-					actions={paletteActions}
-					onRunSkill={runSkill}
-					onSelectSession={(id) => openSession(id)}
-					onOpenFile={openFile}
-				/>
-			)}
-
-			<Dialog
-				open={filePathRequest !== null}
-				title="Save As"
-				description="Enter a path relative to the current workspace."
-				onClose={() => {
-					if (!filePathRequest?.submitting) {
-						setFilePathRequest(null);
-						cancelTabClose();
-					}
-				}}
-				initialFocus="first"
-			>
-				<form
-					className="contents"
-					onSubmit={(event) => {
-						event.preventDefault();
-						void submitFilePath();
-					}}
+				)}
+				<Group
+					id="wingman-layout"
+					orientation="horizontal"
+					className="relative z-10 min-h-0 flex-1 overflow-hidden"
 				>
-					<label className="flex w-full flex-col gap-1.5 text-[11px] text-fg-muted">
-						<span>File path</span>
-						<input
-							autoCapitalize="none"
-							value={filePathRequest?.path ?? ""}
-							onChange={(event) =>
-								setFilePathRequest((current) =>
-									current
-										? {
-												...current,
-												path: event.target.value,
-												error: undefined,
-											}
-										: current,
-								)
-							}
-							onFocus={(event) => event.currentTarget.select()}
-							disabled={filePathRequest?.submitting}
-							autoComplete="off"
-							autoCorrect="off"
-							spellCheck={false}
-							className="h-9 rounded-md border border-border-strong bg-bg px-2.5 text-[12px] text-fg outline-none focus:border-focus"
-						/>
-					</label>
-					{filePathRequest?.error && (
-						<div className="w-full text-[11px] text-danger" role="alert">
-							{filePathRequest.error}
-						</div>
-					)}
+					{!mobile && sessionsPanelElement}
+					{!mobile && sessionsResizeHandle}
+					{centerPanelElement}
+				</Group>
+
+				{worktrees !== null && (
+					<WorktreesDialog
+						initialName={worktrees}
+						git={gitState.data}
+						onClose={() => setWorktrees(null)}
+						onOpenProject={(path, name) => {
+							setWorktrees(null);
+							void switchProject(path, name);
+						}}
+					/>
+				)}
+				{paletteOpen && (
+					<CommandPalette
+						settings={activeSettings}
+						setSettings={setActiveSettings}
+						sessionId={sessionId}
+						onClose={() => {
+							setPaletteOpen(false);
+						}}
+						actions={paletteActions}
+						onRunSkill={runSkill}
+						onSelectSession={(id) => openSession(id)}
+						onOpenFile={openFile}
+					/>
+				)}
+
+				<Dialog
+					open={closeRequest !== null}
+					title="Terminate terminal?"
+					description="Closing this tab will stop the shell and any process running in it."
+					onClose={cancelTabClose}
+				>
 					<button
 						type="button"
 						className={dialogButtonClass}
-						disabled={filePathRequest?.submitting}
-						onClick={() => {
-							setFilePathRequest(null);
-							cancelTabClose();
-						}}
+						onClick={cancelTabClose}
 					>
 						Cancel
 					</button>
 					<button
-						type="submit"
-						className={dialogPrimaryButtonClass}
-						disabled={filePathRequest?.submitting}
+						type="button"
+						className={`${dialogButtonClass} border-danger/40 text-danger hover:bg-danger/10`}
+						onClick={() => void terminateTerminal()}
 					>
-						{filePathRequest?.submitting ? "Saving..." : "Save"}
+						Terminate
 					</button>
-				</form>
-			</Dialog>
+				</Dialog>
 
-			<Dialog
-				open={!!discardRequest}
-				title={discardRequest?.title ?? ""}
-				description={`${dirtyPaths.size} unsaved ${dirtyPaths.size === 1 ? "file" : "files"} will be discarded. Agents keep running in both projects.`}
-				onClose={() => discardRequest?.answer(false)}
-			>
-				<button
-					type="button"
-					className={dialogButtonClass}
-					onClick={() => discardRequest?.answer(false)}
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					className={`${dialogButtonClass} border-danger/40 text-danger hover:bg-danger/10`}
-					onClick={() => discardRequest?.answer(true)}
-				>
-					Discard and Switch
-				</button>
-			</Dialog>
-
-			<Dialog
-				open={closeRequest?.kind === "file"}
-				title="Save changes before closing?"
-				description={
-					closeRequest?.kind === "file"
-						? `“${closeRequest.tab.label}” has unsaved changes.`
-						: undefined
-				}
-				onClose={() => {
-					if (!closingFileSaving) cancelTabClose();
-				}}
-			>
-				<button
-					type="button"
-					className={dialogButtonClass}
-					disabled={closingFileSaving}
-					onClick={cancelTabClose}
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					className={`${dialogButtonClass} text-danger`}
-					disabled={closingFileSaving}
-					onClick={() => {
-						if (closeRequest?.kind !== "file" || !closeRequest.tab.path) return;
-						discardDocument(closeRequest.tab.path);
-						const id = closeRequest.tab.id;
-						setCloseRequest(null);
-						closeTabNow(id);
-					}}
-				>
-					Discard
-				</button>
-				<button
-					type="button"
-					className={dialogPrimaryButtonClass}
-					onClick={() => void saveAndCloseFile()}
-					disabled={closingFileSaving}
-				>
-					{closingFileSaving ? "Saving…" : "Save"}
-				</button>
-			</Dialog>
-
-			<Dialog
-				open={saveConflict !== null}
-				title="Overwrite newer file?"
-				description={
-					saveConflict
-						? `“${saveConflict.path.split("/").pop() || saveConflict.path}” changed on disk since you opened it. Overwriting will replace those changes.`
-						: undefined
-				}
-				onClose={() => {
-					if (!conflictFileSaving) {
-						setSaveConflict(null);
-						cancelTabClose();
+				<Dialog
+					open={sessionDelete !== null}
+					title="Delete session?"
+					description={
+						sessionDelete
+							? deletesFiles
+								? `“${sessionDelete.title}”, its saved history and its session files will be permanently deleted.`
+								: `“${sessionDelete.title}” and its saved history will be permanently deleted.`
+							: undefined
 					}
-				}}
-			>
-				<button
-					type="button"
-					className={dialogButtonClass}
-					onClick={() => {
-						setSaveConflict(null);
-						cancelTabClose();
-					}}
-					disabled={conflictFileSaving}
+					onClose={() => setSessionDelete(null)}
 				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					className={dialogButtonClass}
-					onClick={() => {
-						if (!saveConflict) return;
-						const path = saveConflict.path;
-						setSaveConflict(null);
-						cancelTabClose();
-						void reloadDocument(path, false);
-					}}
-					disabled={conflictFileSaving}
-				>
-					Reload from disk
-				</button>
-				<button
-					type="button"
-					className={dialogPrimaryButtonClass}
-					onClick={() => void overwriteChangedFile()}
-					disabled={conflictFileSaving}
-				>
-					Overwrite
-				</button>
-			</Dialog>
+					<button
+						type="button"
+						className={dialogButtonClass}
+						disabled={sessionDeleting}
+						onClick={() => setSessionDelete(null)}
+					>
+						Cancel
+					</button>
+					<button
+						type="button"
+						className={`${dialogButtonClass} border-danger/40 text-danger hover:bg-danger/10`}
+						disabled={sessionDeleting}
+						onClick={() => void confirmSessionDelete()}
+					>
+						{sessionDeleting ? "Deleting…" : "Delete"}
+					</button>
+				</Dialog>
 
-			<Dialog
-				open={workspaceEditRequest !== null}
-				title={workspaceEditRequest?.label ?? "Apply workspace edit?"}
-				description={
-					workspaceEditRequest
-						? `${workspaceEditRequest.summary.edits} ${workspaceEditRequest.summary.edits === 1 ? "edit" : "edits"} across ${workspaceEditRequest.summary.files.length} ${workspaceEditRequest.summary.files.length === 1 ? "file" : "files"}. Changes will remain unsaved in the editors until you save them.`
-						: undefined
-				}
-				onClose={closeWorkspaceEditPreview}
-			>
-				{workspaceEditRequest && (
-					<div className="mr-auto max-h-36 min-w-0 overflow-auto text-[11px] text-fg-muted">
-						{workspaceEditRequest.summary.files.map((path) => (
-							<div key={path} className="truncate py-0.5" title={path}>
-								{path}
-							</div>
-						))}
+				{draftStorageError && (
+					<div
+						role="alert"
+						className="absolute top-12 right-3 z-140 max-w-sm rounded border border-warning bg-bg p-3 text-[12px]"
+					>
+						{draftStorageError}{" "}
+						<button
+							className="underline"
+							onClick={() => void composerDrafts.flush()}
+						>
+							Retry saving
+						</button>
 					</div>
 				)}
-				<button
-					type="button"
-					className={dialogButtonClass}
-					disabled={workspaceEditRequest?.applying}
-					onClick={closeWorkspaceEditPreview}
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					className={dialogPrimaryButtonClass}
-					disabled={workspaceEditRequest?.applying}
-					onClick={() => void confirmWorkspaceEdit()}
-				>
-					{workspaceEditRequest?.applying ? "Applying…" : "Apply edits"}
-				</button>
-			</Dialog>
-
-			<Dialog
-				open={closeRequest?.kind === "terminal"}
-				title="Terminate terminal?"
-				description="Closing this tab will stop the shell and any process running in it."
-				onClose={cancelTabClose}
-			>
-				<button
-					type="button"
-					className={dialogButtonClass}
-					onClick={cancelTabClose}
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					className={`${dialogButtonClass} border-danger/40 text-danger hover:bg-danger/10`}
-					onClick={() => void terminateTerminal()}
-				>
-					Terminate
-				</button>
-			</Dialog>
-
-			<Dialog
-				open={sessionDelete !== null}
-				title="Delete session?"
-				description={
-					sessionDelete
-						? deletesFiles
-							? `“${sessionDelete.title}”, its saved history and its session files will be permanently deleted.`
-							: `“${sessionDelete.title}” and its saved history will be permanently deleted.`
-						: undefined
-				}
-				onClose={() => setSessionDelete(null)}
-			>
-				<button
-					type="button"
-					className={dialogButtonClass}
-					disabled={sessionDeleting}
-					onClick={() => setSessionDelete(null)}
-				>
-					Cancel
-				</button>
-				<button
-					type="button"
-					className={`${dialogButtonClass} border-danger/40 text-danger hover:bg-danger/10`}
-					disabled={sessionDeleting}
-					onClick={() => void confirmSessionDelete()}
-				>
-					{sessionDeleting ? "Deleting…" : "Delete"}
-				</button>
-			</Dialog>
-
-			{draftStorageError && (
-				<div
-					role="alert"
-					className="absolute top-12 right-3 z-140 max-w-sm rounded border border-warning bg-bg p-3 text-[12px]"
-				>
-					{draftStorageError}{" "}
-					<button
-						className="underline"
-						onClick={() => void composerDrafts.flush()}
+				{!connected && (
+					<div
+						role="status"
+						title="Reconnecting to Wingman. Your drafts remain available."
+						className="absolute top-2 right-3 z-140 flex items-center gap-1.5 rounded border border-border bg-bg px-2 py-1 text-[11px] text-fg-muted shadow"
 					>
-						Retry saving
-					</button>
-				</div>
-			)}
-			{!connected && (
-				<div
-					role="status"
-					title="Reconnecting to Wingman. Your drafts remain available."
-					className="absolute top-2 right-3 z-140 flex items-center gap-1.5 rounded border border-border bg-bg px-2 py-1 text-[11px] text-fg-muted shadow"
-				>
-					<Loader2 size={12} className="animate-spin" /> Reconnecting
-					<button className="underline" onClick={() => client.reconnect()}>
-						Retry
-					</button>
-				</div>
-			)}
-		</div>
+						<Loader2 size={12} className="animate-spin" /> Reconnecting
+						<button className="underline" onClick={() => client.reconnect()}>
+							Retry
+						</button>
+					</div>
+				)}
+			</div>
+		</LineRequests>
 	);
 }
 
@@ -3069,15 +2374,7 @@ function TabContextMenu({
 	);
 }
 
-function AppMenu({
-	canCreateFile,
-	canOpenFolder,
-	canSave,
-}: {
-	canCreateFile: boolean;
-	canOpenFolder: boolean;
-	canSave: boolean;
-}) {
+function AppMenu({ canOpenFolder }: { canOpenFolder: boolean }) {
 	const [open, setOpen] = useState(false);
 	const [button, setButton] = useState<HTMLButtonElement | null>(null);
 
@@ -3110,13 +2407,6 @@ function AppMenu({
 				className="z-[140] min-w-[190px] rounded-md border border-border-subtle bg-bg-elevated py-1 text-[12px] shadow-2xl"
 			>
 				<AppMenuItem
-					icon={<FilePlus size={12} />}
-					label="New Text File"
-					shortcut="Ctrl+N"
-					disabled={!canCreateFile}
-					onClick={() => run("new-file")}
-				/>
-				<AppMenuItem
 					icon={<AppWindow size={12} />}
 					label="New Window"
 					shortcut="Ctrl+Shift+N"
@@ -3128,21 +2418,6 @@ function AppMenu({
 					shortcut="Ctrl+O"
 					disabled={!canOpenFolder}
 					onClick={() => run("open-folder")}
-				/>
-				<div role="separator" className="my-1 border-t border-border-subtle" />
-				<AppMenuItem
-					icon={<Save size={12} />}
-					label="Save"
-					shortcut="Ctrl+S"
-					disabled={!canSave}
-					onClick={() => run("save")}
-				/>
-				<AppMenuItem
-					icon={<SaveAll size={12} />}
-					label="Save As…"
-					shortcut="Ctrl+Shift+S"
-					disabled={!canSave}
-					onClick={() => run("save-as")}
 				/>
 			</FloatingMenu>
 		</div>

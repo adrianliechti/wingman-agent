@@ -191,7 +191,7 @@ After a server restart, inspect the saved conversation before resending an
 uncertain request. Retry records do not survive a process restart.
 
 If Wingman asks you to reload after the workspace changes or the server
-restarts, preserve unsent drafts and editor buffers before reloading.
+restarts, preserve unsent drafts before reloading.
 
 ## Approvals and questions
 

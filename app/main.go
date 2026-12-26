@@ -78,13 +78,8 @@ func main() {
 		// go-shell installs this menu natively on macOS. The Windows title bar
 		// renders the same commands in the web UI and owns their Ctrl shortcuts.
 		FileMenu: []shell.MenuItem{
-			{Title: "New File...", Command: "new-file", Key: "n", Disabled: true},
 			{Title: "New Window", Command: "new-window", Key: "n", Shift: true},
 			{Title: "Open Folder...", Command: "open-folder", Key: "o"},
-			{Separator: true},
-			{Title: "Save", Command: "save", Key: "s", Disabled: true},
-			{Title: "Save As...", Command: "save-as", Key: "s", Shift: true, Disabled: true},
-			{Separator: true},
 		},
 
 		Debug: os.Getenv("WINGMAN_DEBUG") != "",

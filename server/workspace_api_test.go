@@ -21,7 +21,7 @@ func workspaceAPI(t *testing.T, app *Server, method, path, body string) *httptes
 }
 
 func TestWorkspaceSearchStreamsFilesThenSummary(t *testing.T) {
-	app, _ := newLSPTestApp(t, map[string]string{"a.txt": "hello world\n", "b.txt": "nothing here\n"})
+	app, _ := newWorkspaceTestApp(t, map[string]string{"a.txt": "hello world\n", "b.txt": "nothing here\n"})
 	rec := workspaceAPI(t, app, http.MethodPost, "/api/workspace/search", `{"query":"hello"}`)
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/x-ndjson" {
 		t.Fatalf("search: %d %s", rec.Code, rec.Body)
@@ -46,7 +46,7 @@ func TestWorkspaceSearchStreamsFilesThenSummary(t *testing.T) {
 }
 
 func TestWorkspaceFilesRevealAndTerminalStatus(t *testing.T) {
-	app, _ := newLSPTestApp(t, map[string]string{"alpha.go": "package a\n", "beta.go": "package b\n"})
+	app, _ := newWorkspaceTestApp(t, map[string]string{"alpha.go": "package a\n", "beta.go": "package b\n"})
 	rec := workspaceAPI(t, app, http.MethodGet, "/api/workspace/files?query=ALP", "")
 	var hits []fileSearchHit
 	if err := json.Unmarshal(rec.Body.Bytes(), &hits); err != nil || len(hits) != 1 || hits[0].Path != "alpha.go" {

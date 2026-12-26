@@ -22,40 +22,36 @@ test("placeWorkspaceTab replaces an existing preview tab", () => {
 		[files, preview],
 		file("b.go"),
 		"preview",
-		new Set(),
 	);
 	assert.equal(replaced?.id, "file:a.go");
 	assert.deepEqual(
 		tabs.map((t) => t.id),
-		["files", "file:b.go"],
+		["file:b.go"],
 	);
-	assert.equal(tabs[1].preview, true);
+	assert.equal(tabs[0].preview, true);
 });
 
-test("placeWorkspaceTab keeps a dirty preview tab", () => {
-	const preview: WorkspaceTab = { ...file("a.go"), preview: true };
-	const { tabs, replaced } = placeWorkspaceTab(
-		[files, preview],
-		file("b.go"),
-		"preview",
-		new Set(["a.go"]),
-	);
-	assert.equal(replaced, undefined);
-	assert.deepEqual(
-		tabs.map((t) => t.id),
-		["files", "file:a.go", "file:b.go"],
-	);
-	assert.equal(tabs[1].preview, undefined);
-});
-
-test("placeWorkspaceTab promotes an existing preview on keep", () => {
-	const preview: WorkspaceTab = { ...file("a.go"), preview: true };
+test("placeWorkspaceTab opens a file in place of the Files tab", () => {
+	const changes: WorkspaceTab = {
+		id: "changes",
+		type: "changes",
+		label: "Changes",
+	};
 	const { tabs } = placeWorkspaceTab(
-		[files, preview],
+		[files, changes],
 		file("a.go"),
 		"keep",
 		new Set(),
 	);
+	assert.deepEqual(
+		tabs.map((t) => t.id),
+		["file:a.go", "changes"],
+	);
+});
+
+test("placeWorkspaceTab promotes an existing preview on keep", () => {
+	const preview: WorkspaceTab = { ...file("a.go"), preview: true };
+	const { tabs } = placeWorkspaceTab([files, preview], file("a.go"), "keep");
 	assert.equal(tabs[1].preview, undefined);
 });
 

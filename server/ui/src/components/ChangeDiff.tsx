@@ -1,10 +1,9 @@
-import { tokenize } from "@tanstack/highlight";
+import { CodeRows } from "./CodeRows";
 import { useQuery } from "@tanstack/react-query";
-import { useVirtualizer } from "@tanstack/react-virtual";
-import { ChevronsUpDown } from "lucide-react";
-import { memo, useMemo, useState, type RefObject } from "react";
+
+import { useRef, useMemo, useState, type RefObject } from "react";
 import { queryKeys } from "../api/query";
-import { languageForPath } from "../state/fileClient";
+
 import { reviewLines, type ReviewLine } from "../state/reviewLines";
 import { unifiedDiff } from "../state/unifiedDiff";
 import { workspaceClient } from "../state/workspaceClient";
@@ -90,7 +89,13 @@ export function ChangeDiff({
 		);
 	return (
 		<Patch
-			key={snapshot.patch.length}
+			source={
+				file.recorded
+					? "turn changes"
+					: channel
+						? "comparison"
+						: (file.layer ?? "working tree")
+			}
 			{...position}
 			snapshot={snapshot}
 			file={file}
@@ -99,12 +104,14 @@ export function ChangeDiff({
 }
 
 function Patch({
+	source,
 	snapshot,
 	file,
 	...position
 }: Position & {
+	source: string;
 	snapshot: Pick<DiffEntry, "original" | "modified" | "patch">;
-	file: ReviewFile;
+	file: Pick<ReviewFile, "path" | "original_path" | "status">;
 }) {
 	const [expanded, setExpanded] = useState<Set<number>>(new Set());
 	const { patch, original } = snapshot;
@@ -132,129 +139,56 @@ function Patch({
 						: "Empty file"}
 			</p>
 		);
-	const props: LineProps = {
-		rows,
-		language: languageForPath(file.path),
-		expand: (old) => setExpanded((current) => new Set(current).add(old)),
-	};
 	return (
-		<div className="pb-2 font-mono text-[13px] leading-5 [tab-size:4]">
-			{rows.length > 120 ? (
-				<VirtualLines {...position} {...props} />
+		<CodeRows
+			{...position}
+			path={file.path}
+			rows={rows}
+			source={source}
+			expand={
+				original
+					? (old) => setExpanded((current) => new Set(current).add(old))
+					: undefined
+			}
+		/>
+	);
+}
+
+export function SingleDiff({
+	file,
+	source,
+}: {
+	file: DiffEntry;
+	source: string;
+}) {
+	const scroll = useRef<HTMLDivElement>(null);
+	const snapshot = useMemo(
+		() =>
+			file.patch
+				? file
+				: {
+						...file,
+						patch: unifiedDiff(
+							{ path: file.original_path ?? file.path, content: file.original },
+							{ path: file.path, content: file.modified },
+						),
+					},
+		[file],
+	);
+	return (
+		<div className="h-full overflow-auto" ref={scroll}>
+			{file.binary || file.patch.includes("\nBinary files ") ? (
+				<p className="p-3 text-xs text-fg-dim">Binary file</p>
 			) : (
-				<Lines {...props} />
+				<Patch
+					key={file.path}
+					scroll={scroll}
+					top={0}
+					snapshot={snapshot}
+					file={file}
+					source={source}
+				/>
 			)}
 		</div>
 	);
 }
-
-interface LineProps {
-	rows: ReviewLine[];
-	language: string;
-	expand: (old: number) => void;
-}
-
-// Virtualize long patches in small blocks on the file list's scroll element.
-// No inner vertical scrollbar can trap the wheel at the end of a file.
-const blockSize = 32;
-function VirtualLines({ top, scroll, ...props }: Position & LineProps) {
-	"use no memo";
-	const { rows } = props;
-	// oxlint-disable-next-line react/incompatible-library -- The virtualizer owns live measurements.
-	const virtual = useVirtualizer({
-		count: Math.ceil(rows.length / blockSize),
-		getScrollElement: () => scroll.current,
-		estimateSize: (i) => Math.min(rows.length - i * blockSize, blockSize) * 20,
-		scrollMargin: top,
-		overscan: 1,
-	});
-	return (
-		<div
-			className="relative"
-			style={{ height: virtual.getTotalSize() }}
-			data-virtual-lines
-		>
-			{virtual.getVirtualItems().map((block) => (
-				<div
-					key={block.key}
-					data-index={block.index}
-					ref={virtual.measureElement}
-					className="absolute inset-x-0 top-0"
-					style={{ transform: `translateY(${block.start - top}px)` }}
-				>
-					<Lines
-						{...props}
-						rows={rows.slice(
-							block.index * blockSize,
-							(block.index + 1) * blockSize,
-						)}
-					/>
-				</div>
-			))}
-		</div>
-	);
-}
-
-function Lines({ rows, language, expand }: LineProps) {
-	return rows.map((line, i) =>
-		line.kind === "gap" ? (
-			<button
-				key={i}
-				type="button"
-				className="flex h-7 w-full items-center gap-2 px-3 font-sans text-xs text-fg-dim hover:bg-bg-hover hover:text-fg"
-				onClick={() => expand(line.old)}
-			>
-				<ChevronsUpDown size={13} />
-				{line.count.toLocaleString()} unmodified{" "}
-				{line.count === 1 ? "line" : "lines"}
-			</button>
-		) : (
-			<div
-				key={i}
-				data-diff-line={line.kind}
-				className={`flex border-l-[3px] pr-2 ${line.kind === "add" ? "border-success/75 bg-success/10" : line.kind === "remove" ? "border-danger/75 bg-danger/10" : "border-transparent"}`}
-			>
-				<span
-					aria-hidden="true"
-					className="flex shrink-0 text-right text-[12px] tabular-nums text-fg-dim select-none"
-				>
-					<span className="min-w-[4.5ch]">{line.old}</span>
-					<span className="min-w-[4.5ch]">{line.next}</span>
-					<span
-						className={`w-5 text-center ${line.kind === "add" ? "text-success" : "text-danger"}`}
-					>
-						{line.kind === "add" ? "+" : line.kind === "remove" ? "−" : ""}
-					</span>
-				</span>
-				<span
-					className={
-						line.text.length > 2000
-							? "min-w-0 overflow-x-auto whitespace-pre"
-							: "min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere"
-					}
-				>
-					<CodeLine text={line.text} language={language} />
-				</span>
-			</div>
-		),
-	);
-}
-
-const CodeLine = memo(function CodeLine({
-	text,
-	language,
-}: {
-	text: string;
-	language: string;
-}) {
-	if (!text || text.length > 2000) return text;
-	return tokenize(text, { lang: language }).tokens.map((token, i) =>
-		token.className ? (
-			<span key={i} className={`th-${token.className}`}>
-				{token.value}
-			</span>
-		) : (
-			token.value
-		),
-	);
-});

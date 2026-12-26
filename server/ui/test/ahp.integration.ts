@@ -98,7 +98,7 @@ test(
 		await ahp.ready();
 		const vscode = await peer("vscode-test");
 		t.after(() => vscode.shutdown());
-		await t.test("TypeScript files open as editable source", async (t) => {
+		await t.test("TypeScript files open as text source", async (t) => {
 			const path = "review-source.ts";
 			const content = "export const answer: number = 42;\n";
 			await browser.files.create(path, { content });

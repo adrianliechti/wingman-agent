@@ -17,7 +17,7 @@ COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags "-s -w" -o /out/wingman ./cmd/wingman
+    go build -trimpath -tags=grammar_subset,grammar_subset_bash,grammar_subset_powershell -ldflags "-s -w" -o /out/wingman ./cmd/wingman
 
 FROM debian:bookworm-slim
 

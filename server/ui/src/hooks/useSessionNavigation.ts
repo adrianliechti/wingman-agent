@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
 	chooseWorkspaceFolder,
@@ -15,25 +15,15 @@ import {
 import type { SessionTarget } from "../mainLayout";
 import { errorText } from "../utils/errorText";
 
-type DiscardRequest = { title: string; answer: (discard: boolean) => void };
-
 // Keep one navigation in flight for the window. A session, a project heading
 // and the native folder picker can all supersede one another.
-export function useSessionNavigation(
-	changeProject: ChangeProject,
-	dirty: boolean,
-) {
+export function useSessionNavigation(changeProject: ChangeProject) {
 	const { backend, composerDrafts } = useWorkspace();
 	const client = workspaceClient();
 	const toast = useToast();
 	const current = useRef<AbortController | null>(null);
 	const [opening, setOpening] = useState<string>();
 	const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
-	const [discardRequest, setDiscardRequest] = useState<DiscardRequest>();
-	const unsaved = useRef(dirty);
-	useLayoutEffect(() => {
-		unsaved.current = dirty;
-	}, [dirty]);
 	useEffect(() => () => current.current?.abort(), []);
 
 	const cancelNavigation = () => {
@@ -77,34 +67,20 @@ export function useSessionNavigation(
 		}
 	};
 
-	// The editor stays usable while the host opens a project. Check its
-	// current state immediately before handing the window to the new project.
-	const confirmSwitch = async (signal: AbortSignal, title: string) => {
+	const confirmSwitch = async (signal: AbortSignal) => {
 		if (!(await composerDrafts.flush()) && !composerDrafts.protectPending())
 			throw new Error(
 				"Your draft could not be saved. Keep this window open until your message is sent.",
 			);
 		signal.throwIfAborted();
-		if (!unsaved.current) return true;
-		return new Promise<boolean>((resolve) => {
-			const cancel = () => answer(false);
-			const answer = (discard: boolean) => {
-				signal.removeEventListener("abort", cancel);
-				setDiscardRequest(undefined);
-				resolve(discard);
-			};
-			signal.addEventListener("abort", cancel);
-			setDiscardRequest({ title, answer });
-		});
+		return true;
 	};
 
 	const switchProject = (project: string, name: string, chat?: ProjectChat) =>
 		navigate(
 			{ id: chat?.id, name, error: `Could not open ${name}` },
 			(signal) =>
-				changeProject(project, chat, signal, () =>
-					confirmSwitch(signal, `Switch to ${name}?`),
-				),
+				changeProject(project, chat, signal, () => confirmSwitch(signal)),
 		);
 
 	const requestFolderChange = (folder?: string | null, agent = backend) => {
@@ -125,7 +101,7 @@ export function useSessionNavigation(
 				if (folder !== null) await openWorkspace(path, signal);
 				signal.throwIfAborted();
 				await changeProject(path, { backend: agent, id: "" }, signal, () =>
-					confirmSwitch(signal, "Switch workspace?"),
+					confirmSwitch(signal),
 				);
 			},
 		);
@@ -144,7 +120,7 @@ export function useSessionNavigation(
 	return {
 		opening,
 		workspaceSwitching,
-		discardRequest,
+
 		cancelNavigation,
 		requestFolderChange,
 		switchProject,

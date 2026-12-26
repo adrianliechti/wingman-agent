@@ -3,9 +3,12 @@ import {
 	ArrowUpRight,
 	ChevronDown,
 	ChevronRight,
+	Ellipsis,
+	FoldVertical,
 	List,
 	Minus,
 	Plus,
+	UnfoldVertical,
 } from "lucide-react";
 import {
 	useCallback,
@@ -23,6 +26,7 @@ import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { workspaceClient } from "../state/workspaceClient";
 import { ChangeDiff } from "./ChangeDiff";
 import { ChangeList, ChangeCounts, FileName } from "./ChangeList";
+import { MenuItem, MenuSeparator, MoreMenu } from "./ui/Floating";
 
 export interface ReviewFile extends DiffSummary {
 	key: string;
@@ -41,6 +45,7 @@ export interface ReviewActions {
 interface Props extends ReviewActions {
 	files: ReviewFile[];
 	toolbar: ReactNode;
+	menu?: (close: () => void) => ReactNode;
 	empty?: ReactNode;
 	channel?: string;
 	selection?: { path?: string };
@@ -53,6 +58,7 @@ const headerHeight = 32;
 export function ChangeReview({
 	files,
 	toolbar,
+	menu,
 	empty,
 	channel,
 	selection,
@@ -93,9 +99,11 @@ export function ChangeReview({
 			const lines = (file.added ?? 0) + (file.removed ?? 0);
 			const size =
 				headerHeight +
-				(file.binary
-					? 40
-					: (lines || 2) * 20 + (file.status === "modified" ? 144 : 8));
+				(collapsed.has(file.key)
+					? 0
+					: file.binary
+						? 40
+						: (lines || 2) * 20 + (file.status === "modified" ? 160 : 8));
 			// Match the last section's min-height before it mounts. End and
 			// direct jumps can then align even a one-line file to the top.
 			return i === files.length - 1 && i > 0
@@ -118,6 +126,21 @@ export function ChangeReview({
 		});
 		virtual.scrollToIndex(index, { align: "start" });
 	};
+	const collapsedAll = useRef(false);
+	const setAllCollapsed = (collapse: boolean) => {
+		collapsedAll.current = true;
+		setCollapsed(new Set(collapse ? files.map((file) => file.key) : []));
+	};
+	useLayoutEffect(() => {
+		if (!collapsedAll.current) return;
+		collapsedAll.current = false;
+		// Files outside the viewport changed size too: estimate them again.
+		virtual.measure();
+		scroll.current
+			?.querySelectorAll("section[data-index]")
+			.forEach((section) => virtual.measureElement(section));
+		virtual.scrollToIndex(active, { align: "start" });
+	});
 	const previousChannel = useRef(channel);
 	useLayoutEffect(() => {
 		if (previousChannel.current === channel) return;
@@ -163,7 +186,7 @@ export function ChangeReview({
 			}}
 		>
 			<div
-				className="flex h-9 shrink-0 items-center gap-1 border-b border-border-subtle px-2 text-xs"
+				className="view-toolbar"
 				onPointerDown={onInteract}
 				onKeyDown={onInteract}
 			>
@@ -175,11 +198,41 @@ export function ChangeReview({
 						title={toggleLabel}
 						aria-label={toggleLabel}
 						aria-pressed={visible}
-						className="toolbar-button aria-pressed:bg-bg-hover aria-pressed:text-fg"
+						className="toolbar-button"
 						onClick={() => (narrow ? setOverlay(!overlay) : setHidden(!hidden))}
 					>
 						<List size={16} />
 					</button>
+				)}
+				{(!listOnly || menu) && (
+					<MoreMenu label="More actions">
+						{(close) => (
+							<>
+								{!listOnly && (
+									<>
+										<MenuItem
+											icon={<FoldVertical size={15} />}
+											label="Collapse all files"
+											onClick={() => {
+												close();
+												setAllCollapsed(true);
+											}}
+										/>
+										<MenuItem
+											icon={<UnfoldVertical size={15} />}
+											label="Expand all files"
+											onClick={() => {
+												close();
+												setAllCollapsed(false);
+											}}
+										/>
+									</>
+								)}
+								{!listOnly && menu && <MenuSeparator />}
+								{menu?.(close)}
+							</>
+						)}
+					</MoreMenu>
 				)}
 			</div>
 			<div
@@ -226,7 +279,7 @@ export function ChangeReview({
 												data-active-file-header={
 													active === item.index || undefined
 												}
-												className="sticky top-0 z-10 flex items-center gap-0.5 border-b border-border-subtle bg-bg-surface pr-1"
+												className={`sticky top-0 z-10 flex items-center gap-0.5 bg-bg-surface pr-2 ${open ? "" : "border-b border-border"}`}
 												style={{ height: headerHeight }}
 												onContextMenu={(event) =>
 													actions.onContextMenu?.(event, file)
@@ -236,7 +289,7 @@ export function ChangeReview({
 													type="button"
 													aria-expanded={open}
 													title={file.path}
-													className="flex h-full min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-[12.5px] text-fg-muted hover:text-fg"
+													className="flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13px] text-fg"
 													onClick={() => {
 														setCollapsed((current) => {
 															const next = new Set(current);
@@ -266,25 +319,40 @@ export function ChangeReview({
 													)}
 													<FileName file={file} header />
 													{file.layer === "staged" && (
-														<span className="text-[10px] text-fg-dim">
+														<span className="shrink-0 rounded-full bg-bg-active px-2 text-[11px] leading-[18px] text-fg-muted">
 															Staged
 														</span>
 													)}
+													<span className="flex-1" />
 													<ChangeCounts file={file} />
 												</button>
+												{file.git && actions.onStage && (
+													<StageButton file={file} {...actions} />
+												)}
 												{actions.onOpenFile && file.status !== "deleted" && (
 													<button
 														type="button"
 														className="toolbar-button"
-														aria-label={`Open ${file.path} in editor`}
+														aria-label={`Open ${file.path} in Files`}
 														title="Open file"
 														onClick={() => actions.onOpenFile?.(file.path)}
 													>
-														<ArrowUpRight size={14} />
+														<ArrowUpRight size={15} />
 													</button>
 												)}
-												{file.git && actions.onStage && (
-													<StageButton file={file} {...actions} />
+												{file.git && actions.onContextMenu && (
+													<button
+														type="button"
+														className="toolbar-button"
+														aria-label={`More actions for ${file.path}`}
+														aria-haspopup="menu"
+														title="More actions"
+														onClick={(event) =>
+															actions.onContextMenu?.(event, file)
+														}
+													>
+														<Ellipsis size={15} />
+													</button>
 												)}
 											</div>
 											{open && (
@@ -340,7 +408,7 @@ function StageButton({
 			title={label}
 			onClick={() => onStage?.(staged, file.git)}
 		>
-			<Icon size={14} />
+			<Icon size={15} />
 		</button>
 	);
 }

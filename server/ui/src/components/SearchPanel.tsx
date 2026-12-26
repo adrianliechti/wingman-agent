@@ -5,11 +5,8 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Ellipsis,
-	FileCode2,
 	Loader2,
 	Regex,
-	Replace,
-	ReplaceAll,
 	WholeWord,
 	X,
 } from "lucide-react";
@@ -22,13 +19,8 @@ import {
 } from "../api/search";
 import type { ServerMessage } from "../types/protocol";
 import type { TabDisposition } from "../types/tabs";
-import type { WorkspaceEditEnvelope } from "../workspaceEdit";
-import { getDeviconClass } from "../utils/fileIcons";
-import {
-	workspaceSearchEdit,
-	workspaceSearchMatchID,
-} from "../utils/workspaceSearch";
-import { useToast } from "./ui/Feedback";
+import { FileIcon } from "./ui/FileIcon";
+import { workspaceSearchMatchID } from "../utils/workspaceSearch";
 
 interface Props {
 	active: boolean;
@@ -40,10 +32,6 @@ interface Props {
 		column: number,
 		disposition?: TabDisposition,
 	) => void;
-	onApplyWorkspaceEdit: (
-		envelope: WorkspaceEditEnvelope,
-		label: string,
-	) => Promise<boolean>;
 	subscribe?: (handler: (message: ServerMessage) => void) => () => void;
 }
 
@@ -58,20 +46,15 @@ export function SearchPanel({
 	focusKey,
 	onClose,
 	onOpenFile,
-	onApplyWorkspaceEdit,
 	subscribe,
 }: Props) {
-	const toast = useToast();
 	const findInputRef = useRef<HTMLInputElement>(null);
-	const replaceInputRef = useRef<HTMLInputElement>(null);
 	const requestRef = useRef<AbortController | null>(null);
 	const requestSequenceRef = useRef(0);
 	const searchIdentityRef = useRef("");
 	const dismissedFilesRef = useRef(new Set<string>());
 	const dismissedMatchesRef = useRef(new Set<string>());
 	const [query, setQuery] = useState("");
-	const [replacement, setReplacement] = useState("");
-	const [replaceVisible, setReplaceVisible] = useState(false);
 	const [caseSensitive, setCaseSensitive] = useState(false);
 	const [wholeWord, setWholeWord] = useState(false);
 	const [regex, setRegex] = useState(false);
@@ -83,7 +66,6 @@ export function SearchPanel({
 	const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 	const [searching, setSearching] = useState(false);
 	const loading = active && query !== "" && searching;
-	const [applying, setApplying] = useState(false);
 	const [error, setError] = useState("");
 	const [refreshKey, setRefreshKey] = useState(0);
 
@@ -137,7 +119,6 @@ export function SearchPanel({
 			void streamWorkspaceSearch(
 				{
 					query: trimmedQuery,
-					replacement,
 					regex,
 					case_sensitive: caseSensitive,
 					whole_word: wholeWord,
@@ -208,7 +189,6 @@ export function SearchPanel({
 	}, [
 		active,
 		query,
-		replacement,
 		regex,
 		caseSensitive,
 		wholeWord,
@@ -230,27 +210,6 @@ export function SearchPanel({
 			window.clearTimeout(timer);
 		};
 	}, [active, subscribe]);
-
-	const applyReplacement = useCallback(
-		async (targetFiles: WorkspaceSearchFile[], matchCount: number) => {
-			if (matchCount === 0 || applying || loading) return;
-			const envelope = workspaceSearchEdit(targetFiles);
-			setApplying(true);
-			const applied = await onApplyWorkspaceEdit(
-				envelope,
-				`Replace ${matchCount} ${matchCount === 1 ? "match" : "matches"}?`,
-			).finally(() => setApplying(false));
-			if (applied) {
-				toast({
-					title: "Replacement applied",
-					description: `${matchCount} ${matchCount === 1 ? "match" : "matches"} replaced.`,
-					tone: "success",
-				});
-				setRefreshKey((value) => value + 1);
-			}
-		},
-		[applying, loading, onApplyWorkspaceEdit, toast],
-	);
 
 	const dismissFile = useCallback((file: WorkspaceSearchFile) => {
 		dismissedFilesRef.current.add(file.path);
@@ -288,15 +247,6 @@ export function SearchPanel({
 		[],
 	);
 
-	const toggleReplace = useCallback(() => {
-		const next = !replaceVisible;
-		setReplaceVisible(next);
-		requestAnimationFrame(() => {
-			if (next) replaceInputRef.current?.focus();
-			else findInputRef.current?.focus();
-		});
-	}, [replaceVisible]);
-
 	return (
 		<div
 			className="flex h-full min-h-0 flex-col overflow-hidden bg-transparent"
@@ -309,21 +259,7 @@ export function SearchPanel({
 		>
 			<div className="shrink-0 border-b border-border-subtle p-2">
 				<div className="grid grid-cols-[minmax(0,1fr)_1.75rem] gap-x-1 gap-y-1">
-					<button
-						type="button"
-						onClick={toggleReplace}
-						title={replaceVisible ? "Hide replace" : "Show replace"}
-						aria-label={replaceVisible ? "Hide replace" : "Show replace"}
-						aria-expanded={replaceVisible}
-						className="col-start-2 row-start-1 flex h-7 w-7 items-center justify-center rounded-md text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg"
-					>
-						{replaceVisible ? (
-							<ChevronDown size={14} />
-						) : (
-							<ChevronRight size={14} />
-						)}
-					</button>
-					<div className="col-start-1 row-start-1 flex h-7 min-w-0 items-center rounded-md border border-border-subtle bg-bg-input focus-within:border-border-strong">
+					<div className="col-start-1 row-start-1 flex h-7 min-w-0 items-center rounded-lg border border-transparent bg-bg-surface focus-within:border-border-strong">
 						<input
 							ref={findInputRef}
 							autoCapitalize="none"
@@ -343,7 +279,7 @@ export function SearchPanel({
 							placeholder="Search"
 							aria-label="Search workspace"
 							spellCheck={false}
-							className="h-full min-w-0 flex-1 bg-transparent px-2 font-mono text-[11px] text-fg placeholder:text-fg-dim"
+							className="h-full min-w-0 flex-1 bg-transparent px-2 font-mono text-[12.5px] text-fg placeholder:text-fg-dim"
 						/>
 						{loading && (
 							<Loader2
@@ -374,38 +310,6 @@ export function SearchPanel({
 							<Regex size={13} />
 						</SearchOption>
 					</div>
-					{replaceVisible && (
-						<>
-							<div className="col-start-1 row-start-2 flex h-7 min-w-0 items-center rounded-md border border-border-subtle bg-bg-input focus-within:border-border-strong">
-								<input
-									ref={replaceInputRef}
-									autoCapitalize="none"
-									autoComplete="off"
-									autoCorrect="off"
-									value={replacement}
-									onChange={(event) => setReplacement(event.target.value)}
-									placeholder="Replace"
-									aria-label="Replace with"
-									spellCheck={false}
-									className="h-full min-w-0 flex-1 bg-transparent px-2 font-mono text-[11px] text-fg placeholder:text-fg-dim"
-								/>
-							</div>
-							<button
-								type="button"
-								disabled={summary.matches === 0 || loading || applying}
-								onClick={() => void applyReplacement(files, summary.matches)}
-								title={`Replace all ${summary.matches} ${summary.matches === 1 ? "match" : "matches"}`}
-								aria-label="Replace all matches"
-								className="col-start-2 row-start-2 flex h-7 w-7 items-center justify-center rounded-md text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg disabled:cursor-default disabled:opacity-35"
-							>
-								{applying ? (
-									<Loader2 size={14} className="animate-spin" />
-								) : (
-									<ReplaceAll size={14} />
-								)}
-							</button>
-						</>
-					)}
 					<button
 						type="button"
 						onClick={() => setFiltersVisible((value) => !value)}
@@ -414,7 +318,7 @@ export function SearchPanel({
 							filtersVisible ? "Hide file filters" : "Show file filters"
 						}
 						aria-expanded={filtersVisible}
-						className={`col-start-2 ${replaceVisible ? "row-start-3" : "row-start-2"} -mt-0.5 flex h-4 w-7 items-center justify-center rounded transition-colors ${
+						className={`col-start-2 row-start-1 flex h-7 w-7 items-center justify-center rounded transition-colors ${
 							filtersVisible
 								? "bg-bg-hover text-fg"
 								: include || exclude
@@ -428,7 +332,7 @@ export function SearchPanel({
 					{filtersVisible && (
 						<div className="col-span-2 col-start-1 space-y-1">
 							<label className="block">
-								<span className="mb-0.5 block text-[10px] text-fg-dim">
+								<span className="mb-0.5 block text-[12px] text-fg-dim">
 									Files to include
 								</span>
 								<input
@@ -439,11 +343,11 @@ export function SearchPanel({
 									onChange={(event) => setInclude(event.target.value)}
 									placeholder="e.g. *.ts, src/**"
 									spellCheck={false}
-									className="h-7 w-full min-w-0 rounded-md border border-border-subtle bg-bg-input px-2 font-mono text-[10px] text-fg placeholder:text-fg-dim focus:border-border-strong"
+									className="h-7 w-full min-w-0 rounded-lg border border-transparent bg-bg-surface px-2 font-mono text-[12px] text-fg placeholder:text-fg-dim focus:border-border-strong"
 								/>
 							</label>
 							<label className="block">
-								<span className="mb-0.5 block text-[10px] text-fg-dim">
+								<span className="mb-0.5 block text-[12px] text-fg-dim">
 									Files to exclude
 								</span>
 								<input
@@ -454,7 +358,7 @@ export function SearchPanel({
 									onChange={(event) => setExclude(event.target.value)}
 									placeholder="e.g. dist/**, **/*.test.*"
 									spellCheck={false}
-									className="h-7 w-full min-w-0 rounded-md border border-border-subtle bg-bg-input px-2 font-mono text-[10px] text-fg placeholder:text-fg-dim focus:border-border-strong"
+									className="h-7 w-full min-w-0 rounded-lg border border-transparent bg-bg-surface px-2 font-mono text-[12px] text-fg placeholder:text-fg-dim focus:border-border-strong"
 								/>
 							</label>
 						</div>
@@ -463,7 +367,7 @@ export function SearchPanel({
 			</div>
 
 			{query && (
-				<div className="flex h-7 shrink-0 items-center border-b border-border-subtle px-3 text-[10px] text-fg-dim">
+				<div className="flex h-7 shrink-0 items-center border-b border-border-subtle px-3 text-[12px] text-fg-dim">
 					{summary.matches} {summary.matches === 1 ? "result" : "results"} in{" "}
 					{summary.files} {summary.files === 1 ? "file" : "files"}
 					{summary.truncated ? " (limit reached)" : ""}
@@ -471,20 +375,17 @@ export function SearchPanel({
 			)}
 
 			{error ? (
-				<div className="mx-2 my-1 rounded bg-danger/5 px-2 py-1.5 text-[10px] text-danger/80">
+				<div className="mx-2 my-1 rounded bg-danger/5 px-2 py-1.5 text-[12px] text-danger/80">
 					{error}
 				</div>
 			) : query && !loading && files.length === 0 ? (
-				<div className="px-3 py-6 text-center text-[11px] text-fg-dim">
+				<div className="px-3 py-6 text-center text-[13px] text-fg-dim">
 					No results found
 				</div>
 			) : (
 				<VirtualSearchResults
 					files={files}
 					collapsed={collapsed}
-					replaceVisible={replaceVisible}
-					loading={loading}
-					applying={applying}
 					onToggleFile={(path) =>
 						setCollapsed((current) => {
 							const next = new Set(current);
@@ -495,9 +396,6 @@ export function SearchPanel({
 					}
 					onDismissFile={dismissFile}
 					onDismissMatch={dismissMatch}
-					onApplyReplacement={(targetFiles, matchCount) =>
-						void applyReplacement(targetFiles, matchCount)
-					}
 					onOpenFile={onOpenFile}
 				/>
 			)}
@@ -521,29 +419,18 @@ type SearchVirtualItem =
 function VirtualSearchResults({
 	files,
 	collapsed,
-	replaceVisible,
-	loading,
-	applying,
 	onToggleFile,
 	onDismissFile,
 	onDismissMatch,
-	onApplyReplacement,
 	onOpenFile,
 }: {
 	files: WorkspaceSearchFile[];
 	collapsed: Set<string>;
-	replaceVisible: boolean;
-	loading: boolean;
-	applying: boolean;
 	onToggleFile: (path: string) => void;
 	onDismissFile: (file: WorkspaceSearchFile) => void;
 	onDismissMatch: (
 		file: WorkspaceSearchFile,
 		match: WorkspaceSearchMatch,
-	) => void;
-	onApplyReplacement: (
-		files: WorkspaceSearchFile[],
-		matchCount: number,
 	) => void;
 	onOpenFile: Props["onOpenFile"];
 }) {
@@ -593,15 +480,10 @@ function VirtualSearchResults({
 		count: items.length,
 		getScrollElement: () => scrollRef.current,
 		getItemKey: (index) => items[index].key,
-		estimateSize: (index) =>
-			items[index].kind === "file" || !replaceVisible ? 28 : 40,
+		estimateSize: () => 28,
 		overscan: 12,
 		rangeExtractor,
 	});
-
-	useEffect(() => {
-		virtualizer.measure();
-	}, [replaceVisible, virtualizer]);
 
 	return (
 		<div
@@ -626,13 +508,12 @@ function VirtualSearchResults({
 						const parts = file.path.split("/");
 						const name = parts.pop() || file.path;
 						const directory = parts.join("/");
-						const icon = getDeviconClass(name);
 						return (
 							<div
 								key={virtualRow.key}
 								data-index={virtualRow.index}
 								ref={virtualizer.measureElement}
-								className={`group flex h-7 w-full items-center bg-bg px-1.5 text-[11px] hover:bg-bg-hover ${
+								className={`group flex h-7 w-full items-center bg-bg px-1.5 text-[13px] hover:bg-bg-hover ${
 									activeSticky
 										? `sticky top-0 z-20 ${pinned ? "shadow-[0_1px_0_var(--color-border),0_3px_8px_rgba(0,0,0,0.15)]" : ""}`
 										: "absolute left-0 top-0"
@@ -650,36 +531,18 @@ function VirtualSearchResults({
 									title={file.path}
 								>
 									{isCollapsed ? (
-										<ChevronRight size={11} className="shrink-0 text-fg-dim" />
+										<ChevronRight size={14} className="shrink-0 text-fg-dim" />
 									) : (
-										<ChevronDown size={11} className="shrink-0 text-fg-dim" />
+										<ChevronDown size={14} className="shrink-0 text-fg-dim" />
 									)}
-									{icon ? (
-										<i className={`${icon} shrink-0 text-[13px] text-fg-dim`} />
-									) : (
-										<FileCode2 size={12} className="shrink-0 text-fg-dim" />
-									)}
-									<span className="truncate font-medium">{name}</span>
+									<FileIcon path={file.path} />
+									<span className="truncate">{name}</span>
 									{directory && (
-										<span className="truncate text-[9px] text-fg-dim">
+										<span className="truncate text-[12px] text-fg-dim">
 											{directory}
 										</span>
 									)}
 								</button>
-								{replaceVisible && (
-									<button
-										type="button"
-										disabled={loading || applying}
-										onClick={() =>
-											onApplyReplacement([file], file.matches.length)
-										}
-										title={`Replace all matches in ${file.path}`}
-										aria-label={`Replace all matches in ${file.path}`}
-										className="flex h-7 w-6 shrink-0 items-center justify-center rounded text-fg-dim opacity-0 hover:bg-bg-active hover:text-fg group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-30"
-									>
-										<ReplaceAll size={11} />
-									</button>
-								)}
 								<button
 									type="button"
 									onClick={() => onDismissFile(file)}
@@ -701,7 +564,7 @@ function VirtualSearchResults({
 							key={virtualRow.key}
 							data-index={virtualRow.index}
 							ref={virtualizer.measureElement}
-							className={`group absolute left-0 top-0 flex w-full items-start px-1.5 hover:bg-bg-hover ${replaceVisible ? "h-10" : "h-7"}`}
+							className={`group absolute left-0 top-0 flex w-full items-start px-1.5 hover:bg-bg-hover h-7`}
 							style={{ transform: `translateY(${virtualRow.start}px)` }}
 						>
 							<button
@@ -712,7 +575,7 @@ function VirtualSearchResults({
 								onDoubleClick={() =>
 									onOpenFile(file.path, match.line, match.column, "keep")
 								}
-								className="h-full min-w-0 flex-1 py-1 pr-1 text-left font-mono text-[10px] leading-4 text-fg-muted"
+								className="h-full min-w-0 flex-1 py-1 pr-1 text-left font-mono text-[12px] leading-4 text-fg-muted"
 								title={`${file.path}:${match.line}:${match.column}`}
 							>
 								<div className="flex min-w-0">
@@ -727,30 +590,8 @@ function VirtualSearchResults({
 										{previewAfter}
 									</span>
 								</div>
-								{replaceVisible && (
-									<div className="flex min-w-0 text-fg-dim">
-										<span className="mr-2 w-7 shrink-0 text-right">→</span>
-										<span className="truncate whitespace-pre text-fg-muted">
-											{match.replacement || "(empty)"}
-										</span>
-									</div>
-								)}
 							</button>
 							<div className="flex h-7 shrink-0 items-center">
-								{replaceVisible && (
-									<button
-										type="button"
-										disabled={loading || applying}
-										onClick={() =>
-											onApplyReplacement([{ ...file, matches: [match] }], 1)
-										}
-										title={`Replace match on line ${match.line}`}
-										aria-label={`Replace match on line ${match.line}`}
-										className="flex h-7 w-6 shrink-0 items-center justify-center rounded text-fg-dim opacity-0 hover:bg-bg-active hover:text-fg group-hover:opacity-100 focus-visible:opacity-100 disabled:opacity-30"
-									>
-										<Replace size={11} />
-									</button>
-								)}
 								<button
 									type="button"
 									onClick={() => onDismissMatch(file, match)}

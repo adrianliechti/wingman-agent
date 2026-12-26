@@ -1,11 +1,14 @@
 import {
+	Check,
+	Copy,
 	Maximize2,
 	Minimize2,
-	PanelRightClose,
+	PanelRight,
 	Plus,
 	type LucideIcon,
 } from "lucide-react";
-import { type Ref, useState } from "react";
+import { useEffect, useState } from "react";
+import { useToast } from "./ui/Feedback";
 import { FloatingMenu } from "./ui/Floating";
 
 export interface WorkspaceAction {
@@ -64,13 +67,11 @@ export function WorkspaceLauncher({ actions }: { actions: WorkspaceAction[] }) {
 
 export function WorkspaceControls({
 	actions,
-	fileToolbarRef,
 	fullscreen,
 	onFullscreen,
 	onHide,
 }: {
 	actions: WorkspaceAction[];
-	fileToolbarRef: Ref<HTMLDivElement>;
 	fullscreen: boolean;
 	onFullscreen?: () => void;
 	onHide?: () => void;
@@ -103,10 +104,6 @@ export function WorkspaceControls({
 				<ViewChoices actions={actions} close={() => setOpen(false)} />
 			</FloatingMenu>
 			<div className="min-w-0 flex-1" />
-			<div
-				ref={fileToolbarRef}
-				className="flex shrink-0 items-center gap-1 empty:hidden"
-			/>
 			{onFullscreen && (
 				<button
 					type="button"
@@ -127,9 +124,43 @@ export function WorkspaceControls({
 					className="toolbar-button"
 					onClick={onHide}
 				>
-					<PanelRightClose size={17} />
+					<PanelRight size={17} />
 				</button>
 			)}
 		</>
+	);
+}
+
+export function CopyFileButton({ text }: { text: string }) {
+	const toast = useToast();
+	const [copied, setCopied] = useState(false);
+	useEffect(() => {
+		if (!copied) return;
+		const timer = window.setTimeout(() => setCopied(false), 1500);
+		return () => window.clearTimeout(timer);
+	}, [copied]);
+	const copy = async () => {
+		try {
+			await navigator.clipboard.writeText(text);
+			setCopied(true);
+		} catch (error) {
+			toast({
+				title: "Copy failed",
+				description: error instanceof Error ? error.message : String(error),
+				tone: "error",
+			});
+		}
+	};
+	const label = copied ? "Copied" : "Copy file contents";
+	return (
+		<button
+			type="button"
+			className="toolbar-button"
+			title={label}
+			aria-label={label}
+			onClick={() => void copy()}
+		>
+			{copied ? <Check size={16} /> : <Copy size={16} />}
+		</button>
 	);
 }

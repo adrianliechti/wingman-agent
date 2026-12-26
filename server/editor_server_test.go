@@ -30,13 +30,19 @@ func newEditorTestServer(t *testing.T, root string) *Server {
 	return server
 }
 
-func writeEditorTestFile(t *testing.T, root, path, content string) {
+func newWorkspaceTestApp(t *testing.T, files map[string]string) (*Server, string) {
 	t.Helper()
-	full := filepath.Join(root, filepath.FromSlash(path))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	t.Setenv("WINGMAN_URL", "http://localhost:1")
+	root := t.TempDir()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, err := New(context.Background(), root, &ServerOptions{NoBrowser: true})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(app.Close)
+	return app, root
 }

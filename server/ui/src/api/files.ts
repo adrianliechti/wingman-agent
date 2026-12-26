@@ -3,7 +3,7 @@ import { queryOptions } from "@tanstack/react-query";
 import type { FileContent } from "../types/protocol";
 import { queryKeys } from "./query.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
-import { resourceErrorCode, type FileClient } from "../state/fileClient.ts";
+import { resourceErrorCode } from "../state/fileClient.ts";
 
 export interface FileHit {
 	path: string;
@@ -26,17 +26,6 @@ export interface CreateFileOptions {
 	content?: string;
 	directory?: boolean;
 }
-
-export interface WriteFileInput {
-	path: string;
-	content: string;
-	revision?: string;
-	force?: boolean;
-}
-
-export type WriteFileResult =
-	| { ok: true; revision: string }
-	| { ok: false; conflict: true; error: string };
 
 export async function deleteWorkspaceFile(path: string): Promise<void> {
 	await workspaceClient().files.delete(path);
@@ -71,32 +60,9 @@ export const fileQueries = {
 			queryFn: ({ signal }) => workspaceClient().files.search(query, signal),
 		}),
 };
-export function readWorkspaceFile(
-	path: string,
-	external = false,
-	signal?: AbortSignal,
-): Promise<FileContent> {
-	return workspaceClient().files.read(path, external, signal);
-}
 export function createWorkspaceFile(
 	path: string,
 	options: CreateFileOptions = {},
 ): Promise<FileContent | null> {
 	return workspaceClient().files.create(path, options);
-}
-export async function writeWorkspaceFile(
-	files: FileClient,
-	input: WriteFileInput,
-): Promise<WriteFileResult> {
-	try {
-		return { ok: true, ...(await files.write(input)) };
-	} catch (error) {
-		if (resourceErrorCode(error) === -32011)
-			return {
-				ok: false,
-				conflict: true,
-				error: error instanceof Error ? error.message : "File changed on disk.",
-			};
-		throw error;
-	}
 }

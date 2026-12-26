@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 )
 
@@ -114,29 +113,6 @@ func (s *Project) gitHistory(ctx context.Context) ([]GitCommit, error) {
 	for _, c := range commits {
 		result = append(result, GitCommit{Hash: c.Hash, Parents: c.Parents, Summary: c.Summary,
 			Author: c.Author, AuthoredAt: c.AuthoredAt.Format(time.RFC3339), Refs: c.Refs})
-	}
-	return result, nil
-}
-
-func (s *Project) gitInsights(ctx context.Context) (changes.GitInsightsResult, error) {
-	result, err := s.workspace.GitInsights(ctx)
-	if err != nil {
-		return changes.GitInsightsResult{}, err
-	}
-	if result.Weeks == nil {
-		result.Weeks = []changes.WeekActivity{}
-	}
-	if result.AuthorWeeks == nil {
-		result.AuthorWeeks = []changes.AuthorSeries{}
-	}
-	if result.Authors == nil {
-		result.Authors = []changes.AuthorStat{}
-	}
-	if result.Modules == nil {
-		result.Modules = []changes.ModuleActivity{}
-	}
-	if result.Churn == nil {
-		result.Churn = []changes.ChurnStat{}
 	}
 	return result, nil
 }

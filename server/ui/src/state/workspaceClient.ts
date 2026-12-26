@@ -1,7 +1,7 @@
 import type { WorkspaceInfo } from "../api/workspace.ts";
 import { ChangesetClient } from "./changesetClient.ts";
 import { FileClient } from "./fileClient.ts";
-import { LSPClient } from "./lspClient.ts";
+
 import {
 	MessageKind,
 	type ChatState,
@@ -137,7 +137,7 @@ export class WorkspaceClient {
 	readonly scope: Bootstrap;
 	readonly http: ReturnType<typeof createWorkspaceHTTP>;
 	readonly ahp: AHPConnection;
-	readonly lsp: LSPClient;
+
 	readonly files: FileClient;
 	readonly changesets: ChangesetClient;
 	/** The host's sessions, kept current from its root notifications. */
@@ -158,8 +158,7 @@ export class WorkspaceClient {
 		{ uri: string; pending?: Promise<string> }
 	>();
 	constructor(scope: Bootstrap, ahp = new AHPConnection(scope)) {
-		this.lsp = new LSPClient(scope.instanceId);
-		this.files = new FileClient(ahp, this.lsp);
+		this.files = new FileClient(ahp);
 		this.changesets = new ChangesetClient(ahp, scope.namespace);
 		this.scope = scope;
 		this.ahp = ahp;
@@ -201,7 +200,7 @@ export class WorkspaceClient {
 	}
 	stop() {
 		this.changesets.close();
-		this.lsp.close();
+
 		this.ahp.stop();
 		this.store.disconnect();
 	}

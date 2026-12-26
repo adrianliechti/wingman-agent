@@ -116,20 +116,14 @@ test("reconnect invalidation covers every server query family", () => {
 	}
 });
 
-test("working tree events do not recompute insights", () => {
+test("working tree events refresh the file tree", () => {
 	const client = new QueryClient();
 	client.setQueryData(queryKeys.files.tree(""), []);
-	client.setQueryData(queryKeys.gitInsights, {});
 
 	invalidateForServerMessage(client, { type: "files_changed" });
-	invalidateForServerMessage(client, { type: "diffs_changed" });
 
 	assert.equal(
 		client.getQueryState(queryKeys.files.tree(""))?.isInvalidated,
 		true,
-	);
-	assert.equal(
-		client.getQueryState(queryKeys.gitInsights)?.isInvalidated,
-		false,
 	);
 });

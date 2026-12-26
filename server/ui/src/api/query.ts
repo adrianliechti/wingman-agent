@@ -17,9 +17,6 @@ export const queryKeys = {
 		all: ["server", "terminals"] as const,
 		list: ["server", "terminals", "list"] as const,
 	},
-	// Outside git.all: working-tree changes do not alter commit history, and
-	// recomputing the history walk on every edit would be wasted work.
-	gitInsights: ["server", "git-insights"] as const,
 	diffs: {
 		all: ["server", "diffs"] as const,
 		list: (layer?: string, path?: string) =>
@@ -36,6 +33,7 @@ export const queryKeys = {
 	},
 	files: {
 		all: ["server", "files"] as const,
+		content: (path: string) => ["server", "files", "content", path] as const,
 		tree: (path: string) => ["server", "files", "tree", path] as const,
 		search: (query: string) => ["server", "files", "search", query] as const,
 	},

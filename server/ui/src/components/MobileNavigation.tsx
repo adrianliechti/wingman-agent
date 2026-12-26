@@ -27,7 +27,7 @@ interface Props {
 	workspaceToolbar: ReactNode;
 }
 
-// Navigation only: the existing workspace keeps rendering the chat/editor.
+// Navigation only: the existing workspace keeps rendering chat and files.
 // Native agent selection avoids a popup nested behind a modal or its backdrop.
 export function MobileNavigation(props: Props) {
 	const { backend } = useWorkspace();

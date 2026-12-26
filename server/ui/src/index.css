@@ -1,5 +1,4 @@
 @import "tailwindcss";
-@import "@xterm/xterm/css/xterm.css";
 
 @theme {
 	--color-bg: #191919;
@@ -21,13 +20,26 @@
 	--color-accent-hover: #e4e4df;
 	--color-accent-muted: #494949;
 
-	--color-success: #34d399;
+	--color-success: #53c656;
 	--color-danger: #ff8d87;
 	--color-warning: #fbbf24;
 	--color-info: #78b3ff;
 	--color-orange: #fb923c;
 	--color-purple: #bda1fe;
 	--color-focus: #a3a3a3;
+
+	--color-diff-added: #233122;
+	--color-diff-added-bar: #37ac42;
+	--color-diff-removed: #3a2121;
+	--color-diff-removed-bar: #ff707b;
+	--color-git-added: #73c991;
+	--color-git-modified: #e2bf8d;
+	--color-code-keyword: #d28cf6;
+	--color-code-string: #9be963;
+	--color-code-number: #f7ab5f;
+	--color-code-property: #f78890;
+	--color-code-function: #6fb8fe;
+	--color-code-comment: #9a9fa9;
 
 	--color-button-primary: #050505;
 	--color-button-primary-hover: #101010;
@@ -41,7 +53,7 @@
 		"SF Mono", "JetBrains Mono", "Fira Code", Menlo, Monaco, Consolas, monospace;
 }
 
-/* Overlay layers: Monaco hovers/dropdowns 90, menus 100, drawers 120,
+/* Overlay layers: menus 100, drawers 120,
    command UI 130, blocking state 140, dialogs 150, and toasts 200. Keep modal
    surfaces above transient menus. */
 
@@ -50,12 +62,6 @@
 	--color-scrollbar-thumb: rgba(255, 255, 255, 0.08);
 	--color-scrollbar-thumb-hover: rgba(255, 255, 255, 0.15);
 	--color-selection: rgba(255, 255, 255, 0.15);
-}
-
-/* Monaco hovers and dropdowns mount in a fixed click-through overlay (see
-   main.tsx); only the popups themselves take pointer events. */
-.monaco-component > .context-view {
-	pointer-events: auto;
 }
 
 /* xterm paints an opaque black viewport by default; let the panel background
@@ -85,13 +91,26 @@
 	--color-accent-hover: #171717;
 	--color-accent-muted: #c4c4c4;
 
-	--color-success: #04704d;
+	--color-success: #17702f;
 	--color-danger: #bd2525;
 	--color-warning: #915301;
 	--color-info: #2056c9;
 	--color-orange: #a2490a;
 	--color-purple: #7030d8;
 	--color-focus: #525252;
+
+	--color-diff-added: #e7f5e5;
+	--color-diff-added-bar: #2f9a3c;
+	--color-diff-removed: #fdecec;
+	--color-diff-removed-bar: #d9434f;
+	--color-git-added: #17702f;
+	--color-git-modified: #895503;
+	--color-code-keyword: #8429c4;
+	--color-code-string: #35700f;
+	--color-code-number: #984408;
+	--color-code-property: #b02a3a;
+	--color-code-function: #1d56b8;
+	--color-code-comment: #62666e;
 
 	--color-button-primary: #171717;
 	--color-button-primary-hover: #292929;
@@ -408,6 +427,74 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 	background-color: var(--color-bg-hover);
 	color: var(--color-fg);
 }
+/* The row under the titlebar that belongs to the shown workspace view. */
+.view-toolbar {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	gap: 4px;
+	height: 37px;
+	padding-inline: 14px 8px;
+	border-bottom: 1px solid var(--color-border-subtle);
+	font-size: 13px;
+}
+.view-toolbar .toolbar-button,
+[data-compare-file] .toolbar-button {
+	width: 28px;
+	height: 28px;
+}
+.toolbar-button[aria-pressed="true"] {
+	background-color: var(--color-bg-hover);
+	color: var(--color-fg);
+}
+.toolbar-divider {
+	width: 1px;
+	height: 16px;
+	margin-inline: 4px;
+	background: var(--color-border-strong);
+}
+
+/* The whole row acts as this button; its other controls sit above it. */
+.row-button::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: 8px;
+}
+.row-button:focus-visible {
+	outline: none;
+}
+.row-button:focus-visible::after {
+	outline: 2px solid var(--color-focus);
+	outline-offset: -2px;
+}
+
+/* Added lines carry a solid bar and removed ones a hatched bar, so they also
+   differ without color. The hatch tile divides the 20px line height. */
+.diff-line::before {
+	content: "";
+	flex-shrink: 0;
+	width: 6px;
+}
+.diff-add {
+	background: var(--color-diff-added);
+}
+.diff-add::before {
+	background: var(--color-diff-added-bar);
+}
+.diff-remove {
+	background: var(--color-diff-removed);
+}
+.diff-remove::before {
+	background: linear-gradient(
+			-45deg,
+			var(--color-diff-removed-bar) 25%,
+			transparent 25% 50%,
+			var(--color-diff-removed-bar) 50% 75%,
+			transparent 75%
+		)
+		0 0 / 4px 4px;
+}
 [data-titlebar-workspace] .tab-strip {
 	flex: 0 1 auto;
 }
@@ -639,7 +726,7 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 	color: var(--color-fg-muted);
 }
 
-/* Semantic Monaco token colors use app theme variables in both color modes. */
+/* TanStack Highlight token colors use app theme variables in both color modes. */
 /* URLs in code keep their token color; Ctrl/Cmd+click opens them. */
 .md-code-link {
 	color: inherit;
@@ -654,25 +741,26 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 
 .th-comment,
 .th-meta {
-	color: var(--color-fg-dim);
-	font-style: italic;
+	color: var(--color-code-comment);
 }
 .th-keyword,
 .th-literal,
 .th-heading,
 .th-type {
-	color: var(--color-purple);
+	color: var(--color-code-keyword);
 }
 .th-string,
 .th-code-inline,
 .th-link,
 .th-inserted {
-	color: var(--color-success);
+	color: var(--color-code-string);
 }
-.th-number,
+.th-number {
+	color: var(--color-code-number);
+}
 .th-attr,
 .th-property {
-	color: var(--color-warning);
+	color: var(--color-code-property);
 }
 .th-tag,
 .th-selector,
@@ -681,7 +769,7 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 }
 .th-function,
 .th-command {
-	color: var(--color-info);
+	color: var(--color-code-function);
 }
 .th-variable {
 	color: var(--color-fg);
@@ -789,5 +877,13 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 	}
 	[data-prompt] button {
 		min-width: 44px;
+	}
+}
+
+@media (hover: none) {
+	.line-add {
+		opacity: 1;
+		color: var(--color-info);
+		background: transparent;
 	}
 }

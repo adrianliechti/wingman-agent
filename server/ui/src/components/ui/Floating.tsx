@@ -13,11 +13,13 @@ import {
 	useInteractions,
 	useRole,
 } from "@floating-ui/react";
+import { Ellipsis } from "lucide-react";
 import {
 	type KeyboardEvent,
 	type ReactNode,
 	useLayoutEffect,
 	useMemo,
+	useState,
 } from "react";
 
 interface FloatingPoint {
@@ -200,4 +202,85 @@ export function FloatingMenu(
 	props: Omit<FloatingSurfaceProps, "role" | "focusOnOpen" | "menuNavigation">,
 ) {
 	return <FloatingSurface {...props} role="menu" focusOnOpen menuNavigation />;
+}
+
+export const menuClass =
+	"z-[100] min-w-[200px] rounded-xl border border-border-strong bg-bg-elevated p-1.5 shadow-xl";
+
+export function MenuItem({
+	icon,
+	label,
+	hint,
+	onClick,
+	danger,
+	disabled,
+}: {
+	icon: ReactNode;
+	label: string;
+	hint?: ReactNode;
+	onClick: () => void;
+	danger?: boolean;
+	disabled?: boolean;
+}) {
+	return (
+		<button
+			type="button"
+			role="menuitem"
+			disabled={disabled}
+			className={`flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] transition-colors enabled:hover:bg-bg-hover focus-visible:bg-bg-hover disabled:cursor-default disabled:opacity-40 ${danger ? "text-danger" : "text-fg"}`}
+			onClick={onClick}
+		>
+			<span
+				className={`flex w-4 shrink-0 items-center justify-center ${danger ? "" : "text-fg-muted"}`}
+			>
+				{icon}
+			</span>
+			<span className="min-w-0 flex-1 truncate">{label}</span>
+			{hint && <span className="text-[12px] text-fg-dim">{hint}</span>}
+		</button>
+	);
+}
+
+export function MenuSeparator() {
+	return (
+		<div role="separator" className="mx-1 my-1.5 border-t border-border" />
+	);
+}
+
+/** A "…" button with the actions that do not need a place of their own. */
+export function MoreMenu({
+	label,
+	children,
+}: {
+	label: string;
+	children: (close: () => void) => ReactNode;
+}) {
+	const [open, setOpen] = useState(false);
+	const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+	return (
+		<>
+			<button
+				ref={setAnchor}
+				type="button"
+				className="toolbar-button"
+				title={label}
+				aria-label={label}
+				aria-haspopup="menu"
+				aria-expanded={open}
+				onClick={() => setOpen(!open)}
+			>
+				<Ellipsis size={16} />
+			</button>
+			<FloatingMenu
+				open={open}
+				onOpenChange={setOpen}
+				reference={anchor}
+				placement="bottom-end"
+				label={label}
+				className={menuClass}
+			>
+				{children(() => setOpen(false))}
+			</FloatingMenu>
+		</>
+	);
 }

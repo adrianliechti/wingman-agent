@@ -2,7 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertCircle,
 	Bot,
-	CircleCheck,
+	ChevronDown,
+	ChevronRight,
 	CircleSlash,
 	Clock,
 	Eye,
@@ -13,7 +14,7 @@ import {
 	Square,
 	Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { queryKeys } from "../api/query";
 import {
 	deleteSchedule,
@@ -26,7 +27,12 @@ import type { ScheduleEntry, TaskEntry } from "../types/protocol";
 import { formatElapsed } from "../utils/tasks";
 import { PanelEmptyState } from "./ui/EmptyState";
 import { Dialog, dialogButtonClass, useToast } from "./ui/Feedback";
-import { FloatingMenu } from "./ui/Floating";
+import {
+	FloatingMenu,
+	menuClass,
+	MenuItem,
+	MenuSeparator,
+} from "./ui/Floating";
 
 interface Props {
 	sessionId: string;
@@ -100,11 +106,70 @@ export function TasksPanel({ sessionId, sessionRunning, onOpenTask }: Props) {
 		onError: (error) => reportError("Task is still running", error),
 	});
 
+	const running = tasks.filter((task) => task.status === "running");
+	const finished = tasks.filter((task) => task.status !== "running");
+	const taskRow = (task: TaskEntry) => {
+		const active = task.status === "running";
+		return (
+			<div
+				key={task.id}
+				className={rowClass}
+				onContextMenu={(event) => {
+					event.preventDefault();
+					setMenu({ x: event.clientX, y: event.clientY, kind: "task", task });
+				}}
+			>
+				<button
+					type="button"
+					className="row-button flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left"
+					onClick={() => onOpenTask?.(task)}
+					title={task.description}
+				>
+					<TaskStatusIcon status={task.status} />
+					<span className="min-w-0 flex-1">
+						<span className="flex min-w-0 items-center gap-2">
+							<span className="truncate">{task.description}</span>
+							<span className="shrink-0 text-[12px] text-fg-dim">
+								{task.agent_type}
+							</span>
+							<ChevronRight size={14} className="shrink-0 text-fg-dim" />
+						</span>
+						{active && task.activity && (
+							<span className="block truncate font-mono text-[12px] text-fg-dim">
+								{task.activity}
+							</span>
+						)}
+					</span>
+					<span className="shrink-0 text-[12.5px] text-fg-dim tabular-nums">
+						{!active && (
+							<span className={task.status === "done" ? "sr-only" : "mr-2"}>
+								{task.status}
+							</span>
+						)}
+						{formatElapsed(task.elapsed_seconds)}
+					</span>
+				</button>
+				{active && (
+					<button
+						type="button"
+						className="toolbar-button relative z-10 mr-1.5 hover:text-danger!"
+						title={
+							task.agent_type === "command" ? "Stop command" : "Stop agent"
+						}
+						onClick={() => stop(task.id)}
+					>
+						<Square size={13} />
+					</button>
+				)}
+			</div>
+		);
+	};
+
 	return (
 		<div className="relative flex h-full flex-col overflow-hidden bg-transparent">
-			<div className="flex flex-1 flex-col overflow-y-auto">
+			<div className="flex flex-1 flex-col gap-3 overflow-y-auto p-2.5">
 				{error && (
-					<div className="mx-2 mt-2 shrink-0 rounded bg-danger/5 px-2 py-1.5 text-[10px] text-danger/80">
+					<div className="shrink-0 rounded-lg bg-danger/10 px-3 py-2 text-[12.5px] text-danger">
 						{error}
 					</div>
 				)}
@@ -115,130 +180,61 @@ export function TasksPanel({ sessionId, sessionRunning, onOpenTask }: Props) {
 						hint="Delegated agents, background commands, and scheduled tasks for this session appear here."
 					/>
 				)}
-				{schedules.length > 0 && (
-					<div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-wide text-fg-dim">
-						Scheduled
-					</div>
-				)}
-				{schedules.map((s) => (
-					<div
-						key={s.id}
-						className="group flex items-stretch border-b border-border-subtle text-[11px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg"
-						onContextMenu={(event) => {
-							event.preventDefault();
-							setMenu({
-								x: event.clientX,
-								y: event.clientY,
-								kind: "schedule",
-								schedule: s,
-							});
-						}}
-					>
-						<button
-							type="button"
-							className="group/action ml-2 flex w-5 shrink-0 items-center justify-center text-fg-dim transition-colors hover:text-fg focus-visible:text-fg"
-							title={
-								s.status === "paused"
-									? "Resume scheduled task"
-									: "Pause scheduled task"
-							}
-							onClick={() =>
-								setScheduleStatus({
-									id: s.id,
-									action: s.status === "paused" ? "resume" : "pause",
-								})
-							}
-						>
-							<span className="group-hover:hidden group-focus/action:hidden">
-								{s.status === "paused" ? (
-									<PauseCircle size={12} />
-								) : (
-									<Clock size={12} className="text-accent" />
-								)}
-							</span>
-							<span className="hidden items-center justify-center group-hover:flex group-focus/action:flex">
-								{s.status === "paused" ? (
-									<Play size={11} />
-								) : (
-									<Pause size={11} />
-								)}
-							</span>
-						</button>
-						<div
-							className="min-w-0 flex-1 py-2 pl-1 pr-3 text-left"
-							title={s.prompt}
-						>
-							<div className="min-w-0">
-								<div className="truncate">{s.prompt}</div>
-								<div className="mt-0.5 truncate font-mono text-[11px] text-fg-dim">
-									{s.schedule}
-									{s.status === "paused"
-										? " · paused"
-										: s.next_in && ` · ${s.next_in}`}
-									{s.script && " · pre-check"}
-									{s.failures ? ` · failing x${s.failures}` : ""}
-								</div>
-							</div>
-						</div>
-					</div>
-				))}
-				{schedules.length > 0 && tasks.length > 0 && (
-					<div className="px-3 pt-2 pb-1 text-[10px] uppercase tracking-wide text-fg-dim">
-						Tasks
-					</div>
-				)}
-				{tasks.map((t) => (
-					<div
-						key={t.id}
-						className="group flex items-stretch border-b border-border-subtle text-[11px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg"
-						onContextMenu={(event) => {
-							event.preventDefault();
-							setMenu({
-								x: event.clientX,
-								y: event.clientY,
-								kind: "task",
-								task: t,
-							});
-						}}
-					>
-						{t.status === "running" ? (
-							<button
-								type="button"
-								className="group/action ml-2 flex w-5 shrink-0 items-center justify-center text-fg-dim transition-colors hover:text-danger focus-visible:text-danger"
-								title={
-									t.agent_type === "command" ? "Stop command" : "Stop agent"
-								}
-								onClick={() => stop(t.id)}
+				<TaskGroup title="Running" count={running.length}>
+					{running.map(taskRow)}
+				</TaskGroup>
+				<TaskGroup title="Scheduled" count={schedules.length}>
+					{schedules.map((s) => {
+						const paused = s.status === "paused";
+						const action = paused ? "Resume" : "Pause";
+						return (
+							<div
+								key={s.id}
+								className={rowClass}
+								onContextMenu={(event) => {
+									event.preventDefault();
+									setMenu({
+										x: event.clientX,
+										y: event.clientY,
+										kind: "schedule",
+										schedule: s,
+									});
+								}}
 							>
-								<span className="group-hover:hidden group-focus/action:hidden">
-									<TaskStatusIcon status={t.status} />
-								</span>
-								<span className="hidden items-center justify-center group-hover:flex group-focus/action:flex">
-									<Square size={9} />
-								</span>
-							</button>
-						) : (
-							<span className="ml-2 flex w-5 shrink-0 items-center justify-center">
-								<TaskStatusIcon status={t.status} />
-							</span>
-						)}
-						<button
-							type="button"
-							className="min-w-0 flex-1 py-2 pl-1 pr-3 text-left"
-							onClick={() => onOpenTask?.(t)}
-							title={t.description}
-						>
-							<div className="min-w-0">
-								<div className="truncate">{t.description}</div>
-								<div className="mt-0.5 truncate font-mono text-[11px] text-fg-dim">
-									{t.agent_type} · {formatElapsed(t.elapsed_seconds)}
-									{t.status !== "running" && ` · ${t.status}`}
-									{t.status === "running" && t.activity && ` · ${t.activity}`}
+								<div className="min-w-0 flex-1 px-3 py-2.5" title={s.prompt}>
+									<div className="truncate">{s.prompt}</div>
+									<div className="truncate text-[12px] text-fg-dim">
+										{s.schedule}
+										{paused ? " · paused" : s.next_in && ` · ${s.next_in}`}
+										{s.script && " · pre-check"}
+										{s.failures ? ` · failing x${s.failures}` : ""}
+									</div>
 								</div>
+								<button
+									type="button"
+									className="group/action toolbar-button mr-1.5"
+									title={`${action} scheduled task`}
+									onClick={() =>
+										setScheduleStatus({
+											id: s.id,
+											action: paused ? "resume" : "pause",
+										})
+									}
+								>
+									<span className="group-hover:hidden group-focus/action:hidden pointer-coarse:hidden">
+										{paused ? <PauseCircle size={15} /> : <Clock size={15} />}
+									</span>
+									<span className="hidden group-hover:block group-focus/action:block pointer-coarse:block">
+										{paused ? <Play size={14} /> : <Pause size={14} />}
+									</span>
+								</button>
 							</div>
-						</button>
-					</div>
-				))}
+						);
+					})}
+				</TaskGroup>
+				<TaskGroup title="Finished" count={finished.length}>
+					{finished.map(taskRow)}
+				</TaskGroup>
 			</div>
 			{menu && (
 				<AgentContextMenu
@@ -306,12 +302,12 @@ function AgentContextMenu({
 			onOpenChange={(open) => !open && onClose()}
 			reference={{ x: menu.x, y: menu.y }}
 			label="Agent actions"
-			className="z-[100] min-w-[160px] rounded-md border border-border-subtle bg-bg-elevated py-1 text-[12px] shadow-2xl"
+			className={menuClass}
 		>
 			{menu.kind === "task" ? (
 				<>
 					<MenuItem
-						icon={<Eye size={12} />}
+						icon={<Eye size={15} />}
 						label="Open"
 						onClick={() => {
 							onClose();
@@ -320,12 +316,9 @@ function AgentContextMenu({
 					/>
 					{menu.task.status === "running" && (
 						<>
-							<div
-								role="separator"
-								className="my-1 border-t border-border-subtle"
-							/>
+							<MenuSeparator />
 							<MenuItem
-								icon={<Square size={9} />}
+								icon={<Square size={13} />}
 								label="Stop"
 								danger
 								onClick={() => {
@@ -340,7 +333,7 @@ function AgentContextMenu({
 				<>
 					{menu.schedule.status === "paused" ? (
 						<MenuItem
-							icon={<Play size={12} />}
+							icon={<Play size={15} />}
 							label="Resume"
 							onClick={() => {
 								onClose();
@@ -349,7 +342,7 @@ function AgentContextMenu({
 						/>
 					) : (
 						<MenuItem
-							icon={<Pause size={12} />}
+							icon={<Pause size={15} />}
 							label="Pause"
 							onClick={() => {
 								onClose();
@@ -357,12 +350,9 @@ function AgentContextMenu({
 							}}
 						/>
 					)}
-					<div
-						role="separator"
-						className="my-1 border-t border-border-subtle"
-					/>
+					<MenuSeparator />
 					<MenuItem
-						icon={<Trash2 size={12} />}
+						icon={<Trash2 size={15} />}
 						label="Delete"
 						danger
 						onClick={() => {
@@ -376,69 +366,48 @@ function AgentContextMenu({
 	);
 }
 
-function MenuItem({
-	icon,
-	label,
-	onClick,
-	danger = false,
+const rowClass =
+	"group relative flex min-h-11 shrink-0 items-center rounded-lg bg-bg-surface text-[13px] text-fg transition-colors hover:bg-bg-hover";
+
+function TaskGroup({
+	title,
+	count,
+	children,
 }: {
-	icon: React.ReactNode;
-	label: string;
-	onClick: () => void;
-	danger?: boolean;
+	title: string;
+	count: number;
+	children: ReactNode;
 }) {
+	const [open, setOpen] = useState(true);
+	if (count === 0) return null;
+	const Icon = open ? ChevronDown : ChevronRight;
 	return (
-		<button
-			type="button"
-			role="menuitem"
-			className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-bg-hover ${danger ? "text-danger" : "text-fg-muted hover:text-fg"}`}
-			onClick={onClick}
-		>
-			<span className="flex w-3.5 shrink-0 items-center justify-center">
-				{icon}
-			</span>
-			<span>{label}</span>
-		</button>
+		<section aria-label={title} className="flex shrink-0 flex-col gap-1.5">
+			<button
+				type="button"
+				aria-expanded={open}
+				className="flex h-6 items-center gap-1.5 self-start rounded-md px-1 text-[12.5px] text-fg-dim hover:text-fg"
+				onClick={() => setOpen(!open)}
+			>
+				{title} <span className="tabular-nums">{count}</span>
+				<Icon size={14} />
+			</button>
+			{open && children}
+		</section>
 	);
 }
 
-function TaskStatusIcon({
-	status,
-	size = 12,
-	className = "",
-}: {
-	status: TaskEntry["status"];
-	size?: number;
-	className?: string;
-}) {
+function TaskStatusIcon({ status }: { status: TaskEntry["status"] }) {
 	switch (status) {
 		case "running":
 			return (
-				<Loader2
-					size={size}
-					className={`shrink-0 text-accent animate-spin ${className}`}
-				/>
+				<Loader2 size={14} className="shrink-0 animate-spin text-fg-muted" />
 			);
 		case "failed":
-			return (
-				<AlertCircle
-					size={size}
-					className={`shrink-0 text-danger/70 ${className}`}
-				/>
-			);
+			return <AlertCircle size={14} className="shrink-0 text-danger" />;
 		case "stopped":
-			return (
-				<CircleSlash
-					size={size}
-					className={`shrink-0 text-warning/70 ${className}`}
-				/>
-			);
+			return <CircleSlash size={14} className="shrink-0 text-warning" />;
 		default:
-			return (
-				<CircleCheck
-					size={size}
-					className={`shrink-0 text-success/70 ${className}`}
-				/>
-			);
+			return null;
 	}
 }

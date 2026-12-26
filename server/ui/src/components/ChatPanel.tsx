@@ -346,7 +346,7 @@ export function ChatPanel({
 		[draft],
 	);
 
-	// Start empty so a seed delivered while switching from an editor is applied
+	// Start empty so a seed delivered while switching from the workspace is applied
 	// by the newly mounted chat panel, not mistaken for one it already consumed.
 	const consumedSeed = useRef<number | undefined>(undefined);
 	useEffect(() => {

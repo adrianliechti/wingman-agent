@@ -28,18 +28,16 @@ export interface WorkspaceTab {
 	line?: number;
 	column?: number;
 	navigationKey?: number;
-	external?: boolean;
+
 	sessionId?: string;
 	terminalId?: string;
 	taskId?: string;
-	changes?: "insights" | TurnReference;
+	changes?: TurnReference;
 	preview?: boolean;
 }
 
 export function tabSession(tab: WorkspaceTab) {
-	return typeof tab.changes === "object"
-		? tab.changes.sessionId
-		: tab.sessionId;
+	return tab.changes?.sessionId ?? tab.sessionId;
 }
 
 export type WorkspaceMode = "closed" | "split" | "fullscreen";
@@ -73,7 +71,6 @@ export function placeWorkspaceTab(
 	current: WorkspaceTab[],
 	candidate: WorkspaceTab,
 	disposition: TabDisposition,
-	dirtyPaths: ReadonlySet<string>,
 ): { tabs: WorkspaceTab[]; replaced?: WorkspaceTab } {
 	const existingIndex = current.findIndex((tab) => tab.id === candidate.id);
 	if (existingIndex >= 0) {
@@ -88,24 +85,21 @@ export function placeWorkspaceTab(
 		...candidate,
 		preview: disposition === "preview" || undefined,
 	};
-	if (disposition === "keep") return { tabs: [...current, placed] };
+	// Files stands in for a document until one opens, which takes its place.
+	const standsIn = (tab: WorkspaceTab) =>
+		candidate.type === "file" && tab.type === "files";
+	const add = (tabs: WorkspaceTab[]) =>
+		tabs.some(standsIn)
+			? tabs.map((tab) => (standsIn(tab) ? placed : tab))
+			: [...tabs, placed];
+	if (disposition === "keep") return { tabs: add(current) };
 
 	const previewIndex = current.findIndex((tab) => tab.preview);
-	if (previewIndex < 0) return { tabs: [...current, placed] };
+	if (previewIndex < 0) return { tabs: add(current) };
 	const previous = current[previewIndex];
-	if (
-		previous.type === "file" &&
-		previous.path &&
-		dirtyPaths.has(previous.path)
-	) {
-		const tabs = current.map((tab, index) =>
-			index === previewIndex ? { ...tab, preview: undefined } : tab,
-		);
-		return { tabs: [...tabs, placed] };
-	}
 	const tabs = [...current];
 	tabs[previewIndex] = placed;
-	return { tabs, replaced: previous };
+	return { tabs: tabs.filter((tab) => !standsIn(tab)), replaced: previous };
 }
 
 // Reorders a tab to the given strip position; the target index is expressed

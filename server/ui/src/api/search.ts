@@ -1,7 +1,7 @@
 import { fetchOK } from "./http.ts";
 export interface WorkspaceSearchRequest {
 	query: string;
-	replacement: string;
+
 	regex: boolean;
 	case_sensitive: boolean;
 	whole_word: boolean;
@@ -17,7 +17,6 @@ export interface WorkspaceSearchMatch {
 	before: string;
 	text: string;
 	after: string;
-	replacement: string;
 }
 
 export interface WorkspaceSearchFile {

@@ -49,7 +49,6 @@ const listKey = ["server", "worktrees"] as const;
 type Props = {
 	initialName: string;
 	git?: GitStatus | null;
-	dirtyPaths: ReadonlySet<string>;
 	onClose: () => void;
 	onOpenProject: (path: string, name: string) => void;
 };
@@ -61,7 +60,6 @@ function fileCount(n: number) {
 export function WorktreesDialog({
 	initialName,
 	git,
-	dirtyPaths,
 	onClose,
 	onOpenProject,
 }: Props) {
@@ -272,7 +270,6 @@ export function WorktreesDialog({
 						key={preview.data.revision}
 						preview={preview.data}
 						item={target}
-						dirtyPaths={dirtyPaths}
 						disabled={busy || loading || !!confirm || !!error}
 						onApply={apply}
 						onDiscard={() => setConfirm(target)}
@@ -517,7 +514,6 @@ function WorktreeBrowser({
 type ChangesProps = {
 	preview: WorktreePreview;
 	item: Worktree;
-	dirtyPaths: ReadonlySet<string>;
 	disabled: boolean;
 	onApply: (paths: string[]) => void;
 	onDiscard: () => void;
@@ -526,13 +522,12 @@ type ChangesProps = {
 function WorktreeChanges({
 	preview,
 	item,
-	dirtyPaths,
 	disabled,
 	onApply,
 	onDiscard,
 }: ChangesProps) {
 	const files = preview.files;
-	const eligible = selectableFiles(files, dirtyPaths, item.agent);
+	const eligible = selectableFiles(files, item.agent);
 	const [selected, setSelected] = useState(
 		() => new Set(eligible.filter((f) => !f.omitted).map((f) => f.path)),
 	);
@@ -548,7 +543,7 @@ function WorktreeChanges({
 		else next.add(name);
 		setSelected(next);
 	};
-	const reason = current && blockedReason(current, dirtyPaths);
+	const reason = current && blockedReason(current);
 	const showModes =
 		current &&
 		current.beforeMode &&
@@ -580,7 +575,7 @@ function WorktreeChanges({
 					</label>
 					<div className="overflow-y-auto py-1">
 						{files.map((file) => {
-							const blocked = blockedReason(file, dirtyPaths);
+							const blocked = blockedReason(file);
 							const available = !blocked && (item.agent || !file.identical);
 							return (
 								<div
@@ -606,13 +601,11 @@ function WorktreeChanges({
 										<span
 											className={`shrink-0 text-[11px] ${statusColor(file.status, !!blocked)}`}
 										>
-											{dirtyPaths.has(file.path)
-												? "Unsaved"
-												: file.conflict
-													? "Conflict"
-													: file.identical
-														? "Same"
-														: file.status}
+											{file.conflict
+												? "Conflict"
+												: file.identical
+													? "Same"
+													: file.status}
 										</span>
 									</button>
 								</div>

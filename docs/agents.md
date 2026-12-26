@@ -51,8 +51,8 @@ button in its task tab.
    interrupted checkout and removes its temporary copy. Running agents keep
    their checkout locked.
 2. Review how each file would change in this workspace. For a conflict,
-   the diff shows the agent's original edit. Conflicts, protected files and
-   unsaved editor buffers are skipped. Binary and large files need an
+   the diff shows the agent's original edit. Conflicts and protected files
+   are skipped. Binary and large files need an
    explicit selection.
 3. Apply the selected files as uncommitted edits. Rerun your checks on the
    combined result. If a reviewed file changed, refresh and review it again.
