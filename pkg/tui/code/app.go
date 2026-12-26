@@ -430,7 +430,7 @@ func (a *App) deliverTaskResults(sessionID string, batch []task.Event) {
 	}
 
 	first := batch[0]
-	id := fmt.Sprintf("task-%s-%d", first.ID, first.Seq)
+	id := "task-" + first.Key()
 
 	_, err := a.turns.Submit(a.ctx, sessionID, code.TurnInput{
 		ID:     id,

@@ -826,6 +826,8 @@ func extractToolCalls(messages []Message) []ToolCall {
 func (a *Agent) processToolCalls(ctx context.Context, calls []ToolCall, tools []tool.Tool, yield func(Message, error) bool) error {
 	ctx, cancel := withToolStop(ctx)
 	defer cancel()
+	ctx, stopWatching := a.watchUserInput(ctx)
+	defer stopWatching()
 	a.beginToolRound()
 
 	for start := 0; start < len(calls); {

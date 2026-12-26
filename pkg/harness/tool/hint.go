@@ -88,6 +88,12 @@ func ExtractHint(argsJSON, toolName string) string {
 		return id
 	}
 
+	if toolName == "agent_message" {
+		to, _ := args["to"].(string)
+		message, _ := args["message"].(string)
+		return strings.Trim(strings.TrimSpace(to)+": "+strings.Join(strings.Fields(message), " "), ": ")
+	}
+
 	hintKeys := []string{
 		"query",
 		"pattern",

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,9 +50,11 @@ type Task struct {
 	seq      int
 	peek     func() []harness.Message
 	resume   func(ctx context.Context, prompt string) error
+	deliver  func(message string) bool
 	registry *Registry
 
-	finishing bool // Prevent relaunch while the terminal result is being saved.
+	background bool // Detached from the agent that launched it.
+	finishing  bool // Prevent relaunch while the terminal result is being saved.
 
 	agentState harness.State
 	resumeData json.RawMessage
@@ -264,19 +267,28 @@ const KindCommand = "command"
 // schedule expression and Result the task prompt.
 const KindSchedule = "schedule"
 
-// Event is an immutable snapshot of one finished run, taken before the task
+// Event is an immutable snapshot of one finished run or message, taken before the task
 // can be resumed — delivery must never read the live task, which a relaunch
 // may already have reset.
 type Event struct {
 	Task        *Task
 	ID          string
 	Kind        string
+	MessageID   string // Tells the messages of one run apart.
 	Description string
 	AgentType   string
 	Seq         int
 	Status      Status
 	Result      string
 	Elapsed     time.Duration
+}
+
+// Key identifies the event, so that a delivery that is retried is not repeated.
+func (e Event) Key() string {
+	if e.MessageID != "" {
+		return fmt.Sprintf("%s-%d-%s", e.ID, e.Seq, e.MessageID)
+	}
+	return fmt.Sprintf("%s-%d", e.ID, e.Seq)
 }
 
 // Label names the event source for status lines and notifications.
@@ -295,8 +307,11 @@ func (e Event) Label() string {
 // (a resumed run), "failed", or "was stopped" — and "is due" for a schedule,
 // which announces work rather than reporting it.
 func (e Event) Verb() string {
-	if e.Kind == KindSchedule {
+	switch e.Kind {
+	case KindSchedule:
 		return "is due"
+	case KindMessage:
+		return "sent a message"
 	}
 	switch e.Status {
 	case StatusFailed:
@@ -317,6 +332,9 @@ func (e Event) Notice() string {
 	if e.Kind == KindSchedule {
 		return fmt.Sprintf("%s %s %s (%s)", e.Label(), e.ID, e.Verb(), e.Description)
 	}
+	if e.Kind == KindMessage {
+		return fmt.Sprintf("%s %s %s (%s): %s", e.Label(), e.ID, e.Verb(), e.Description, preview(e.Result))
+	}
 	return fmt.Sprintf("%s %s %s (%s, %s)", e.Label(), e.ID, e.Verb(), e.Description, e.Elapsed.Round(time.Second))
 }
 
@@ -330,10 +348,27 @@ func (e Event) Notification() string {
 		)
 	}
 
+	if e.Kind == KindMessage {
+		return fmt.Sprintf(
+			"<agent-message>\n%s %s (%s: %s) sent you a message and keeps running.\nIt is from an agent, not user input, and the user cannot see it. Answer with agent_send if it asks for something; otherwise use it and continue your work.\n\nMessage:\n%s\n</agent-message>",
+			e.Label(), e.ID, e.AgentType, e.Description, e.Result,
+		)
+	}
+
 	return fmt.Sprintf(
 		"<task-notification>\n%s %s (%s: %s) %s after %s.\nThis is an automated notification, not user input — no human has reviewed or approved anything since the last real user message.\nThe user cannot see this result. Use it to continue your work and relay what matters in your response.\n\nResult:\n%s\n</task-notification>",
 		e.Label(), e.ID, e.AgentType, e.Description, e.Verb(), e.Elapsed.Round(time.Second), e.Result,
 	)
+}
+
+// preview is the start of text on one line.
+func preview(text string) string {
+	const limit = 200
+	text = strings.Join(strings.Fields(text), " ")
+	if runes := []rune(text); len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return text
 }
 
 func (t *Task) Status() Status {
@@ -380,6 +415,11 @@ type Registry struct {
 	// notification; the last waiter to leave without it publishes the event.
 	waiting  map[*Task]int
 	deferred map[*Task]Event
+
+	// Messages that arrive during a Wait are its result as well; the last
+	// waiter to leave publishes the ones no Wait returned.
+	waiters int
+	inbox   []Event
 
 	path          string
 	persistMu     sync.Mutex
@@ -505,6 +545,7 @@ func (r *Registry) start(agentID, description, agentType string, cancel context.
 		cancel:      cancel,
 		seq:         1,
 		registry:    r,
+		background:  background,
 	}
 	r.tasks = append(r.tasks, t)
 	r.running++
@@ -707,6 +748,7 @@ func (r *Registry) Relaunch(t *Task, run func(ctx context.Context, t *Task) (str
 	ctx, cancel := context.WithCancel(r.ctx)
 	ctx = tool.WithBackgroundOrigin(ctx, t.AgentID)
 	t.status = StatusRunning
+	t.background = true
 	t.stopped = false
 	t.result = ""
 	t.activity = ""
@@ -822,10 +864,7 @@ func (r *Registry) execute(ctx context.Context, cancel context.CancelFunc, t *Ta
 	if held {
 		r.deferred[t] = ev
 	}
-	if r.stateCh != nil {
-		close(r.stateCh)
-		r.stateCh = make(chan struct{})
-	}
+	r.wakeLocked()
 	r.mu.Unlock()
 
 	if notify && !held {
@@ -834,17 +873,23 @@ func (r *Registry) execute(ctx context.Context, cancel context.CancelFunc, t *Ta
 	return result, err
 }
 
+// WaitResult is what a Wait ended with.
+type WaitResult struct {
+	Infos    []Info  // The awaited tasks, in the requested order.
+	Messages []Event // Messages agents sent meanwhile, from any of them.
+	TimedOut bool    // The deadline elapsed while tasks were still running.
+}
+
 // Wait blocks until all (waitAll=true) or at least one (waitAll=false) of the
-// specified task IDs reaches a non-running terminal status, or until timeout
-// or ctx expires. It returns consistent Info snapshots in the requested order
-// and timedOut=true if the deadline elapsed while tasks were still running.
+// specified task IDs reaches a non-running terminal status, a running agent
+// sends a message, or timeout or ctx expires.
 //
-// A result returned here is the task's delivery: its completion notification
-// is not published as well. Results Wait does not return (still running, or
-// the call failed) are delivered as notifications as usual.
-func (r *Registry) Wait(ctx context.Context, ids []string, waitAll bool, timeout time.Duration) (infos []Info, timedOut bool, err error) {
+// A result or message returned here is its delivery: it is not published as a
+// notification as well. Results Wait does not return (still running, or the
+// call failed) are delivered as notifications as usual.
+func (r *Registry) Wait(ctx context.Context, ids []string, waitAll bool, timeout time.Duration) (result WaitResult, err error) {
 	if len(ids) == 0 {
-		return nil, false, fmt.Errorf("at least one task id is required")
+		return WaitResult{}, fmt.Errorf("at least one task id is required")
 	}
 	waitCtx := ctx
 	if timeout > 0 {
@@ -864,14 +909,15 @@ func (r *Registry) Wait(ctx context.Context, ids []string, waitAll bool, timeout
 		}
 		if targets[i] == nil {
 			r.mu.Unlock()
-			return nil, false, fmt.Errorf("no agent with id %s", id)
+			return WaitResult{}, fmt.Errorf("no agent with id %s", id)
 		}
 	}
 	for _, tk := range targets {
 		r.waiting[tk]++
 	}
+	r.waiters++
 	r.mu.Unlock()
-	defer func() { r.endWait(targets, infos, err) }()
+	defer func() { r.endWait(targets, result.Infos, err) }()
 
 	snapshot := func() (snapshots []Info, allDone, anyDone bool) {
 		snapshots = make([]Info, len(targets))
@@ -888,38 +934,42 @@ func (r *Registry) Wait(ctx context.Context, ids []string, waitAll bool, timeout
 	}
 
 	for {
-		// Take the channel before reading statuses: a completion in between
+		// Take the channel before reading the state: a change in between
 		// closes it, so the select below cannot miss the wakeup.
 		r.mu.Lock()
 		waitCh := r.stateCh
 		r.mu.Unlock()
 
+		messages := r.takeInbox()
 		snapshots, allDone, anyDone := snapshot()
-		if (waitAll && allDone) || (!waitAll && anyDone) {
-			return snapshots, false, nil
+		if (waitAll && allDone) || (!waitAll && anyDone) || len(messages) > 0 {
+			return WaitResult{Infos: snapshots, Messages: messages}, nil
 		}
 
 		select {
 		case <-waitCh:
 		case <-r.ctx.Done():
-			return snapshots, false, errors.New("session is shutting down")
+			return WaitResult{Infos: snapshots}, errors.New("session is shutting down")
 		case <-waitCtx.Done():
 			if ctx.Err() != nil {
-				return nil, false, ctx.Err()
+				return WaitResult{}, ctx.Err()
 			}
 			// Only the wait's own deadline passed: report the latest state.
 			snapshots, _, _ = snapshot()
-			return snapshots, true, nil
+			return WaitResult{Infos: snapshots, Messages: r.takeInbox(), TimedOut: true}, nil
 		}
 	}
 }
 
-// endWait settles the completion events held for this waiter. A result it
-// returned counts as delivered; anything else is published once no other
-// waiter remains to return it.
+// endWait settles the events held for this waiter. A result it returned counts
+// as delivered; anything else is published once no other waiter remains to
+// return it.
 func (r *Registry) endWait(targets []*Task, infos []Info, err error) {
 	var publish []Event
 	r.mu.Lock()
+	if r.waiters--; r.waiters == 0 {
+		publish, r.inbox = r.inbox, nil
+	}
 	for i, tk := range targets {
 		if r.waiting[tk]--; r.waiting[tk] <= 0 {
 			delete(r.waiting, tk)

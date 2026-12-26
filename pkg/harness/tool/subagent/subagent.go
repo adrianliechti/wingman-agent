@@ -172,6 +172,8 @@ type subagentRunner struct {
 	spec      durableSpec
 	sub       *harness.Agent
 	collector *reportCollector
+	// message is set before a tracked agent's first turn.
+	message *tool.Tool
 }
 
 func newSubagentRunner(parent *harness.Config, typ subagentType, spec durableSpec, state harness.State) (*subagentRunner, error) {
@@ -199,6 +201,7 @@ func newSubagentRunner(parent *harness.Config, typ subagentType, spec durableSpe
 	// Empty effort means auto and is also part of the child's snapshot. Do not
 	// leave it bound to the parent's mutable effort callback on spawn or resume.
 	subcfg.Effort = func() string { return spec.Effort }
+	runner := &subagentRunner{spec: spec, collector: collector}
 	subcfg.FilterTools = func(tools []tool.Tool) []tool.Tool {
 		if parent.FilterTools != nil {
 			tools = parent.FilterTools(tools)
@@ -207,13 +210,28 @@ func newSubagentRunner(parent *harness.Config, typ subagentType, spec durableSpe
 		if collector != nil {
 			tools = append(tools, collector.tool())
 		}
+		if runner.message != nil {
+			tools = append(tools, *runner.message)
+		}
 		return tools
 	}
-	sub := &harness.Agent{Config: subcfg}
-	if err := sub.Restore(state); err != nil {
+	runner.sub = &harness.Agent{Config: subcfg}
+	if err := runner.sub.Restore(state); err != nil {
 		return nil, fmt.Errorf("restore child agent %s: %w", spec.AgentID, err)
 	}
-	return &subagentRunner{spec: spec, sub: sub, collector: collector}, nil
+	return runner, nil
+}
+
+// deliver hands a message to the running turn, which reads it before its next
+// step. A structured result reported before the message may be revised.
+func (r *subagentRunner) deliver(message string) bool {
+	if !r.sub.QueueInput([]harness.Content{{Text: message}}) {
+		return false
+	}
+	if r.collector != nil {
+		r.collector.reopen()
+	}
+	return true
 }
 
 func (r *subagentRunner) runTurn(execCtx, reportCtx context.Context, tk *task.Task, input string) (out string, err error) {
@@ -334,7 +352,10 @@ func (r *subagentRunner) runTurn(execCtx, reportCtx context.Context, tk *task.Ta
 }
 
 func bindTaskRunner(tasks *task.Registry, tk *task.Task, runner *subagentRunner) {
+	message := messageTool(tasks, tk)
+	runner.message = &message
 	tk.SetPeek(runner.sub.MessagesSnapshot)
+	tk.SetDeliver(runner.deliver)
 	tk.SetResumeContext(func(reportCtx context.Context, followUp string) error {
 		if err := reportCtx.Err(); err != nil {
 			return err
@@ -436,7 +457,7 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 	}
 	lines = append(lines, blurbs...)
 	if tasks != nil {
-		lines = append(lines, "Tracked runs return a task id. The latest 50 finished agents support follow-up.")
+		lines = append(lines, "Tracked runs return a task id. agent_send reaches running agents and resumes the latest 50 finished ones. Background agents can message you and each other.")
 	}
 
 	properties := map[string]any{
@@ -630,7 +651,7 @@ func ToolsWithOptions(cfg *harness.Config, opts Options) []tool.Tool {
 				if err != nil {
 					return tool.Result{}, err
 				}
-				return tool.Text(fmt.Sprintf("Launched background agent %s (%s: %s). Continue with other work — the result arrives as a task notification when it finishes. Never assume or invent its result, and don't start work that overlaps its scope. Check on it with agent_output, cancel it with agent_stop, or ask it follow-ups later with agent_send.", t.ID, subagentName, description)), nil
+				return tool.Text(fmt.Sprintf("Launched background agent %s (%s: %s). Continue with other work — the result arrives as a task notification when it finishes. Never assume or invent its result, and don't start work that overlaps its scope. Check on it with agent_output, cancel it with agent_stop, or send it a message with agent_send, while it runs or afterwards.", t.ID, subagentName, description)), nil
 			}
 
 			if tasks == nil {
@@ -733,6 +754,7 @@ type reportCollector struct {
 
 	mu     sync.Mutex
 	result string
+	revise bool // A message arrived after the report.
 }
 
 func newReportCollector(schemaMap map[string]any) (*reportCollector, error) {
@@ -760,8 +782,14 @@ func (c *reportCollector) take() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := c.result
-	c.result = ""
+	c.result, c.revise = "", false
 	return out
+}
+
+func (c *reportCollector) reopen() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.revise = c.result != ""
 }
 
 func (c *reportCollector) tool() tool.Tool {
@@ -804,10 +832,10 @@ func (c *reportCollector) tool() tool.Tool {
 			if err := ctx.Err(); err != nil {
 				return tool.Result{}, err
 			}
-			if c.result != "" {
+			if c.result != "" && !c.revise {
 				return tool.Result{}, fmt.Errorf("a result has already been reported for this turn")
 			}
-			c.result = string(data)
+			c.result, c.revise = string(data), false
 
 			return tool.Text("Result recorded. End your turn."), nil
 		},
@@ -936,7 +964,7 @@ func readOnlyDynamicTool(t tool.Tool) tool.Tool {
 // Scheduling belongs to the session: a delegated task must not wake it later.
 func allowNonAgentTool(t tool.Tool) bool {
 	switch t.Name {
-	case "agent", "agent_output", "agent_stop", "agent_send", "agent_wait", "task_output", "task_stop", "task_send", "schedule":
+	case "agent", "agent_output", "agent_stop", "agent_send", "agent_wait", "agent_message", "task_output", "task_stop", "task_send", "schedule":
 		return false
 	}
 	return !t.Hidden

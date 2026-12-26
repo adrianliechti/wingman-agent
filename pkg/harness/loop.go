@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
@@ -99,6 +100,26 @@ func (a *Agent) registerSteerNotify() (<-chan struct{}, func()) {
 			a.steerNotify = nil
 		}
 		a.queueMu.Unlock()
+	}
+}
+
+// watchUserInput lets tools that run outside a response stream observe input
+// that arrives meanwhile, as those started by the stream do.
+func (a *Agent) watchUserInput(ctx context.Context) (context.Context, func()) {
+	signal, arrived := context.WithCancelCause(ctx)
+	ch, unregister := a.registerSteerNotify()
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-ch:
+			arrived(tool.ErrUserInput)
+		case <-done:
+		}
+	}()
+	return tool.WithUserInput(ctx, signal), func() {
+		close(done)
+		unregister()
+		arrived(nil)
 	}
 }
 

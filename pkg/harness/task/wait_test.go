@@ -14,16 +14,17 @@ func TestWaitTimeoutCancellationAndUnknownID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	infos, timedOut, err := r.Wait(t.Context(), []string{tk.ID}, true, 10*time.Millisecond)
+	result, err := r.Wait(t.Context(), []string{tk.ID}, true, 10*time.Millisecond)
+	infos, timedOut := result.Infos, result.TimedOut
 	if err != nil || !timedOut || len(infos) != 1 || infos[0].Status != StatusRunning {
 		t.Fatalf("timeout: %+v %v %v", infos, timedOut, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, timedOut, err := r.Wait(ctx, []string{tk.ID}, true, time.Second); !errors.Is(err, context.Canceled) || timedOut {
+	if result, err := r.Wait(ctx, []string{tk.ID}, true, time.Second); !errors.Is(err, context.Canceled) || result.TimedOut {
 		t.Fatalf("cancellation=%v timeout=%v", err, timedOut)
 	}
-	if _, _, err := r.Wait(t.Context(), []string{"missing"}, true, time.Second); err == nil {
+	if _, err := r.Wait(t.Context(), []string{"missing"}, true, time.Second); err == nil {
 		t.Fatal("unknown id accepted")
 	}
 }
@@ -68,7 +69,8 @@ func TestWaitDeliversEachResultExactlyOnce(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		close(release["fast"])
 	}()
-	infos, timedOut, err := r.Wait(t.Context(), []string{fast.ID, slow.ID}, false, 5*time.Second)
+	result, err := r.Wait(t.Context(), []string{fast.ID, slow.ID}, false, 5*time.Second)
+	infos, timedOut := result.Infos, result.TimedOut
 	if err != nil || timedOut || infos[0].Result != "fast report" || infos[1].Status != StatusRunning {
 		t.Fatalf("wait any: %+v timedOut=%v err=%v", infos, timedOut, err)
 	}
@@ -109,7 +111,7 @@ func TestWaitThatFailsStillPublishesFinishedResults(t *testing.T) {
 		time.Sleep(40 * time.Millisecond)
 		cancel()
 	}()
-	if _, _, err := r.Wait(ctx, []string{finished.ID, blocked.ID}, true, 5*time.Second); !errors.Is(err, context.Canceled) {
+	if _, err := r.Wait(ctx, []string{finished.ID, blocked.ID}, true, 5*time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("wait error = %v", err)
 	}
 	events := drainEvents(r, 200*time.Millisecond)
@@ -137,7 +139,8 @@ func TestWaitTimeoutReturnsFinishedResultsInline(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 		close(done)
 	}()
-	infos, timedOut, err := r.Wait(t.Context(), []string{finished.ID, blocked.ID}, true, 150*time.Millisecond)
+	result, err := r.Wait(t.Context(), []string{finished.ID, blocked.ID}, true, 150*time.Millisecond)
+	infos, timedOut := result.Infos, result.TimedOut
 	if err != nil || !timedOut || infos[0].Result != "finished report" || infos[1].Status != StatusRunning {
 		t.Fatalf("timeout: %+v timedOut=%v err=%v", infos, timedOut, err)
 	}
