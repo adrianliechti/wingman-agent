@@ -9,6 +9,41 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
+// declaredTools keeps the actual execution catalog intact. Only model input
+// changes. Derive loaded groups from retained tool calls on every step, so
+// earlier sessions, forks and compaction need no separate cache or new state.
+func (r *request) declaredTools() []responses.ToolUnionParam {
+	params := toTools(r.tools)
+	groups := map[string]string{}
+	for _, t := range r.tools {
+		if t.DeferGroup != "" {
+			groups[t.Name] = t.DeferGroup
+		}
+	}
+	if len(groups) == 0 {
+		return params
+	}
+	loaded := map[string]bool{}
+	for _, m := range r.messages {
+		for _, c := range m.Content {
+			if c.ToolCall != nil {
+				loaded[groups[c.ToolCall.Name]] = true
+			}
+		}
+	}
+	pending := false
+	for _, p := range params {
+		if g := groups[p.OfFunction.Name]; g != "" && !loaded[g] {
+			p.OfFunction.DeferLoading = openai.Bool(true)
+			pending = true
+		}
+	}
+	if pending {
+		params = append(params, responses.ToolUnionParam{OfToolSearch: &responses.ToolSearchToolParam{Execution: responses.ToolSearchToolExecutionServer}})
+	}
+	return params
+}
+
 func toTools(tools []tool.Tool) []responses.ToolUnionParam {
 	var result []responses.ToolUnionParam
 

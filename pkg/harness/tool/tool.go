@@ -24,6 +24,9 @@ func StaticEffect(effect Effect) func(map[string]any) Effect {
 }
 
 type Tool struct {
+	// DeferGroup marks schemas for hosted discovery. Using one member
+	// makes its siblings available for the remainder of the visible history.
+	DeferGroup  string
 	Name        string
 	Description string
 	Parameters  map[string]any

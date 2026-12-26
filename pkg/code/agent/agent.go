@@ -998,7 +998,25 @@ func (s *sessionState) filterTools(tools []tool.Tool) []tool.Tool {
 		guarded[i] = s.guardModeTool(t)
 	}
 	slices.SortStableFunc(guarded, func(a, b tool.Tool) int { return cmp.Compare(a.Name, b.Name) })
-	return guarded
+	return searchable(guarded)
+}
+
+func searchable(tools []tool.Tool) []tool.Tool {
+	for i, t := range tools {
+		if t.Telemetry.MCPMethod == "tools/call" {
+			tools[i].DeferGroup = "mcp:" + t.Name
+			continue
+		}
+		switch t.Name {
+		case "agent", "agent_wait", "agent_output", "agent_send", "agent_apply", "agent_stop":
+			tools[i].DeferGroup = "agents"
+		case "chat_list", "chat_read":
+			tools[i].DeferGroup = "chats"
+		case "schedule":
+			tools[i].DeferGroup = "schedule"
+		}
+	}
+	return tools
 }
 
 func (s *sessionState) subagentTools() []tool.Tool {
@@ -1020,7 +1038,7 @@ func (s *sessionState) subagentFilterTools(tools []tool.Tool) []tool.Tool {
 		cloned = slices.DeleteFunc(cloned, func(t tool.Tool) bool { return t.Name == "elicit" || t.Name == "ask" })
 	}
 	slices.SortStableFunc(cloned, func(a, b tool.Tool) int { return cmp.Compare(a.Name, b.Name) })
-	return cloned
+	return searchable(cloned)
 }
 
 // guardModeTool keeps tool schemas invariant across Plan/Agent/Unattended mode
@@ -1083,7 +1101,7 @@ func (s *sessionState) baseInstructions() string {
 		ToolNames: promptToolNames(tools),
 		EditCheck: editChecks(tools),
 	})
-	return prompt.BuildBaseInstructions(base, data)
+	return prompt.BuildBaseInstructions(base, data) + "\n\nUse tool search for delegation, previous chats, schedules or connected tool servers. Load missing tools before calling them."
 }
 
 func (s *sessionState) sessionContextData() prompt.SectionData {

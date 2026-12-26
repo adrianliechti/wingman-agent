@@ -237,11 +237,13 @@ type request struct {
 	disableTools bool
 	onOutputItem func([]Message) error
 
-	cachedToolsPtr *tool.Tool
-	cachedToolsLen int
-	cachedToolsSet bool
-	cachedParams   []responses.ToolUnionParam
-	cachedToolsRaw []byte
+	cachedToolsPtr    *tool.Tool
+	cachedToolsLen    int
+	cachedToolsSet    bool
+	cachedMessagesPtr *Message
+	cachedMessagesLen int
+	cachedParams      []responses.ToolUnionParam
+	cachedToolsRaw    []byte
 }
 
 func (r *request) compiledTools() []responses.ToolUnionParam {
@@ -249,11 +251,19 @@ func (r *request) compiledTools() []responses.ToolUnionParam {
 	if len(r.tools) > 0 {
 		ptr = &r.tools[0]
 	}
-	if r.cachedToolsSet && r.cachedToolsPtr == ptr && r.cachedToolsLen == len(r.tools) {
+	// A replaced history can load or drop a discovery group even when
+	// the catalog itself stays fixed, for example after compaction.
+	var first *Message
+	if len(r.messages) > 0 {
+		first = &r.messages[0]
+	}
+	if r.cachedToolsSet && r.cachedToolsPtr == ptr && r.cachedToolsLen == len(r.tools) && r.cachedMessagesPtr == first && r.cachedMessagesLen == len(r.messages) {
 		return r.cachedParams
 	}
-	r.cachedParams = toTools(r.tools)
+	r.cachedParams = r.declaredTools()
 	r.cachedToolsRaw, _ = json.Marshal(r.cachedParams)
+	r.cachedMessagesPtr = first
+	r.cachedMessagesLen = len(r.messages)
 	r.cachedToolsPtr = ptr
 	r.cachedToolsLen = len(r.tools)
 	r.cachedToolsSet = true

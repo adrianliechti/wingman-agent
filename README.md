@@ -1,5 +1,10 @@
 # Wingman Agent
 
+This branch preserves the hosted tool search experiment. Use a gateway
+that supports deferred functions and tool search in the Responses API.
+See the [comparison with direct tools](bench/acpflow/tool-results.md)
+for cache reuse, latency and feature checks.
+
 An AI coding assistant for your terminal and browser. Ask Wingman to explain a
 codebase, fix bugs, write tests, or implement features. It can read and edit files,
 run commands, and help you review changes.
