@@ -21,7 +21,7 @@ var CredentialHomeFiles = []string{".netrc", "_netrc", ".pypirc", ".git-credenti
 var CredentialHomePaths = slices.Concat([]string{".ssh", ".aws", ".gnupg", ".azure", ".kube", ".config/gh", ".config/gcloud"}, CredentialHomeFiles)
 
 // CredentialStateFiles are the credential files in Wingman's own state directory.
-var CredentialStateFiles = []string{"mcp-credentials.json"}
+var CredentialStateFiles = []string{"mcp-credentials.json", "device.json"}
 
 // SystemCredentialPaths are host password databases named by the shell's
 // approval classifier. File tools cannot ask for that approval.
