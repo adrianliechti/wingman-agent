@@ -2,8 +2,8 @@ import { X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { createPortal } from "react-dom";
 
-// ImageViewer shows an image full size inside the app. Chat images are data
-// URLs, which neither browsers nor the desktop shell will open in a new window.
+// Keep attachments and workspace images in the app, including data URLs
+// that browsers and the desktop shell won't open in a separate window.
 export function ImageViewer({
 	src,
 	alt,
