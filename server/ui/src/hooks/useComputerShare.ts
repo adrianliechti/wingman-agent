@@ -7,6 +7,7 @@ export interface ComputerAccess {
 	panel: string;
 	app?: string;
 	control: boolean;
+	screen?: boolean;
 }
 
 export interface ComputerSource {
@@ -172,7 +173,10 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 		};
 	}, [sessionId, attempt]);
 
-	const send = (type: "pick" | "choose" | "check", source?: number) => {
+	const send = (
+		type: "pick" | "choose" | "system" | "check",
+		source?: number,
+	) => {
 		const ws = socket.current;
 		if (ws?.readyState === WebSocket.OPEN)
 			ws.send(JSON.stringify({ type, source }));
@@ -187,6 +191,11 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 		choose: (source: number) => {
 			setShare((prev) => ({ ...prev, chosen: source }));
 			send("choose", source);
+		},
+		/** Picks with the system's own picker, which needs no screen access. */
+		pickWithSystem: () => {
+			setShare({ phase: "picking" });
+			send("system");
 		},
 		check: () => send("check"),
 		/** A new connection ends the share or pick and starts over. */

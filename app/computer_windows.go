@@ -344,7 +344,7 @@ var computerPicker func(context.Context) (server.DesktopSurface, error)
 
 // Windows' own capture picker does not tell which window was chosen, so
 // input could not be limited to it.
-func computerSources(ctx context.Context) ([]server.DesktopSource, error) {
+func computerSources(ctx context.Context, _ bool) ([]server.DesktopSource, error) {
 	targets, err := winTargets()
 	if err != nil {
 		return nil, err

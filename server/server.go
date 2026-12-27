@@ -45,9 +45,10 @@ type ServerOptions struct {
 	Projects bool
 	// Only the authenticated desktop host supplies the native picker.
 	ComputerPicker func(context.Context) (DesktopSurface, error)
-	// ComputerSources fills a picker in the Computer tab instead, where the
-	// system has none that tells which window was chosen.
-	ComputerSources func(context.Context) ([]DesktopSource, error)
+	// ComputerSources fills the picker in the Computer tab. With prompt it may
+	// ask for access to the screen. Without that access it returns a
+	// ScreenAccessError, and ComputerPicker is the way around it.
+	ComputerSources func(ctx context.Context, prompt bool) ([]DesktopSource, error)
 }
 
 // Server serves the web UI and HTTP adapters for one project of its host. The
@@ -58,7 +59,7 @@ type Server struct {
 	searches        atomic.Int32
 	noBrowser       bool
 	computerPicker  func(context.Context) (DesktopSurface, error)
-	computerSources func(context.Context) ([]DesktopSource, error)
+	computerSources func(context.Context, bool) ([]DesktopSource, error)
 	mux             chi.Router
 	handler         http.Handler
 	preview         *filePreviewServer

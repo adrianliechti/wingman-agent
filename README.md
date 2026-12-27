@@ -222,7 +222,7 @@ For access from a phone or another computer, see [remote web access](docs/remote
 
 In the desktop app for macOS or Windows, choose **Computer** in the
 workspace or in **Search**, then **Choose window or display** and pick
-one in the picker. Sharing starts as soon as you pick. Give the chat a task, for
+one from the previews. Sharing starts as soon as you pick. Give the chat a task, for
 example “Click the TextEdit document, type ‘Hello’ and leave it unsaved.”
 
 **Picking a window or display allows control.** Wingman can click, type
@@ -252,6 +252,11 @@ takes the focus. A shared window does not include its separate dialogs;
 share the display to use those. Windows blocks input to apps that run as
 administrator, so the picker leaves them out, as it does Wingman itself and
 minimized windows. No extra permission is needed.
+
+On macOS, the previews need **Screen & System Audio Recording** in
+**System Settings → Privacy & Security**. macOS asks the first time and may
+want to reopen the app. Without that permission, **Use the macOS picker**
+shares just the window or display you pick there.
 
 macOS must also allow Wingman Agent to control the target. If it does
 not, macOS asks after the pick and the Computer tab names the setting in

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -248,7 +249,14 @@ func TestComputerSharesOnlyTheChosenSource(t *testing.T) {
 			return w, nil
 		}}
 	}
-	s := &Server{Project: p, computerSources: func(context.Context) ([]DesktopSource, error) {
+	var prompts, checks atomic.Int32
+	s := &Server{Project: p, computerSources: func(_ context.Context, prompt bool) ([]DesktopSource, error) {
+		if prompt {
+			prompts.Add(1)
+		}
+		if checks.Add(1) < 3 {
+			return nil, &ScreenAccessError{Panel: "Screen Recording"}
+		}
 		return []DesktopSource{source("display", "Display 1"), source("window", "Notes")}, nil
 	}}
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -276,7 +284,14 @@ func TestComputerSharesOnlyTheChosenSource(t *testing.T) {
 	}
 	read("ready")
 	send(map[string]any{"type": "pick"})
-	if u := read("choose"); len(u.Sources) != 2 || u.Sources[1].Title != "Notes" || string(u.Sources[1].Image) != "preview" {
+	if u := read("blocked"); u.Access == nil || !u.Access.Screen || u.Access.Panel != "Screen Recording" {
+		t.Fatalf("unexpected access %+v", u.Access)
+	}
+	send(map[string]any{"type": "choose", "source": 0}) // nothing is offered yet
+	send(map[string]any{"type": "check"})
+	read("blocked")
+	send(map[string]any{"type": "check"})
+	if u := read("choose"); prompts.Load() != 1 || len(u.Sources) != 2 || u.Sources[1].Title != "Notes" || string(u.Sources[1].Image) != "preview" {
 		t.Fatalf("unexpected choices %+v", u.Sources)
 	}
 	// None of these names an entry of the list.
@@ -287,6 +302,27 @@ func TestComputerSharesOnlyTheChosenSource(t *testing.T) {
 	read("shared")
 	if title := <-opened; title != "Notes" || len(opened) != 0 || len(ch.offerTools()) != 1 {
 		t.Fatalf("shared %q", title)
+	}
+}
+
+func TestComputerSystemPickerNeedsNoScreenAccess(t *testing.T) {
+	picked := newTestPicked("Notes")
+	s := &Server{
+		computerPicker: func(context.Context) (DesktopSurface, error) { return picked, nil },
+		computerSources: func(context.Context, bool) ([]DesktopSource, error) {
+			return nil, &ScreenAccessError{Panel: "Screen Recording"}
+		},
+	}
+	messages := make(chan computerMessage, 1)
+	messages <- computerMessage{Type: "system"}
+	got, err := s.pickComputer(t.Context(), messages, func(computerPrompt) {})
+	if err != nil || got != DesktopSurface(picked) {
+		t.Fatalf("%v: %v", got, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.pickComputer(ctx, messages, func(computerPrompt) {}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }
 

@@ -21,9 +21,8 @@ void wmStopPickerLoop(void) {
     });
 }
 
-// A picker grant is carried by its filter. Rebuilding that filter from the
-// window list or asking SCScreenshotManager for a still requires separate,
-// system-wide Screen Recording access. Retain only the latest local frame.
+// The filter of the system picker carries its own grant. Everything else here
+// needs Screen Recording access. Retain only the latest local frame.
 @interface WMPickedCapture : NSObject <SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate>
 @property BOOL display;
 @property uint32_t targetID;
@@ -36,6 +35,7 @@ void wmStopPickerLoop(void) {
 @property BOOL closed;
 @property BOOL registered;
 - (void)present;
+- (void)startWithFilter:(SCContentFilter *)filter bounds:(CGRect)bounds;
 - (void)close;
 @end
 
@@ -101,42 +101,46 @@ static NSUInteger captureCount;
             self.failure = @"Choose a single window or display.";
             return;
         }
-        if (!self.targetID || (!self.display && self.pid <= 0) || CGRectIsEmpty(bounds)) {
-            self.failure = @"The selected target is no longer available.";
-            return;
+        [self startWithFilter:filter bounds:bounds];
+    });
+}
+
+- (void)startWithFilter:(SCContentFilter *)filter bounds:(CGRect)bounds {
+    if (!self.targetID || (!self.display && self.pid <= 0) || CGRectIsEmpty(bounds)) {
+        self.failure = @"The selected target is no longer available.";
+        return;
+    }
+    SCStreamConfiguration *config = [SCStreamConfiguration new];
+    config.showsCursor = NO;
+    config.capturesAudio = NO;
+    config.ignoreShadowsSingleWindow = YES;
+    config.includeChildWindows = self.display;
+    config.captureResolution = SCCaptureResolutionNominal;
+    config.width = bounds.size.width;
+    config.height = bounds.size.height;
+    config.minimumFrameInterval = CMTimeMake(1, 12);
+    config.queueDepth = 3;
+    // Start with the exact picker filter. Setting a per-stream picker
+    // configuration here sends an update before the stream has started.
+    self.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
+    NSError *error = nil;
+    dispatch_queue_t queue = dispatch_queue_create("wingman.computer.frames", DISPATCH_QUEUE_SERIAL);
+    if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&error]) {
+        self.failure = error.localizedDescription ?: @"Could not start screen capture.";
+        return;
+    }
+    [self.stream startCaptureWithCompletionHandler:^(NSError *error) {
+        if (error.code == SCStreamErrorUserDeclined) {
+            self.failure = @"macOS denied screen capture.";
+        } else if (error) {
+            self.failure = error.localizedDescription;
         }
-        SCStreamConfiguration *config = [SCStreamConfiguration new];
-        config.showsCursor = NO;
-        config.capturesAudio = NO;
-        config.ignoreShadowsSingleWindow = YES;
-        config.includeChildWindows = self.display;
-        config.captureResolution = SCCaptureResolutionNominal;
-        config.width = bounds.size.width;
-        config.height = bounds.size.height;
-        config.minimumFrameInterval = CMTimeMake(1, 12);
-        config.queueDepth = 3;
-        // Start with the exact picker filter. Setting a per-stream picker
-        // configuration here sends an update before the stream has started.
-        self.stream = [[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
-        NSError *error = nil;
-        dispatch_queue_t queue = dispatch_queue_create("wingman.computer.frames", DISPATCH_QUEUE_SERIAL);
-        if (![self.stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&error]) {
-            self.failure = error.localizedDescription ?: @"Could not start screen capture.";
-            return;
-        }
-        [self.stream startCaptureWithCompletionHandler:^(NSError *error) {
-            if (error.code == SCStreamErrorUserDeclined) {
-                self.failure = @"macOS denied screen capture.";
-            } else if (error) {
-                self.failure = error.localizedDescription;
-            }
-        }];
-        __weak WMPickedCapture *weakCapture = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            WMPickedCapture *capture = weakCapture;
-            if (capture && !capture.closed && !capture.frame && !capture.failure)
-                capture.failure = @"macOS did not provide an image. Make the selected content visible and try again.";
-        });
+    }];
+    __weak WMPickedCapture *weakCapture = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        WMPickedCapture *capture = weakCapture;
+        if (capture && !capture.closed && !capture.frame && !capture.failure)
+            capture.failure = @"macOS did not provide an image. Make the selected content visible and try again.";
     });
 }
 
@@ -183,6 +187,101 @@ void *wmPick(void) {
     WMPickedCapture *capture = [WMPickedCapture new];
     dispatch_async(dispatch_get_main_queue(), ^{ [capture present]; });
     return (__bridge_retained void *)capture;
+}
+
+// Not for the main queue, which has to stay free.
+static SCShareableContent *wmContent(void) {
+    __block SCShareableContent *content;
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+        completionHandler:^(SCShareableContent *found, NSError *error) {
+            content = found;
+            dispatch_semaphore_signal(done);
+        }];
+    if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) return nil;
+    return content;
+}
+
+void *wmShare(uint32_t target, pid_t pid, bool display) {
+    @autoreleasepool {
+        WMPickedCapture *capture = [WMPickedCapture new];
+        SCShareableContent *content = wmContent();
+        SCContentFilter *filter = nil;
+        CGRect bounds = CGRectZero;
+        for (SCDisplay *item in display ? content.displays : @[]) {
+            if (item.displayID != target) continue;
+            filter = [[SCContentFilter alloc] initWithDisplay:item excludingWindows:@[]];
+            bounds = CGDisplayBounds(target);
+        }
+        for (SCWindow *item in display ? @[] : content.windows) {
+            if (item.windowID != target || item.owningApplication.processID != pid) continue;
+            filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:item];
+            bounds = CGRectIntegral(item.frame);
+            capture.title = item.title;
+        }
+        capture.display = display;
+        capture.targetID = target;
+        capture.pid = pid;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (filter) [capture startWithFilter:filter bounds:bounds];
+            else capture.failure = @"The selected target is no longer available.";
+        });
+        return (__bridge_retained void *)capture;
+    }
+}
+
+// CGPreflightScreenCaptureAccess can keep an old answer in a running process.
+// Titles of other apps' windows need the same access.
+static bool wmScreenAllowed(bool prompt) {
+    if (CGPreflightScreenCaptureAccess() || (prompt && CGRequestScreenCaptureAccess())) return true;
+    NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *entry in list) {
+        if ([entry[(__bridge id)kCGWindowLayer] intValue] == 0 && [entry[(__bridge id)kCGWindowName] length] &&
+            [entry[(__bridge id)kCGWindowOwnerPID] intValue] != getpid()) return true;
+    }
+    return false;
+}
+
+// Small JPEGs of everything on screen, by ID. NULL without screen access.
+char *wmPreviews(bool prompt) {
+    @autoreleasepool {
+        SCShareableContent *content = wmScreenAllowed(prompt) ? wmContent() : nil;
+        if (!content) return NULL;
+        NSMutableDictionary *displays = [NSMutableDictionary dictionary], *windows = [NSMutableDictionary dictionary];
+        dispatch_group_t group = dispatch_group_create();
+        void (^capture)(SCContentFilter *, CGSize, NSMutableDictionary *, uint32_t) =
+            ^(SCContentFilter *filter, CGSize size, NSMutableDictionary *images, uint32_t target) {
+                CGFloat scale = MIN(1, MIN(480 / size.width, 300 / size.height));
+                SCStreamConfiguration *config = [SCStreamConfiguration new];
+                config.width = MAX(1, size.width * scale);
+                config.height = MAX(1, size.height * scale);
+                config.showsCursor = NO;
+                config.ignoreShadowsSingleWindow = YES;
+                dispatch_group_enter(group);
+                [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                    completionHandler:^(CGImageRef image, NSError *error) {
+                        NSData *jpeg = image ? [[[NSBitmapImageRep alloc] initWithCGImage:image]
+                            representationUsingType:NSBitmapImageFileTypeJPEG
+                            properties:@{NSImageCompressionFactor: @0.8}] : nil;
+                        @synchronized (group) {
+                            images[@(target).stringValue] = [jpeg base64EncodedStringWithOptions:0];
+                        }
+                        dispatch_group_leave(group);
+                    }];
+            };
+        for (SCDisplay *item in content.displays)
+            capture([[SCContentFilter alloc] initWithDisplay:item excludingWindows:@[]], item.frame.size, displays, item.displayID);
+        for (SCWindow *item in content.windows) {
+            if (item.windowLayer != 0 || item.frame.size.width < 100 || item.frame.size.height < 60) continue;
+            capture([[SCContentFilter alloc] initWithDesktopIndependentWindow:item], item.frame.size, windows, item.windowID);
+        }
+        dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+        @synchronized (group) {
+            NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"displays": displays, @"windows": windows} options:0 error:nil];
+            return data ? strndup(data.bytes, data.length) : NULL;
+        }
+    }
 }
 
 int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, bool *display, char **failure) {

@@ -45,7 +45,7 @@ import {
 } from "../utils/computerFrames";
 import { IS_MAC } from "../utils/platform";
 import { PanelEmptyState } from "./ui/EmptyState";
-import { dialogPrimaryButtonClass } from "./ui/Feedback";
+import { dialogButtonClass, dialogPrimaryButtonClass } from "./ui/Feedback";
 import { ImageViewer } from "./ui/ImageViewer";
 
 export function ComputerUseView({
@@ -60,10 +60,11 @@ export function ComputerUseView({
 	const queries = useQueryClient();
 	const saved = computerHistoryQuery(sessionId);
 	const history = useQuery(saved);
-	const { share, calls, pick, choose, check, reset } = useComputerShare(
-		sessionId,
-		() => void queries.invalidateQueries({ queryKey: saved.queryKey }),
-	);
+	const { share, calls, pick, pickWithSystem, choose, check, reset } =
+		useComputerShare(
+			sessionId,
+			() => void queries.invalidateQueries({ queryKey: saved.queryKey }),
+		);
 	const [selected, setSelected] = useState<string>();
 	const [body, narrow] = useNarrowPanel(960);
 	const shared = share.phase === "shared";
@@ -163,6 +164,7 @@ export function ComputerUseView({
 						<Setup
 							share={share}
 							onPick={pick}
+							onPickWithSystem={pickWithSystem}
 							onChoose={choose}
 							onCheck={check}
 							onReset={reset}
@@ -247,12 +249,14 @@ function Toolbar({
 function Setup({
 	share,
 	onPick,
+	onPickWithSystem,
 	onChoose,
 	onCheck,
 	onReset,
 }: {
 	share: ComputerShare;
 	onPick: () => void;
+	onPickWithSystem: () => void;
 	onChoose: (source: number) => void;
 	onCheck: () => void;
 	onReset: () => void;
@@ -274,7 +278,13 @@ function Setup({
 			</PanelEmptyState>
 		);
 	if (share.phase === "blocked" && share.access)
-		return <Permission access={share.access} onCheck={onCheck} />;
+		return (
+			<Permission
+				access={share.access}
+				onCheck={onCheck}
+				onPickWithSystem={onPickWithSystem}
+			/>
+		);
 	if (share.phase === "choosing")
 		return <Sources share={share} onChoose={onChoose} />;
 	const picking = share.phase === "picking";
@@ -422,9 +432,11 @@ function Ability({
 function Permission({
 	access,
 	onCheck,
+	onPickWithSystem,
 }: {
 	access: ComputerAccess;
 	onCheck: () => void;
+	onPickWithSystem: () => void;
 }) {
 	const refresh = useEffectEvent(onCheck);
 	useEffect(() => {
@@ -435,11 +447,16 @@ function Permission({
 	return (
 		<PanelEmptyState
 			icon={ShieldAlert}
-			title={`macOS doesn’t allow Wingman Agent to control ${access.app || "this display"} yet`}
+			title={
+				access.screen
+					? "macOS doesn’t allow Wingman Agent to see your screen yet"
+					: `macOS doesn’t allow Wingman Agent to control ${access.app || "this display"} yet`
+			}
 			hint={
 				<span role="status">
 					Allow it in System Settings → Privacy &amp; Security →{" "}
 					<strong className="font-medium text-fg">{access.panel}</strong>.
+					{access.screen && " macOS may ask to quit and reopen the app."}
 				</span>
 			}
 		>
@@ -450,6 +467,15 @@ function Permission({
 			>
 				Check again
 			</button>
+			{access.screen && (
+				<button
+					type="button"
+					className={`ml-2 ${dialogButtonClass}`}
+					onClick={onPickWithSystem}
+				>
+					Use the macOS picker
+				</button>
+			)}
 		</PanelEmptyState>
 	);
 }

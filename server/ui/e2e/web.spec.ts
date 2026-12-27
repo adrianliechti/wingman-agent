@@ -4434,7 +4434,7 @@ test("Computer shares a macOS selection once input is allowed", async ({
 	await expect(choose).toBeEnabled();
 });
 
-test("Computer offers displays and windows with previews on Windows", async ({
+test("Computer offers displays and windows with previews once the screen is visible", async ({
 	page,
 }) => {
 	const requests: unknown[] = [];
@@ -4444,6 +4444,11 @@ test("Computer offers displays and windows with previews on Windows", async ({
 			const msg = JSON.parse(String(data));
 			requests.push(msg);
 			if (msg.type === "pick")
+				send({
+					status: "blocked",
+					access: { panel: "Screen Recording", control: false, screen: true },
+				});
+			if (msg.type === "check")
 				send({
 					status: "choose",
 					sources: [
@@ -4479,7 +4484,14 @@ test("Computer offers displays and windows with previews on Windows", async ({
 	const choose = panel.getByRole("button", {
 		name: "Choose window or display",
 	});
+	const check = panel.getByRole("button", { name: "Check again" });
 	await choose.click();
+	await expect(panel.getByText(/see your screen yet/)).toBeVisible();
+	await panel.getByRole("button", { name: "Use the macOS picker" }).click();
+	await expect(panel.getByText("Choose in the picker…")).toBeVisible();
+	await panel.getByRole("button", { name: "Cancel" }).click();
+	await choose.click();
+	await check.click();
 	const windows = panel.getByRole("region", { name: "Windows" });
 	await expect(windows.getByRole("button")).toHaveCount(2);
 	await expect(
@@ -4489,13 +4501,13 @@ test("Computer offers displays and windows with previews on Windows", async ({
 	await expect
 		.poll(() => preview.evaluate((img: HTMLImageElement) => img.naturalWidth))
 		.toBe(480);
-	await panel.getByRole("button", { name: "Cancel" }).click();
-	await choose.click();
 	await windows.getByRole("button", { name: /Budget 2027/ }).click();
 	await expect(windows.getByRole("button", { name: /Notes/ })).toBeDisabled();
 	expect(requests).toEqual([
 		{ type: "pick" },
+		{ type: "system" },
 		{ type: "pick" },
+		{ type: "check" },
 		{ type: "choose", source: 1 },
 	]);
 });

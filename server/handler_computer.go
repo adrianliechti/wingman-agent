@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -28,7 +29,13 @@ type ComputerAccess struct {
 	Panel   string `json:"panel"`
 	App     string `json:"app,omitempty"`
 	Control bool   `json:"control"`
+	Screen  bool   `json:"screen,omitempty"` // seeing the screen is not allowed yet
 }
+
+// ScreenAccessError names the system setting that lets Wingman see the screen.
+type ScreenAccessError struct{ Panel string }
+
+func (e *ScreenAccessError) Error() string { return "allow access in " + e.Panel }
 
 // DesktopSource is a window or display to choose in the Computer tab. The
 // client only sends back its position in the list.
@@ -163,27 +170,7 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 			}
 		}
 	}()
-	pick := s.computerPicker
-	if pick == nil {
-		pick = func(ctx context.Context) (DesktopSurface, error) {
-			sources, err := s.computerSources(ctx)
-			if err != nil {
-				return nil, err
-			}
-			write(computerPrompt{Update: computer.Update{Status: "choose"}, Sources: sources}, nil)
-			for {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case msg := <-messages:
-					if msg.Type == "choose" && msg.Source != nil && *msg.Source >= 0 && *msg.Source < len(sources) {
-						return sources[*msg.Source].Open(ctx)
-					}
-				}
-			}
-		}
-	}
-	picked, err := pick(ctx)
+	picked, err := s.pickComputer(ctx, messages, func(msg computerPrompt) { write(msg, nil) })
 	if err == context.Canceled && ctx.Err() == nil {
 		write(computer.Update{Status: "cancelled"}, nil)
 		return
@@ -245,6 +232,39 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 	write(computerPrompt{Update: preview, Kind: picked.Kind()}, preview.Image)
 	close(ready)
 	<-ctx.Done()
+}
+
+func (s *Server) pickComputer(ctx context.Context, messages <-chan computerMessage, write func(computerPrompt)) (DesktopSurface, error) {
+	if s.computerSources == nil {
+		return s.computerPicker(ctx)
+	}
+	for prompt := true; ; prompt = false {
+		sources, err := s.computerSources(ctx, prompt)
+		var denied *ScreenAccessError
+		if errors.As(err, &denied) {
+			access := &ComputerAccess{Panel: denied.Panel, Screen: true}
+			write(computerPrompt{Update: computer.Update{Status: "blocked"}, Access: access})
+		} else if err != nil {
+			return nil, err
+		} else {
+			write(computerPrompt{Update: computer.Update{Status: "choose"}, Sources: sources})
+		}
+		for check := false; !check; {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case msg := <-messages:
+				switch {
+				case msg.Type == "choose" && msg.Source != nil && *msg.Source >= 0 && *msg.Source < len(sources):
+					return sources[*msg.Source].Open(ctx)
+				case msg.Type == "system" && denied != nil && s.computerPicker != nil:
+					return s.computerPicker(ctx)
+				case msg.Type == "check" && denied != nil:
+					check = true
+				}
+			}
+		}
+	}
 }
 
 func (s *Server) sharesComputer() bool {

@@ -154,7 +154,7 @@ func TestWindowsComputerInput(t *testing.T) {
 				t.Fatal(err)
 			}
 			time.Sleep(500 * time.Millisecond)
-			sources, err := computerSources(ctx)
+			sources, err := computerSources(ctx, false)
 			if err != nil {
 				t.Fatal(err)
 			}

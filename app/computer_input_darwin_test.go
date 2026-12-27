@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/computer"
+	"github.com/adrianliechti/wingman-agent/server"
 )
 
 func buildInputTest(t *testing.T, source string) string {
@@ -97,6 +99,16 @@ func TestMacComputerInput(t *testing.T) {
 			case <-time.After(25 * time.Millisecond):
 			}
 		}
+	}
+	var denied *server.ScreenAccessError
+	if sources, err := computerSources(ctx, false); errors.As(err, &denied) {
+		t.Log("window previews not checked:", err)
+	} else if err != nil {
+		t.Fatal(err)
+	} else if !slices.ContainsFunc(sources, func(s server.DesktopSource) bool {
+		return s.Kind == "window" && (s.Title == target.App || s.Detail == target.App) && len(s.Image) > 0
+	}) {
+		t.Fatal("the picker does not show the test window")
 	}
 	surface := macSurface{desktopTarget: target, activate: true}
 	if access := surface.ControlAccess(false); !access.Control {

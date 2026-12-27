@@ -12,6 +12,8 @@ char *wmTargets(void);
 void wmRunPickerLoop(void);
 void wmStopPickerLoop(void);
 void *wmPick(void);
+void *wmShare(uint32_t target, pid_t pid, bool display);
+char *wmPreviews(bool prompt);
 int wmPickStatus(void *handle, uint32_t *wid, pid_t *pid, bool *display, char **failure);
 char *wmPickTitle(void *handle);
 void *wmPickFrame(void *handle, size_t *length, char **failure);
@@ -101,12 +103,51 @@ func (w *macSurface) ControlAccess(prompt bool) server.ComputerAccess {
 	return access
 }
 
-// Resolve only the exact item returned by the system picker. The picker
-// filter also backs the stream, so a different window can never replace it.
-var computerSources func(context.Context) ([]server.DesktopSource, error)
+func computerSources(ctx context.Context, prompt bool) ([]server.DesktopSource, error) {
+	list := C.wmPreviews(C.bool(prompt))
+	if err := ctx.Err(); err != nil {
+		C.free(unsafe.Pointer(list))
+		return nil, err
+	}
+	if list == nil {
+		return nil, &server.ScreenAccessError{Panel: "Screen & System Audio Recording"}
+	}
+	defer C.free(unsafe.Pointer(list))
+	var previews struct{ Displays, Windows map[uint64][]byte }
+	if err := json.Unmarshal([]byte(C.GoString(list)), &previews); err != nil {
+		return nil, err
+	}
+	targets, err := macTargets()
+	if err != nil {
+		return nil, err
+	}
+	var displays, windows []server.DesktopSource
+	for _, t := range targets {
+		open := func(ctx context.Context) (server.DesktopSurface, error) {
+			return shareSelection(ctx, C.wmShare(C.uint32_t(t.ID), C.pid_t(t.PID), C.bool(t.Display)))
+		}
+		if t.Display {
+			title, size, _ := strings.Cut(t.Label, " · ")
+			displays = append(displays, server.DesktopSource{Kind: "display", Title: title, Detail: size, Image: previews.Displays[t.ID], Open: open})
+		} else if !t.Blocked {
+			source := server.DesktopSource{Kind: "window", Title: t.App, Image: previews.Windows[t.ID], Open: open}
+			if _, title, ok := strings.Cut(t.Label, " — "); ok {
+				source.Title, source.Detail = title, t.App
+			}
+			windows = append(windows, source)
+		}
+	}
+	return append(displays, windows...), nil
+}
 
+// The system picker works without Screen Recording access.
 func computerPicker(ctx context.Context) (server.DesktopSurface, error) {
-	handle := C.wmPick()
+	return shareSelection(ctx, C.wmPick())
+}
+
+// Resolve only the exact item that was picked. Its filter also backs the
+// stream, so a different window can never replace it.
+func shareSelection(ctx context.Context, handle unsafe.Pointer) (server.DesktopSurface, error) {
 	defer func() {
 		if handle != nil {
 			C.wmPickClose(handle)
