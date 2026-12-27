@@ -400,8 +400,8 @@ func TestWorkersOutliveTheRelayAndNotTheirKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(home.Remove(id, password), c.Publish(t.Context())); err != nil {
-		t.Fatal(err)
+	if _, untold, err := c.Remove(t.Context(), id, password); untold != nil || err != nil {
+		t.Fatal(untold, err)
 	}
 	select {
 	case err := <-stopped:
@@ -519,6 +519,38 @@ func TestRelayForgetsTheLongestIdleGroup(t *testing.T) {
 	r.groups["new"] = r.groups[id(0)]
 	if r.makeRoomLocked() {
 		t.Fatal("forgot a group in use")
+	}
+}
+
+func TestWorkersLeaveRoomForComputersAtTheRelay(t *testing.T) {
+	r := NewRelay()
+	defer r.Close()
+	root, workers, box, home := newSigner(t), newSigner(t), newSigner(t), newSigner(t)
+	group := &relayGroup{members: newGroup(root.id), sessions: map[*relaySession]struct{}{}}
+	statements := []Signed{root.add(t, root.id, workers, Enroll, 0), workers.add(t, root.id, box, Worker, 0), root.add(t, root.id, home, Control, 0)}
+	register := func(device signer) error {
+		return r.register(&relaySession{group: group, device: device.id, statements: statements})
+	}
+	for range maxGroupSessions / 2 {
+		if err := register(box); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := register(box); !errors.Is(err, errCrowded) {
+		t.Fatalf("a worker took more than its share: %v", err)
+	}
+	if err := register(home); err != nil {
+		t.Fatalf("no room for a computer: %v", err)
+	}
+}
+
+func TestRequestsDoNotOutliveTheirCaller(t *testing.T) {
+	_, _, office, _ := pair(t)
+	c := client(t, office)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := c.Online(ctx); !errors.Is(err, context.Canceled) || c.session != nil {
+		t.Fatalf("connected for nobody: %v", err)
 	}
 }
 

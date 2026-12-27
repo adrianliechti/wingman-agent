@@ -432,7 +432,8 @@ func (h *Host) pruneVersionsLocked() {
 	}
 }
 
-func availableAgents() ([]AgentEntry, error) {
+// AvailableAgents names the agents of this computer.
+func AvailableAgents() ([]AgentEntry, error) {
 	external, err := agents.Available()
 	if err != nil {
 		return nil, err
@@ -456,7 +457,7 @@ func (h *Host) root() (types.RootState, error) {
 	var available []AgentEntry
 	if web == nil || web.workspace != nil {
 		var err error
-		if available, err = availableAgents(); err != nil {
+		if available, err = AvailableAgents(); err != nil {
 			return types.RootState{}, err
 		}
 	}

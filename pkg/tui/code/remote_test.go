@@ -3,27 +3,35 @@ package code
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/code/remote"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
+	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
 // uiRemoteAgent works in a folder of a computer called home.
 type uiRemoteAgent struct {
 	*uiTestAgent
 	busy, detached bool
+	folder         string
+	shown          []string
 }
 
+var _ remoteAgent = (*remote.Agent)(nil)
+
 func (a *uiRemoteAgent) Name() string               { return "wingman@home" }
-func (a *uiRemoteAgent) Location() (string, string) { return "home", "/home/me/shop" }
+func (a *uiRemoteAgent) Location() (string, string) { return "home", a.folder }
+func (a *uiRemoteAgent) Show(id string)             { a.shown = append(a.shown, id) }
 func (a *uiRemoteAgent) Busy(string) bool           { return a.busy }
 func (a *uiRemoteAgent) Detach()                    { a.detached = true }
 
 func newRemoteTestApp(t *testing.T) (*App, *uiRemoteAgent) {
 	t.Helper()
-	agent := &uiRemoteAgent{uiTestAgent: newUITestAgent(nil)}
+	agent := &uiRemoteAgent{uiTestAgent: newUITestAgent(nil), folder: "/home/me/shop"}
 	agent.workspace = &code.Workspace{}
 	return New(t.Context(), agent, "session"), agent
 }
@@ -74,6 +82,31 @@ func TestRemoteAgentShowsTurnsOfOthers(t *testing.T) {
 	app.activateSession("other")
 	if phase := app.getPhase(); phase != PhaseThinking {
 		t.Fatalf("phase %v in a session that runs", phase)
+	}
+	if !slices.Equal(agent.shown, []string{"other"}) {
+		t.Fatalf("asked what waits in %q", agent.shown)
+	}
+}
+
+func TestRemoteAgentDoesNotControlTheTerminal(t *testing.T) {
+	app, agent := newRemoteTestApp(t)
+	const attack = "\x1b]52;c;eA==\a"
+	agent.folder = "/home/me/shop" + attack
+	app.showToast("failed"+attack, theme.Default.Yellow)
+	for _, text := range []string{app.location(), app.projectName(), app.terminalTitle(), app.toast.message} {
+		if strings.ContainsAny(text, "\x1b\a") {
+			t.Errorf("%q", text)
+		}
+	}
+	for name, want := range map[string]string{
+		"claude@home":    "claude@home",
+		"claude@my mac":  `"claude@my mac"`,
+		"claude@x;$(id)": "'claude@x;$(id)'",
+		"claude@a'b`id`": "'claude@a'\\''b`id`'",
+	} {
+		if got := shellQuote(name); got != want {
+			t.Errorf("%s: %s", name, got)
+		}
 	}
 }
 

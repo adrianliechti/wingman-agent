@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -327,6 +326,9 @@ func (a *App) activateSession(id string) {
 	a.refreshUsage()
 	a.following = false
 	a.followTurn()
+	if agent, ok := a.remote(); ok {
+		agent.Show(id)
+	}
 
 	a.startTaskPump()
 }
@@ -528,7 +530,7 @@ const (
 )
 
 func (a *App) showToast(message string, color ansi.Color) {
-	a.toast = &toast{message: message, color: color, expiresAt: time.Now().Add(toastDuration)}
+	a.toast = &toast{message: commandLine(message), color: color, expiresAt: time.Now().Add(toastDuration)}
 	a.invalidate()
 }
 
@@ -689,9 +691,10 @@ func (a *App) Run() error {
 		})
 	}
 
-	if _, remote := a.remote(); remote {
+	if agent, remote := a.remote(); remote {
 		a.setPhase(PhaseIdle)
 		a.followTurn()
+		agent.Show(a.sessionID)
 	} else {
 		a.agent.Workspace().SetMCPChangedHandler(a.requestRender)
 		startup.Go(func() {
@@ -854,10 +857,7 @@ func (a *App) shutdown() {
 			fmt.Fprintf(os.Stderr, "  Tokens: ↑%s ↓%s\n", tui.FormatTokens(usage.InputTokens), tui.FormatTokens(usage.OutputTokens))
 		}
 		if name != "" && name != code.BuiltinAgentName {
-			if strings.ContainsRune(name, ' ') {
-				name = strconv.Quote(name)
-			}
-			fmt.Fprintf(os.Stderr, "  Resume: wingman --agent %s --resume %s\n", name, a.sessionID)
+			fmt.Fprintf(os.Stderr, "  Resume: wingman --agent %s --resume %s\n", shellQuote(name), a.sessionID)
 		} else {
 			fmt.Fprintf(os.Stderr, "  Resume: wingman --resume %s\n", a.sessionID)
 		}

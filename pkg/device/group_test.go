@@ -1,9 +1,11 @@
 package device
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 )
@@ -153,4 +155,35 @@ func TestWorkersLeaveRoomForComputers(t *testing.T) {
 	}
 	group.Merge([]Signed{root.add(t, g, home, Control, 0)})
 	wantRoles(t, group, map[ID]Role{home.id: Control})
+}
+
+// Everyone has to read the whole set in one message.
+func TestStatementsStaySmall(t *testing.T) {
+	root, workers := newSigner(t), newSigner(t)
+	g := root.id
+	group := newGroup(g)
+	group.Merge([]Signed{root.add(t, g, workers, Enroll, 0)})
+	removal := workers.remove(t, g, workers)
+	padded := append(slices.Clone(removal.Statement), bytes.Repeat([]byte(" "), 1<<19)...)
+	if group.Merge([]Signed{{Statement: padded, Signature: sign(workers.key, signContext, padded)}}) {
+		t.Fatal("took a padded statement")
+	}
+	removal.Accepted = make([]byte, 1<<19)
+	group.Merge([]Signed{removal})
+	wantRoles(t, group, map[ID]Role{workers.id: ""})
+	if data, err := json.Marshal(group.Statements(true)); err != nil || len(data) > 4096 {
+		t.Fatalf("%d bytes, %v", len(data), err)
+	}
+}
+
+func TestRemovedComputerStaysRemovedAsAWorker(t *testing.T) {
+	root, workers, laptop := newSigner(t), newSigner(t), newSigner(t)
+	g := root.id
+	group := newGroup(g)
+	added := root.add(t, g, laptop, Control, 0)
+	group.Merge([]Signed{root.add(t, g, workers, Enroll, 0), workers.add(t, g, laptop, Worker, 0)})
+	group.Merge([]Signed{added, root.remove(t, g, laptop)})
+	group.forgetEnrolled(func(ID) bool { return false })
+	group.Merge([]Signed{added})
+	wantRoles(t, group, map[ID]Role{laptop.id: ""})
 }

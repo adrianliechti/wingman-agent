@@ -20,7 +20,7 @@ func main() {
 		return ctx, nil
 	}
 	if err := app.Run(ctx, os.Args); err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
+		fmt.Fprintln(os.Stderr, "Error:", withoutControls(err.Error()))
 		os.Exit(1)
 	}
 }

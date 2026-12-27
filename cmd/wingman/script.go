@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
@@ -19,6 +20,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/google/jsonschema-go/jsonschema"
+	"golang.org/x/term"
 )
 
 const maxScriptStdinBytes = 10 << 20
@@ -689,9 +691,22 @@ func finalAssistantText(messages []harness.Message) string {
 	return ""
 }
 
+// withoutControls keeps an answer, or an error, from controlling the terminal.
+func withoutControls(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, text)
+}
+
 func writeScriptText(w io.Writer, result string) error {
 	if result == "" {
 		return nil
+	}
+	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		result = withoutControls(result)
 	}
 	if _, err := io.WriteString(w, result); err != nil {
 		return err

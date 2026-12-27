@@ -18,7 +18,7 @@ import (
 // session mirrors a session and its default chat. Agent.mu guards it.
 type session struct {
 	id, resource string
-	created      bool // by this side
+	unused       bool // made by this side, and nobody said anything yet
 	gone         error
 
 	state types.SessionState
@@ -55,13 +55,17 @@ func (s *session) publish() {
 	s.news = make(chan struct{})
 }
 
-func (s *session) unused() bool {
-	return s.created && s.streaming == "" && len(s.chat.Turns) == 0 && s.chat.ActiveTurn == nil && len(s.chat.QueuedMessages) == 0
+// noteUse is for good, since a chat that is sent again is empty for a moment.
+func (s *session) noteUse() {
+	if len(s.chat.Turns) > 0 || s.chat.ActiveTurn != nil || len(s.chat.QueuedMessages) > 0 || len(s.state.Chats) > 1 {
+		s.unused = false
+	}
 }
 
 // apply reports whether more changed than what a running answer says.
 func (s *session) apply(action types.StateAction) bool {
 	ahp.ApplyActionToChat(&s.chat, action)
+	s.noteUse()
 	if s.resending {
 		return false
 	}

@@ -74,13 +74,21 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 		a.mu.Unlock()
 		return nil, fmt.Errorf("%s: %w", id, code.ErrSessionNotFound)
 	}
+	if s.gone != nil {
+		a.mu.Unlock()
+		if err := a.LoadSession(ctx, id); err != nil {
+			return nil, err
+		}
+		return a.Send(ctx, id, input)
+	}
 	if s.streaming != "" {
 		a.mu.Unlock()
 		return nil, code.ErrTurnInProgress
 	}
-	s.streaming, s.streamed = turn, 0
+	s.streaming, s.streamed, s.unused = turn, 0, false
 	a.mu.Unlock()
-	if err := a.deliver(ctx, s, turn, newMessage(harness.InputContextFromContext(ctx), input)); err != nil {
+	message := newMessage(harness.InputContextFromContext(ctx), input)
+	if err := a.deliver(ctx, s, pendingMessage(types.PendingMessageKindQueued, turn, message)); err != nil {
 		if ctx.Err() != nil {
 			a.takeBack(ctx, s, turn)
 		}
@@ -95,9 +103,9 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 	}, nil
 }
 
-// deliver repeats a message whose answer a lost connection swallowed; the host
-// knows it by its ID and runs it once.
-func (a *Agent) deliver(ctx context.Context, s *session, turn string, message types.Message) error {
+// deliver repeats an action whose answer a lost connection swallowed; the host
+// knows a message or a request by its ID and takes it once.
+func (a *Agent) deliver(ctx context.Context, s *session, action types.StateAction) error {
 	for {
 		a.mu.Lock()
 		chat, online := s.chat.Resource, a.online
@@ -116,7 +124,7 @@ func (a *Agent) deliver(ctx context.Context, s *session, turn string, message ty
 				return ctx.Err()
 			}
 		}
-		err := a.dispatch(ctx, chat, pendingMessage(types.PendingMessageKindQueued, turn, message))
+		err := a.dispatch(ctx, chat, action)
 		if !errors.Is(err, errDisconnected) || online != nil {
 			return err
 		}
@@ -191,7 +199,9 @@ func (a *Agent) stream(ctx context.Context, s *session, turn string, yield func(
 		news := s.news
 		update := turnUpdate{state: turnRuns}
 		if !s.resending {
-			update = view.next(s)
+			if update = view.next(s); update.state != turnUnknown {
+				links = a.links
+			}
 		}
 		if update.state == turnUnknown && s.gone == nil && a.links != links && s.chat.ActiveTurn == nil && a.client != nil {
 			update.state, update.err = turnEnded, fmt.Errorf("%s was restarted and no longer runs this turn", a.config.Computer)

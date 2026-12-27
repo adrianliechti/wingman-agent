@@ -19,7 +19,6 @@ type prompt struct {
 	question *types.ChatInputRequest
 
 	cancel context.CancelFunc
-	left   bool // the UI ended without an answer
 }
 
 func (s *session) openPrompts() map[string]*prompt {
@@ -57,8 +56,8 @@ func (a *Agent) askPrompts(s *session) {
 		}
 	}
 	ui := a.ui
-	if ui == nil && s.streaming == "" {
-		return // no one is here to ask, but another device may answer
+	if ui == nil && !s.runs(s.streaming) {
+		return // no one is here to ask, but whoever started the turn may answer
 	}
 	for id, p := range open {
 		if s.prompts[id] != nil {
@@ -67,30 +66,35 @@ func (a *Agent) askPrompts(s *session) {
 		ctx, cancel := context.WithCancel(code.WithSessionID(a.ctx, s.id))
 		p.cancel = cancel
 		s.prompts[id] = p
-		chat := s.chat.Resource
 		a.work.Go(func() {
 			defer cancel()
 			action, err := p.ask(ctx, ui)
 			if err == nil {
-				err = a.dispatch(ctx, chat, action)
+				err = a.deliver(ctx, s, action)
 			}
 			a.mu.Lock()
-			p.left = err != nil
+			if err != nil && s.prompts[id] == p {
+				delete(s.prompts, id) // so that the next change asks again
+			}
 			a.mu.Unlock()
 		})
 	}
 }
 
-// askAgain asks what was left open when the UI showed another session.
-func (a *Agent) askAgain(s *session) {
+// Show asks the UI, which now shows the session, what its host waits for.
+func (a *Agent) Show(id string) {
 	a.mu.Lock()
-	for id, p := range s.prompts {
-		if p.left {
+	s := a.sessions[id]
+	if s != nil {
+		for id, p := range s.prompts {
+			p.cancel()
 			delete(s.prompts, id)
 		}
 	}
 	a.mu.Unlock()
-	a.changed(s)
+	if s != nil {
+		a.askPrompts(s)
+	}
 }
 
 func (p *prompt) ask(ctx context.Context, ui code.UI) (types.StateAction, error) {

@@ -75,7 +75,7 @@ func (s *Server) deviceHandler() http.Handler {
 }
 
 func handleComputer(w http.ResponseWriter, r *http.Request) {
-	available, err := availableAgents()
+	available, err := AvailableAgents()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

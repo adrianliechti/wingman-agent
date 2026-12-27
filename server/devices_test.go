@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/device"
@@ -234,14 +235,14 @@ func TestDeviceReachesOnlyTheWorkspace(t *testing.T) {
 		"/", "/api/devices", "/api/usage", "/api/settings/window.sidebar.position", "/preview?path=a", "/api/workspace/reveal", "/__wingman/host",
 	} {
 		var answer any
-		if err := link.call(t.Context(), id, http.MethodGet, target, nil, &answer); err == nil || !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "not found") {
+		if err := CallDevice(t.Context(), link.client, id, http.MethodGet, target, nil, &answer); err == nil || !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "not found") {
 			t.Errorf("%s: %v", target, err)
 		}
 	}
 	// A computer does not lead on to the others.
 	var answer any
 	project := devicePrefix + string(link.device.ID) + ":" + t.TempDir()
-	if err := link.call(t.Context(), id, http.MethodGet, "/api/workspace?project="+url.QueryEscape(project), nil, &answer); err == nil || !strings.Contains(err.Error(), "absolute") {
+	if err := CallDevice(t.Context(), link.client, id, http.MethodGet, "/api/workspace?project="+url.QueryEscape(project), nil, &answer); err == nil || !strings.Contains(err.Error(), "absolute") {
 		t.Errorf("the other computer led on to a third: %v %v", answer, err)
 	}
 }
@@ -290,16 +291,14 @@ func TestServerFollowsAJoinElsewhere(t *testing.T) {
 	waitProtocol(t, func() bool { return s.devices.current() == nil })
 }
 
-func TestHostWithoutAWindowServesDevices(t *testing.T) {
-	home, office := deviceTestPair(t)
-	protocolTestGateway(t)
-	root := canonicalPath(t.TempDir())
-	host, _ := hostTestStart(t, root, "local-token")
+// deviceTestClient reaches a handler of one computer from the other.
+func deviceTestClient(t *testing.T, home *device.Device, handler http.Handler, office *device.Device) *device.Client {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	online := make(chan struct{}, 1)
 	served := make(chan error, 1)
 	go func() {
-		served <- home.Serve(ctx, host.DeviceHandler(), func(err error) {
+		served <- home.Serve(ctx, handler, func(err error) {
 			if err == nil {
 				online <- struct{}{}
 			}
@@ -316,12 +315,52 @@ func TestHostWithoutAWindowServesDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
+	return client
+}
+
+func TestHostileComputerCannotControlTheTerminal(t *testing.T) {
+	home, office := deviceTestPair(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/computer", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, Computer{Platform: "linux\x1b[2J", Agents: []AgentEntry{{ID: "x\x1b]52;c;eA==\a", Name: "X\nY"}}})
+	})
+	mux.HandleFunc("/api/workspace", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "null") })
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "\x1b]52;c;eA==\a", http.StatusTeapot) })
+	client := deviceTestClient(t, home, mux, office)
+
+	list, err := ListEnvironments(t.Context(), client)
+	if err != nil || len(list) != 2 || len(list[1].Agents) != 1 {
+		t.Fatalf("%+v %v", list, err)
+	}
+	failure := CallDevice(t.Context(), client, home.ID, http.MethodGet, "/other", nil, nil)
+	if failure == nil {
+		t.Fatal("no error")
+	}
+	text := list[1].Platform + list[1].Agents[0].ID + list[1].Agents[0].Name + failure.Error()
+	if strings.ContainsFunc(text, unicode.IsControl) {
+		t.Fatalf("%q", text)
+	}
+
+	s := &Server{devices: &devices{link: &deviceLink{device: office, client: client}}}
+	answer := httptest.NewRecorder()
+	s.serveDeviceWorkspace(answer, httptest.NewRequest(http.MethodGet, "/api/workspace", nil), home.ID, "", "/x")
+	if answer.Code != http.StatusBadGateway {
+		t.Fatalf("a project without a description: %d %s", answer.Code, answer.Body)
+	}
+}
+
+func TestHostWithoutAWindowServesDevices(t *testing.T) {
+	home, office := deviceTestPair(t)
+	protocolTestGateway(t)
+	root := canonicalPath(t.TempDir())
+	host, _ := hostTestStart(t, root, "local-token")
+	client := deviceTestClient(t, home, host.DeviceHandler(), office)
 	var window windowResponse
-	if err := CallDevice(t.Context(), client.Transport(), home.ID, http.MethodGet, "/api/workspace?project="+url.QueryEscape(root), nil, &window); err != nil || window.Path != root {
+	if err := CallDevice(t.Context(), client, home.ID, http.MethodGet, "/api/workspace?project="+url.QueryEscape(root), nil, &window); err != nil || window.Path != root {
 		t.Fatalf("workspace: %+v %v", window, err)
 	}
 	var answer any
-	if err := CallDevice(t.Context(), client.Transport(), home.ID, http.MethodGet, "/api/workspace?instance=other", nil, &answer); err == nil || !strings.Contains(err.Error(), "changed") {
+	if err := CallDevice(t.Context(), client, home.ID, http.MethodGet, "/api/workspace?instance=other", nil, &answer); err == nil || !strings.Contains(err.Error(), "changed") {
 		t.Fatalf("an unknown window: %v", err)
 	}
 }

@@ -57,6 +57,8 @@ const (
 	acceptContext = "wingman-device-v1 accept\x00"
 
 	maxMembers = 1024
+	// maxStatement keeps one signer from making the set too large for a message.
+	maxStatement = 512
 )
 
 // Statement adds a device to a group or removes it.
@@ -151,7 +153,7 @@ func (g *Group) Merge(list []Signed) bool {
 // acceptLocked reports whether the statement is settled and whether it was new.
 func (g *Group) acceptLocked(s Signed) (known, added bool) {
 	st, err := s.decode()
-	if err != nil || st.Group != g.id || st.Device == g.id {
+	if err != nil || len(s.Statement) > maxStatement || st.Group != g.id || st.Device == g.id {
 		return true, false
 	}
 	current := g.adds[st.Device]
@@ -192,6 +194,7 @@ func (g *Group) acceptLocked(s Signed) (known, added bool) {
 		if _, ok := g.removes[st.Device]; ok || !verify(st.By, signContext, s.Statement, s.Signature) {
 			return true, false
 		}
+		s.Accepted = nil // which no signature covers here
 		g.removes[st.Device] = s
 		return true, true
 	}
@@ -298,7 +301,7 @@ func (g *Group) Enrolled(id ID) bool {
 
 func (g *Group) enrolledLocked(id ID) bool {
 	adds := g.adds[id]
-	return len(adds) > 0 && adds[0].statement.Role == Worker
+	return len(adds) > 0 && !slices.ContainsFunc(adds, func(m member) bool { return m.statement.Role != Worker })
 }
 
 // forgetEnrolled drops the enrolled workers that keep does not name.

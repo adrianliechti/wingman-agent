@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime"
 	"sync"
 	"time"
 
@@ -30,7 +29,6 @@ const (
 // neither names nor a missing removal depend on the relay.
 type Info struct {
 	Name       string        `json:"name"`
-	Platform   string        `json:"platform"`
 	Statements []Signed      `json:"statements"`
 	Names      map[ID]string `json:"names,omitempty"` // of other devices, heard from computers only
 }
@@ -38,7 +36,7 @@ type Info struct {
 func (d *Device) info() Info {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return Info{Name: d.Name, Platform: runtime.GOOS, Statements: d.Group.Statements(false), Names: maps.Clone(d.names)}
+	return Info{Name: d.Name, Statements: d.Group.Statements(false), Names: maps.Clone(d.names)}
 }
 
 func (d *Device) hear(from ID, info Info) error {
@@ -79,7 +77,7 @@ func (c *Client) Exchange(ctx context.Context, id ID) (Info, error) {
 	if err := json.NewDecoder(io.LimitReader(response.Body, maxMessage)).Decode(&info); err != nil {
 		return info, err
 	}
-	info.Name, info.Platform = cleanName(info.Name), cleanName(info.Platform)
+	info.Name = cleanName(info.Name)
 	return info, c.device.hear(id, info)
 }
 

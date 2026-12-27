@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,6 +134,18 @@ type cutTransport struct {
 	mu    sync.Mutex
 	conns []net.Conn
 	down  bool
+	delay atomic.Int64 // of what the host sends
+}
+
+type delayedConn struct {
+	net.Conn
+	transport *cutTransport
+}
+
+func (c delayedConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	time.Sleep(time.Duration(c.transport.delay.Load()))
+	return n, err
 }
 
 func newCutTransport() *cutTransport {
@@ -146,6 +159,7 @@ func newCutTransport() *cutTransport {
 		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
 		if err == nil {
 			c.conns = append(c.conns, conn)
+			conn = delayedConn{conn, c}
 		}
 		return conn, err
 	}
@@ -227,7 +241,12 @@ func newRemoteSite(t *testing.T) *remoteSite {
 
 func (s *remoteSite) agent(t *testing.T, folder string) *remote.Agent {
 	t.Helper()
-	agent, err := remote.New(t.Context(), remote.Config{Computer: "home", URL: s.endpoint, Transport: s.transport, Provider: "wingman", Folder: folder})
+	return s.agentOver(t, s.transport, folder)
+}
+
+func (s *remoteSite) agentOver(t *testing.T, transport *cutTransport, folder string) *remote.Agent {
+	t.Helper()
+	agent, err := remote.New(t.Context(), remote.Config{Computer: "home", URL: s.endpoint, Transport: transport, Provider: "wingman", Folder: folder})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,6 +567,119 @@ func TestRemoteAgentSurvivesALostConnection(t *testing.T) {
 	}
 	if got := remoteHistory(agent, id); got != "user slow\nassistant First second\nuser hello\nassistant Hello from Wingman" {
 		t.Fatalf("history:\n%s", got)
+	}
+}
+
+func TestRemoteAgentKeepsASessionItJustUsed(t *testing.T) {
+	site := newRemoteSite(t)
+	agent, _, id := site.session(t)
+	site.transport.delay.Store(int64(300 * time.Millisecond))
+	go func() { _, _ = agent.Send(t.Context(), id, []harness.Content{{Text: "slow"}}) }()
+	<-site.model.started
+	agent.Detach()
+	_ = agent.Close() // before the host's answer to the message is here
+	site.model.resume <- struct{}{}
+	again := site.agentOver(t, newCutTransport(), site.folder)
+	if err := again.LoadSession(t.Context(), id); err != nil {
+		t.Fatalf("the session is gone: %v", err)
+	}
+	remoteWait(t, "the turn does not end", func() bool { return remoteHistory(again, id) == "user slow\nassistant First second" })
+}
+
+func TestRemoteAgentAsksOnceTheSessionIsShown(t *testing.T) {
+	site := newRemoteSite(t)
+	first, firstUI, id := site.session(t)
+	firstUI.confirm = func(ctx context.Context) (bool, error) { <-ctx.Done(); return false, ctx.Err() }
+	done := make(chan remoteTurn, 1)
+	go func() { done <- remoteSend(t.Context(), first, id, "command", nil) }()
+	asked := func(ui *remoteUI) int {
+		ui.mu.Lock()
+		defer ui.mu.Unlock()
+		return len(ui.asked)
+	}
+	remoteWait(t, "nobody was asked", func() bool { return asked(firstUI) == 1 })
+
+	// Without a UI, a client does not decide about the turn of another.
+	script := site.agent(t, site.folder)
+	if err := script.LoadSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	queued := make(chan remoteTurn, 1)
+	go func() { queued <- remoteSend(t.Context(), script, id, "hello", nil) }()
+
+	second, secondUI := site.agent(t, site.folder), &remoteUI{}
+	secondUI.confirm = func(context.Context) (bool, error) { return false, errors.New("another session is shown") }
+	second.SetUI(secondUI)
+	if err := second.LoadSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	remoteWait(t, "the second was not asked", func() bool { return asked(secondUI) >= 1 })
+	secondUI.mu.Lock()
+	secondUI.confirm = nil
+	secondUI.mu.Unlock()
+	second.Show(id)
+	if turn := <-done; turn.err != nil || len(turn.results) != 1 || !strings.Contains(turn.results[0], "from-the-other-computer") {
+		t.Fatalf("the turn was %+v", turn)
+	}
+	if turn := <-queued; turn.err != nil || turn.text != "Hello from Wingman" {
+		t.Fatalf("the queued turn was %+v", turn)
+	}
+}
+
+func TestRemoteAgentWaitsBehindAnotherTurnThroughALostConnection(t *testing.T) {
+	site := newRemoteSite(t)
+	first, _, id := site.session(t)
+	done, waited := make(chan remoteTurn, 1), make(chan remoteTurn, 1)
+	go func() { done <- remoteSend(t.Context(), first, id, "slow", nil) }()
+	<-site.model.started
+	transport := newCutTransport()
+	second, ui := site.agentOver(t, transport, site.folder), &remoteUI{}
+	second.SetUI(ui)
+	if err := second.LoadSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := second.Send(t.Context(), id, []harness.Content{{Text: "hello"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		var turn remoteTurn
+		for message, err := range stream {
+			turn.err = errors.Join(turn.err, err)
+			for _, content := range message.Content {
+				turn.text += content.Text
+			}
+		}
+		waited <- turn
+	}()
+	notices := func(count int) func() bool {
+		return func() bool { ui.mu.Lock(); defer ui.mu.Unlock(); return len(ui.notices) == count }
+	}
+	transport.set(true)
+	remoteWait(t, "the connection holds", notices(1))
+	transport.set(false)
+	remoteWait(t, "the connection stays lost", notices(2))
+	site.model.resume <- struct{}{}
+	if turn := <-done; turn.err != nil {
+		t.Fatal(turn.err)
+	}
+	if turn := <-waited; turn.err != nil || turn.text != "Hello from Wingman" {
+		t.Fatalf("the turn was %+v", turn)
+	}
+
+	// A session deleted while the connection was lost does not open again.
+	transport.set(true)
+	remoteWait(t, "the connection holds", notices(3))
+	if err := first.DeleteSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	transport.set(false)
+	remoteWait(t, "the connection stays lost", notices(4))
+	if err := second.LoadSession(t.Context(), id); err == nil {
+		t.Fatal("opened a deleted session")
+	}
+	if _, err := second.Send(t.Context(), id, []harness.Content{{Text: "hello"}}); err == nil {
+		t.Fatal("sent a message to a deleted session")
 	}
 }
 

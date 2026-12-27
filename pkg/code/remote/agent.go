@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -111,6 +112,13 @@ func New(ctx context.Context, config Config) (*Agent, error) {
 		return nil, err
 	}
 	a.work.Go(func() { a.keepConnected(client) })
+	a.mu.Lock()
+	known := slices.ContainsFunc(a.root.Agents, func(info types.AgentInfo) bool { return info.Provider == config.Provider })
+	a.mu.Unlock()
+	if !known {
+		_ = a.Close()
+		return nil, fmt.Errorf("%s has no agent %q", config.Computer, config.Provider)
+	}
 	return a, nil
 }
 
@@ -235,8 +243,22 @@ func (a *Agent) attach(ctx context.Context, client *ahp.Client, id string) error
 		if err != nil {
 			return err
 		}
+		a.mu.Lock()
+		s.gone = nil
+		a.mu.Unlock()
 	}
 	return nil
+}
+
+// safely keeps a faulty host from ending this process: the SDK panics on a
+// turn whose start is no valid time.
+func safely(apply func(types.StateAction) *session, action types.StateAction) (s *session, err error) {
+	defer func() {
+		if reason := recover(); reason != nil {
+			err = fmt.Errorf("invalid change: %v", reason)
+		}
+	}()
+	return apply(action), nil
 }
 
 // follow subscribes to a channel. install and apply run with a.mu held; apply
@@ -272,8 +294,13 @@ func (a *Agent) follow(ctx context.Context, client *ahp.Client, id, channel stri
 						return
 					default:
 					}
-					s := apply(envelope.Action)
+					s, err := safely(apply, envelope.Action)
 					a.mu.Unlock()
+					if err != nil {
+						slog.Warn("remote agent: start again from the host's state", "computer", a.config.Computer, "error", err)
+						a.work.Go(func() { _ = client.Shutdown(a.ctx) })
+						return
+					}
 					if s != nil {
 						a.changed(s)
 					}
@@ -351,7 +378,7 @@ func (a *Agent) reconnect() *ahp.Client {
 			}
 			a.mu.Unlock()
 			for _, s := range sessions {
-				a.askAgain(s)
+				a.changed(s)
 			}
 			return client
 		}
@@ -511,8 +538,11 @@ func (a *Agent) listSessions(ctx context.Context) ([]code.SessionInfo, error) {
 		}
 		info := code.SessionInfo{ID: sessionID(item.Resource), Title: item.Title, Dir: firstPath(item.WorkingDirectories)}
 		info.UpdatedAt, _ = time.Parse(time.RFC3339Nano, item.ModifiedAt)
+		if strings.ContainsFunc(info.ID, unusual) {
+			continue
+		}
 		a.known[info.ID] = item.Resource
-		if s := a.sessions[info.ID]; s != nil && s.unused() {
+		if s := a.sessions[info.ID]; s != nil && s.unused {
 			continue
 		}
 		result = append(result, info)
@@ -540,6 +570,11 @@ func sessionID(resource string) string {
 	return strings.TrimPrefix(resource, "ahp-session:/")
 }
 
+// unusual characters would run commands where the user pastes the ID.
+func unusual(r rune) bool {
+	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-._:/@+=", r))
+}
+
 func (a *Agent) NewSession(ctx context.Context) (string, error) {
 	folder := a.directory()
 	if folder == nil {
@@ -547,7 +582,7 @@ func (a *Agent) NewSession(ctx context.Context) (string, error) {
 	}
 	id := uuid.NewString()
 	s := newSession(id, "ahp-session:/"+id)
-	s.created = true
+	s.unused = true
 	err := a.request(ctx, "createSession", types.CreateSessionParams{
 		Channel: s.resource, Provider: &a.config.Provider, WorkingDirectories: []string{*folder},
 	}, nil)
@@ -564,10 +599,13 @@ func (a *Agent) LoadSession(ctx context.Context, id string) error {
 	a.mu.Lock()
 	open := a.sessions[id]
 	resource := a.known[id]
-	a.mu.Unlock()
+	var gone error
 	if open != nil {
+		resource, gone = open.resource, open.gone
+	}
+	a.mu.Unlock()
+	if open != nil && gone == nil {
 		a.discardOthers(id)
-		a.askAgain(open)
 		return nil
 	}
 	if resource == "" {
@@ -627,6 +665,7 @@ func (a *Agent) open(ctx context.Context, client *ahp.Client, clientID string, s
 		return nil
 	}, func(action types.StateAction) *session {
 		ahp.ApplyActionToSession(&s.state, action)
+		s.noteUse()
 		return s
 	})
 	if err != nil {
@@ -637,6 +676,7 @@ func (a *Agent) open(ctx context.Context, client *ahp.Client, clientID string, s
 			return errors.New("the host sent no chat")
 		}
 		s.chat = *state.Chat
+		s.noteUse()
 		s.rebuild(true)
 		s.publish()
 		return nil
@@ -683,7 +723,7 @@ func (a *Agent) discardOthers(id string) {
 // discardUnused deletes a session this side made and never used.
 func (a *Agent) discardUnused(ctx context.Context, s *session) {
 	a.mu.Lock()
-	unused := s.unused() && s.gone == nil
+	unused := s.unused && s.gone == nil
 	a.mu.Unlock()
 	if unused {
 		_ = a.DeleteSession(ctx, s.id)

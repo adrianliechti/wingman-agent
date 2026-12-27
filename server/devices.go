@@ -25,6 +25,7 @@ const (
 	// computer: device:<id>:<directory or instance>.
 	devicePrefix    = "device:"
 	maxDeviceAnswer = 4 << 20
+	deviceTimeout   = 5 * time.Second
 )
 
 var (
@@ -35,8 +36,9 @@ var (
 // devices connects a server to the user's other computers while this one
 // belongs to a relay group, whichever process joined or left it.
 type devices struct {
-	ctx     context.Context
-	handler http.Handler // what the others may use here
+	http.Handler // what a window uses
+	ctx          context.Context
+	handler      http.Handler // what the others may use here
 
 	change sync.Mutex // held while the link is replaced, or used to leave
 
@@ -55,7 +57,18 @@ type deviceLink struct {
 }
 
 func newDevices(ctx context.Context, handler http.Handler) *devices {
-	return &devices{ctx: ctx, handler: handler}
+	d := &devices{ctx: ctx, handler: handler}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/devices", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.overview(r.Context())) })
+	mux.HandleFunc("POST /api/devices/password", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]string{"password": device.NewPassword()})
+	})
+	mux.HandleFunc("POST /api/devices/join", d.handleJoin)
+	mux.HandleFunc("POST /api/devices/{id}/remove", d.handleRemove)
+	mux.HandleFunc("GET /api/devices/{id}/folders", d.handleFolders)
+	mux.HandleFunc("POST /api/devices/{id}/folders", d.handleFolders)
+	d.Handler = mux
+	return d
 }
 
 func (d *devices) run() {
@@ -152,12 +165,13 @@ type devicesResponse struct {
 	Relay  string `json:"relay,omitempty"`
 	Name   string `json:"name"` // of this computer, or a suggestion for it
 	// Client says that the others cannot use this computer.
-	Client  bool             `json:"client,omitempty"`
-	Error   string           `json:"error,omitempty"` // why the others are out of reach
-	Devices []deviceResponse `json:"devices"`
+	Client  bool          `json:"client,omitempty"`
+	Error   string        `json:"error,omitempty"` // why the others are out of reach
+	Devices []Environment `json:"devices"`
 }
 
-type deviceResponse struct {
+// Environment is a device of the user: a computer, a container or its key.
+type Environment struct {
 	ID       string       `json:"id"`
 	Name     string       `json:"name"`
 	Kind     string       `json:"kind"` // computer, client, worker or key
@@ -168,58 +182,44 @@ type deviceResponse struct {
 	Error    string       `json:"error,omitempty"`
 }
 
-func (d *devices) overview(ctx context.Context) devicesResponse {
-	link := d.current()
-	if link == nil {
-		return devicesResponse{Name: ComputerName(), Devices: []deviceResponse{}}
-	}
-	self := link.device
-	role, _ := self.Group.Role(self.ID)
-	result := devicesResponse{Joined: true, Relay: self.Relay(), Name: self.Name, Client: role == device.ClientOnly, Devices: []deviceResponse{}}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+// ListEnvironments describes the user's devices, this one first. With an
+// error, who is online is not known.
+func ListEnvironments(ctx context.Context, client *device.Client) ([]Environment, error) {
+	ctx, cancel := context.WithTimeout(ctx, deviceTimeout)
 	defer cancel()
-	online, err := link.client.Online(ctx)
-	if err != nil {
-		result.Error = err.Error()
-	}
+	self := client.Device()
+	online, offline := client.Online(ctx)
+	ids := self.Group.Devices()
+	list := make([]Environment, len(ids))
 	var calls sync.WaitGroup
-	entries := make(map[device.ID]*deviceResponse)
-	for _, id := range self.Group.Devices() {
+	for i, id := range ids {
 		role, _ := self.Group.Role(id)
-		entry := &deviceResponse{ID: string(id), Kind: deviceKind(role), This: id == self.ID, Online: slices.Contains(online, id), Agents: []AgentEntry{}}
-		entries[id] = entry
-		if entry.This {
-			link.mu.Lock()
-			if entry.Online = link.status == nil && role == device.Control; link.status != nil {
-				entry.Error = link.status.Error()
-			}
-			link.mu.Unlock()
-			entry.Agents, _ = availableAgents()
-			continue
+		list[i] = Environment{ID: string(id), Kind: deviceKind(role), This: id == self.ID, Online: slices.Contains(online, id), Agents: []AgentEntry{}}
+		if entry := &list[i]; entry.This {
+			entry.Agents, _ = AvailableAgents()
+		} else if entry.Online {
+			calls.Go(func() {
+				if _, err := client.Exchange(ctx, id); err != nil {
+					entry.Error = err.Error()
+					return
+				}
+				var computer Computer
+				if err := CallDevice(ctx, client, id, http.MethodGet, "/api/computer", nil, &computer); err != nil {
+					entry.Error = err.Error()
+					return
+				}
+				entry.Platform = device.Printable(computer.Platform, 64)
+				for _, agent := range computer.Agents {
+					entry.Agents = append(entry.Agents, AgentEntry{ID: device.Printable(agent.ID, 64), Name: device.Printable(agent.Name, 64)})
+				}
+			})
 		}
-		if !entry.Online {
-			continue
-		}
-		calls.Go(func() {
-			if _, err := link.client.Exchange(ctx, id); err != nil {
-				entry.Error = err.Error()
-				return
-			}
-			var computer Computer
-			if err := link.call(ctx, id, http.MethodGet, "/api/computer", nil, &computer); err != nil {
-				entry.Error = err.Error()
-				return
-			}
-			entry.Platform, entry.Agents = computer.Platform, append(entry.Agents, computer.Agents...)
-		})
 	}
 	calls.Wait()
-	for id, entry := range entries {
-		// The exchange tells the names.
-		entry.Name = self.NameOf(id)
-		result.Devices = append(result.Devices, *entry)
+	for i, id := range ids {
+		list[i].Name = self.NameOf(id) // which the exchange told
 	}
-	slices.SortFunc(result.Devices, func(a, b deviceResponse) int {
+	slices.SortFunc(list, func(a, b Environment) int {
 		if a.This != b.This {
 			if a.This {
 				return -1
@@ -228,6 +228,29 @@ func (d *devices) overview(ctx context.Context) devicesResponse {
 		}
 		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), strings.Compare(a.ID, b.ID))
 	})
+	return list, offline
+}
+
+func (d *devices) overview(ctx context.Context) devicesResponse {
+	link := d.current()
+	if link == nil {
+		return devicesResponse{Name: ComputerName(), Devices: []Environment{}}
+	}
+	role, _ := link.device.Group.Role(link.device.ID)
+	result := devicesResponse{Joined: true, Relay: link.device.Relay(), Name: link.device.Name, Client: role == device.ClientOnly}
+	var err error
+	if result.Devices, err = ListEnvironments(ctx, link.client); err != nil {
+		result.Error = err.Error()
+	}
+	link.mu.Lock()
+	defer link.mu.Unlock()
+	for i := range result.Devices {
+		if entry := &result.Devices[i]; entry.This {
+			if entry.Online = link.status == nil && role == device.Control; link.status != nil {
+				entry.Error = link.status.Error()
+			}
+		}
+	}
 	return result
 }
 
@@ -257,16 +280,11 @@ type statusError struct {
 
 func (e *statusError) Error() string { return e.message }
 
-// call asks a device for JSON.
-func (l *deviceLink) call(ctx context.Context, id device.ID, method, path string, body, out any) error {
-	if _, ok := l.device.Group.Role(id); !ok {
+// CallDevice makes a request to the host of another device and decodes its answer.
+func CallDevice(ctx context.Context, client *device.Client, id device.ID, method, path string, body, out any) error {
+	if _, ok := client.Device().Group.Role(id); !ok {
 		return errUnknownDevice
 	}
-	return CallDevice(ctx, l.client.Transport(), id, method, path, body, out)
-}
-
-// CallDevice makes a request to the host of another device and decodes its answer.
-func CallDevice(ctx context.Context, transport http.RoundTripper, id device.ID, method, path string, body, out any) error {
 	var data []byte
 	if body != nil {
 		var err error
@@ -278,7 +296,7 @@ func CallDevice(ctx context.Context, transport http.RoundTripper, id device.ID, 
 	if err != nil {
 		return err
 	}
-	response, err := transport.RoundTrip(request)
+	response, err := client.Transport().RoundTrip(request)
 	if err != nil {
 		return err
 	}
@@ -288,7 +306,7 @@ func CallDevice(ctx context.Context, transport http.RoundTripper, id device.ID, 
 		return err
 	}
 	if response.StatusCode != http.StatusOK {
-		message := strings.TrimSpace(string(answer[:min(len(answer), 1000)]))
+		message := device.Printable(string(answer), 1000)
 		return &statusError{status: response.StatusCode, message: cmp.Or(message, fmt.Sprintf("the device answered %d", response.StatusCode))}
 	}
 	return json.Unmarshal(answer, out)
@@ -384,8 +402,12 @@ func (s *Server) serveDeviceWorkspace(w http.ResponseWriter, r *http.Request, id
 	ctx, cancel := context.WithTimeout(r.Context(), time.Minute)
 	defer cancel()
 	var workspace map[string]any
-	if err := link.call(ctx, id, http.MethodGet, "/api/workspace?"+query.Encode(), nil, &workspace); err != nil {
+	if err := CallDevice(ctx, link.client, id, http.MethodGet, "/api/workspace?"+query.Encode(), nil, &workspace); err != nil {
 		writeDeviceError(w, err)
+		return
+	}
+	if workspace == nil {
+		http.Error(w, "the device did not describe the project", http.StatusBadGateway)
 		return
 	}
 	workspace["device"] = map[string]string{"id": string(id), "name": link.device.NameOf(id)}
@@ -400,19 +422,6 @@ func writeDeviceError(w http.ResponseWriter, err error) {
 		status = answered.status
 	}
 	http.Error(w, err.Error(), status)
-}
-
-func (d *devices) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/devices", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, d.overview(r.Context())) })
-	mux.HandleFunc("POST /api/devices/password", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]string{"password": device.NewPassword()})
-	})
-	mux.HandleFunc("POST /api/devices/join", d.handleJoin)
-	mux.HandleFunc("POST /api/devices/{id}/remove", d.handleRemove)
-	mux.HandleFunc("GET /api/devices/{id}/folders", d.handleFolders)
-	mux.HandleFunc("POST /api/devices/{id}/folders", d.handleFolders)
-	mux.ServeHTTP(w, r)
 }
 
 func (d *devices) handleJoin(w http.ResponseWriter, r *http.Request) {
@@ -457,7 +466,9 @@ func (d *devices) handleRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown device", http.StatusNotFound)
 		return
 	}
-	result, err := d.remove(r.Context(), link, id, request.Password)
+	d.change.Lock()
+	_, untold, err := link.client.Remove(r.Context(), id, request.Password)
+	d.change.Unlock()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -466,35 +477,10 @@ func (d *devices) handleRemove(w http.ResponseWriter, r *http.Request) {
 		d.refresh()
 	}
 	response := d.overview(r.Context())
-	if result != nil {
-		response.Error = "The relay was not told, so remove it on the other computers as well: " + result.Error()
+	if untold != nil {
+		response.Error = "The relay was not told, so remove it on the other computers as well: " + untold.Error()
 	}
 	writeJSON(w, response)
-}
-
-// remove also tells the computers that are online, whatever the relay does.
-// The first result is why the relay did not hear of it.
-func (d *devices) remove(ctx context.Context, link *deviceLink, id device.ID, password string) (untold, err error) {
-	d.change.Lock()
-	defer d.change.Unlock()
-	online, _ := link.client.Online(ctx)
-	if err := link.device.Remove(id, password); err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	untold = link.client.Publish(ctx)
-	var calls sync.WaitGroup
-	for _, other := range online {
-		if other != id && other != link.device.ID {
-			calls.Go(func() { _, _ = link.client.Exchange(ctx, other) })
-		}
-	}
-	calls.Wait()
-	if id == link.device.ID {
-		err = link.device.Forget()
-	}
-	return untold, err
 }
 
 func (d *devices) handleFolders(w http.ResponseWriter, r *http.Request) {
@@ -509,7 +495,7 @@ func (d *devices) handleFolders(w http.ResponseWriter, r *http.Request) {
 	const path = "/api/computer/folders"
 	if r.Method == http.MethodGet {
 		var folders Folders
-		if err := link.call(ctx, id, http.MethodGet, path+"?"+url.Values{"path": {r.URL.Query().Get("path")}}.Encode(), nil, &folders); err != nil {
+		if err := CallDevice(ctx, link.client, id, http.MethodGet, path+"?"+url.Values{"path": {r.URL.Query().Get("path")}}.Encode(), nil, &folders); err != nil {
 			writeDeviceError(w, err)
 			return
 		}
@@ -523,7 +509,7 @@ func (d *devices) handleFolders(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
-	if err := link.call(ctx, id, http.MethodPost, path, folder, &folder); err != nil {
+	if err := CallDevice(ctx, link.client, id, http.MethodPost, path, folder, &folder); err != nil {
 		writeDeviceError(w, err)
 		return
 	}

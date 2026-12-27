@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
+	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -17,6 +19,7 @@ import (
 type remoteAgent interface {
 	Location() (computer, folder string)
 	Busy(sessionID string) bool
+	Show(sessionID string)
 	Detach()
 }
 
@@ -29,7 +32,7 @@ func (a *App) remote() (remoteAgent, bool) {
 func (a *App) location() string {
 	if agent, ok := a.remote(); ok {
 		computer, folder := agent.Location()
-		return computer + ":" + folder
+		return markdown.Sanitize(computer + ":" + folder)
 	}
 	return a.agent.Workspace().RootPath
 }
@@ -38,7 +41,7 @@ func (a *App) location() string {
 func (a *App) projectName() string {
 	if agent, ok := a.remote(); ok {
 		computer, folder := agent.Location()
-		return path.Base(folder) + " @ " + computer
+		return markdown.Sanitize(path.Base(folder) + " @ " + computer)
 	}
 	return filepath.Base(filepath.Clean(a.agent.Workspace().RootPath))
 }
@@ -128,4 +131,17 @@ func (a *App) showAgentPicker(back bool) {
 			a.invalidate()
 		})
 	}()
+}
+
+// shellQuote makes a name that another computer chose safe to paste.
+func shellQuote(name string) string {
+	switch {
+	case strings.ContainsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-._@ ", r)
+	}):
+		return "'" + strings.ReplaceAll(name, "'", `'\''`) + "'"
+	case strings.Contains(name, " "):
+		return `"` + name + `"`
+	}
+	return name
 }

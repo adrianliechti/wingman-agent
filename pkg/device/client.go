@@ -18,10 +18,12 @@ import (
 )
 
 var (
-	ErrOffline  = errors.New("the device is offline")
+	ErrOffline  = errors.New("the environment is offline")
 	errReplaced = errors.New("another Wingman host of this device took over")
 	errRejected = errors.New("the relay refused this device")
 )
+
+const meetTimeout = 8 * time.Second
 
 // session is one connection to the relay. Circuits do not depend on it.
 type session struct {
@@ -39,13 +41,10 @@ type session struct {
 
 // connect logs in to the relay and returns once it knows who is online.
 func (d *Device) connect(ctx context.Context, listen bool, incoming func(circuit string)) (*session, error) {
-	if err := d.sync(false); err != nil {
+	if err := d.Check(); err != nil {
 		return nil, err
 	}
-	if _, ok := d.Group.Role(d.ID); !ok {
-		return nil, ErrRemoved
-	}
-	dialCtx, cancelDial := context.WithTimeout(ctx, 30*time.Second)
+	dialCtx, cancelDial := context.WithTimeout(ctx, replyTimeout)
 	defer cancelDial()
 	ws, _, err := websocket.Dial(dialCtx, d.relay.String()+connectPath, nil)
 	if err != nil {
@@ -194,6 +193,13 @@ func (s *session) request(ctx context.Context, m message) (message, error) {
 	}
 }
 
+// others are the devices online besides one.
+func (s *session) others(id ID) []ID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(s.online), func(other ID) bool { return other == id })
+}
+
 func (s *session) isOnline(id ID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -254,6 +260,8 @@ func (d *Device) NewClient(ctx context.Context) (*Client, error) {
 	return c, nil
 }
 
+func (c *Client) Device() *Device { return c.device }
+
 func (c *Client) Close() {
 	c.cancel()
 	c.transport.CloseIdleConnections()
@@ -262,6 +270,9 @@ func (c *Client) Close() {
 func (c *Client) connected(ctx context.Context) (*session, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err // it waited for others who tried
+	}
 	if c.session != nil && c.session.ctx.Err() == nil {
 		return c.session, nil
 	}
@@ -294,18 +305,49 @@ func (c *Client) Online(ctx context.Context) ([]ID, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.online), nil
+	return s.others(""), nil
 }
 
-// Publish hands this device's statements to the relay for the others.
-func (c *Client) Publish(ctx context.Context) error {
-	s, err := c.connected(ctx)
-	if err != nil {
-		return err
+// Meet swaps names and statements with devices and returns those that answered.
+func (c *Client) Meet(ctx context.Context, ids []ID) []ID {
+	ctx, cancel := context.WithTimeout(ctx, meetTimeout)
+	defer cancel()
+	var mu sync.Mutex
+	var met []ID
+	var calls sync.WaitGroup
+	for _, id := range ids {
+		if id == c.device.ID {
+			continue
+		}
+		calls.Go(func() {
+			if _, err := c.Exchange(ctx, id); err == nil {
+				mu.Lock()
+				met = append(met, id)
+				mu.Unlock()
+			}
+		})
 	}
-	return s.send(ctx, message{Type: typeLearn, Statements: c.device.Group.Statements(false)})
+	calls.Wait()
+	return met
+}
+
+// Remove takes a device out of the group and tells the others, through the
+// relay and directly. It returns the devices that confirmed it, and why the
+// relay did not hear of it. This device also deletes its key.
+func (c *Client) Remove(ctx context.Context, id ID, password string) (confirmed []ID, untold, err error) {
+	s, untold := c.connected(ctx)
+	if err := c.device.Remove(id, password); err != nil {
+		return nil, nil, err
+	}
+	if untold == nil {
+		online := s.others(id)
+		untold = s.send(ctx, message{Type: typeLearn, Statements: c.device.Group.Statements(false)})
+		confirmed = c.Meet(ctx, online)
+	}
+	if id == c.device.ID {
+		err = c.device.Forget()
+	}
+	return confirmed, untold, err
 }
 
 // URL is the address of a device for requests over Transport.

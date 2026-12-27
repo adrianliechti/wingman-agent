@@ -54,13 +54,13 @@ func TestRelayJoinListRemove(t *testing.T) {
 			t.Errorf("accepted %q with password %q", attempt.args, attempt.input)
 		}
 	}
-	if out, err := runRelay(t, password, "join", url, "--name", "home"); err != nil || !strings.Contains(out, "first device") {
+	if out, err := runRelay(t, password, "join", url, "--name", "home"); err != nil || !strings.Contains(out, "first one") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 
 	at(officeDir)
 	out, err := runRelay(t, password, "join", url, "--name", "office", "--client")
-	if err != nil || strings.Contains(out, "first device") || !strings.Contains(out, "client") {
+	if err != nil || strings.Contains(out, "first one") || !strings.Contains(out, "client") {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	if d, worker, err := remoteDevice(); d != nil || worker || err != nil {

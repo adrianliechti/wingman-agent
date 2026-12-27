@@ -157,12 +157,17 @@ func (r *Relay) register(s *relaySession) error {
 	// A worker's own add is forgotten while it is not registered.
 	s.group.members.Merge(s.statements)
 	s.statements = nil
-	if role, ok := s.group.members.Role(s.device); !ok || role == Enroll {
+	role, ok := s.group.members.Role(s.device)
+	if !ok || role == Enroll {
 		s.evidence = s.group.members.history(s.device)
 		r.changedLocked(s.group)
 		return ErrRemoved
 	}
-	if len(s.group.sessions) >= maxGroupSessions || r.groups[id] == nil && !r.makeRoomLocked() {
+	limit := maxGroupSessions
+	if role == Worker {
+		limit /= 2 // workers must not keep computers out
+	}
+	if len(s.group.sessions) >= limit || r.groups[id] == nil && !r.makeRoomLocked() {
 		return errCrowded
 	}
 	r.groups[id] = s.group

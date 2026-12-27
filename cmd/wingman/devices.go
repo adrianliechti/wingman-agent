@@ -10,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"text/tabwriter"
 	"time"
 
@@ -31,16 +30,16 @@ func joinRelay(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Bool("client") {
 		role = device.ClientOnly
 	}
-	joined, err := device.Join(ctx, cmd.Args().First(), password, cmp.Or(cmd.String("name"), hostName()), role)
+	joined, err := device.Join(ctx, cmd.Args().First(), password, cmp.Or(cmd.String("name"), server.ComputerName()), role)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.Writer, "Joined as %s.\n", joined.Name)
 	if role == device.Control {
-		fmt.Fprintln(cmd.Writer, "Your other devices can use this computer while 'wingman host' runs on it.")
+		fmt.Fprintln(cmd.Writer, "Your other computers can use this one while the desktop app or 'wingman host' runs on it.")
 	}
 	if len(joined.Group.Devices()) == 1 {
-		fmt.Fprintln(cmd.Writer, "It is the first device with this password. Join the others in the same way.")
+		fmt.Fprintln(cmd.Writer, "It is the first one with this password. Join the others in the same way.")
 		return nil
 	}
 	fmt.Fprintln(cmd.Writer)
@@ -67,166 +66,142 @@ func newWorkerKey(ctx context.Context, cmd *cli.Command) error {
 	return nil
 }
 
-func hostName() string {
-	name, _ := os.Hostname()
-	name, _, _ = strings.Cut(name, ".")
-	return cmp.Or(name, "computer")
-}
-
 // openDevices connects to the relay as this computer.
-func openDevices(ctx context.Context) (*device.Device, *device.Client, error) {
+func openDevices(ctx context.Context) (*device.Client, error) {
 	d, err := device.Open()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	client, err := d.NewClient(ctx)
-	if err != nil {
-		return nil, nil, err
-	}
-	return d, client, nil
+	return d.NewClient(ctx)
 }
 
 func listDevices(ctx context.Context, cmd *cli.Command) error {
-	d, client, err := openDevices(ctx)
+	client, err := openDevices(ctx)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	online, offline := client.Online(ctx)
+	list, offline := server.ListEnvironments(ctx, client)
 	if errors.Is(offline, device.ErrRemoved) {
 		return offline
 	}
-	exchange(ctx, client, d, online)
-
 	table := tabwriter.NewWriter(cmd.Writer, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "NAME\tID\tKIND\tSTATE")
-	ids := d.Group.Devices()
-	slices.SortFunc(ids, func(a, b device.ID) int {
-		return cmp.Or(strings.Compare(d.NameOf(a), d.NameOf(b)), strings.Compare(string(a), string(b)))
-	})
-	for _, id := range ids {
-		role, _ := d.Group.Role(id)
-		kind, state := "computer", "offline"
-		switch role {
-		case device.ClientOnly:
-			kind, state = "client", "-"
-		case device.Worker:
-			kind = "worker"
-		case device.Enroll:
-			kind, state = "worker key", "-"
-		}
-		if slices.Contains(online, id) {
+	fmt.Fprintln(table, "NAME\tID\tKIND\tSTATE\tAGENTS")
+	for _, entry := range list {
+		state := "offline"
+		switch {
+		case entry.Online:
 			state = "online"
-		} else if offline != nil && state == "offline" {
+		case entry.Kind == "client" || entry.Kind == "key":
+			state = "-"
+		case offline != nil:
 			state = "unknown"
 		}
-		if id == d.ID && state == "online" {
-			state = "online, this one"
-		} else if id == d.ID {
+		if entry.This {
 			state = "this one"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", d.NameOf(id), id.Short(), kind, state)
+		var agents []string
+		for _, agent := range entry.Agents {
+			agents = append(agents, agent.ID)
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", entry.Name, device.ID(entry.ID).Short(), entry.Kind, state, strings.Join(agents, ", "))
 	}
 	return errors.Join(table.Flush(), offline)
 }
 
-// exchange tells devices what this one knows and returns those that heard it.
-func exchange(ctx context.Context, client *device.Client, d *device.Device, ids []device.ID) []device.ID {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	var mu sync.Mutex
-	var heard []device.ID
-	var calls sync.WaitGroup
-	for _, id := range ids {
-		if id == d.ID {
-			continue
-		}
-		calls.Go(func() {
-			if _, err := client.Exchange(ctx, id); err == nil {
-				mu.Lock()
-				heard = append(heard, id)
-				mu.Unlock()
-			}
-		})
+// reachDevice finds a device by name and makes sure that it is there.
+func reachDevice(ctx context.Context, client *device.Client, name string) (device.ID, error) {
+	d := client.Device()
+	online, err := client.Online(ctx)
+	if err != nil {
+		return "", err
 	}
-	calls.Wait()
-	return heard
+	client.Meet(ctx, online) // which tells the names
+	id, err := d.Find(name)
+	if err != nil {
+		return "", err
+	}
+	if id == d.ID {
+		return "", errors.New("that is this computer")
+	}
+	if !slices.Contains(online, id) {
+		return "", fmt.Errorf("%s is offline; run 'wingman host' or the desktop app there", d.NameOf(id))
+	}
+	return id, nil
 }
 
 func connectDevice(ctx context.Context, cmd *cli.Command) error {
-	d, client, err := openDevices(ctx)
+	client, err := openDevices(ctx)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	id, err := reachDevice(ctx, d, client, cmd.Args().First())
+	id, err := reachDevice(ctx, client, cmd.Args().First())
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Connected to %s (%s)\n", d.NameOf(id), id.Short())
+	fmt.Fprintf(os.Stderr, "Connected to %s (%s)\n", client.Device().NameOf(id), id.Short())
 	return server.ServeRemoteHost(ctx, cmd.Int("port"), cmd.String("token"), device.URL(id), client.Transport())
 }
 
 func removeDevice(ctx context.Context, cmd *cli.Command) error {
-	d, client, err := openDevices(ctx)
+	client, err := openDevices(ctx)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	online, relayErr := client.Online(ctx)
-	if errors.Is(relayErr, device.ErrRemoved) {
-		if !strings.EqualFold(cmd.Args().First(), d.Name) {
-			return relayErr
+	d, target := client.Device(), cmd.Args().First()
+	if online, err := client.Online(ctx); errors.Is(err, device.ErrRemoved) {
+		if !strings.EqualFold(target, d.Name) {
+			return err
 		}
-		return forgetGroup(cmd, d)
+		return forgetGroup(cmd, d.Forget())
+	} else {
+		client.Meet(ctx, online) // which tells the names
 	}
-	id, err := d.Find(cmd.Args().First())
+	id, err := d.Find(target)
 	if err != nil {
 		return err
 	}
 	name := d.NameOf(id)
-	removed, _ := d.Group.Role(id)
+	role, _ := d.Group.Role(id)
 	var password string
 	if id != d.ID {
 		if password, err = askPassword(ctx, cmd); err != nil {
 			return err
 		}
 	}
-	if err := d.Remove(id, password); err != nil {
-		return err
-	}
-	if relayErr == nil {
-		relayErr = client.Publish(ctx)
-	}
+	confirmed, untold, err := client.Remove(ctx, id, password)
 	if id == d.ID {
-		if err := forgetGroup(cmd, d); err != nil {
+		if err := forgetGroup(cmd, err); err != nil {
 			return err
 		}
-		if relayErr != nil {
-			return fmt.Errorf("the other devices were not told, so remove it there as well: %w", relayErr)
+		if untold != nil {
+			return fmt.Errorf("the others were not told, so remove it there as well: %w", untold)
 		}
 		return nil
 	}
+	if err != nil {
+		return err
+	}
 	fmt.Fprintf(cmd.Writer, "Removed %s.\n", name)
-	online = slices.DeleteFunc(online, func(id device.ID) bool { _, ok := d.Group.Role(id); return !ok })
-	heard := exchange(ctx, client, d, online)
 	var missing []device.ID
-	for _, id := range d.Group.Devices() {
-		if role, _ := d.Group.Role(id); (role == device.Control || role == device.Worker) && id != d.ID && !slices.Contains(heard, id) {
-			missing = append(missing, id)
+	for _, other := range d.Group.Devices() {
+		if role, _ := d.Group.Role(other); (role == device.Control || role == device.Worker) && other != d.ID && !slices.Contains(confirmed, other) {
+			missing = append(missing, other)
 		}
 	}
-	if len(heard) > 0 {
-		fmt.Fprintf(cmd.Writer, "Confirmed by %s.\n", deviceNames(d, heard))
+	if len(confirmed) > 0 {
+		fmt.Fprintf(cmd.Writer, "Confirmed by %s.\n", deviceNames(d, confirmed))
 	}
-	if len(missing) > 0 && (removed == device.Control || removed == device.ClientOnly) {
+	if len(missing) > 0 && (role == device.Control || role == device.ClientOnly) {
 		fmt.Fprintf(cmd.Writer, "Not confirmed by %s, which would let %s in until it hears of this.\n", deviceNames(d, missing), name)
 	}
-	return relayErr
+	return untold
 }
 
-func forgetGroup(cmd *cli.Command, d *device.Device) error {
-	if err := d.Forget(); err != nil {
+func forgetGroup(cmd *cli.Command, err error) error {
+	if err != nil {
 		return err
 	}
 	fmt.Fprintln(cmd.Writer, "This computer left, and its key is deleted.")
@@ -283,7 +258,7 @@ func remoteDevice() (d *device.Device, worker bool, err error) {
 		if err := os.Unsetenv(deviceKeyEnv); err != nil {
 			return nil, false, err
 		}
-		d, err = device.NewWorker(key, hostName())
+		d, err = device.NewWorker(key, server.ComputerName())
 		return d, true, err
 	}
 	d, err = device.Open()

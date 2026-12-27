@@ -30,8 +30,8 @@ const StateFile = "device.json"
 
 var (
 	ErrNoGroup = errors.New("this computer has not joined a relay; run 'wingman relay join'")
-	ErrRemoved = errors.New("this device was removed, or its key has expired")
-	ErrServing = errors.New("another Wingman on this computer already accepts the other devices")
+	ErrRemoved = errors.New("this environment was removed, or its key has expired")
+	ErrServing = errors.New("another Wingman on this computer already accepts the others")
 	errInGroup = errors.New("this computer has already joined; take it out with 'wingman relay remove' first")
 )
 
@@ -116,17 +116,19 @@ func parseRelay(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// cleanName keeps a name another device chose from controlling the terminal.
-func cleanName(name string) string {
-	name = strings.Map(func(r rune) rune {
+// Printable keeps text from another device from controlling the terminal.
+func Printable(text string, limit int) string {
+	text = strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return -1
 		}
 		return r
-	}, name)
-	runes := []rune(strings.TrimSpace(name))
-	return string(runes[:min(len(runes), 64)])
+	}, text)
+	runes := []rune(strings.TrimSpace(text))
+	return string(runes[:min(len(runes), limit)])
 }
+
+func cleanName(name string) string { return Printable(name, 64) }
 
 func create(saved state) (*Device, error) {
 	path, err := statePath()
@@ -287,11 +289,11 @@ func (d *Device) Find(name string) (ID, error) {
 	}
 	switch len(found) {
 	case 0:
-		return "", fmt.Errorf("no device %q (see 'wingman relay list')", name)
+		return "", fmt.Errorf("no environment %q (see 'wingman relay list')", name)
 	case 1:
 		return found[0], nil
 	}
-	return "", fmt.Errorf("%d devices are called %q; use the ID from 'wingman relay list'", len(found), name)
+	return "", fmt.Errorf("%d environments are called %q; use the ID from 'wingman relay list'", len(found), name)
 }
 
 // Remove takes a device out of the group. It needs the password, except for
