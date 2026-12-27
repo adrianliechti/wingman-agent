@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -18,128 +17,54 @@ import (
 	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/device"
 	"github.com/adrianliechti/wingman-agent/server"
+	"golang.org/x/term"
 )
 
 const deviceKeyEnv = "WINGMAN_DEVICE_KEY"
 
-func devicesCommand() *cli.Command {
-	name := cli.StringFlag{Name: "name", Usage: "Show this device to the others as `NAME`", DefaultText: "host name"}
-	return &cli.Command{
-		Name:         "devices",
-		Usage:        "Control Wingman on your other computers and containers",
-		Description:  "Without a command, list the devices. A device accepts control while 'wingman host --remote' runs on it.",
-		ValidateArgs: cli.ExactArgs(0),
-		Action:       listDevices,
-		Commands: []*cli.Command{
-			{
-				Name:  "init",
-				Usage: "Start a group with this computer as its first device",
-				Flags: []cli.Flag{
-					cli.StringFlag{Name: "relay", Usage: "Meet at the relay with this `URL`"},
-					name,
-				},
-				ValidateArgs: cli.ExactArgs(0),
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.String("relay") == "" {
-						return errors.New("--relay is required, such as https://relay.example.com")
-					}
-					d, recovery, err := device.Create(cmd.String("relay"), deviceName(cmd))
-					if err != nil {
-						return err
-					}
-					fmt.Fprintf(cmd.Writer, `Group         %s
-Recovery key  %s
-
-Save the recovery key in your password manager. It is shown only now, and it
-can remove any device, this one included.
-
-Start the relay:      wingman relay --group %s
-Add another computer: wingman devices invite
-`, d.Group.ID(), recovery, d.Group.ID())
-					return nil
-				},
-			},
-			{
-				Name:         "invite",
-				Usage:        "Print a link that adds one computer, and wait for it",
-				Description:  "The new computer can control your devices and add others. For a container, use 'wingman devices worker'.",
-				Flags:        []cli.Flag{cli.DurationFlag{Name: "valid", Value: 10 * time.Minute, Usage: "Stop waiting after `DURATION`"}},
-				ValidateArgs: cli.ExactArgs(0),
-				Action:       inviteDevice,
-			},
-			{
-				Name:         "join",
-				Usage:        "Add this computer with a link from 'wingman devices invite'",
-				ArgsUsage:    "LINK",
-				Flags:        []cli.Flag{name},
-				ValidateArgs: cli.ExactArgs(1),
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					d, err := device.Join(ctx, cmd.Args().First(), deviceName(cmd))
-					if err != nil {
-						return err
-					}
-					fmt.Fprintf(cmd.Writer, "Joined as %s. Run 'wingman devices' to see the others.\n", d.Name)
-					return nil
-				},
-			},
-			{
-				Name:        "worker",
-				Usage:       "Print a key for containers and cloud machines",
-				Description: "Pass it as " + deviceKeyEnv + " to 'wingman host'. Any number of machines can use one key. They can be controlled, and control nothing.",
-				Flags: []cli.Flag{
-					cli.StringFlag{Name: "name", Value: "worker", Usage: "Call the key `NAME`"},
-					cli.IntFlag{Name: "days", Value: 90, Usage: "Let the key expire after `N` days, or never with 0"},
-				},
-				ValidateArgs: cli.ExactArgs(0),
-				Action: func(ctx context.Context, cmd *cli.Command) error {
-					if cmd.Int("days") < 0 {
-						return errors.New("--days must not be negative")
-					}
-					d, err := device.Open()
-					if err != nil {
-						return err
-					}
-					key, err := d.NewWorkerKey(cmd.String("name"), time.Duration(cmd.Int("days"))*24*time.Hour)
-					if err != nil {
-						return err
-					}
-					fmt.Fprintln(cmd.Writer, key)
-					return nil
-				},
-			},
-			{
-				Name:         "connect",
-				Usage:        "Offer another device's agents to programs on this computer",
-				ArgsUsage:    "NAME",
-				Description:  "Opens a local Agent Host Protocol endpoint, for example for VS Code, that ends at the other device.",
-				Flags:        []cli.Flag{cli.Option[portNumber]{Name: "port", Usage: "Listen on local port `N`. If the default is busy, use a free port", DefaultText: strconv.Itoa(server.DefaultHostPort)}, cli.StringFlag{Name: "token", Usage: "Require clients to supply `TOKEN`", EnvVar: "WINGMAN_HOST_TOKEN"}},
-				ValidateArgs: cli.ExactArgs(1),
-				Action:       connectDevice,
-			},
-			{
-				Name:         "remove",
-				Usage:        "Take a device, and every device it added, out of the group",
-				ArgsUsage:    "NAME",
-				Flags:        []cli.Flag{cli.BoolFlag{Name: "recovery", Usage: "Ask for the recovery key, to remove a device that this one did not add"}},
-				ValidateArgs: cli.ExactArgs(1),
-				Action:       removeDevice,
-			},
-			{
-				Name:         "leave",
-				Usage:        "Take this computer out of the group and delete its key",
-				Flags:        []cli.Flag{cli.BoolFlag{Name: "force", Aliases: []string{"f"}, Usage: "Leave even if devices that this one added go with it"}},
-				ValidateArgs: cli.ExactArgs(0),
-				Action:       leaveGroup,
-			},
-		},
+func joinRelay(ctx context.Context, cmd *cli.Command) error {
+	password, err := askPassword(ctx, cmd)
+	if err != nil {
+		return err
 	}
+	role := device.Control
+	if cmd.Bool("client") {
+		role = device.ClientOnly
+	}
+	joined, err := device.Join(ctx, cmd.Args().First(), password, cmp.Or(cmd.String("name"), hostName()), role)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.Writer, "Joined as %s.\n", joined.Name)
+	if role == device.Control {
+		fmt.Fprintln(cmd.Writer, "Your other devices can use this computer while 'wingman host' runs on it.")
+	}
+	if len(joined.Group.Devices()) == 1 {
+		fmt.Fprintln(cmd.Writer, "It is the first device with this password. Join the others in the same way.")
+		return nil
+	}
+	fmt.Fprintln(cmd.Writer)
+	return listDevices(ctx, cmd)
 }
 
-func deviceName(cmd *cli.Command) string {
-	if name := cmd.String("name"); name != "" {
-		return name
+func newWorkerKey(ctx context.Context, cmd *cli.Command) error {
+	d, err := device.Open()
+	if err != nil {
+		return err
 	}
-	return hostName()
+	if cmd.Int("days") <= 0 {
+		return errors.New("--days must be positive")
+	}
+	password, err := askPassword(ctx, cmd)
+	if err != nil {
+		return err
+	}
+	key, err := d.NewWorkerKey(password, cmd.Args().First(), time.Duration(cmd.Int("days"))*24*time.Hour)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.Writer, key)
+	return nil
 }
 
 func hostName() string {
@@ -173,7 +98,6 @@ func listDevices(ctx context.Context, cmd *cli.Command) error {
 	}
 	exchange(ctx, client, d, online)
 
-	fmt.Fprintf(cmd.Writer, "Group %s\n\n", d.Group.ID())
 	table := tabwriter.NewWriter(cmd.Writer, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "NAME\tID\tKIND\tSTATE")
 	ids := d.Group.Devices()
@@ -184,6 +108,8 @@ func listDevices(ctx context.Context, cmd *cli.Command) error {
 		role, _ := d.Group.Role(id)
 		kind, state := "computer", "offline"
 		switch role {
+		case device.ClientOnly:
+			kind, state = "client", "-"
 		case device.Worker:
 			kind = "worker"
 		case device.Enroll:
@@ -191,7 +117,7 @@ func listDevices(ctx context.Context, cmd *cli.Command) error {
 		}
 		if slices.Contains(online, id) {
 			state = "online"
-		} else if offline != nil && role != device.Enroll {
+		} else if offline != nil && state == "offline" {
 			state = "unknown"
 		}
 		if id == d.ID && state == "online" {
@@ -227,34 +153,6 @@ func exchange(ctx context.Context, client *device.Client, d *device.Device, ids 
 	return heard
 }
 
-func inviteDevice(ctx context.Context, cmd *cli.Command) error {
-	d, err := device.Open()
-	if err != nil {
-		return err
-	}
-	valid := cmd.Duration("valid")
-	if valid <= 0 {
-		return errors.New("--valid must be positive")
-	}
-	waiting, cancel := context.WithTimeout(ctx, valid)
-	defer cancel()
-	invite, err := d.Invite(waiting)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(cmd.Writer, "On the other computer, run:\n\n  wingman devices join '%s'\n\n", invite.Link)
-	fmt.Fprintf(cmd.Writer, "The link works once, until %s. It gives full control: send it only to yourself.\nWaiting…\n", time.Now().Add(valid).Format("15:04"))
-	id, err := invite.Wait()
-	if waiting.Err() != nil && ctx.Err() == nil && id == "" {
-		return errors.New("nobody used the link in time")
-	}
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(cmd.Writer, "Added %s (%s).\n", d.NameOf(id), id.Short())
-	return nil
-}
-
 func connectDevice(ctx context.Context, cmd *cli.Command) error {
 	d, client, err := openDevices(ctx)
 	if err != nil {
@@ -272,7 +170,7 @@ func connectDevice(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	if !slices.Contains(online, id) {
-		return fmt.Errorf("%s is offline; run 'wingman host --remote' there", d.NameOf(id))
+		return fmt.Errorf("%s is offline; run 'wingman host' there", d.NameOf(id))
 	}
 	fmt.Fprintf(os.Stderr, "Connected to %s (%s)\n", d.NameOf(id), id.Short())
 	return server.ServeRemoteHost(ctx, cmd.Int("port"), cmd.String("token"), device.URL(id), client.Transport())
@@ -285,77 +183,62 @@ func removeDevice(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer client.Close()
 	online, relayErr := client.Online(ctx)
+	if errors.Is(relayErr, device.ErrRemoved) {
+		if !strings.EqualFold(cmd.Args().First(), d.Name) {
+			return relayErr
+		}
+		return forgetGroup(cmd, d)
+	}
 	id, err := d.Find(cmd.Args().First())
 	if err != nil {
 		return err
 	}
-	if id == d.ID {
-		return errors.New("this is the device itself; use 'wingman devices leave'")
-	}
-	var recovery string
-	if cmd.Bool("recovery") {
-		fmt.Fprint(os.Stderr, "Recovery key: ")
-		if recovery, err = readLine(cmd.Reader); err != nil {
+	name := d.NameOf(id)
+	removed, _ := d.Group.Role(id)
+	var password string
+	if id != d.ID {
+		if password, err = askPassword(ctx, cmd); err != nil {
 			return err
 		}
 	}
-	name, dependents := d.NameOf(id), d.Group.Dependents(id)
-	removed, _ := d.Group.Role(id)
-	if err := d.Remove(id, recovery); err != nil {
+	if err := d.Remove(id, password); err != nil {
 		return err
-	}
-	fmt.Fprintf(cmd.Writer, "Removed %s.\n", name)
-	if len(dependents) > 0 && removed == device.Enroll {
-		fmt.Fprintln(cmd.Writer, "Its workers stop.")
-	} else if len(dependents) > 0 {
-		fmt.Fprintf(cmd.Writer, "It had added %s, which must be added again.\n", deviceNames(d, dependents))
 	}
 	if relayErr == nil {
 		relayErr = client.Publish(ctx)
 	}
+	if id == d.ID {
+		if err := forgetGroup(cmd, d); err != nil {
+			return err
+		}
+		if relayErr != nil {
+			return fmt.Errorf("the other devices were not told, so remove it there as well: %w", relayErr)
+		}
+		return nil
+	}
+	fmt.Fprintf(cmd.Writer, "Removed %s.\n", name)
 	online = slices.DeleteFunc(online, func(id device.ID) bool { _, ok := d.Group.Role(id); return !ok })
 	heard := exchange(ctx, client, d, online)
 	var missing []device.ID
 	for _, id := range d.Group.Devices() {
-		if role, _ := d.Group.Role(id); role == device.Control && id != d.ID && !slices.Contains(heard, id) {
+		if role, _ := d.Group.Role(id); (role == device.Control || role == device.Worker) && id != d.ID && !slices.Contains(heard, id) {
 			missing = append(missing, id)
 		}
 	}
 	if len(heard) > 0 {
 		fmt.Fprintf(cmd.Writer, "Confirmed by %s.\n", deviceNames(d, heard))
 	}
-	if len(missing) > 0 && removed == device.Control {
-		fmt.Fprintf(cmd.Writer, "Not confirmed by %s. A device that accepts control lets %s in until it hears of this.\n", deviceNames(d, missing), name)
+	if len(missing) > 0 && (removed == device.Control || removed == device.ClientOnly) {
+		fmt.Fprintf(cmd.Writer, "Not confirmed by %s, which would let %s in until it hears of this.\n", deviceNames(d, missing), name)
 	}
 	return relayErr
 }
 
-func leaveGroup(ctx context.Context, cmd *cli.Command) error {
-	d, client, err := openDevices(ctx)
-	if err != nil {
-		return err
-	}
-	defer client.Close()
-	if dependents := d.Group.Dependents(d.ID); len(dependents) > 0 && !cmd.Bool("force") {
-		return fmt.Errorf("this device added %s, which would leave with it; use --force to go anyway", deviceNames(d, dependents))
-	}
-	_, relayErr := client.Online(ctx)
-	if errors.Is(relayErr, device.ErrRemoved) {
-		return d.Forget()
-	}
-	if err := d.Remove(d.ID, ""); err != nil {
-		return err
-	}
-	if relayErr == nil {
-		relayErr = client.Publish(ctx)
-	}
+func forgetGroup(cmd *cli.Command, d *device.Device) error {
 	if err := d.Forget(); err != nil {
 		return err
 	}
-	fmt.Fprintln(cmd.Writer, "Left the group and deleted this device's key.")
-	if relayErr != nil {
-		return fmt.Errorf("the other devices were not told, so remove it there as well: %w", relayErr)
-	}
+	fmt.Fprintln(cmd.Writer, "This computer left, and its key is deleted.")
 	return nil
 }
 
@@ -375,8 +258,35 @@ func readLine(in io.Reader) (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
-// remoteDevice is the identity under which a host accepts control, if any.
-func remoteDevice(remote bool) (d *device.Device, worker bool, err error) {
+// askPassword reads it from a terminal without showing it, or from a pipe.
+func askPassword(ctx context.Context, cmd *cli.Command) (string, error) {
+	in, ok := cmd.Reader.(*os.File)
+	if !ok || !term.IsTerminal(int(in.Fd())) {
+		return readLine(cmd.Reader)
+	}
+	before, err := term.GetState(int(in.Fd()))
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = term.Restore(int(in.Fd()), before) }()
+	fmt.Fprint(os.Stderr, "Password: ")
+	defer fmt.Fprintln(os.Stderr)
+	type result struct {
+		text []byte
+		err  error
+	}
+	answer := make(chan result, 1)
+	go func() { text, err := term.ReadPassword(int(in.Fd())); answer <- result{text, err} }()
+	select {
+	case r := <-answer:
+		return string(r.text), r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// remoteDevice is the identity under which others may use this host, if any.
+func remoteDevice() (d *device.Device, worker bool, err error) {
 	if key := os.Getenv(deviceKeyEnv); key != "" {
 		// Agents and their commands inherit the environment.
 		if err := os.Unsetenv(deviceKeyEnv); err != nil {
@@ -385,9 +295,15 @@ func remoteDevice(remote bool) (d *device.Device, worker bool, err error) {
 		d, err = device.NewWorker(key, hostName())
 		return d, true, err
 	}
-	if !remote {
+	d, err = device.Open()
+	if errors.Is(err, device.ErrNoGroup) {
 		return nil, false, nil
 	}
-	d, err = device.Open()
-	return d, false, err
+	if err != nil {
+		return nil, false, err
+	}
+	if role, ok := d.Group.Role(d.ID); ok && role != device.Control {
+		return nil, false, nil
+	}
+	return d, false, nil
 }

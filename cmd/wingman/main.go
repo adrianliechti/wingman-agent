@@ -47,7 +47,6 @@ func command() cli.Command {
 			extractCommand(),
 			serverCommand(),
 			hostCommand(),
-			devicesCommand(),
 			relayCommand(),
 			worktreeCommand(),
 		},

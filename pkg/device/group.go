@@ -37,13 +37,17 @@ func (id ID) Short() string { return string(id[:min(len(id), 8)]) }
 type Role string
 
 const (
-	// Control may open connections to other devices and add devices.
+	// Control may use the other devices and be used by them.
 	Control Role = "control"
+	// ClientOnly may use the other devices, which cannot use it.
+	ClientOnly Role = "client"
 	// Enroll is a key that may only add workers.
 	Enroll Role = "enroll"
-	// Worker can only be controlled.
+	// Worker can only be used.
 	Worker Role = "worker"
 )
+
+func (r Role) controls() bool { return r == Control || r == ClientOnly }
 
 const (
 	opAdd    = "add"
@@ -53,7 +57,6 @@ const (
 	acceptContext = "wingman-device-v1 accept\x00"
 
 	maxMembers = 1024
-	maxDepth   = 32
 )
 
 // Statement adds a device to a group or removes it.
@@ -67,7 +70,7 @@ type Statement struct {
 }
 
 // Signed carries the exact bytes that were signed. The device accepts its own
-// add, so that nobody can take over a device that another one added.
+// add, so that a worker key cannot spoil a device by adding it again.
 type Signed struct {
 	Statement []byte `json:"statement"`
 	Signature []byte `json:"signature"`
@@ -106,8 +109,8 @@ type member struct {
 	signed    Signed
 }
 
-// Group is a set of statements. Its ID is the key that signs the first device.
-// Merging is set union, so the order in which statements arrive has no effect.
+// Group is a set of statements. Its ID is the public half of the key that
+// follows from the password and signs every device except workers. Merging is set union, so the order in which statements arrive has no effect.
 type Group struct {
 	id ID
 
@@ -115,11 +118,11 @@ type Group struct {
 	// A device accepts one add. Two different ones prove that it cheats; both
 	// are kept, so that every device learns of it.
 	adds    map[ID][]member
-	removes map[ID]map[ID]Signed // by device, then signer
+	removes map[ID]Signed
 }
 
 func newGroup(id ID) *Group {
-	return &Group{id: id, adds: map[ID][]member{}, removes: map[ID]map[ID]Signed{}}
+	return &Group{id: id, adds: map[ID][]member{}, removes: map[ID]Signed{}}
 }
 
 func (g *Group) ID() ID { return g.id }
@@ -131,7 +134,7 @@ func (g *Group) Merge(list []Signed) bool {
 	changed := false
 	// A signer has to be known before what it signed.
 	pending := slices.Clone(list)
-	for range maxDepth {
+	for {
 		before := len(pending)
 		pending = slices.DeleteFunc(pending, func(s Signed) bool {
 			known, added := g.acceptLocked(s)
@@ -148,23 +151,30 @@ func (g *Group) Merge(list []Signed) bool {
 // acceptLocked reports whether the statement is settled and whether it was new.
 func (g *Group) acceptLocked(s Signed) (known, added bool) {
 	st, err := s.decode()
-	if err != nil || st.Group != g.id {
+	if err != nil || st.Group != g.id || st.Device == g.id {
 		return true, false
 	}
-	signer := g.adds[st.By]
-	if st.By != g.id && len(signer) == 0 {
-		return false, false
-	}
+	current := g.adds[st.Device]
 	switch st.Op {
 	case opAdd:
-		if st.Role != Control && st.Role != Enroll && st.Role != Worker || st.Device == g.id {
-			return true, false
+		limit := maxMembers
+		if st.By == g.id {
+			if !st.Role.controls() && st.Role != Enroll {
+				return true, false
+			}
+		} else {
+			if len(g.adds[st.By]) == 0 {
+				return false, false
+			}
+			if st.Role != Worker || !g.enrollsLocked(st.By) {
+				return true, false
+			}
+			limit /= 2 // workers must not keep computers out
 		}
-		current := g.adds[st.Device]
 		if len(current) == 2 || slices.ContainsFunc(current, func(m member) bool { return m.statement == st }) {
 			return true, false
 		}
-		if len(current) == 0 && len(g.adds) >= maxMembers {
+		if len(current) == 0 && len(g.adds) >= limit {
 			return true, false
 		}
 		if !verify(st.By, signContext, s.Statement, s.Signature) || !verify(st.Device, acceptContext, s.Statement, s.Accepted) {
@@ -173,80 +183,52 @@ func (g *Group) acceptLocked(s Signed) (known, added bool) {
 		g.adds[st.Device] = append(current, member{st, s})
 		return true, true
 	case opRemove:
-		if st.Role != "" || st.Expires != 0 {
+		if st.Role != "" || st.Expires != 0 || st.By != g.id && st.By != st.Device {
 			return true, false
 		}
-		if len(g.adds[st.Device]) == 0 {
+		if len(current) == 0 {
 			return false, false
 		}
-		if _, ok := g.removes[st.Device][st.By]; ok || !verify(st.By, signContext, s.Statement, s.Signature) {
+		if _, ok := g.removes[st.Device]; ok || !verify(st.By, signContext, s.Statement, s.Signature) {
 			return true, false
 		}
-		if g.removes[st.Device] == nil {
-			g.removes[st.Device] = map[ID]Signed{}
-		}
-		g.removes[st.Device][st.By] = s
+		g.removes[st.Device] = s
 		return true, true
 	}
 	return true, false
+}
+
+func (g *Group) enrollsLocked(id ID) bool {
+	return slices.ContainsFunc(g.adds[id], func(m member) bool { return m.statement.Role == Enroll })
 }
 
 // Role returns what a device may do now, or false if the group does not trust it.
 func (g *Group) Role(id ID) (Role, bool) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	path, ok := g.pathLocked(id)
-	if !ok {
+	return g.roleLocked(id)
+}
+
+func (g *Group) roleLocked(id ID) (Role, bool) {
+	adds := g.adds[id]
+	if _, removed := g.removes[id]; removed || len(adds) != 1 {
 		return "", false
 	}
-	return g.adds[path[0]][0].statement.Role, true
+	st := adds[0].statement
+	if st.Expires != 0 && time.Now().Unix() >= st.Expires {
+		return "", false
+	}
+	if st.By == g.id {
+		return st.Role, true
+	}
+	// Only the group's key signs worker keys, so this ends here.
+	if signer, ok := g.roleLocked(st.By); !ok || signer != Enroll {
+		return "", false
+	}
+	return Worker, true
 }
 
-// pathLocked walks from a device over who added it up to the group's key.
-func (g *Group) pathLocked(id ID) ([]ID, bool) {
-	now := time.Now().Unix()
-	var path []ID
-	var role Role
-	for current := id; current != g.id; {
-		adds := g.adds[current]
-		if len(adds) != 1 || len(path) == maxDepth {
-			return nil, false
-		}
-		st := adds[0].statement
-		if st.Expires != 0 && now >= st.Expires {
-			return nil, false
-		}
-		if len(path) == 0 {
-			role = st.Role
-		} else if st.Role != Control && !(st.Role == Enroll && role == Worker && len(path) == 1) {
-			return nil, false
-		}
-		path = append(path, current)
-		current = st.By
-	}
-	if len(path) == 0 {
-		return nil, false
-	}
-	path = append(path, g.id)
-	for i, device := range path[:len(path)-1] {
-		for _, senior := range path[i:] {
-			if _, removed := g.removes[device][senior]; removed {
-				return nil, false
-			}
-		}
-	}
-	return path, true
-}
-
-// MayRemove reports whether a removal that by signs has an effect on the device.
-func (g *Group) MayRemove(by, device ID) bool {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	path, ok := g.pathLocked(device)
-	return ok && slices.Contains(path, by)
-}
-
-// AddedBy returns the device that added a trusted one.
+// AddedBy returns who signed a device's add.
 func (g *Group) AddedBy(id ID) ID {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -256,27 +238,13 @@ func (g *Group) AddedBy(id ID) ID {
 	return ""
 }
 
-// Dependents lists the devices that lose their trust with this one.
-func (g *Group) Dependents(id ID) []ID {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	var ids []ID
-	for other := range g.adds {
-		if path, ok := g.pathLocked(other); ok && other != id && slices.Contains(path, id) {
-			ids = append(ids, other)
-		}
-	}
-	slices.Sort(ids)
-	return ids
-}
-
 // Devices lists the trusted devices.
 func (g *Group) Devices() []ID {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	var ids []ID
 	for id := range g.adds {
-		if _, ok := g.pathLocked(id); ok {
+		if _, ok := g.roleLocked(id); ok {
 			ids = append(ids, id)
 		}
 	}
@@ -297,24 +265,9 @@ func (g *Group) Statements(enrolled bool) []Signed {
 		for _, m := range adds {
 			list = append(list, m.signed)
 		}
-		for _, s := range g.removes[id] {
+		if s, ok := g.removes[id]; ok {
 			list = append(list, s)
 		}
-	}
-	return list
-}
-
-// chain returns the adds that lead to a device.
-func (g *Group) chain(id ID) []Signed {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	path, ok := g.pathLocked(id)
-	if !ok {
-		return nil
-	}
-	var list []Signed
-	for _, device := range path[:len(path)-1] {
-		list = append(list, g.adds[device][0].signed)
 	}
 	return list
 }
@@ -324,17 +277,14 @@ func (g *Group) history(id ID) []Signed {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	var list []Signed
-	for range maxDepth {
-		if len(g.adds[id]) == 0 {
-			break
-		}
-		for _, m := range g.adds[id] {
+	for adds := g.adds[id]; len(adds) > 0; adds = g.adds[id] {
+		for _, m := range adds {
 			list = append(list, m.signed)
 		}
-		for _, s := range g.removes[id] {
+		if s, ok := g.removes[id]; ok {
 			list = append(list, s)
 		}
-		id = g.adds[id][0].statement.By
+		id = adds[0].statement.By
 	}
 	return list
 }
@@ -348,11 +298,7 @@ func (g *Group) Enrolled(id ID) bool {
 
 func (g *Group) enrolledLocked(id ID) bool {
 	adds := g.adds[id]
-	if len(adds) == 0 {
-		return false
-	}
-	signer := g.adds[adds[0].statement.By]
-	return len(signer) > 0 && signer[0].statement.Role == Enroll
+	return len(adds) > 0 && adds[0].statement.Role == Worker
 }
 
 // forgetEnrolled drops the enrolled workers that keep does not name.

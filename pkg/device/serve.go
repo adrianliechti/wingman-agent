@@ -43,7 +43,7 @@ func (d *Device) hear(from ID, info Info) error {
 		return err
 	}
 	names := map[ID]string{}
-	if role, _ := d.Group.Role(from); role == Control {
+	if role, _ := d.Group.Role(from); role.controls() {
 		for id, name := range info.Names {
 			if _, known := d.Group.Role(id); known && id != d.ID && d.NameOf(id) == id.Short() {
 				names[id] = name
@@ -84,6 +84,9 @@ func (c *Client) Exchange(ctx context.Context, id ID) (Info, error) {
 // or the group removes this device. status hears nil for each connection to
 // the relay and the error that ended it.
 func (d *Device) Serve(ctx context.Context, handler http.Handler, status func(error)) error {
+	if role, _ := d.Group.Role(d.ID); role == ClientOnly {
+		return errors.New("this computer joined as a client, so others cannot use it")
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	h := &host{device: d, handler: handler, ctx: ctx, accept: make(chan net.Conn), slots: make(chan struct{}, maxHostConns), live: map[*hostConn]ID{}}
@@ -180,7 +183,7 @@ func (c *hostConn) Close() error {
 
 func (h *host) allowed(id ID) bool {
 	role, ok := h.device.Group.Role(id)
-	return ok && role == Control
+	return ok && role.controls()
 }
 
 func (h *host) open(circuit string) {

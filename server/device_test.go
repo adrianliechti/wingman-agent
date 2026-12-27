@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,30 +16,17 @@ import (
 // deviceTestPair returns two computers of one group with their own state.
 func deviceTestPair(t *testing.T) (home, office *device.Device) {
 	t.Helper()
-	var relay atomic.Pointer[device.Relay]
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { relay.Load().ServeHTTP(w, r) }))
+	relay := device.NewRelay()
+	front := httptest.NewServer(relay)
+	t.Cleanup(func() { relay.Close(); front.Close() })
+	password := device.NewPassword()
 	homeDir := testenv.WingmanHome(t)
-	home, _, err := device.Create(front.URL, "home")
+	home, err := device.Join(t.Context(), front.URL, password, "home", device.Control)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := device.NewRelay([]device.ID{home.Group.ID()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	relay.Store(r)
-	t.Cleanup(func() { r.Close(); front.Close() })
-	invite, err := home.Invite(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	waited := make(chan error, 1)
-	go func() { _, err := invite.Wait(); waited <- err }()
 	testenv.WingmanHome(t)
-	if office, err = device.Join(t.Context(), invite.Link, "office"); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-waited; err != nil {
+	if office, err = device.Join(t.Context(), front.URL, password, "office", device.Control); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("WINGMAN_HOME", homeDir)

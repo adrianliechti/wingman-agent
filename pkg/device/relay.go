@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -18,15 +17,16 @@ import (
 
 const (
 	circuitWait      = 10 * time.Second
+	maxGroups        = 1024
 	maxGroupSessions = 256
 	maxGroupCircuits = 512
 )
 
 var errCrowded = errors.New("too many connections")
 
-// Relay introduces the devices of its groups and copies the encrypted bytes
-// between them. It keeps nothing: group IDs are public, and devices bring the
-// statements that show who belongs to the group.
+// Relay introduces the devices of a group and copies the encrypted bytes
+// between them. It keeps nothing: devices bring the statements that show who
+// belongs to which group, and any group may use it.
 type Relay struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -35,13 +35,13 @@ type Relay struct {
 	mu       sync.Mutex
 	groups   map[ID]*relayGroup
 	circuits map[string]*relayCircuit
-	pairings map[string]*relaySession
 }
 
 type relayGroup struct {
 	members  *Group
 	sessions map[*relaySession]struct{}
 	circuits int
+	idle     time.Time // since when no device is connected
 }
 
 type relaySession struct {
@@ -67,25 +67,15 @@ type relayCircuit struct {
 	done   chan struct{}
 }
 
-func NewRelay(groups []ID) (*Relay, error) {
-	r := &Relay{mux: http.NewServeMux(), groups: map[ID]*relayGroup{}, circuits: map[string]*relayCircuit{}, pairings: map[string]*relaySession{}}
-	for _, id := range groups {
-		if _, err := id.publicKey(); err != nil {
-			return nil, fmt.Errorf("invalid group ID %q", id)
-		}
-		r.groups[id] = &relayGroup{members: newGroup(id), sessions: map[*relaySession]struct{}{}}
-	}
-	if len(r.groups) == 0 {
-		return nil, errors.New("the relay needs the ID of at least one group")
-	}
+func NewRelay() *Relay {
+	r := &Relay{mux: http.NewServeMux(), groups: map[ID]*relayGroup{}, circuits: map[string]*relayCircuit{}}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.mux.HandleFunc("GET "+connectPath, r.handleConnect)
 	r.mux.HandleFunc("GET "+circuitPath+"{id}", r.handleCircuit)
-	r.mux.HandleFunc("GET "+pairPath+"{id}", r.handlePair)
 	r.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintln(w, "Wingman relay. Use an invitation link with 'wingman devices join'.")
+		_, _ = fmt.Fprintln(w, "Wingman relay. Pass this address to 'wingman relay join' on your computers.")
 	})
-	return r, nil
+	return r
 }
 
 func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.mux.ServeHTTP(w, req) }
@@ -143,12 +133,14 @@ func (r *Relay) login(ctx context.Context, ws *websocket.Conn, host string) (*re
 	if err := wsjson.Read(ctx, ws, &hello); err != nil || hello.Type != typeHello {
 		return nil, errors.New("hello expected")
 	}
-	group := r.groups[hello.Group]
-	if group == nil {
-		return nil, errors.New("this relay does not serve the device's group")
-	}
 	if !verify(hello.Device, helloContext, helloData(host, hello.Listen, nonce), hello.Signature) {
 		return nil, errors.New("invalid signature; the gateway must keep the Host header")
+	}
+	r.mu.Lock()
+	group := r.groups[hello.Group]
+	r.mu.Unlock()
+	if group == nil {
+		group = &relayGroup{members: newGroup(hello.Group), sessions: map[*relaySession]struct{}{}}
 	}
 	// Verify signatures here, outside the relay's lock.
 	group.members.Merge(hello.Statements)
@@ -158,6 +150,10 @@ func (r *Relay) login(ctx context.Context, ws *websocket.Conn, host string) (*re
 func (r *Relay) register(s *relaySession) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	id := s.group.members.ID()
+	if current := r.groups[id]; current != nil {
+		s.group = current
+	}
 	// A worker's own add is forgotten while it is not registered.
 	s.group.members.Merge(s.statements)
 	s.statements = nil
@@ -166,9 +162,10 @@ func (r *Relay) register(s *relaySession) error {
 		r.changedLocked(s.group)
 		return ErrRemoved
 	}
-	if len(s.group.sessions) >= maxGroupSessions {
+	if len(s.group.sessions) >= maxGroupSessions || r.groups[id] == nil && !r.makeRoomLocked() {
 		return errCrowded
 	}
+	r.groups[id] = s.group
 	for other := range s.group.sessions {
 		if s.listen && other.listen && other.device == s.device {
 			delete(s.group.sessions, other)
@@ -184,12 +181,29 @@ func (r *Relay) unregister(s *relaySession) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(s.group.sessions, s)
-	for id, owner := range r.pairings {
-		if owner == s {
-			delete(r.pairings, id)
+	r.changedLocked(s.group)
+	if len(s.group.sessions) == 0 {
+		s.group.idle = time.Now()
+	}
+}
+
+// makeRoomLocked forgets the group that has been idle for longest if the relay
+// is full. Its devices bring their statements again.
+func (r *Relay) makeRoomLocked() bool {
+	if len(r.groups) < maxGroups {
+		return true
+	}
+	var oldest *relayGroup
+	for _, group := range r.groups {
+		if len(group.sessions) == 0 && (oldest == nil || group.idle.Before(oldest.idle)) {
+			oldest = group
 		}
 	}
-	r.changedLocked(s.group)
+	if oldest == nil {
+		return false
+	}
+	delete(r.groups, oldest.members.ID())
+	return true
 }
 
 func (r *Relay) changed(group *relayGroup) {
@@ -241,7 +255,15 @@ func (r *Relay) write(s *relaySession) {
 			s.refuse(context.Cause(s.ctx))
 			return
 		case m := <-s.out:
-			err = s.write(m)
+			// A device must know another before it is asked to let it in.
+			select {
+			case <-s.peers:
+				err = s.write(r.peersMessage(s.group))
+			default:
+			}
+			if err == nil {
+				err = s.write(m)
+			}
 		case <-s.peers:
 			err = s.write(r.peersMessage(s.group))
 		case <-ticker.C:
@@ -294,34 +316,11 @@ func (r *Relay) handle(s *relaySession, m message) {
 			answer.Error = err.Error()
 		}
 		s.send(answer)
-	case typePairing:
-		answer := message{Type: typePairing, Ref: m.Ref}
-		if role, _ := s.group.members.Role(s.device); role != Control {
-			answer.Error = "this device may not add others"
-		} else if !r.openPairing(s, m.Circuit) {
-			answer.Error = "the pairing point is not available"
-		}
-		s.send(answer)
 	}
-}
-
-func (r *Relay) openPairing(s *relaySession, id string) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(id) != 32 || r.pairings[id] != nil {
-		return false
-	}
-	for _, owner := range r.pairings {
-		if owner == s {
-			return false
-		}
-	}
-	r.pairings[id] = s
-	return true
 }
 
 func (r *Relay) dial(from *relaySession, to ID) (string, error) {
-	if role, _ := from.group.members.Role(from.device); role != Control {
+	if role, _ := from.group.members.Role(from.device); !role.controls() {
 		return "", errors.New("this device may not control others")
 	}
 	r.mu.Lock()
@@ -365,22 +364,6 @@ func (r *Relay) closeLocked(c *relayCircuit) {
 
 func (r *Relay) handleCircuit(w http.ResponseWriter, req *http.Request) {
 	r.join(w, req, req.PathValue("id"))
-}
-
-func (r *Relay) handlePair(w http.ResponseWriter, req *http.Request) {
-	r.mu.Lock()
-	inviter := r.pairings[req.PathValue("id")]
-	var id string
-	var err error
-	if inviter != nil {
-		id, err = r.introduceLocked(inviter)
-	}
-	r.mu.Unlock()
-	if inviter == nil || err != nil {
-		http.Error(w, "no such invitation", http.StatusNotFound)
-		return
-	}
-	r.join(w, req, id)
 }
 
 func (r *Relay) join(w http.ResponseWriter, req *http.Request, id string) {
@@ -475,11 +458,4 @@ func (r *Relay) ListenAndServe(ctx context.Context, port int) error {
 		return err
 	}
 	return nil
-}
-
-// ParseID accepts an ID as a user pastes it.
-func ParseID(text string) (ID, error) {
-	id := ID(strings.ToLower(strings.TrimSpace(text)))
-	_, err := id.publicKey()
-	return id, err
 }

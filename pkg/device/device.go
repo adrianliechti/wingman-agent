@@ -29,9 +29,9 @@ import (
 const StateFile = "device.json"
 
 var (
-	ErrNoGroup = errors.New("this device belongs to no group; run 'wingman devices init' or 'wingman devices join'")
-	ErrRemoved = errors.New("this device is not, or no longer, part of its group")
-	errInGroup = errors.New("this device already belongs to a group; run 'wingman devices leave' first")
+	ErrNoGroup = errors.New("this computer has not joined a relay; run 'wingman relay join'")
+	ErrRemoved = errors.New("this device was removed, or its key has expired")
+	errInGroup = errors.New("this computer has already joined; take it out with 'wingman relay remove' first")
 )
 
 type state struct {
@@ -125,28 +125,6 @@ func cleanName(name string) string {
 	}, name)
 	runes := []rune(strings.TrimSpace(name))
 	return string(runes[:min(len(runes), 64)])
-}
-
-// Create starts a group with this machine as its first device. The recovery
-// key can add and remove any device; it is returned and kept nowhere.
-func Create(relay, name string) (*Device, string, error) {
-	_, root, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, "", err
-	}
-	_, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, "", err
-	}
-	signed, err := signAdd(root, key, Statement{Group: idOf(root), Role: Control})
-	if err != nil {
-		return nil, "", err
-	}
-	d, err := create(state{Key: key.Seed(), Name: name, Relay: relay, Group: idOf(root), Statements: []Signed{signed}})
-	if err != nil {
-		return nil, "", err
-	}
-	return d, strings.ToLower(encoding.EncodeToString(root.Seed())), nil
 }
 
 func create(saved state) (*Device, error) {
@@ -295,37 +273,39 @@ func (d *Device) Find(name string) (ID, error) {
 	}
 	switch len(found) {
 	case 0:
-		return "", fmt.Errorf("no device %q (see 'wingman devices')", name)
+		return "", fmt.Errorf("no device %q (see 'wingman relay list')", name)
 	case 1:
 		return found[0], nil
 	}
-	return "", fmt.Errorf("%d devices are called %q; use the ID from 'wingman devices'", len(found), name)
+	return "", fmt.Errorf("%d devices are called %q; use the ID from 'wingman relay list'", len(found), name)
 }
 
-// Remove takes a device, and everything it added, out of the group. Without
-// the recovery key it only works for devices this one added.
-func (d *Device) Remove(id ID, recovery string) error {
+// Remove takes a device out of the group. It needs the password, except for
+// this device itself.
+func (d *Device) Remove(id ID, password string) error {
 	if d.Group.Enrolled(id) {
 		return fmt.Errorf("a key added this worker; remove %q to remove all of its workers", d.NameOf(d.Group.AddedBy(id)))
 	}
 	key := d.key
-	if recovery != "" {
-		seed, err := encoding.DecodeString(strings.ToUpper(strings.TrimSpace(recovery)))
-		if err != nil || len(seed) != ed25519.SeedSize {
-			return errors.New("invalid recovery key")
+	if id != d.ID {
+		var err error
+		if key, err = d.groupKey(password); err != nil {
+			return err
 		}
-		if key = ed25519.NewKeyFromSeed(seed); idOf(key) != d.Group.ID() {
-			return errors.New("the recovery key belongs to another group")
-		}
-	}
-	if !d.Group.MayRemove(idOf(key), id) {
-		return fmt.Errorf("%s was added by %s; remove it there, or pass the recovery key", d.NameOf(id), d.NameOf(d.Group.AddedBy(id)))
 	}
 	signed, err := signStatement(key, Statement{Op: opRemove, Group: d.Group.ID(), Device: id, By: idOf(key)})
 	if err != nil {
 		return err
 	}
 	return d.learn([]Signed{signed})
+}
+
+func (d *Device) groupKey(password string) (ed25519.PrivateKey, error) {
+	key, err := groupKey(password)
+	if err == nil && idOf(key) != d.Group.ID() {
+		err = errors.New("this computer joined with another password")
+	}
+	return key, err
 }
 
 // Forget deletes this machine's key.
@@ -335,16 +315,16 @@ func (d *Device) Forget() error {
 
 // NewWorkerKey returns a value for WINGMAN_DEVICE_KEY. Whoever holds it can
 // add workers to the group, and nothing else.
-func (d *Device) NewWorkerKey(name string, valid time.Duration) (string, error) {
+func (d *Device) NewWorkerKey(password, name string, valid time.Duration) (string, error) {
+	root, err := d.groupKey(password)
+	if err != nil {
+		return "", err
+	}
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", err
 	}
-	st := Statement{Group: d.Group.ID(), Role: Enroll}
-	if valid > 0 {
-		st.Expires = time.Now().Add(valid).Unix()
-	}
-	signed, err := signAdd(d.key, key, st)
+	signed, err := signAdd(root, key, Statement{Group: d.Group.ID(), Role: Enroll, Expires: time.Now().Add(valid).Unix()})
 	if err != nil {
 		return "", err
 	}
@@ -354,11 +334,7 @@ func (d *Device) NewWorkerKey(name string, valid time.Duration) (string, error) 
 	if err := d.setNames(map[ID]string{idOf(key): name}); err != nil {
 		return "", err
 	}
-	chain := d.Group.chain(idOf(key))
-	if chain == nil {
-		return "", ErrRemoved
-	}
-	data, err := json.Marshal(state{Key: key.Seed(), Relay: d.relay.String(), Group: d.Group.ID(), Statements: chain})
+	data, err := json.Marshal(state{Key: key.Seed(), Relay: d.relay.String(), Group: d.Group.ID(), Statements: []Signed{signed}})
 	if err != nil {
 		return "", err
 	}

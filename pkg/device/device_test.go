@@ -22,34 +22,27 @@ import (
 	"github.com/coder/websocket"
 )
 
-// lateRelay has an address before the group that it serves exists.
-type lateRelay struct {
+// testRelay keeps its address when it restarts.
+type testRelay struct {
 	mu    sync.Mutex
 	relay *Relay
 	url   string
 	seen  *recorder
 }
 
-func (l *lateRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (l *testRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	relay := l.relay
 	l.mu.Unlock()
 	relay.ServeHTTP(w, r)
 }
 
-func (l *lateRelay) serve(t *testing.T, groups ...ID) {
-	t.Helper()
-	relay, err := NewRelay(groups)
-	if err != nil {
-		t.Fatal(err)
-	}
+func (l *testRelay) restart() {
 	l.mu.Lock()
 	previous := l.relay
-	l.relay = relay
+	l.relay = NewRelay()
 	l.mu.Unlock()
-	if previous != nil {
-		previous.Close()
-	}
+	previous.Close()
 }
 
 // recorder keeps what each of a server's sockets receives.
@@ -114,9 +107,9 @@ func (r *recorder) payloads() []byte {
 	return all
 }
 
-func startRelay(t *testing.T) *lateRelay {
+func startRelay(t *testing.T) *testRelay {
 	t.Helper()
-	l := &lateRelay{}
+	l := &testRelay{relay: NewRelay()}
 	server := httptest.NewUnstartedServer(l)
 	l.seen = &recorder{Listener: server.Listener}
 	server.Listener = l.seen
@@ -124,9 +117,7 @@ func startRelay(t *testing.T) *lateRelay {
 	l.url = server.URL
 	t.Cleanup(func() {
 		l.mu.Lock()
-		if l.relay != nil {
-			l.relay.Close()
-		}
+		l.relay.Close()
 		l.mu.Unlock()
 		server.Close()
 	})
@@ -211,49 +202,31 @@ func eventually(t *testing.T, what string, check func() bool) {
 }
 
 // pair makes a group of two computers, each with its own state directory.
-func pair(t *testing.T) (relay *lateRelay, home, office *Device, recovery string) {
+func pair(t *testing.T) (relay *testRelay, home, office *Device, password string) {
 	t.Helper()
-	relay = startRelay(t)
-	testenv.WingmanHome(t)
-	home, recovery, err := Create(relay.url, "home")
-	if err != nil {
-		t.Fatal(err)
-	}
-	relay.serve(t, home.Group.ID())
-	return relay, home, join(t, home, "office"), recovery
+	relay, password = startRelay(t), NewPassword()
+	return relay, join(t, relay, password, "home", Control), join(t, relay, password, "office", Control), password
 }
 
-func join(t *testing.T, inviter *Device, name string) *Device {
+func join(t *testing.T, relay *testRelay, password, name string, role Role) *Device {
 	t.Helper()
-	invite, err := inviter.Invite(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	added := make(chan ID, 1)
-	go func() {
-		id, err := invite.Wait()
-		if err != nil {
-			t.Error(err)
-		}
-		added <- id
-	}()
 	testenv.WingmanHome(t)
-	d, err := Join(t.Context(), invite.Link, name)
+	d, err := Join(t.Context(), relay.url, password, name, role)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if id := <-added; id != d.ID {
-		t.Fatalf("the inviter added %q, not %q", id, d.ID)
 	}
 	return d
 }
 
 func TestControlAnotherComputer(t *testing.T) {
-	relay, home, office, _ := pair(t)
+	relay, home, office, password := pair(t)
 	serve(t, home)
 	c := client(t, office)
+	if _, err := c.Exchange(t.Context(), home.ID); err != nil {
+		t.Fatal(err)
+	}
 	if office.NameOf(home.ID) != "home" || home.NameOf(office.ID) != "office" {
-		t.Fatalf("names after pairing: %q and %q", office.NameOf(home.ID), home.NameOf(office.ID))
+		t.Fatalf("names: %q and %q", office.NameOf(home.ID), home.NameOf(office.ID))
 	}
 	if got, err := get(c, home.ID, "/hello"); err != nil || got != "HTTP/2.0" {
 		t.Fatalf("%q, %v", got, err)
@@ -286,17 +259,17 @@ func TestControlAnotherComputer(t *testing.T) {
 	if !bytes.Contains(seen, []byte(`"device":"`+string(home.ID)+`"`)) {
 		t.Fatal("the recording does not even show what the relay may read")
 	}
-	for _, secret := range []string{"PLAINTEXT-MARKER", "/echo", "/hello", `"office"`, `"home"`} {
+	for _, secret := range []string{"PLAINTEXT-MARKER", "/echo", "/hello", `"office"`, `"home"`, password, strings.ReplaceAll(password, "-", "")} {
 		if bytes.Contains(seen, []byte(secret)) {
 			t.Errorf("the relay saw %s", secret)
 		}
 	}
 }
 
-func TestOnlyControlDevicesGetIn(t *testing.T) {
-	_, home, office, _ := pair(t)
+func TestWorkersControlNothing(t *testing.T) {
+	_, home, office, password := pair(t)
 	serve(t, office)
-	key, err := home.NewWorkerKey("ci", time.Hour)
+	key, err := home.NewWorkerKey(password, "ci", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,13 +294,32 @@ func TestOnlyControlDevicesGetIn(t *testing.T) {
 	if h.allowed(box.ID) || !h.allowed(home.ID) {
 		t.Fatal("the host would let the worker in")
 	}
-	if _, err := box.Invite(t.Context()); err == nil {
-		t.Fatal("a worker invited a device")
+}
+
+func TestClientOnlyComputerCannotBeUsed(t *testing.T) {
+	relay, home, office, password := pair(t)
+	serve(t, home)
+	laptop := join(t, relay, password, "laptop", ClientOnly)
+	if _, err := get(client(t, laptop), home.ID, "/hello"); err != nil {
+		t.Fatalf("the laptop cannot use the home computer: %v", err)
+	}
+	if err := laptop.Serve(t.Context(), testHandler(), func(error) {}); err == nil {
+		t.Fatal("the laptop let others in")
+	}
+	c := client(t, office)
+	if _, err := c.Online(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if role, _ := office.Group.Role(laptop.ID); role != ClientOnly {
+		t.Fatalf("the office sees the laptop as %q", role)
+	}
+	if _, err := get(c, laptop.ID, "/hello"); !errors.Is(err, ErrOffline) {
+		t.Fatalf("the office reached the laptop: %v", err)
 	}
 }
 
 func TestRemovalCutsLiveConnections(t *testing.T) {
-	relay, home, office, _ := pair(t)
+	relay, home, office, password := pair(t)
 	serve(t, home)
 	c := client(t, office)
 	target, _ := url.Parse(URL(home.ID))
@@ -341,10 +333,12 @@ func TestRemovalCutsLiveConnections(t *testing.T) {
 	}
 	defer ws.CloseNow()
 
-	if err := office.Remove(home.ID, ""); err == nil {
-		t.Fatal("the office removed the device that added it")
+	for _, wrong := range []string{"", password[:len(password)-1], NewPassword()} {
+		if err := home.Remove(office.ID, wrong); err == nil {
+			t.Fatalf("removed a device with the password %q", wrong)
+		}
 	}
-	if err := home.Remove(office.ID, ""); err != nil {
+	if err := home.Remove(office.ID, password); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -356,29 +350,16 @@ func TestRemovalCutsLiveConnections(t *testing.T) {
 		t.Fatalf("a removed device got %q", got)
 	}
 	// A restarted relay learns of the removal from the home computer.
-	relay.serve(t, home.Group.ID())
+	relay.restart()
 	eventually(t, "the relay refuses the removed device", func() bool {
 		_, err := client(t, office).Online(t.Context())
 		return errors.Is(err, errRejected) || errors.Is(err, ErrRemoved)
 	})
 }
 
-func TestRecoveryKeyRemovesAnyDevice(t *testing.T) {
-	_, home, office, recovery := pair(t)
-	if err := office.Remove(home.ID, recovery[:len(recovery)-1]); err == nil {
-		t.Fatal("accepted a wrong recovery key")
-	}
-	if err := office.Remove(home.ID, recovery); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := office.Group.Role(home.ID); ok {
-		t.Fatal("the device stayed")
-	}
-}
-
 func TestWorkersOutliveTheRelayAndNotTheirKey(t *testing.T) {
-	relay, home, office, _ := pair(t)
-	key, err := home.NewWorkerKey("ci", 0)
+	relay, home, office, password := pair(t)
+	key, err := home.NewWorkerKey(password, "ci", time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +374,7 @@ func TestWorkersOutliveTheRelayAndNotTheirKey(t *testing.T) {
 	stopped := serve(t, first)
 	serve(t, second)
 	c := client(t, home)
-	relay.serve(t, home.Group.ID())
+	relay.restart()
 	for _, box := range []*Device{first, second} {
 		eventually(t, "the worker is back", func() bool { _, err := get(c, box.ID, "/hello"); return err == nil })
 	}
@@ -411,14 +392,14 @@ func TestWorkersOutliveTheRelayAndNotTheirKey(t *testing.T) {
 	if _, err := office.Find("ci"); err != nil {
 		t.Fatal(err)
 	}
-	if err := home.Remove(first.ID, ""); err == nil {
+	if err := home.Remove(first.ID, password); err == nil {
 		t.Fatal("removed a single worker, which would come back")
 	}
 	id, err := home.Find("ci")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(home.Remove(id, ""), c.Publish(t.Context())); err != nil {
+	if err := errors.Join(home.Remove(id, password), c.Publish(t.Context())); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -435,8 +416,8 @@ func TestWorkersOutliveTheRelayAndNotTheirKey(t *testing.T) {
 }
 
 func TestImpostorIsNotTheDialledDevice(t *testing.T) {
-	relay, home, office, _ := pair(t)
-	laptop := join(t, home, "laptop")
+	relay, home, office, password := pair(t)
+	laptop := join(t, relay, password, "laptop", Control)
 	serve(t, laptop)
 	c := client(t, office)
 	s, err := c.connected(t.Context())
@@ -473,41 +454,71 @@ func TestHostLimitsWhatTheRelayCanOpen(t *testing.T) {
 	eventually(t, "a failed circuit frees its slot", func() bool { return len(h.slots) == 0 })
 }
 
-func TestInvitationWorksOnce(t *testing.T) {
-	_, home, _, _ := pair(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	invite, err := home.Invite(ctx)
-	if err != nil {
-		t.Fatal(err)
+func TestPasswordFindsTypingMistakes(t *testing.T) {
+	password := NewPassword()
+	want, err := groupKey(password)
+	if err != nil || len(password) != 29 {
+		t.Fatal(password, err)
 	}
-	wrong := *invite
-	wrongKey, err := home.Invite(t.Context())
-	if err != nil {
-		t.Fatal(err)
+	for _, same := range []string{strings.ToUpper(password), " " + strings.ReplaceAll(password, "-", " ") + "\n", strings.ReplaceAll(password, "-", "")} {
+		if key, err := groupKey(same); err != nil || !key.Equal(want) {
+			t.Errorf("%q: %v", same, err)
+		}
 	}
-	defer wrongKey.session.cancel(nil)
-	added := make(chan error, 1)
-	go func() { _, err := invite.Wait(); added <- err }()
+	other := byte('a')
+	if password[0] == other {
+		other = 'b'
+	}
+	for _, wrong := range []string{"", "correct horse battery staple", password[:28], password + "a", string(other) + password[1:]} {
+		if _, err := groupKey(wrong); err == nil {
+			t.Errorf("accepted %q", wrong)
+		}
+	}
+}
 
-	testenv.WingmanHome(t)
-	broken := strings.Replace(wrong.Link, "/#", "/#AAAA", 1)
-	if _, err := Join(t.Context(), broken, "x"); err == nil {
-		t.Fatal("accepted a broken link")
+func TestGroupsShareARelay(t *testing.T) {
+	relay, home, office, _ := pair(t)
+	serve(t, home)
+	stranger := join(t, relay, NewPassword(), "stranger", Control)
+	serve(t, stranger)
+	for _, d := range []*Device{office, stranger} {
+		online, err := client(t, d).Online(t.Context())
+		if err != nil || len(online) != 1 || (online[0] == home.ID) != (d == office) {
+			t.Fatalf("%s sees %v, %v", d.Name, online, err)
+		}
 	}
-	if _, err := Join(t.Context(), invite.Link, "tablet"); err != nil {
+	// Asking the relay for a device of another group gets nowhere.
+	s, err := stranger.connect(t.Context(), false, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-added; err != nil {
-		t.Fatal(err)
+	if _, err := s.request(t.Context(), message{Type: typeDial, Device: home.ID}); err == nil {
+		t.Fatal("the relay connected two groups")
 	}
-	if _, err := Join(t.Context(), wrongKey.Link, "again"); !errors.Is(err, errInGroup) {
-		t.Fatalf("joined twice: %v", err)
+	if h := (&host{device: home}); h.allowed(stranger.ID) {
+		t.Fatal("the host would let another group in")
 	}
-	testenv.WingmanHome(t)
-	if _, err := Join(t.Context(), invite.Link, "second"); err == nil {
-		t.Fatal("the link worked twice")
+}
+
+func TestRelayForgetsTheLongestIdleGroup(t *testing.T) {
+	r := NewRelay()
+	defer r.Close()
+	start := time.Now()
+	id := func(i int) ID { return ID(fmt.Sprint(i)) }
+	for i := range maxGroups {
+		r.groups[id(i)] = &relayGroup{members: newGroup(id(i)), sessions: map[*relaySession]struct{}{}, idle: start.Add(time.Duration(maxGroups-i) * time.Second)}
 	}
-	cancel()
+	r.groups[id(maxGroups-1)].sessions[&relaySession{}] = struct{}{}
+	if !r.makeRoomLocked() || r.groups[id(maxGroups-2)] != nil || len(r.groups) != maxGroups-1 {
+		t.Fatal("not the group that was idle for longest")
+	}
+	for _, group := range r.groups {
+		group.sessions[&relaySession{}] = struct{}{}
+	}
+	r.groups["new"] = r.groups[id(0)]
+	if r.makeRoomLocked() {
+		t.Fatal("forgot a group in use")
+	}
 }
 
 func TestSecondHostTakesOver(t *testing.T) {
@@ -524,21 +535,26 @@ func TestSecondHostTakesOver(t *testing.T) {
 	}
 }
 
-func TestStrangersCannotUseTheRelay(t *testing.T) {
+func TestStrangersCannotJoinAGroup(t *testing.T) {
 	relay, home, _, _ := pair(t)
-	testenv.WingmanHome(t)
-	other, _, err := Create(relay.url, "other")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := client(t, other).Online(t.Context()); !errors.Is(err, errRejected) {
-		t.Fatalf("another group got in: %v", err)
-	}
+	other := join(t, relay, NewPassword(), "other", Control)
 	other.Group = home.Group
 	if _, err := other.connect(t.Context(), true, nil); !errors.Is(err, ErrRemoved) {
 		t.Fatalf("a stranger got in: %v", err)
 	}
-	for _, path := range []string{circuitPath + "00", pairPath + "00"} {
+	// It claims to belong, without the password's signature.
+	claimed := newGroup(home.Group.ID())
+	forged := Statement{Op: opAdd, Group: claimed.ID(), Device: other.ID, Role: Control, By: claimed.ID()}
+	signed, err := signStatement(other.key, forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed.adds[other.ID] = []member{{forged, signed}}
+	other.Group, other.path = claimed, ""
+	if _, err := other.connect(t.Context(), true, nil); !errors.Is(err, errRejected) {
+		t.Fatalf("the relay let a stranger in: %v", err)
+	}
+	for _, path := range []string{circuitPath + "00"} {
 		if response, err := http.Get(relay.url + path); err != nil || response.StatusCode != http.StatusNotFound {
 			t.Fatalf("%s: %v, %v", path, response, err)
 		}
@@ -547,11 +563,8 @@ func TestStrangersCannotUseTheRelay(t *testing.T) {
 
 func TestStateIsPrivateAndRelaysNeedHTTPS(t *testing.T) {
 	relay := startRelay(t)
-	testenv.WingmanHome(t)
-	d, _, err := Create(relay.url, "home")
-	if err != nil {
-		t.Fatal(err)
-	}
+	password := NewPassword()
+	d := join(t, relay, password, "home", Control)
 	info, err := os.Stat(d.path)
 	if err != nil {
 		t.Fatal(err)
@@ -563,8 +576,17 @@ func TestStateIsPrivateAndRelaysNeedHTTPS(t *testing.T) {
 	if err != nil || again.ID != d.ID || again.Name != "home" {
 		t.Fatal(again, err)
 	}
-	if _, _, err := Create(relay.url, "twice"); !errors.Is(err, errInGroup) {
+	if _, err := Join(t.Context(), relay.url, password, "twice", Control); !errors.Is(err, errInGroup) {
 		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(d.path); err != nil || bytes.Contains(data, []byte(password)) {
+		t.Fatal("the password is on the disk", err)
+	}
+	if err := d.Remove(d.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := Join(t.Context(), relay.url, password, "home", Control); err != nil || again.ID == d.ID {
+		t.Fatal("a removed computer could not join again", err)
 	}
 	for _, address := range []string{"http://relay.example.com", "relay.example.com", "https://a@relay.example.com", "https://relay.example.com/path"} {
 		if _, err := parseRelay(address); err == nil {

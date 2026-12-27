@@ -27,12 +27,12 @@ directory. Language runtimes and project dependencies must be supplied separatel
 ## Relay
 
 The `relay` image runs `wingman relay`, through which
-[your devices](../docs/devices.md) reach each other. It needs no volume and no
-secret, and runs as a non-root user.
+[your devices](../docs/devices.md) reach each other. It needs no setting, no
+volume and no secret, and runs as a non-root user.
 
 ```bash
 docker build -f docker/relay/Dockerfile -t wingman-relay .
-docker run --rm -p 127.0.0.1:8080:8080 -e WINGMAN_RELAY_GROUPS=GROUP_ID wingman-relay
+docker run --rm -p 127.0.0.1:8080:8080 wingman-relay
 ```
 
 Connect your HTTPS gateway to port 8080. Run one instance per host name, since

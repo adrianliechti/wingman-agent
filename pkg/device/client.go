@@ -128,7 +128,7 @@ func (s *session) handle(m message) error {
 		if s.incoming != nil {
 			s.incoming(m.Circuit)
 		}
-	case typeCircuit, typePairing:
+	case typeCircuit:
 		s.mu.Lock()
 		reply := s.replies[m.Ref]
 		delete(s.replies, m.Ref)

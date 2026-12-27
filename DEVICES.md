@@ -4,7 +4,7 @@ Design and plan. Step 1 of the [order of work](#order-of-work) is built;
 [docs/devices.md](docs/devices.md) describes how to use it.
 
 Every Wingman (desktop, CLI, container) is a **device** with its own key.
-Devices you own form a **group**. They meet at a **relay**, which passes on
+Devices that share a password form a **group**. They meet at a **relay**, which passes on
 encrypted bytes and cannot read, change or join anything.
 
 ```
@@ -31,9 +31,13 @@ Three layers, each replaceable without touching the others:
 
 - **Device key**: Ed25519, made on the device, never leaves it. The device ID is
   the public key in base32 (52 characters, so it fits a DNS label).
-- **Group key**: Ed25519, made once. Its public half *is* the group ID. The
-  private half is shown once as the recovery key, signs the first device, and
-  is not stored on any machine.
+- **Password**: 104 random bits and a 16-bit checksum, as six groups of four
+  letters. Everyone who has it is in the group. Wingman makes it, because the
+  relay sees the group's public key and could test guesses at a chosen one. The
+  checksum finds typing mistakes, which would otherwise lead to an empty group.
+- **Group key**: Ed25519, from a hash of the password. Its public half *is* the
+  group ID. No device stores the password or this key; a command that needs
+  them asks.
 
 ### Statements
 
@@ -51,22 +55,22 @@ the new device's own, which accepts that signer.
 
 | Role | May |
 | --- | --- |
-| `control` | open connections to other devices, and add devices |
+| `control` | use other devices, and be used by them |
+| `client` | use other devices, and not be used |
 | `enroll` | add workers, and nothing else (a worker key) |
-| `worker` | be controlled |
+| `worker` | be used |
 
-A device accepts one `add`, so it has one parent. It is trusted if the way up
-leads to the group key, over signers with the role they need, and nobody on
-that way (the group key, a parent, the device itself) removed it. A device that
-accepts two different `add`s cheats and is out. Without the second signature a
-stolen laptop could adopt someone else's device and then remove it.
+The group key signs every `add` except those of workers, which a worker key
+signs. A device is trusted if it has one `add`, its signer may sign it, and
+neither the group key nor the device itself removed it. A device that accepts
+two different `add`s cheats and is out. Without the second signature a leaked
+worker key could spoil a computer by adding it again.
 
 What follows from this rule:
 
-- You remove what you added, directly or indirectly. The recovery key removes anything.
-- Removing a stolen laptop also voids what it added, even back-dated. You pair
-  the good ones again.
-- A junior device cannot evict a senior one by signing extra statements.
+- With the password you add and remove any device. Without it a device can only
+  remove itself, so a stolen computer cannot take out the others.
+- A removed device needs a new key and the password to come back.
 - Merging is set union. With no versions and no order, the relay can neither
   fork nor roll back membership. It can only withhold statements.
 - Devices exchange statements on every connection, so one honest path is enough.
@@ -76,15 +80,15 @@ encrypted channel, so the relay never learns them.
 
 `control` is one role on purpose. Whoever can prompt an agent and approve its
 commands has a shell as that user, so finer roles would promise a boundary that
-is not there. Being controllable is a local setting, off by default: a device
-that did not turn it on accepts no connection, whatever the statements say.
+is not there. A `client` accepts no connection, and a `control` device only while
+`wingman host` runs on it.
 
 ## Protocol
 
 ### Device to relay
 
 One WebSocket, `GET /connect`, JSON messages. It is authenticated so strangers
-cannot use the relay or knock a device off it, not for secrecy.
+cannot see a group or knock a device off it, not for secrecy.
 
 | Direction | Message | |
 | --- | --- | --- |
@@ -94,7 +98,6 @@ cannot use the relay or knock a device off it, not for secrecy.
 | device → relay | `learn {statements}` | passed on to the group |
 | device → relay | `dial {device}` | answered with `circuit {id}` or an error |
 | relay → device | `incoming {circuit}` | to the dialled device |
-| device → relay | `pairing {id}` | opens one meeting point for a new device, while the connection lasts |
 
 A device that was removed gets the signed statements that say so. It does not
 stop on the relay's word alone.
@@ -111,7 +114,7 @@ TLS 1.3 from Go's standard library inside the circuit:
 - self-signed certificates that carry only the device key; X.509 names, CAs and
   dates are ignored
 - the client requires the exact key it dialled; the host requires a trusted
-  device with `control`; both check in `VerifyConnection`
+  `control` or `client` device; both check in `VerifyConnection`
 - key exchange `X25519MLKEM768` only, so traffic recorded today stays closed to
   a later quantum computer
 - no session tickets, so a removal counts from the next connection; the host
@@ -126,23 +129,16 @@ and `/preview` follow with step 2. It does not serve the web UI, `/__wingman/`
 or browser control. `LocalHostOnly` does not apply here; the TLS identity
 replaces it, and the loopback listener keeps it.
 
-### Pairing a computer
+### Joining
 
-1. `wingman devices invite` on a `control` device prints a link:
-   `https://relay.example.com/#<inviter key, 128-bit secret>`. It works once,
-   for ten minutes by default.
-2. The new device dials the pairing point with the ALPN `wingman-pair` and
-   requires the inviter's key from the link. The relay cannot get in between.
-3. It sends the secret. The inviter offers an `add` for the key of this very
-   connection, the new device accepts it, and the inviter returns the statements.
-   The link is spent.
-
-The secret has full entropy and is only ever sent to the pinned inviter, so no
-password protocol is needed. A pairing connection reaches the pairing handler only.
+`wingman relay join URL` asks for the password, derives the group key, makes a
+device key, signs its own `add` with the group key and forgets both password and
+group key. It then connects to the relay, which passes the `add` on to the
+group. No other device has to be online. Nothing is saved unless this works.
 
 ### Containers and cloud
 
-`wingman devices worker --days 90` prints one string for
+`wingman relay worker ci` asks for the password and prints one string for
 `WINGMAN_DEVICE_KEY`: relay address, a private key with only the `enroll` role,
 and its statements. Each container makes its own device key at start and signs
 its own `add` with it. Any number can start without anyone approving. These
@@ -153,11 +149,13 @@ someone show up as another worker. Removing the key removes all its containers.
 
 ### Relay
 
-`wingman relay --group <group id>`. The group ID is public, so the relay holds
-**no secret and no database**: a restart loses nothing, and a stolen relay
-yields nothing but traffic metadata. It verifies statements only to refuse
-strangers. Limits: circuits and bandwidth per group, message size, idle time.
-TLS towards the internet comes from your gateway, as before.
+`wingman relay`. It serves any group, needs **no setting, no secret and no
+database**: a restart loses nothing, and a stolen relay yields nothing but
+traffic metadata. A group exists there from its first device on, and is
+forgotten when 1024 newer ones need the room and nobody of it is connected. It
+verifies statements to keep strangers out of a group. Limits: groups, and
+connections and circuits per group, message size, idle time. TLS towards the
+internet comes from your gateway, as before.
 
 ## What an attacker gets
 
@@ -165,14 +163,18 @@ TLS towards the internet comes from your gateway, as before.
 | --- | --- | --- |
 | Relay, or whoever breaks into it | IP addresses, device keys, who talks to whom, when, how much; can refuse service | content, names, control, membership |
 | Container with a hostile agent | what is in the container, its worker key included; can send bad data to a controller that opens it | any other device |
-| Leaked invite link, within its lifetime | full control | — so it is short and single use |
-| Stolen `control` device | every host it can reach, until removed | |
+| Someone with the password | everything: join, use and remove devices | — so no device stores it; a new password is the only remedy |
+| Stolen computer | every host it can reach, until removed | adding or removing others, or joining again |
+| Another group on the same relay | nothing but a share of its capacity | which other groups exist |
 
 Risks that stay:
 
 - **A withheld removal.** A hostile relay working with a stolen device can hide
-  the removal from a host it alone connects. `devices remove` therefore lists
+  the removal from a host it alone connects. `relay remove` therefore lists
   which hosts confirmed it, over the encrypted channel, and which did not.
+- **An open relay.** Anyone who knows the address can use it for a group of their
+  own. That costs bandwidth, not secrecy. There are limits per group on
+  connections and circuits, and none yet on bandwidth.
 - **Agents on a `control` device.** An agent with an unrestricted shell could
   read the device key and reach your other hosts. `device.json` is hidden from
   Wingman's file tools and from its sandbox when that hides credentials, and
@@ -212,28 +214,26 @@ Risks that stay:
 ## Commands
 
 ```bash
-# home PC
-wingman devices init --relay https://relay.example.com   # prints group ID and recovery key
-wingman devices invite                                   # prints a link
+wingman relay                                    # the server
+wingman relay password                           # make a password, once
 
-# relay
-wingman relay --group <group id>
+wingman relay join https://relay.example.com     # on every computer
+wingman relay join URL --client                  # use others, do not be used
+wingman host                                     # be used while this runs
 
-# office PC
-wingman devices join <link>
-wingman host --remote                                    # accept control, on either computer
-wingman devices                                          # list, with online state
-wingman devices connect home                             # its AHP endpoint, on localhost
-wingman --device home                                    # step 3
+wingman relay list                               # devices, with online state
+wingman relay connect home                       # its AHP endpoint, on localhost
+wingman relay remove office
+wingman --device home                            # step 3
 
-# container
+wingman relay worker ci                          # a key for containers
 docker run -e WINGMAN_DEVICE_KEY wingman-agent:slim host
 ```
 
 ## Order of work
 
 1. **Done.** `pkg/device` (keys, statements, TLS, transport), `wingman relay`,
-   `wingman devices`, `wingman host --remote` and workers.
+   `wingman host` on computers that joined, and workers.
 2. Desktop and web UI: device list, merged sessions, remote windows.
 3. TUI on the shared host.
 4. Later: direct LAN connections, OS key store, phone app, push notifications.
@@ -257,7 +257,10 @@ docker run -e WINGMAN_DEVICE_KEY wingman-agent:slim host
   tailnet lock is on.
 - **Noise, libp2p, own framing**: more code and dependencies for what TLS in the
   standard library does, with post-quantum key exchange included.
-- **One shared secret for all devices**: simplest, but a leaked container would
-  own the home PC and nothing could be removed alone.
+- **Invitation links and a recovery key**: the first version. Safer in that no
+  secret opens the whole group, but too much to understand and to do.
+- **The password as the only key**: simpler still, but a leaked container would
+  own the home PC and nothing could be removed alone. So the password only signs
+  device keys, and containers get a worker key.
 - **The relay serving the web UI**: whoever serves the JavaScript can read
   everything, so an untrusted relay cannot offer a browser client.

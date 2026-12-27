@@ -10,10 +10,7 @@ import (
 	"time"
 )
 
-const (
-	hostSuffix  = ".device.wingman"
-	pairingALPN = "wingman-pair"
-)
+const hostSuffix = ".device.wingman"
 
 // certificate only carries the device's key: peers compare keys and ignore the rest.
 func certificate(key ed25519.PrivateKey) (tls.Certificate, error) {

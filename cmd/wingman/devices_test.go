@@ -2,7 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -11,49 +11,110 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/device"
 )
 
-func runDevices(t *testing.T, input string, args ...string) (string, error) {
+func runRelay(t *testing.T, input string, args ...string) (string, error) {
 	t.Helper()
 	app := command()
 	var out bytes.Buffer
-	app.Writer, app.Reader = &out, strings.NewReader(input)
-	err := app.RunArgs(t.Context(), append([]string{"devices"}, args...))
-	return out.String(), err
+	app.Writer, app.Reader = &out, strings.NewReader(input+"\n")
+	err := app.RunArgs(t.Context(), append([]string{"relay"}, args...))
+	return strings.TrimSpace(out.String()), err
 }
 
-func TestDevicesStartAGroupOnce(t *testing.T) {
-	testenv.WingmanHome(t)
-	if _, err := runDevices(t, ""); err != device.ErrNoGroup {
-		t.Fatalf("list without a group: %v", err)
-	}
-	for _, args := range [][]string{{"init"}, {"init", "--relay", "http://relay.example.com"}, {"join"}, {"join", "https://relay.example.com"}, {"worker", "--days", "-1"}, {"invite", "--valid", "0s"}} {
-		if _, err := runDevices(t, "", args...); err == nil {
-			t.Errorf("accepted %q", args)
-		}
-	}
-	out, err := runDevices(t, "", "init", "--relay", "https://relay.example.com", "--name", "home")
+func relayTestServer(t *testing.T) (url, password string) {
+	t.Helper()
+	relay := device.NewRelay()
+	server := httptest.NewServer(relay)
+	t.Cleanup(func() { relay.Close(); server.Close() })
+	password, err := runRelay(t, "", "password")
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := device.Open()
-	if err != nil || d.Name != "home" || !strings.Contains(out, "wingman relay --group "+string(d.Group.ID())) {
+	return server.URL, password
+}
+
+func TestRelayJoinListRemove(t *testing.T) {
+	url, password := relayTestServer(t)
+	homeDir, officeDir := t.TempDir(), t.TempDir()
+	at := func(dir string) { t.Setenv("WINGMAN_HOME", dir) }
+
+	at(homeDir)
+	if _, err := runRelay(t, "", "list"); err != device.ErrNoGroup {
+		t.Fatalf("list before joining: %v", err)
+	}
+	for _, attempt := range []struct {
+		input string
+		args  []string
+	}{
+		{password, []string{"join"}},
+		{"hunter2", []string{"join", url}},
+		{"", []string{"join", url}},
+		{password, []string{"join", "http://relay.example.com"}},
+	} {
+		if _, err := runRelay(t, attempt.input, attempt.args...); err == nil {
+			t.Errorf("accepted %q with password %q", attempt.args, attempt.input)
+		}
+	}
+	if out, err := runRelay(t, password, "join", url, "--name", "home"); err != nil || !strings.Contains(out, "first device") {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if _, err := runDevices(t, "", "init", "--relay", "https://relay.example.com"); err == nil {
-		t.Fatal("replaced the device's key")
+
+	at(officeDir)
+	out, err := runRelay(t, password, "join", url, "--name", "office", "--client")
+	if err != nil || strings.Contains(out, "first device") || !strings.Contains(out, "client") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if d, worker, err := remoteDevice(); d != nil || worker || err != nil {
+		t.Fatal("a client would let others in", err)
+	}
+	if _, err := runRelay(t, "", "remove", "office"); err != nil {
+		t.Fatalf("could not leave: %v", err)
+	}
+	if _, err := device.Open(); err != device.ErrNoGroup {
+		t.Fatalf("the key is still there: %v", err)
+	}
+
+	if _, err := runRelay(t, password, "join", url, "--name", "office"); err != nil {
+		t.Fatal(err)
+	}
+	if d, worker, err := remoteDevice(); d == nil || worker || err != nil {
+		t.Fatal("a computer that joined does not let others in", err)
+	}
+	office, err := device.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at(homeDir)
+	if out, err := runRelay(t, "", "remove", office.ID.Short()); err == nil {
+		t.Fatalf("removed another device without the password\n%s", out)
+	}
+	if _, err := runRelay(t, password, "remove", office.ID.Short()); err != nil {
+		t.Fatal(err)
+	}
+	at(officeDir)
+	if _, err := runRelay(t, "", "list"); err != device.ErrRemoved {
+		t.Fatalf("the office still belongs: %v", err)
+	}
+	if _, err := runRelay(t, password, "join", url); err != nil {
+		t.Fatalf("a removed computer could not join again: %v", err)
 	}
 }
 
 func TestWorkerKeyLeavesTheEnvironment(t *testing.T) {
+	url, password := relayTestServer(t)
 	testenv.WingmanHome(t)
-	if _, err := runDevices(t, "", "init", "--relay", "https://relay.example.com"); err != nil {
+	if _, err := runRelay(t, password, "join", url); err != nil {
 		t.Fatal(err)
 	}
-	key, err := runDevices(t, "", "worker", "--name", "ci")
+	if _, err := runRelay(t, password, "worker", "ci", "--days", "0"); err == nil {
+		t.Fatal("made a key that is not valid")
+	}
+	key, err := runRelay(t, password, "worker", "ci")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(deviceKeyEnv, key)
-	d, worker, err := remoteDevice(false)
+	testenv.WingmanHome(t) // a container has no state of its own
+	d, worker, err := remoteDevice()
 	if err != nil || !worker {
 		t.Fatal(worker, err)
 	}
@@ -63,18 +124,7 @@ func TestWorkerKeyLeavesTheEnvironment(t *testing.T) {
 	if _, ok := os.LookupEnv(deviceKeyEnv); ok {
 		t.Fatal("agents would inherit the key")
 	}
-	if d, _, err := remoteDevice(false); d != nil || err != nil {
-		t.Fatal("remote control must be asked for", err)
-	}
-}
-
-func TestRelayNeedsAGroup(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	for _, args := range [][]string{{"relay"}, {"relay", "--group", "nonsense"}} {
-		app := command()
-		if err := app.RunArgs(ctx, args); err == nil {
-			t.Errorf("%q started", args)
-		}
+	if d, _, err := remoteDevice(); d != nil || err != nil {
+		t.Fatal("a computer that never joined lets others in", err)
 	}
 }

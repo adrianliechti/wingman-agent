@@ -20,7 +20,6 @@ const (
 	typeDial      = "dial"      // device: Ref, Device
 	typeCircuit   = "circuit"   // relay: Ref, and Circuit or Error
 	typeIncoming  = "incoming"  // relay: Circuit
-	typePairing   = "pairing"   // device: Circuit; the relay repeats it once it is open
 )
 
 type message struct {
@@ -40,7 +39,6 @@ type message struct {
 const (
 	connectPath = "/connect"
 	circuitPath = "/circuit/"
-	pairPath    = "/pair/"
 
 	helloContext = "wingman-relay-v1\x00"
 
