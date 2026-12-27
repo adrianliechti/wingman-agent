@@ -55,72 +55,6 @@ bool wmDisplayControlAllowed(bool prompt) {
     }
 }
 
-// Keep Wingman's windows in hit testing when macOS includes them in a
-// display stream. They must never be selectable or receive input.
-char *wmTargets(void) {
-    @autoreleasepool {
-        NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
-            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-        NSMutableArray *items = [NSMutableArray array];
-        for (NSDictionary *entry in list) {
-            if ([entry[(__bridge id)kCGWindowLayer] intValue] != 0) continue;
-            NSNumber *pid = entry[(__bridge id)kCGWindowOwnerPID];
-            if (!pid) continue;
-            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue];
-            BOOL own = wmIsWingman(pid.intValue, app.bundleIdentifier);
-            CGRect frame;
-            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(__bridge id)kCGWindowBounds], &frame)) continue;
-            frame = CGRectIntegral(frame);
-            NSString *owner = entry[(__bridge id)kCGWindowOwnerName];
-            NSString *title = entry[(__bridge id)kCGWindowName];
-            NSString *label = title.length ? [NSString stringWithFormat:@"%@ — %@", owner, title] : owner;
-            // Keep occluding windows in hit testing, but never offer them
-            // as targets or direct an event through them to another app.
-            BOOL blocked = own || !app || app.activationPolicy != NSApplicationActivationPolicyRegular ||
-                frame.size.width < 100 || frame.size.height < 60 || !label.length;
-            [items addObject:@{@"id":entry[(__bridge id)kCGWindowNumber], @"pid":pid, @"label":label ?: @"",
-                @"app":app.localizedName ?: owner ?: @"",
-                @"own":@(own), @"active":@(app.active), @"blocked":@(blocked), @"bounds":@{
-                    @"Min":@{@"X":@(CGRectGetMinX(frame)), @"Y":@(CGRectGetMinY(frame))},
-                    @"Max":@{@"X":@(CGRectGetMaxX(frame)), @"Y":@(CGRectGetMaxY(frame))}
-                }}];
-        }
-        CGDirectDisplayID displays[32];
-        uint32_t n = 0;
-        if (CGGetActiveDisplayList(32, displays, &n) == kCGErrorSuccess) {
-            for (uint32_t i = 0; i < n; i++) {
-                CGDirectDisplayID display = displays[i];
-                CGRect bounds = CGDisplayBounds(display);
-                NSString *label = [NSString stringWithFormat:@"Display %u%@ · %.0f × %.0f", i + 1,
-                    CGDisplayIsMain(display) ? @" (main)" : @"", bounds.size.width, bounds.size.height];
-                [items addObject:@{@"display":@YES, @"id":@(display), @"label":label}];
-            }
-        }
-        NSData *data = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
-        return data ? strndup(data.bytes, data.length) : NULL;
-    }
-}
-
-// Match the owner as well as the window number. Input is restricted to the
-// front window of the chosen process. Refuse a different window or a sheet.
-bool wmFrame(CGWindowID wid, pid_t pid, bool front, CGRect *rect) {
-    @autoreleasepool {
-        NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
-            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
-        for (NSDictionary *entry in list) {
-            if ([entry[(__bridge id)kCGWindowOwnerPID] intValue] != pid ||
-                [entry[(__bridge id)kCGWindowLayer] intValue] != 0) continue;
-            if ([entry[(__bridge id)kCGWindowNumber] unsignedIntValue] == wid) {
-                if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(__bridge id)kCGWindowBounds], rect)) return false;
-                *rect = CGRectIntegral(*rect);
-                return true;
-            }
-            if (front) return false;
-        }
-        return false;
-    }
-}
-
 static bool wmMatchesFrame(AXUIElementRef window, CGRect frame) {
     AXValueRef pos = NULL, size = NULL;
     CGRect bounds = CGRectZero;
@@ -156,6 +90,95 @@ static AXUIElementRef wmCopyWindow(AXUIElementRef app, CGRect frame) {
     return match;
 }
 
+// The suggestions under a text field are a window of their own, in front of
+// the one that keeps the focus. AppKit gives them no standard subrole.
+static bool wmIsPopup(pid_t pid, CGRect frame) {
+    AXUIElementRef app = AXUIElementCreateApplication(pid), focused = NULL;
+    AXUIElementSetMessagingTimeout(app, 0.5);
+    AXUIElementRef window = wmCopyWindow(app, frame);
+    CFTypeRef subrole = NULL;
+    bool popup = window &&
+        AXUIElementCopyAttributeValue(window, kAXSubroleAttribute, &subrole) == kAXErrorSuccess &&
+        CFEqual(subrole, kAXUnknownSubrole) &&
+        AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&focused) == kAXErrorSuccess &&
+        !CFEqual(focused, window);
+    if (subrole) CFRelease(subrole);
+    if (focused) CFRelease(focused);
+    if (window) CFRelease(window);
+    CFRelease(app);
+    return popup;
+}
+
+// Keep Wingman's windows in hit testing when macOS includes them in a
+// display stream. They must never be selectable or receive input.
+char *wmTargets(void) {
+    @autoreleasepool {
+        NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        NSMutableArray *items = [NSMutableArray array];
+        for (NSDictionary *entry in list) {
+            if ([entry[(__bridge id)kCGWindowLayer] intValue] != 0) continue;
+            NSNumber *pid = entry[(__bridge id)kCGWindowOwnerPID];
+            if (!pid) continue;
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid.intValue];
+            BOOL own = wmIsWingman(pid.intValue, app.bundleIdentifier);
+            CGRect frame;
+            if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(__bridge id)kCGWindowBounds], &frame)) continue;
+            frame = CGRectIntegral(frame);
+            NSString *owner = entry[(__bridge id)kCGWindowOwnerName];
+            NSString *title = entry[(__bridge id)kCGWindowName];
+            NSString *label = title.length ? [NSString stringWithFormat:@"%@ — %@", owner, title] : owner;
+            // Keep occluding windows in hit testing, but never offer them
+            // as targets or direct an event through them to another app.
+            BOOL blocked = own || !app || app.activationPolicy != NSApplicationActivationPolicyRegular ||
+                frame.size.width < 100 || frame.size.height < 60 || !label.length;
+            BOOL floating = app.active && !own && wmIsPopup(pid.intValue, frame);
+            [items addObject:@{@"id":entry[(__bridge id)kCGWindowNumber], @"pid":pid, @"label":label ?: @"",
+                @"app":app.localizedName ?: owner ?: @"",
+                @"own":@(own), @"active":@((BOOL)(app.active && !floating)), @"floating":@(floating), @"blocked":@(blocked), @"bounds":@{
+                    @"Min":@{@"X":@(CGRectGetMinX(frame)), @"Y":@(CGRectGetMinY(frame))},
+                    @"Max":@{@"X":@(CGRectGetMaxX(frame)), @"Y":@(CGRectGetMaxY(frame))}
+                }}];
+        }
+        CGDirectDisplayID displays[32];
+        uint32_t n = 0;
+        if (CGGetActiveDisplayList(32, displays, &n) == kCGErrorSuccess) {
+            for (uint32_t i = 0; i < n; i++) {
+                CGDirectDisplayID display = displays[i];
+                CGRect bounds = CGDisplayBounds(display);
+                NSString *label = [NSString stringWithFormat:@"Display %u%@ · %.0f × %.0f", i + 1,
+                    CGDisplayIsMain(display) ? @" (main)" : @"", bounds.size.width, bounds.size.height];
+                [items addObject:@{@"display":@YES, @"id":@(display), @"label":label}];
+            }
+        }
+        NSData *data = [NSJSONSerialization dataWithJSONObject:items options:0 error:nil];
+        return data ? strndup(data.bytes, data.length) : NULL;
+    }
+}
+
+// Match the owner as well as the window number. Input is restricted to the
+// front window of the chosen process. Refuse a different window or a sheet.
+// Suggestions in front of it are fine.
+bool wmFrame(CGWindowID wid, pid_t pid, bool front, CGRect *rect) {
+    @autoreleasepool {
+        NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+        for (NSDictionary *entry in list) {
+            if ([entry[(__bridge id)kCGWindowOwnerPID] intValue] != pid ||
+                [entry[(__bridge id)kCGWindowLayer] intValue] != 0) continue;
+            if ([entry[(__bridge id)kCGWindowNumber] unsignedIntValue] == wid) {
+                if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(__bridge id)kCGWindowBounds], rect)) return false;
+                *rect = CGRectIntegral(*rect);
+                return true;
+            }
+            CGRect other;
+            if (front && (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)entry[(__bridge id)kCGWindowBounds], &other) ||
+                          !wmIsPopup(pid, CGRectIntegral(other)))) return false;
+        }
+        return false;
+    }
+}
+
 // A picker can select a second document in an app. Raise it only when
 // unambiguous. The caller verifies the actual front CGWindowID and focused
 // AX window after activation and before sending input.
@@ -188,7 +211,7 @@ bool wmFocused(pid_t pid, CGRect frame) {
             AXUIElementCopyAttributeValue(app, kAXFrontmostAttribute, (CFTypeRef *)&front) == kAXErrorSuccess &&
             front == kCFBooleanTrue &&
             AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&window) == kAXErrorSuccess &&
-            wmMatchesFrame(window, frame);
+            (wmMatchesFrame(window, frame) || wmIsPopup(pid, frame));
         if (window) CFRelease(window);
         if (front) CFRelease(front);
         CFRelease(app);
@@ -208,7 +231,7 @@ int wmFileDialog(pid_t pid, CGRect frame, CGWindowID *wid, pid_t *service) {
         CFTypeRef name = NULL;
         bool dialog =
             AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, (CFTypeRef *)&window) == kAXErrorSuccess &&
-            wmMatchesFrame(window, frame) &&
+            (wmMatchesFrame(window, frame) || wmIsPopup(pid, frame)) &&
             AXUIElementCopyAttributeValue(window, kAXIdentifierAttribute, &name) == kAXErrorSuccess &&
             ([(__bridge id)name isEqual:@"open-panel"] || [(__bridge id)name isEqual:@"save-panel"]);
         if (name) CFRelease(name);

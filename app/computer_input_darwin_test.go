@@ -125,10 +125,35 @@ func TestMacComputerInput(t *testing.T) {
 		{Type: "keypress", Keys: []string{"backspace"}},
 		{Type: "type", Text: "!"},
 	}
-	for _, a := range actions {
+	var list desktopTarget
+	for i, a := range actions {
 		if err := surface.Input(ctx, view, a); err != nil {
 			t.Fatalf("%s: %v", a.Type, err)
 		}
+		for i == 0 && list.ID == 0 {
+			targets, err := macTargets()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at := slices.IndexFunc(targets, func(item desktopTarget) bool {
+				return item.PID == target.PID && item.Bounds.Size() == image.Pt(120, 70)
+			}); at >= 0 {
+				list = targets[at]
+				keys, err := displayRecipient(targets, view, computer.Action{Type: "type", Text: "a"})
+				if err != nil || keys.ID != target.ID {
+					t.Fatalf("keys go to %+v: %v", keys, err)
+				}
+			} else if ctx.Err() != nil {
+				t.Fatal("the list did not open")
+			}
+		}
+	}
+	surface = macSurface{desktopTarget: list, activate: true}
+	if view, err = surface.View(); err != nil {
+		t.Fatal(err)
+	}
+	if err := surface.Input(ctx, view, computer.Action{Type: "click", Point: image.Pt(60, 35), Button: "left"}); err != nil {
+		t.Fatal("click in the list:", err)
 	}
 	if err := child.Wait(); err != nil {
 		t.Fatal(err)

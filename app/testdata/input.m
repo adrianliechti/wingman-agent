@@ -3,6 +3,7 @@
 // Two documents in one disposable app. Only the background one has a field.
 // A click must land inside it before the keyboard events can change its text.
 // The area below the field must scroll down by exactly 100 points.
+// The click opens a list in front, as search fields do. It is clicked last.
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -23,21 +24,26 @@ int main(void) {
             styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
         other.title = @"Other document";
         [other makeKeyAndOrderFront:nil];
+        NSWindow *list = [[NSWindow alloc] initWithContentRect:NSMakeRect(460, 420, 120, 70)
+            styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
         printf("%ld\n", target.windowNumber);
         fflush(stdout);
         NSDate *end = [NSDate dateWithTimeIntervalSinceNow:6];
-        BOOL clicked = NO;
+        BOOL clicked = NO, picked = NO;
         while ([end timeIntervalSinceNow] > 0) {
             NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:end
                 inMode:NSDefaultRunLoopMode dequeue:YES];
             if (!event) break;
-            if (event.type == NSEventTypeLeftMouseDown) {
+            if (event.type == NSEventTypeLeftMouseDown && event.window == list) {
+                picked = YES;
+            } else if (event.type == NSEventTypeLeftMouseDown) {
+                [target addChildWindow:list ordered:NSWindowAbove];
                 clicked = event.window == target && NSEqualPoints(event.locationInWindow, NSMakePoint(110, 100));
             }
             [NSApp sendEvent:event];
-            if (clicked && area.contentView.bounds.origin.y == 900 && [field.stringValue isEqualToString:@"Grüezi 👋!"]) return 0;
+            if (clicked && picked && area.contentView.bounds.origin.y == 900 && [field.stringValue isEqualToString:@"Grüezi 👋!"]) return 0;
         }
-        fprintf(stderr, "clicked=%d scrolled to %.0f field=%s\n", clicked, area.contentView.bounds.origin.y, field.stringValue.UTF8String);
+        fprintf(stderr, "clicked=%d picked=%d scrolled to %.0f field=%s\n", clicked, picked, area.contentView.bounds.origin.y, field.stringValue.UTF8String);
         return 1;
     }
 }

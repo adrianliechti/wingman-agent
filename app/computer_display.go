@@ -23,7 +23,7 @@ type desktopTarget struct {
 	Blocked  bool
 	Own      bool
 	Active   bool
-	Floating bool // stays on top without being active, like the Windows taskbar
+	Floating bool // in front without being active: the Windows taskbar, suggestions under a text field
 }
 
 // Windows animate while they open and close. A click aimed at a frame from
