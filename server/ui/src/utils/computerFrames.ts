@@ -129,4 +129,18 @@ const symbols: Record<string, string> = {
 	up: "↑",
 	down: "↓",
 };
-export const keySymbol = (key: string) => symbols[key] ?? key.toUpperCase();
+const names: Record<string, string> = {
+	ctrl: "Ctrl",
+	alt: "Alt",
+	shift: "Shift",
+	enter: "Enter",
+	tab: "Tab",
+	backspace: "Backspace",
+	delete: "Del",
+	home: "Home",
+	end: "End",
+	pageup: "PgUp",
+	pagedown: "PgDn",
+};
+export const keySymbol = (key: string, mac: boolean) =>
+	(!mac && names[key]) || (symbols[key] ?? key.toUpperCase());

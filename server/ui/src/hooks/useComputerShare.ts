@@ -9,9 +9,17 @@ export interface ComputerAccess {
 	control: boolean;
 }
 
+export interface ComputerSource {
+	kind: "window" | "display";
+	title: string;
+	detail?: string;
+	image?: string;
+}
+
 interface Update extends ComputerCall {
 	status:
 		| "ready"
+		| "choose"
 		| "cancelled"
 		| "blocked"
 		| "shared"
@@ -21,10 +29,20 @@ interface Update extends ComputerCall {
 		| "error";
 	kind?: "window" | "display";
 	access?: ComputerAccess;
+	sources?: ComputerSource[];
 }
 
 export interface ComputerShare {
-	phase: "connecting" | "ready" | "picking" | "blocked" | "shared" | "closed";
+	phase:
+		| "connecting"
+		| "ready"
+		| "picking"
+		| "choosing"
+		| "blocked"
+		| "shared"
+		| "closed";
+	sources?: ComputerSource[];
+	chosen?: number;
 	target?: string;
 	kind?: Update["kind"];
 	since?: number;
@@ -79,7 +97,7 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 		ws.onmessage = ({ data }) => {
 			if (data instanceof Blob) {
 				if (!pending) return;
-				const { status, kind, access: _, ...call } = pending;
+				const { status, kind, access: _, sources: __, ...call } = pending;
 				pending = undefined;
 				const src = keep(data);
 				if (status === "shared") {
@@ -105,6 +123,9 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 				case "ready":
 					setShare({ phase: "ready" });
 					ready();
+					break;
+				case "choose":
+					setShare({ phase: "choosing", sources: update.sources ?? [] });
 					break;
 				case "cancelled":
 					setAttempt((n) => n + 1);
@@ -151,9 +172,10 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 		};
 	}, [sessionId, attempt]);
 
-	const send = (type: "pick" | "check") => {
+	const send = (type: "pick" | "choose" | "check", source?: number) => {
 		const ws = socket.current;
-		if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type }));
+		if (ws?.readyState === WebSocket.OPEN)
+			ws.send(JSON.stringify({ type, source }));
 	};
 	return {
 		share,
@@ -161,6 +183,10 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 		pick: () => {
 			setShare({ phase: "picking" });
 			send("pick");
+		},
+		choose: (source: number) => {
+			setShare((prev) => ({ ...prev, chosen: source }));
+			send("choose", source);
 		},
 		check: () => send("check"),
 		/** A new connection ends the share or pick and starts over. */

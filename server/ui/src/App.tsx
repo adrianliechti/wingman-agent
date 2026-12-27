@@ -165,6 +165,7 @@ import {
 	formatTokens,
 	shouldShowContextIndicator,
 } from "./utils/usage";
+import { IS_MAC } from "./utils/platform";
 const TerminalView = lazy(async () => ({
 	default: (await import("./components/TerminalView")).TerminalView,
 }));
@@ -211,9 +212,6 @@ const EMPTY_USAGE = {
 	contextWindow: 0,
 };
 
-const IS_MAC =
-	window.shell?.platform === "macos" ||
-	(!window.shell && /Mac|iPhone|iPad/.test(navigator.platform));
 const TERMINAL_SHORTCUT = IS_MAC ? "⌃⌥T" : "Ctrl+Alt+T";
 
 function moveWorkspacePath(path: string, from: string, to: string): string {

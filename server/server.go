@@ -45,6 +45,9 @@ type ServerOptions struct {
 	Projects bool
 	// Only the authenticated desktop host supplies the native picker.
 	ComputerPicker func(context.Context) (DesktopSurface, error)
+	// ComputerSources fills a picker in the Computer tab instead, where the
+	// system has none that tells which window was chosen.
+	ComputerSources func(context.Context) ([]DesktopSource, error)
 }
 
 // Server serves the web UI and HTTP adapters for one project of its host. The
@@ -55,6 +58,7 @@ type Server struct {
 	searches        atomic.Int32
 	noBrowser       bool
 	computerPicker  func(context.Context) (DesktopSurface, error)
+	computerSources func(context.Context) ([]DesktopSource, error)
 	mux             chi.Router
 	handler         http.Handler
 	preview         *filePreviewServer
@@ -87,7 +91,7 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 		return nil, err
 	}
 	h.show(p)
-	s := &Server{Project: p, noBrowser: opts.NoBrowser, computerPicker: opts.ComputerPicker}
+	s := &Server{Project: p, noBrowser: opts.NoBrowser, computerPicker: opts.ComputerPicker, computerSources: opts.ComputerSources}
 	if err := s.startWeb(opts); err != nil {
 		s.Close()
 		return nil, err
@@ -140,7 +144,7 @@ func (s *Server) window(p *Project) (*Server, error) {
 	if p.window != nil {
 		return p.window, nil
 	}
-	w := &Server{Project: p, noBrowser: true, front: s, computerPicker: s.computerPicker}
+	w := &Server{Project: p, noBrowser: true, front: s, computerPicker: s.computerPicker, computerSources: s.computerSources}
 	if err := w.startWindow(); err != nil {
 		return nil, err
 	}
@@ -349,7 +353,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		WindowSidebarPosition: s.windowSidebarPosition(),
 		Platform:              runtime.GOOS,
 		SessionFolder:         s.Project.sessionFolder != nil,
-		Computer:              s.computerPicker != nil,
+		Computer:              s.sharesComputer(),
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id

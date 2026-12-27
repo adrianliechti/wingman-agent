@@ -72,7 +72,7 @@ func TestMacComputerInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Wait for WindowServer to register both windows in stacking order.
-	var target macTarget
+	var target desktopTarget
 	for target.ID == 0 {
 		targets, err := macTargets()
 		if err != nil {
@@ -98,7 +98,7 @@ func TestMacComputerInput(t *testing.T) {
 			}
 		}
 	}
-	surface := macSurface{macTarget: target, activate: true}
+	surface := macSurface{desktopTarget: target, activate: true}
 	if access := surface.ControlAccess(false); !access.Control {
 		t.Fatalf("input unavailable to the test app: %+v", access)
 	}
@@ -165,11 +165,11 @@ func TestMacComputerInputFileDialog(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			at := slices.IndexFunc(targets, func(item macTarget) bool { return int(item.ID) == window })
+			at := slices.IndexFunc(targets, func(item desktopTarget) bool { return int(item.ID) == window })
 			if at < 0 {
 				t.Fatal("dialog is not on screen")
 			}
-			surface := macSurface{macTarget: targets[at], activate: true}
+			surface := macSurface{desktopTarget: targets[at], activate: true}
 			if access := surface.ControlAccess(false); !access.Control {
 				t.Fatalf("input unavailable to the test app: %+v", access)
 			}

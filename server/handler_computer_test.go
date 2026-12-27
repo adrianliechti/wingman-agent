@@ -231,6 +231,65 @@ func (w *testPicked) ControlAccess(prompt bool) ComputerAccess {
 	return ComputerAccess{App: "Notes", Control: w.allowed.Load()}
 }
 
+func TestComputerSharesOnlyTheChosenSource(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	h := &Host{chats: make(map[string]*Chat)}
+	p := &Project{host: h}
+	ch := &Chat{project: p, session: &Session{}}
+	h.chats[ch.chat.Resource] = ch
+	controller := &sessionController{chat: ch, backend: &backendRuntime{Project: p, agent: &agent.Agent{}}}
+	opened := make(chan string, 2)
+	source := func(kind, title string) DesktopSource {
+		return DesktopSource{Kind: kind, Title: title, Image: []byte("preview"), Open: func(context.Context) (DesktopSurface, error) {
+			opened <- title
+			w := newTestPicked(title)
+			w.allowed.Store(true)
+			return w, nil
+		}}
+	}
+	s := &Server{Project: p, computerSources: func(context.Context) ([]DesktopSource, error) {
+		return []DesktopSource{source("display", "Display 1"), source("window", "Notes")}, nil
+	}}
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handleComputer(controller, w, r)
+	}))
+	defer web.Close()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(web.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	read := func(status string) computerPrompt {
+		t.Helper()
+		var u computerPrompt
+		if err := wsjson.Read(ctx, conn, &u); err != nil || u.Status != status {
+			t.Fatalf("expected %s, got %+v %v", status, u, err)
+		}
+		return u
+	}
+	send := func(msg map[string]any) {
+		t.Helper()
+		if err := wsjson.Write(ctx, conn, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read("ready")
+	send(map[string]any{"type": "pick"})
+	if u := read("choose"); len(u.Sources) != 2 || u.Sources[1].Title != "Notes" || string(u.Sources[1].Image) != "preview" {
+		t.Fatalf("unexpected choices %+v", u.Sources)
+	}
+	// None of these names an entry of the list.
+	for _, msg := range []map[string]any{{"type": "choose"}, {"type": "choose", "source": 2}, {"type": "choose", "source": -1}, {"type": "check", "source": 0}} {
+		send(msg)
+	}
+	send(map[string]any{"type": "choose", "source": 1})
+	read("shared")
+	if title := <-opened; title != "Notes" || len(opened) != 0 || len(ch.offerTools()) != 1 {
+		t.Fatalf("shared %q", title)
+	}
+}
+
 func TestComputerPickerAndInputPermissions(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

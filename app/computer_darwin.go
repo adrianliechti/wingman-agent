@@ -34,7 +34,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -45,27 +44,15 @@ import (
 	"github.com/adrianliechti/wingman-agent/server"
 )
 
-type macTarget struct {
-	ID      C.CGWindowID
-	PID     C.pid_t
-	Label   string
-	App     string
-	Bounds  image.Rectangle
-	Display bool
-	Blocked bool
-	Own     bool
-	Active  bool
-}
-
 type macSurface struct {
-	macTarget
+	desktopTarget
 	capture     unsafe.Pointer
 	stopped     chan struct{}
 	stopMonitor context.CancelFunc
 	size        image.Point
 	activate    bool
-	windows     []macTarget
-	recipient   macTarget
+	windows     []desktopTarget
+	recipient   desktopTarget
 	launch      *macLaunch
 }
 
@@ -81,39 +68,17 @@ func runDesktopHost(args []string) error {
 	return <-done
 }
 
-func macTargets() ([]macTarget, error) {
+func macTargets() ([]desktopTarget, error) {
 	list := C.wmTargets()
 	if list == nil {
 		return nil, errors.New("macOS did not list the open windows and displays")
 	}
 	defer C.free(unsafe.Pointer(list))
-	var targets []macTarget
+	var targets []desktopTarget
 	if err := json.Unmarshal([]byte(C.GoString(list)), &targets); err != nil {
 		return nil, err
 	}
 	return targets, nil
-}
-
-// Windows animate while they open and close. A click aimed at a frame from
-// the middle of that would be refused, so wait for them to stop moving.
-func settledTargets(ctx context.Context) ([]macTarget, error) {
-	windows, err := macTargets()
-	for range 12 {
-		if err != nil {
-			return nil, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(80 * time.Millisecond):
-		}
-		previous := windows
-		windows, err = macTargets()
-		if slices.EqualFunc(previous, windows, func(a, b macTarget) bool { return a.ID == b.ID && a.Bounds == b.Bounds }) {
-			break
-		}
-	}
-	return windows, err
 }
 
 func (w *macSurface) Kind() string {
@@ -131,13 +96,15 @@ func (w *macSurface) ControlAccess(prompt bool) server.ComputerAccess {
 		access.Control = bool(C.wmDisplayControlAllowed(C.bool(prompt)))
 	} else {
 		access.App = w.App
-		access.Control = bool(C.wmInputAllowed(w.PID, C.bool(prompt)))
+		access.Control = bool(C.wmInputAllowed(C.pid_t(w.PID), C.bool(prompt)))
 	}
 	return access
 }
 
 // Resolve only the exact item returned by the system picker. The picker
 // filter also backs the stream, so a different window can never replace it.
+var computerSources func(context.Context) ([]server.DesktopSource, error)
+
 func computerPicker(ctx context.Context) (server.DesktopSurface, error) {
 	handle := C.wmPick()
 	defer func() {
@@ -173,14 +140,14 @@ func computerPicker(ctx context.Context) (server.DesktopSurface, error) {
 			return nil, err
 		}
 		for _, item := range items {
-			if item.Display != bool(display) || item.ID != C.CGWindowID(id) || item.PID != pid || item.Blocked {
+			if item.Display != bool(display) || item.ID != uint64(id) || item.PID != int32(pid) || item.Blocked {
 				continue
 			}
 			if title := C.wmPickTitle(handle); title != nil {
 				item.Label = item.App + " — " + C.GoString(title)
 				C.free(unsafe.Pointer(title))
 			}
-			w := &macSurface{macTarget: item, capture: handle, stopped: make(chan struct{})}
+			w := &macSurface{desktopTarget: item, capture: handle, stopped: make(chan struct{})}
 			v, err := w.View()
 			if err != nil {
 				return nil, err
@@ -234,17 +201,17 @@ func (w *macSurface) View() (computer.View, error) {
 			return computer.View{}, errors.New("the shared display is no longer active")
 		}
 		rect = C.CGDisplayBounds(id)
-	} else if !C.wmFrame(w.ID, w.PID, false, &rect) {
+	} else if !C.wmFrame(C.CGWindowID(w.ID), C.pid_t(w.PID), false, &rect) {
 		return computer.View{}, errors.New("the shared window is no longer visible")
 	}
-	view := w.view(rect)
+	view := macView(w.desktopTarget, rect)
 	if w.size.X > 0 && w.size != view.Size {
 		return computer.View{}, errors.New("the shared target was resized, stop and share it again")
 	}
 	return view, nil
 }
 
-func (w macTarget) view(rect C.CGRect) computer.View {
+func macView(w desktopTarget, rect C.CGRect) computer.View {
 	return computer.View{
 		Target: w.Label,
 		Origin: image.Pt(int(rect.origin.x), int(rect.origin.y)),
@@ -257,7 +224,7 @@ func (w *macSurface) Screenshot(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if w.Display {
-		windows, err := settledTargets(ctx)
+		windows, err := settledTargets(ctx, macTargets)
 		if err != nil {
 			return nil, err
 		}
@@ -277,78 +244,31 @@ func (w *macSurface) Screenshot(ctx context.Context) ([]byte, error) {
 	if n > tool.MaxImageSourceBytes {
 		return nil, errors.New("screenshot too large")
 	}
-	w.recipient = macTarget{}
+	w.recipient = desktopTarget{}
 	w.launch = nil
 	w.activate = true
 	return C.GoBytes(data, C.int(n)), ctx.Err()
-}
-
-// A display allows switching apps between screenshots. Resolve clicks in
-// front-to-back order and bind the entire approved batch to one app window.
-// Never post global events or send keystrokes to an app behind the target.
-func displayRecipient(windows []macTarget, view computer.View, a computer.Action) (macTarget, error) {
-	display := image.Rectangle{Min: view.Origin, Max: view.Origin.Add(view.Size)}
-	for _, window := range windows {
-		if window.Display || !window.Bounds.Overlaps(display) {
-			continue
-		}
-		if a.Type == "type" || a.Type == "keypress" {
-			// Never guess a keyboard recipient behind Wingman or on another
-			// display. The caller can click a visible field to establish focus.
-			if !window.Active || window.Own {
-				return macTarget{}, errors.New("click a visible window on this display before typing, or share that window directly")
-			}
-		} else if !a.Point.Add(view.Origin).In(window.Bounds) {
-			continue
-		}
-		if window.Blocked || window.PID <= 0 {
-			break
-		}
-		return window, nil
-	}
-	return macTarget{}, errors.New("select a visible application window on the shared display")
 }
 
 func (w *macSurface) InputTarget(view computer.View, actions []computer.Action) (string, error) {
 	if !w.Display {
 		return view.Target, nil
 	}
-	w.recipient = macTarget{}
+	w.recipient = desktopTarget{}
 	if w.launch != nil && len(actions) > 0 && actions[0].Type == "open_app" {
 		return view.Target, nil
 	}
-	var dest macTarget
-	for _, a := range actions {
-		switch a.Type {
-		case "screenshot", "wait":
-			continue
-		case "type", "keypress":
-			if dest.ID != 0 {
-				continue // the preceding action will have focused dest
-			}
-		}
-		window, err := displayRecipient(w.windows, view, a)
-		if err != nil {
-			return "", err
-		}
-		if dest.ID != 0 && dest.ID != window.ID {
-			return "", errors.New("use one application window per computer call")
-		}
-		dest = window
-		for _, point := range a.Path {
-			a.Point = point
-			if hit, err := displayRecipient(w.windows, view, a); err != nil || hit.ID != dest.ID {
-				return "", errors.New("keep the drag inside one visible window")
-			}
-		}
+	dest, err := batchRecipient(w.windows, view, actions)
+	if err != nil {
+		return "", err
 	}
 	w.recipient = dest
 	return dest.Label + " on " + view.Target, nil
 }
 
-func (w *macSurface) inputWindow(view computer.View, a computer.Action) (macTarget, error) {
+func (w *macSurface) inputWindow(view computer.View, a computer.Action) (desktopTarget, error) {
 	if !w.Display {
-		return w.macTarget, nil
+		return w.desktopTarget, nil
 	}
 	if !w.activate && (a.Type == "type" || a.Type == "keypress") {
 		// The preceding click focused this exact window. Input still checks
@@ -357,15 +277,15 @@ func (w *macSurface) inputWindow(view computer.View, a computer.Action) (macTarg
 	}
 	current, err := macTargets()
 	if err != nil {
-		return macTarget{}, err
+		return desktopTarget{}, err
 	}
 	dest, err := displayRecipient(current, view, a)
 	if err != nil {
-		return macTarget{}, err
+		return desktopTarget{}, err
 	}
 	expected := w.recipient
 	if expected.ID != dest.ID || expected.PID != dest.PID || expected.Bounds != dest.Bounds {
-		return macTarget{}, errors.New("the destination window changed, take a fresh screenshot")
+		return desktopTarget{}, errors.New("the destination window changed, take a fresh screenshot")
 	}
 	return dest, nil
 }
@@ -389,10 +309,10 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 	}
 	frame := func(front bool) (C.CGRect, bool) {
 		var rect C.CGRect
-		if !C.wmFrame(dest.ID, dest.PID, C.bool(front), &rect) {
+		if !C.wmFrame(C.CGWindowID(dest.ID), C.pid_t(dest.PID), C.bool(front), &rect) {
 			return rect, false
 		}
-		actual := dest.view(rect)
+		actual := macView(dest, rect)
 		if w.Display {
 			return rect, actual.Origin == dest.Bounds.Min && actual.Size == dest.Bounds.Size()
 		}
@@ -405,14 +325,14 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 		if w.capture != nil && C.wmPickStatus(w.capture, nil, nil, nil, nil) != 1 {
 			return errors.New("macOS is no longer sharing visible content")
 		}
-		if !C.wmInputAllowed(dest.PID, false) {
+		if !C.wmInputAllowed(C.pid_t(dest.PID), false) {
 			return fmt.Errorf("macOS doesn't allow Wingman Agent to control %s. Ask the user to allow it in System Settings → Privacy & Security → %s", dest.App, C.GoString(C.wmControlPanel()))
 		}
 		return nil
 	}
 	focused := func() bool {
 		rect, ok := frame(true)
-		return ok && bool(C.wmFocused(dest.PID, rect))
+		return ok && bool(C.wmFocused(C.pid_t(dest.PID), rect))
 	}
 	check := func() error {
 		if err := authorized(); err != nil {
@@ -435,7 +355,7 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 			return errors.New("shared window moved before activation")
 		}
 		_, front := frame(true)
-		C.wmActivate(dest.PID, rect, C.bool(!front))
+		C.wmActivate(C.pid_t(dest.PID), rect, C.bool(!front))
 		deadline := time.Now().Add(time.Second)
 		for !focused() {
 			if time.Now().After(deadline) {
@@ -451,14 +371,14 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 	if err := check(); err != nil {
 		return err
 	}
-	// Events go to to. Focus and position are still checked on dest.
-	to := dest
+	// Events go to wid and pid. Focus and position are still checked on dest.
+	wid, pid := C.CGWindowID(dest.ID), C.pid_t(dest.PID)
 	if rect, ok := frame(true); ok && !appShortcut(a) {
-		switch C.wmFileDialog(dest.PID, rect, &to.ID, &to.PID) {
+		switch C.wmFileDialog(pid, rect, &wid, &pid) {
 		case -1:
 			return fmt.Errorf("macOS did not identify the file dialog of %s. Ask the user to complete it", dest.App)
 		case 1:
-			if !C.wmInputAllowed(to.PID, false) {
+			if !C.wmInputAllowed(pid, false) {
 				return fmt.Errorf("macOS doesn't allow Wingman Agent to control file dialogs. Ask the user to complete this one, or to allow all apps in System Settings → Privacy & Security → %s", C.GoString(C.wmControlPanel()))
 			}
 		}
@@ -477,10 +397,10 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 		if a.Type != "keypress" && a.Type != "type" {
 			// Process-directed events do not pass through the global mouse
 			// hit test. Supply the selected window explicitly for AppKit.
-			C.CGEventSetIntegerValueField(event, C.kCGMouseEventWindowUnderMousePointer, C.int64_t(to.ID))
-			C.CGEventSetIntegerValueField(event, C.kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, C.int64_t(to.ID))
+			C.CGEventSetIntegerValueField(event, C.kCGMouseEventWindowUnderMousePointer, C.int64_t(wid))
+			C.CGEventSetIntegerValueField(event, C.kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, C.int64_t(wid))
 		}
-		C.CGEventPostToPid(to.PID, event)
+		C.CGEventPostToPid(pid, event)
 		return nil
 	}
 	press := func(key C.CGKeyCode, text []uint16) error {
@@ -524,7 +444,7 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 		}
 		return press(code, nil)
 	case "scroll":
-		return post(C.wmScroll(to.ID, local(a.Point), C.int32_t(a.Scroll.X), C.int32_t(a.Scroll.Y)))
+		return post(C.wmScroll(wid, local(a.Point), C.int32_t(a.Scroll.X), C.int32_t(a.Scroll.Y)))
 	case "move", "click", "double_click", "drag":
 	default:
 		return errors.New("unsupported window input")
@@ -537,7 +457,7 @@ func (w *macSurface) Input(ctx context.Context, view computer.View, a computer.A
 		down, up = C.kCGEventOtherMouseDown, C.kCGEventOtherMouseUp
 	}
 	mouse := func(kind C.CGEventType, p image.Point, count int) error {
-		return post(C.wmMouse(to.ID, kind, local(p), button, C.int(count)))
+		return post(C.wmMouse(wid, kind, local(p), button, C.int(count)))
 	}
 	if a.Type == "move" {
 		return mouse(C.kCGEventMouseMoved, a.Point, 0)

@@ -4434,6 +4434,72 @@ test("Computer shares a macOS selection once input is allowed", async ({
 	await expect(choose).toBeEnabled();
 });
 
+test("Computer offers displays and windows with previews on Windows", async ({
+	page,
+}) => {
+	const requests: unknown[] = [];
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) => {
+		const send = (msg: unknown) => socket.send(JSON.stringify(msg));
+		socket.onMessage((data) => {
+			const msg = JSON.parse(String(data));
+			requests.push(msg);
+			if (msg.type === "pick")
+				send({
+					status: "choose",
+					sources: [
+						{
+							kind: "display",
+							title: "Display 1 (main)",
+							detail: "1920 × 1080",
+						},
+						{
+							kind: "window",
+							title: "Budget 2027.xlsx",
+							detail: "Microsoft Excel",
+							image: previewImage,
+						},
+						{ kind: "window", title: "Notes", detail: "Notepad" },
+					],
+				});
+		});
+		send({ status: "ready" });
+	});
+	await composer(page);
+	const previewImage = await page.evaluate(() => {
+		const canvas = document.createElement("canvas");
+		canvas.width = 480;
+		canvas.height = 270;
+		const context = canvas.getContext("2d")!;
+		context.fillStyle = "#1d6f42";
+		context.fillRect(0, 0, 480, 270);
+		return canvas.toDataURL("image/jpeg").split(",")[1];
+	});
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const choose = panel.getByRole("button", {
+		name: "Choose window or display",
+	});
+	await choose.click();
+	const windows = panel.getByRole("region", { name: "Windows" });
+	await expect(windows.getByRole("button")).toHaveCount(2);
+	await expect(
+		panel.getByRole("region", { name: "Displays" }).getByRole("button"),
+	).toHaveText(/Display 1 \(main\)\s*1920 × 1080/);
+	const preview = windows.locator("img");
+	await expect
+		.poll(() => preview.evaluate((img: HTMLImageElement) => img.naturalWidth))
+		.toBe(480);
+	await panel.getByRole("button", { name: "Cancel" }).click();
+	await choose.click();
+	await windows.getByRole("button", { name: /Budget 2027/ }).click();
+	await expect(windows.getByRole("button", { name: /Notes/ })).toBeDisabled();
+	expect(requests).toEqual([
+		{ type: "pick" },
+		{ type: "pick" },
+		{ type: "choose", source: 1 },
+	]);
+});
+
 test("Computer controls a picked display until stopped and keeps its history", async ({
 	page,
 }) => {

@@ -15,8 +15,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
-	"unicode"
 	"unsafe"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/computer"
@@ -38,12 +36,8 @@ func (w *macSurface) ComputerInstructions() string {
 // search and Enter into an unrelated document or shell. Only translate a
 // complete app launch, never arbitrary searches, paths, URLs or arguments.
 func spotlightName(actions []computer.Action) (string, error) {
-	var input []computer.Action
 	spotlight := false
 	for _, a := range actions {
-		if a.Type == "screenshot" || a.Type == "wait" {
-			continue
-		}
 		if a.Type == "keypress" && slices.Contains(a.Keys, "cmd") {
 			switch a.Keys[len(a.Keys)-1] {
 			case "space":
@@ -52,20 +46,11 @@ func spotlightName(actions []computer.Action) (string, error) {
 				return "", errors.New("click a visible application window instead of using the system app switcher")
 			}
 		}
-		input = append(input, a)
 	}
 	if !spotlight {
 		return "", nil
 	}
-	if len(input) != 3 || !slices.Equal(input[0].Keys, []string{"cmd", "space"}) ||
-		input[1].Type != "type" || !slices.Equal(input[2].Keys, []string{"enter"}) {
-		return "", errors.New("to open an app, take a fresh screenshot, then send only CMD+SPACE, type the exact app name and press ENTER in one batch")
-	}
-	name := input[1].Text
-	if len(name) > 255 || strings.TrimSpace(name) == "" || strings.ContainsAny(name, "/:\\") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return "", errors.New("expected the name of an installed application")
-	}
-	return name, nil
+	return launchName(actions, "cmd", "space")
 }
 
 func (w *macSurface) PrepareInput(actions []computer.Action) ([]computer.Action, error) {

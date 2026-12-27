@@ -13,13 +13,12 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-// DesktopSurface is the window or display the user chose in the native
-// picker. Neither the client nor the model supplies an OS handle or
+// DesktopSurface is the window or display the user chose. Neither the client nor the model supplies an OS handle or
 // application identifier.
 type DesktopSurface interface {
 	computer.Surface
 	Kind() string // window or display
-	// ControlAccess reports whether macOS allows input. With prompt it may
+	// ControlAccess reports whether the system allows input. With prompt it may
 	// show the system's own permission dialog.
 	ControlAccess(prompt bool) ComputerAccess
 }
@@ -31,14 +30,26 @@ type ComputerAccess struct {
 	Control bool   `json:"control"`
 }
 
+// DesktopSource is a window or display to choose in the Computer tab. The
+// client only sends back its position in the list.
+type DesktopSource struct {
+	Kind   string                                        `json:"kind"` // window or display
+	Title  string                                        `json:"title"`
+	Detail string                                        `json:"detail,omitempty"`
+	Image  []byte                                        `json:"image,omitempty"` // JPEG
+	Open   func(context.Context) (DesktopSurface, error) `json:"-"`
+}
+
 type computerMessage struct {
-	Type string
+	Type   string
+	Source *int
 }
 
 type computerPrompt struct {
 	computer.Update
-	Kind   string          `json:"kind,omitempty"`
-	Access *ComputerAccess `json:"access,omitempty"`
+	Kind    string          `json:"kind,omitempty"`
+	Access  *ComputerAccess `json:"access,omitempty"`
+	Sources []DesktopSource `json:"sources,omitempty"`
 }
 
 func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *http.Request) {
@@ -76,8 +87,8 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 		fail("Computer Use is disabled.")
 		return
 	}
-	if s.computerPicker == nil {
-		fail("Open Wingman Agent on macOS to share a window or display.")
+	if !s.sharesComputer() {
+		fail("Open the Wingman Agent app on macOS or Windows to share a window or display.")
 		return
 	}
 	h := c.backend.Project.host
@@ -152,7 +163,27 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 			}
 		}
 	}()
-	picked, err := s.computerPicker(ctx)
+	pick := s.computerPicker
+	if pick == nil {
+		pick = func(ctx context.Context) (DesktopSurface, error) {
+			sources, err := s.computerSources(ctx)
+			if err != nil {
+				return nil, err
+			}
+			write(computerPrompt{Update: computer.Update{Status: "choose"}, Sources: sources}, nil)
+			for {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case msg := <-messages:
+					if msg.Type == "choose" && msg.Source != nil && *msg.Source >= 0 && *msg.Source < len(sources) {
+						return sources[*msg.Source].Open(ctx)
+					}
+				}
+			}
+		}
+	}
+	picked, err := pick(ctx)
 	if err == context.Canceled && ctx.Err() == nil {
 		write(computer.Update{Status: "cancelled"}, nil)
 		return
@@ -214,6 +245,10 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 	write(computerPrompt{Update: preview, Kind: picked.Kind()}, preview.Image)
 	close(ready)
 	<-ctx.Done()
+}
+
+func (s *Server) sharesComputer() bool {
+	return s.computerPicker != nil || s.computerSources != nil
 }
 
 type savedComputerCall struct {

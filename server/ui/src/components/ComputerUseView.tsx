@@ -43,6 +43,7 @@ import {
 	type ComputerFrame,
 	type ComputerStep,
 } from "../utils/computerFrames";
+import { IS_MAC } from "../utils/platform";
 import { PanelEmptyState } from "./ui/EmptyState";
 import { dialogPrimaryButtonClass } from "./ui/Feedback";
 import { ImageViewer } from "./ui/ImageViewer";
@@ -59,7 +60,7 @@ export function ComputerUseView({
 	const queries = useQueryClient();
 	const saved = computerHistoryQuery(sessionId);
 	const history = useQuery(saved);
-	const { share, calls, pick, check, reset } = useComputerShare(
+	const { share, calls, pick, choose, check, reset } = useComputerShare(
 		sessionId,
 		() => void queries.invalidateQueries({ queryKey: saved.queryKey }),
 	);
@@ -162,21 +163,23 @@ export function ComputerUseView({
 						<Setup
 							share={share}
 							onPick={pick}
+							onChoose={choose}
 							onCheck={check}
 							onReset={reset}
 						/>
 					)}
 				</div>
-				{(frames.length > 0 || history.isError) && (
-					<History
-						frames={frames}
-						shown={shown?.id}
-						live={current?.id}
-						failed={history.isError}
-						narrow={narrow}
-						onShow={show}
-					/>
-				)}
+				{share.phase !== "choosing" &&
+					(frames.length > 0 || history.isError) && (
+						<History
+							frames={frames}
+							shown={shown?.id}
+							live={current?.id}
+							failed={history.isError}
+							narrow={narrow}
+							onShow={show}
+						/>
+					)}
 			</div>
 		</div>
 	);
@@ -193,9 +196,15 @@ function Toolbar({
 }) {
 	const shared = share.phase === "shared";
 	const picking = share.phase === "picking";
+	const choosing = share.phase === "choosing";
 	const Icon = share.kind === "window" ? AppWindow : Monitor;
 	const status =
-		share.target || (picking ? "Choose in the macOS picker…" : "Not shared");
+		share.target ||
+		(picking
+			? "Choose in the picker…"
+			: choosing
+				? "Choose what to share"
+				: "Not shared");
 	return (
 		<div className="view-toolbar">
 			{picking ? (
@@ -221,7 +230,7 @@ function Toolbar({
 			>
 				<MessageSquare size={15} />
 			</button>
-			{(shared || picking || share.phase === "blocked") && (
+			{(shared || picking || choosing || share.phase === "blocked") && (
 				<button
 					type="button"
 					className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border px-2.5 text-fg hover:border-danger/40 hover:bg-danger/10 hover:text-danger"
@@ -238,11 +247,13 @@ function Toolbar({
 function Setup({
 	share,
 	onPick,
+	onChoose,
 	onCheck,
 	onReset,
 }: {
 	share: ComputerShare;
 	onPick: () => void;
+	onChoose: (source: number) => void;
 	onCheck: () => void;
 	onReset: () => void;
 }) {
@@ -264,6 +275,8 @@ function Setup({
 		);
 	if (share.phase === "blocked" && share.access)
 		return <Permission access={share.access} onCheck={onCheck} />;
+	if (share.phase === "choosing")
+		return <Sources share={share} onChoose={onChoose} />;
 	const picking = share.phase === "picking";
 	return (
 		<div className="flex min-h-0 flex-1 overflow-y-auto p-6">
@@ -309,6 +322,72 @@ function Setup({
 						Stop or close this tab to end control.
 					</span>
 				</div>
+			</div>
+		</div>
+	);
+}
+
+function Sources({
+	share,
+	onChoose,
+}: {
+	share: ComputerShare;
+	onChoose: (source: number) => void;
+}) {
+	const sources = (share.sources ?? []).map((source, index) => ({
+		...source,
+		index,
+	}));
+	return (
+		<div className="min-h-0 flex-1 overflow-y-auto px-4 pb-6">
+			<div className="mx-auto max-w-[880px]">
+				{(["display", "window"] as const).map((kind) => {
+					const items = sources.filter((source) => source.kind === kind);
+					const Icon = kind === "window" ? AppWindow : Monitor;
+					const heading = kind === "window" ? "Windows" : "Displays";
+					if (!items.length) return null;
+					return (
+						<section key={kind} aria-label={heading}>
+							<h2 className="px-2 pt-5 pb-1 text-[12px] font-medium text-fg-muted">
+								{heading}
+							</h2>
+							<ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,190px),1fr))] gap-1">
+								{items.map(({ index, title, detail, image }) => (
+									<li key={index}>
+										<button
+											type="button"
+											className="block w-full rounded-lg p-2 text-left enabled:hover:bg-bg-hover disabled:opacity-60"
+											title={title}
+											disabled={share.chosen !== undefined}
+											onClick={() => onChoose(index)}
+										>
+											<span className="flex aspect-[16/10] items-center justify-center text-fg-dim">
+												{share.chosen === index ? (
+													<Loader2 size={18} className="animate-spin" />
+												) : image ? (
+													<img
+														src={`data:image/jpeg;base64,${image}`}
+														alt=""
+														draggable={false}
+														className="max-h-full max-w-full rounded-md shadow-sm ring-1 ring-border"
+													/>
+												) : (
+													<Icon size={28} strokeWidth={1.4} />
+												)}
+											</span>
+											<span className="mt-2 block truncate">{title}</span>
+											{detail && (
+												<span className="block truncate text-[12px] text-fg-dim">
+													{detail}
+												</span>
+											)}
+										</button>
+									</li>
+								))}
+							</ul>
+						</section>
+					);
+				})}
 			</div>
 		</div>
 	);
@@ -583,7 +662,7 @@ function StepLabel({
 					title={key}
 					className="flex h-[18px] min-w-[18px] shrink-0 items-center justify-center rounded border border-border-strong bg-bg-elevated px-1 font-sans text-[11px] leading-none text-fg"
 				>
-					{keySymbol(key)}
+					{keySymbol(key, IS_MAC)}
 				</kbd>
 			))}
 			{step.type !== "keypress" && (

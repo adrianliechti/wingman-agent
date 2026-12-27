@@ -13,7 +13,7 @@ import (
 // the left of the main display. Never query or control any real application.
 func TestDisplayInputTarget(t *testing.T) {
 	view := computer.View{Target: "Display 2", Origin: image.Pt(-800, 0), Size: image.Pt(800, 600)}
-	surface := &macSurface{macTarget: macTarget{Display: true, ID: 1}, windows: []macTarget{
+	surface := &macSurface{desktopTarget: desktopTarget{Display: true, ID: 1}, windows: []desktopTarget{
 		{ID: 1, Display: true, Bounds: image.Rect(-800, 0, 0, 600)},
 		{ID: 2, PID: 12, Label: "Other display", Bounds: image.Rect(0, 0, 600, 600)},
 		{ID: 3, PID: 13, Active: true, Label: "Keynote", Bounds: image.Rect(-760, 50, -420, 480)},
@@ -46,7 +46,7 @@ func TestDisplayInputTarget(t *testing.T) {
 			}
 		})
 	}
-	surface.windows = append([]macTarget{{ID: 6, PID: 16, Own: true, Blocked: true, Bounds: image.Rect(-710, 100, -560, 200)}}, surface.windows...)
+	surface.windows = append([]desktopTarget{{ID: 6, PID: 16, Own: true, Blocked: true, Bounds: image.Rect(-710, 100, -560, 200)}}, surface.windows...)
 	if _, err := surface.InputTarget(view, []computer.Action{click(150, 150)}); err == nil {
 		t.Fatal("click passed through Wingman's approval window")
 	}
@@ -66,7 +66,7 @@ func TestMacAppLaunch(t *testing.T) {
 	typing := computer.Action{Type: "type", Text: "TextEdit"}
 	wait := computer.Action{Type: "wait"}
 	launch := []computer.Action{shortcut, wait, typing, enter, wait, {Type: "screenshot"}}
-	display := &macSurface{macTarget: macTarget{Display: true}}
+	display := &macSurface{desktopTarget: desktopTarget{Display: true}}
 	for _, batch := range [][]computer.Action{
 		{shortcut}, {shortcut, typing}, {typing, shortcut, enter},
 		{shortcut, typing, enter, typing}, {shortcut, {Type: "type", Text: "/tmp/Test.app"}, enter},

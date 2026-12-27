@@ -220,9 +220,9 @@ For access from a phone or another computer, see [remote web access](docs/remote
 
 ### Computer Use
 
-In the macOS desktop app, choose **Computer** in the workspace or in
-**Search**, then **Choose window or display** and pick one in the macOS
-picker. Sharing starts as soon as you pick. Give the chat a task, for
+In the desktop app for macOS or Windows, choose **Computer** in the
+workspace or in **Search**, then **Choose window or display** and pick
+one in the picker. Sharing starts as soon as you pick. Give the chat a task, for
 example “Click the TextEdit document, type ‘Hello’ and leave it unsaved.”
 
 **Picking a window or display allows control.** Wingman can click, type
@@ -244,6 +244,14 @@ Each batch of clicks and keystrokes goes to one visible window. Wingman
 brings it forward and checks its focus before typing. On a display,
 Wingman can open installed apps, and switching windows needs a new
 screenshot.
+
+On Windows, input moves the real pointer and goes to the window in front,
+so leave the mouse and keyboard alone while the agent works. Wingman
+checks the window before each step and stops if another one covers it or
+takes the focus. A shared window does not include its separate dialogs;
+share the display to use those. Windows blocks input to apps that run as
+administrator, so the picker leaves them out, as it does Wingman itself and
+minimized windows. No extra permission is needed.
 
 macOS must also allow Wingman Agent to control the target. If it does
 not, macOS asks after the pick and the Computer tab names the setting in
@@ -268,7 +276,8 @@ function tools with image results. Set it to `off` to disable Computer Use.
 To test native input from a graphical session that already has permission,
 run `WINGMAN_TEST_MAC_INPUT=1 go test ./app -run TestMacComputerInput -count=1`.
 The test launches a temporary AppKit app, clicks a field in its second
-window and verifies typed text and a keypress.
+window and verifies typed text and a keypress. On an unlocked Windows
+desktop, set `WINGMAN_TEST_WINDOWS_INPUT=1` and run `TestWindowsComputerInput`.
 
 To use Wingman in VS Code's Agents window, connect to the server's
 [Agent Host Protocol endpoint](docs/ahp.md) at `ws://localhost:9000/ahp`, or run
