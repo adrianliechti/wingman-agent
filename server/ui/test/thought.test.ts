@@ -35,3 +35,30 @@ test("inline emphasis stays in Markdown and a partial title is only promoted whi
 			{ title: "Building rust-shell head", body: "" },
 		);
 });
+
+test("status headings use the latest one and retain earlier headings without asterisks", () => {
+	assert.deepEqual(
+		splitThought(
+			"**Planning**\n\n*Checking*\n**Checking**\n\n### **Verifying**",
+		),
+		{ title: "Verifying", body: "", earlier: ["Planning", "Checking"] },
+	);
+	assert.deepEqual(splitThought("**Planning**\n\n**Check", true), {
+		title: "Check",
+		body: "",
+		earlier: ["Planning"],
+	});
+	for (const text of [
+		"* Item",
+		"*one* and *two*",
+		"**",
+		"* * *",
+		"**Unclosed*",
+	]) {
+		assert.deepEqual(splitThought(text), { title: "", body: text });
+	}
+	assert.deepEqual(splitThought("*Checking*\n\n**Step 1**\n\nRead the file."), {
+		title: "Checking",
+		body: "**Step 1**\n\nRead the file.",
+	});
+});

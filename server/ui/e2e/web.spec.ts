@@ -174,11 +174,70 @@ test("session command picker preserves completion metadata through reload and se
 	);
 });
 
+const pixelPNG =
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+
+test("restores Codex screenshots from typed attachments and legacy inline links", async ({
+	page,
+}) => {
+	// Use a full-size PNG so leaking its data URL would add pages of text.
+	const png = await readFile("public/wingman.png");
+	const width = png.readUInt32BE(16); // Width in the PNG header
+	const image = `data:image/png;base64,${png.toString("base64")}`;
+	const link = `[@image](${image})`;
+	await mockSavedSessions(
+		page,
+		[
+			{
+				id: "screenshots",
+				title: "Screenshots",
+				updated_at: "2026-10-17T00:00:00Z",
+			},
+		],
+		[],
+		"codex",
+		[
+			...earlierTurns(100),
+			{ id: "typed", type: "user", content: "New host", images: [image] },
+			{ id: "legacy", type: "user", content: `Check${link} this` },
+			{ id: "only", type: "user", content: link },
+			{ id: "last", type: "assistant", content: "I see it." },
+		],
+	);
+	await page.goto("/codex/screenshots");
+	const history = page.getByLabel("Chat history");
+	for (let i = 0; i < 2; i++) {
+		if (i) await page.reload();
+		for (const [id, text] of [
+			["typed", "New host"],
+			["legacy", "Check this"],
+			["only", ""],
+		]) {
+			const bubble = history.locator(
+				`[data-entry-id="user:${id}"] .chat-user-message`,
+			);
+			await expect(bubble).toHaveText(text);
+			await expect(bubble.locator("img")).toHaveJSProperty(
+				"naturalWidth",
+				width,
+			);
+		}
+		await expectChatEnd(history);
+		expect(
+			await history.evaluate((el) => el.scrollWidth - el.clientWidth),
+		).toBe(0);
+		await history.locator('[data-entry-id="user:only"] img').click();
+		const viewer = page.getByRole("dialog", { name: "attachment" });
+		await expect(viewer.locator("img")).toHaveAttribute("src", image);
+		await page.keyboard.press("Escape");
+		await expect(viewer).toBeHidden();
+	}
+});
+
 test("renders read and fetch image attachments in restored transcripts", async ({
 	page,
 }) => {
-	const image =
-		"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+	const image = `data:image/png;base64,${pixelPNG}`;
 	const entries: ChatEntry[] = [
 		{
 			id: "user",
@@ -219,9 +278,11 @@ test("renders read and fetch image attachments in restored transcripts", async (
 		entries,
 	);
 	await page.goto("/wingman/images");
-	await page
-		.getByRole("button", { name: "Read a file, fetched a page", exact: true })
-		.click();
+	// The tool images are visible between collapsed tool groups.
+	for (const name of ["Read a file", "Fetched a page"])
+		await expect(
+			page.getByRole("button", { name, exact: true, expanded: false }),
+		).toBeVisible();
 	for (const id of ["user", "read-image", "fetch-image"]) {
 		const preview = page.locator(
 			`[data-entry-id="${id === "user" ? "user:user" : id}"] img`,
@@ -591,7 +652,7 @@ test("keeps diagram source and their follow-up answer visible in a finished turn
 });
 
 for (const count of [1, 120]) {
-	test(`preserves the visible reply when a finished turn collapses its working steps (${count} earlier turns)`, async ({
+	test(`preserves the visible reply and progress when a finished turn folds its thought (${count} earlier turns)`, async ({
 		page,
 	}) => {
 		const id = "scroll-snapshot";
@@ -613,6 +674,11 @@ for (const count of [1, 120]) {
 				toolResult: "done",
 			},
 			{
+				id: "working-thought",
+				type: "reasoning",
+				content: "Inspecting results.\n\n".repeat(20),
+			},
+			{
 				id: "visible-reply",
 				type: "assistant",
 				content: "Final response anchor.\n\n".repeat(30),
@@ -632,6 +698,7 @@ for (const count of [1, 120]) {
 		const reply = page.locator('[data-entry-id="visible-reply"]');
 		const working = page.locator('[data-entry-id="working-reply"]');
 		await expect(working).toBeAttached();
+		await expect(history).toContainText("Inspecting results.");
 		await expectChatEnd(history);
 		await history.evaluate((container) => {
 			const reply = container.querySelector('[data-entry-id="visible-reply"]')!;
@@ -648,7 +715,8 @@ for (const count of [1, 120]) {
 			turnId: "current-user",
 			duration: 1,
 		});
-		await expect(working).toHaveCount(0);
+		await expect(history).not.toContainText("Inspecting results.");
+		await expect(working).toBeAttached();
 		await expect
 			.poll(async () =>
 				Math.abs(
@@ -4281,11 +4349,28 @@ test("steers an active turn without merging response boundaries", async ({
 	await expect(page.getByText("Working", { exact: true })).toBeVisible();
 
 	await input.fill("steer this turn");
+	await page.locator('[data-chat-composer] input[type="file"]').setInputFiles({
+		name: "steer.png",
+		mimeType: "image/png",
+		buffer: Buffer.from(pixelPNG, "base64"),
+	});
+	await expect(page.getByRole("img", { name: "steer.png" })).toBeVisible();
 	await input.press("Enter");
 	await expect(input).toHaveValue("");
-	await expect(
-		page.getByRole("note").filter({ hasText: /^steer this turn$/ }),
-	).toBeVisible();
+	const history = page.getByRole("region", { name: "Chat history" });
+	const checkBubbles = async () => {
+		const bubbles = history.locator(".chat-user-message");
+		await expect(bubbles).toHaveText(["initial request", "steer this turn"]);
+		const image = bubbles.last().getByRole("img", { name: "attachment" });
+		await expect(image).toBeVisible();
+		await expect
+			.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth))
+			.toBe(1);
+		await expect(
+			history.getByRole("note").filter({ hasText: "steer this turn" }),
+		).toHaveCount(0);
+	};
+	await checkBubbles();
 
 	const release = await request.post(`${controlURL()}/release-steer`);
 	expect(release.ok()).toBeTruthy();
@@ -4296,6 +4381,115 @@ test("steers an active turn without merging response boundaries", async ({
 		page.getByText("WorkingSteering applied", { exact: true }),
 	).toHaveCount(0);
 	await expect(page.getByText("Queue paused", { exact: true })).toHaveCount(0);
+	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
+	await checkBubbles();
+	await page.reload();
+	await expect(history).toContainText("Steering applied");
+	await checkBubbles();
+});
+
+test("chat scroll: a real turn alternates text and tools without losing follow", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await input.fill("interleaved scrolling fixture");
+	await input.press("Enter");
+	const history = page.getByRole("region", { name: "Chat history" });
+	const indicator = history.locator("[data-chat-working]");
+	// No clicks, scrolling or focus changes. Starting a tool used to detach
+	// the previous paragraph and send WebKit back to the top of this turn.
+	for (const batch of [3, 6, 9, 12]) {
+		await expect(history).toContainText(`Test group ${batch}, part 0.`);
+		await expect(indicator).toBeInViewport();
+		await expectChatEnd(history);
+	}
+	await expect(history).toContainText("Test group 14, part 17.");
+	await expect(indicator).not.toBeAttached();
+	await expect(
+		history.locator("[data-tool-group] > button[aria-expanded=false]"),
+	).toHaveCount(13);
+	await expect(history).toContainText("Test group 1, part 0.");
+	await expectChatEnd(history);
+});
+
+test("chat scroll: wheel input over the workspace terminal and browser leaves chat follow alone", async ({
+	page,
+	request,
+}) => {
+	const input = await composer(page);
+	await input.fill("workspace scrolling fixture");
+	await input.press("Enter");
+	const history = page.getByRole("region", { name: "Chat history" });
+	const next = async (step: string) => {
+		const response = await request.post(
+			`${controlURL()}/release-task?name=${step}`,
+		);
+		expect(response.ok()).toBe(true);
+		await expect(history).toContainText(`After ${step}.`);
+	};
+	await expect(history).toContainText("Before opening workspace.");
+	await expectChatEnd(history);
+	await openNewTerminal(page);
+	const screen = workspacePanel(page).locator(".xterm-screen:visible");
+	try {
+		await screen.click();
+		await page.keyboard.type('seq 1 200; echo scroll""-ready');
+		await page.keyboard.press("Enter");
+		const rows = screen.locator(".xterm-rows");
+		await expect(rows).toContainText("scroll-ready");
+		await screen.hover();
+		// The terminal schedules its scroll range update after painting the
+		// last row. Send wheel steps until the marker has actually left view.
+		await expect
+			.poll(async () => {
+				await page.mouse.wheel(0, -450);
+				return rows.textContent();
+			})
+			.not.toContain("scroll-ready");
+		await next("terminal");
+		await expectChatEnd(history);
+	} finally {
+		// Terminals live on the shared server across browser contexts.
+		await page
+			.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
+			.press("Delete");
+		await expect(screen).toBeHidden();
+	}
+
+	await openView(page, "Browser");
+	const panel = page.getByRole("tabpanel", { name: "Browser" });
+	await expect(panel.getByText("Type a URL to open a site.")).toBeVisible();
+	const address = panel.getByRole("textbox", { name: "Browser address" });
+	await address.fill(`${controlURL()}/scout-scroll`);
+	await address.press("Enter");
+	const frame = panel.getByRole("img");
+	await expect(frame).toHaveAttribute("alt", "Top of page");
+	await frame.hover();
+	await page.mouse.wheel(0, 800);
+	await expect(frame).toHaveAttribute("alt", "Scrolled down");
+	await page.mouse.wheel(0, -1800);
+	await expect(frame).toHaveAttribute("alt", "Top of page");
+	await page.mouse.wheel(0, -400);
+	await next("browser");
+	await expectChatEnd(history);
+
+	await history.hover();
+	await page.mouse.wheel(0, -380);
+	const jump = page.getByRole("button", { name: /Jump to latest/ });
+	await expect(jump).toBeVisible();
+	const reading = await history.evaluate((el) => el.scrollTop);
+	await frame.hover();
+	await page.mouse.wheel(0, 900);
+	await expect(frame).toHaveAttribute("alt", "Scrolled down");
+	await next("reading");
+	await expect(jump).toBeVisible();
+	expect(await history.evaluate((el) => el.scrollTop)).toBe(reading);
+	await jump.click();
+	await expectChatEnd(history);
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await next("closing");
+	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
+	await expectChatEnd(history);
 });
 
 test("Scout browser shares the rendered tab only while open", async ({
@@ -5101,10 +5295,7 @@ test("recovery: drafts survive reload with attachments and recover after switchi
 	await page.locator('[data-chat-composer] input[type="file"]').setInputFiles({
 		name: "diagram.png",
 		mimeType: "image/png",
-		buffer: Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=",
-			"base64",
-		),
+		buffer: Buffer.from(pixelPNG, "base64"),
 	});
 	await expect(attachment).toHaveCount(1);
 	await page.reload();
@@ -5516,6 +5707,7 @@ test("recovery: expanded tool output renders a bounded window", async ({
 		},
 	]);
 	const entry = page.locator('[data-entry-id="large-tool"]');
+	await page.locator("[data-tool-group] > button").click();
 	await entry.getByRole("button", { expanded: false }).click();
 	await entry.getByRole("button", { name: /Show all/ }).click();
 	const virtual = entry.locator("[data-virtual-output]");

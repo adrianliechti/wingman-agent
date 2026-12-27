@@ -81,11 +81,9 @@ export function turnHeightEstimator(width: number, font: number, code: number) {
 	}
 
 	return (turn: Turn, review?: TurnReview) => {
-		let height = turn.user ? estimateEntry(turn.user) : 0;
-		if (turn.reply.length && turn.working.some((e) => e.type === "tool"))
-			height += detail + 16; // Completed tool runs fold into one row
-		else for (const entry of turn.working) height += estimateEntry(entry);
-		for (const entry of turn.reply) height += estimateEntry(entry);
+		let height = 0;
+		for (const row of turn.rows)
+			height += row.type === "tools" ? detail + 16 : estimateEntry(row);
 		if (review) {
 			height += 24; // Space after the card
 			const count = review.files.length;

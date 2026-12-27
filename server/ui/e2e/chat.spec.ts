@@ -229,9 +229,63 @@ async function rememberReadingPosition(history: Locator) {
 	};
 }
 
+for (const count of [20, 250]) {
+	test(`chat scroll: workspace layout changes preserve the end and a reader (${count} earlier turns)`, async ({
+		page,
+	}) => {
+		const { history, append, jump, finish } = await scrollingChat(
+			page,
+			count,
+			true,
+			[
+				{ id: "current", type: "user", content: "How is the build going?" },
+				{
+					id: "live",
+					type: "assistant",
+					content:
+						"Results from the first part of the test suite. ".repeat(80) +
+						"Initial end.",
+				},
+			],
+		);
+		const click = async (name: string) =>
+			page.getByRole("button", { name, exact: true }).click();
+		await expectChatEnd(history);
+		await click("Open workspace");
+		await append("While split");
+		await expectChatEnd(history);
+		await click("Enter fullscreen");
+		await expect(history).toBeHidden();
+		await click("Exit fullscreen");
+		await append("After fullscreen");
+		await expectChatEnd(history);
+		await click("Hide workspace");
+		await append("After closing");
+		await expectChatEnd(history);
+
+		await history.evaluate((el) => {
+			el.scrollTop = el.scrollHeight / 3;
+		});
+		await expect(jump).toBeVisible();
+		const checkPosition = await rememberReadingPosition(history);
+		await click("Open workspace");
+		await append("While reading");
+		await checkPosition();
+		await click("Hide workspace");
+		await checkPosition();
+		await jump.click();
+		await append("Back at the end");
+		await expectChatEnd(history);
+		finish();
+		await expect(history.locator("[data-chat-working]")).toHaveCount(0);
+		await expectChatEnd(history);
+	});
+}
+
 for (const layout of [
 	"mixed turns",
 	"soft-wrapped text and tables",
+	"progress and collapsed tools",
 	"file changes and checks",
 ]) {
 	test(`chat scroll: measuring ${layout} keeps the native scrollbar steady in both directions`, async ({
@@ -246,6 +300,27 @@ for (const layout of [
 					i % 10
 						? "\n\n" + "Another paragraph.\n\n".repeat(120)
 						: "\n\n```sh\n" + "echo hello\n".repeat(180) + "```";
+			}
+		} else if (layout === "progress and collapsed tools") {
+			for (let i = 144; i >= 0; i--) {
+				entries.splice(
+					2 * i + 1,
+					0,
+					{
+						type: "assistant",
+						id: `start-${i}`,
+						content: "Checking the build.",
+					},
+					...Array.from({ length: 1 + (i % 8) }, (_, j) =>
+						commandEntry(`check-${i}-${j}`, 5),
+					),
+					{
+						type: "reasoning",
+						id: `reason-${i}`,
+						content: "**Reviewing results**",
+					},
+					commandEntry(`final-${i}`, 5),
+				);
 			}
 		} else if (layout === "file changes and checks") {
 			const reviews = Array.from({ length: 145 }, (_, i) => ({
@@ -337,6 +412,52 @@ for (const layout of [
 	});
 }
 
+test("chat scroll: long paths wrap in the chat and horizontal scrolling stays inside code", async ({
+	page,
+}) => {
+	const path = "src/" + "longFilename".repeat(15) + ".ts";
+	const { history, jump } = await scrollingChat(page, 120, true, [
+		{ id: "current", type: "user", content: "Check " + path },
+		{ id: "status", type: "reasoning", content: `**Checking ${path}**` },
+		{
+			id: "details",
+			type: "reasoning",
+			content: `**Reviewing ${path}**\n\nMore details.`,
+		},
+		{
+			id: "live",
+			type: "assistant",
+			content: "Initial end.\n\n```sh\ncat " + path + "\n```",
+		},
+	]);
+	await expectChatEnd(history);
+	const checkWidth = async () => {
+		const width = await history.evaluate((el) => ({
+			overflow: el.scrollWidth - el.clientWidth,
+			left: el.scrollLeft,
+		}));
+		expect(width).toEqual({ overflow: 0, left: 0 });
+	};
+	await checkWidth();
+	await page
+		.getByRole("button", { name: "Open workspace", exact: true })
+		.click();
+	await expectChatEnd(history);
+	await checkWidth();
+	const code = history.locator("[data-markdown-code] pre");
+	await code.hover();
+	await page.mouse.wheel(240, 0);
+	await expect
+		.poll(() => code.evaluate((el) => el.scrollLeft))
+		.toBeGreaterThan(0);
+	await history.hover({ position: { x: 10, y: 50 } });
+	await page.mouse.wheel(80, -120);
+	await expect(jump).toBeVisible();
+	await checkWidth();
+	await jump.click();
+	await expectChatEnd(history);
+});
+
 test("chat scroll: keyboard users can leave a stream, reach the end and keep following", async ({
 	page,
 }) => {
@@ -413,6 +534,71 @@ function commandEntry(id: string, lines: number): ChatEntry {
 	};
 }
 
+for (const count of [0, 250]) {
+	test(`chat scroll: alternating streamed text and tool calls follow without input (${count} earlier turns)`, async ({
+		page,
+	}) => {
+		const { history, fixture, channel, jump, finish } = await scrollingChat(
+			page,
+			count,
+		);
+		const sendPart = (part: object) =>
+			fixture.send(channel, {
+				type: "chat/responsePart",
+				turnId: "current",
+				part,
+			});
+		await expectChatEnd(history);
+		for (let i = 0; i < 6; i++) {
+			const id = `progress-${i}`;
+			const preceding = history.locator(
+				`[data-entry-id="${i ? `progress-${i - 1}` : "live"}"]`,
+			);
+			const paragraph = await preceding.elementHandle();
+			for (let j = 0; j < 5; j++) {
+				sendPart({
+					kind: "toolCall",
+					toolCall: fixture.tool(commandEntry(`check-${i}-${j}`, 3)),
+				});
+				await page.evaluate(() => new Promise(requestAnimationFrame));
+			}
+			await expect(
+				history.getByRole("button", {
+					name: "Ran 5 commands",
+					expanded: false,
+				}),
+			).toHaveCount(i + 1);
+			expect(await paragraph!.evaluate((el) => el.isConnected)).toBe(true);
+			await expect(
+				history.getByRole("button", { name: /Run command/ }),
+			).toHaveCount(0);
+			await expectChatEnd(history);
+			sendPart({ kind: "markdown", id, content: `Results for batch ${i}. ` });
+			for (let j = 0; j < 3; j++) {
+				fixture.send(channel, {
+					type: "chat/delta",
+					turnId: "current",
+					partId: id,
+					content:
+						"One more test passed. ".repeat(10) + `Batch ${i}, part ${j}.\n\n`,
+				});
+				await page.evaluate(() => new Promise(requestAnimationFrame));
+			}
+			await expect(history).toContainText(`Batch ${i}, part 2.`);
+			await expectChatEnd(history);
+			await expect(history.locator("[data-chat-working]")).toBeInViewport();
+			await expect(jump).toBeHidden();
+		}
+		finish();
+		await expect(history.locator("[data-chat-working]")).not.toBeAttached();
+		await expect(
+			history.getByRole("button", { name: "Ran 5 commands", expanded: false }),
+		).toHaveCount(6);
+		await expect(history).toContainText("Results for batch 0.");
+		await expectChatEnd(history);
+	});
+}
+
 test("chat scroll: a wheel gesture during continuous output can pause and resume a long turn", async ({
 	page,
 }) => {
@@ -461,6 +647,57 @@ test("chat scroll: a wheel gesture during continuous output can pause and resume
 	await expectChatEnd(history);
 });
 
+test("chat scroll: an open tool group survives new calls and reports failures when closed", async ({
+	page,
+}) => {
+	const { history, fixture, channel, jump, finish } = await scrollingChat(
+		page,
+		100,
+	);
+	const tool = (entry: ChatEntry) =>
+		fixture.send(channel, {
+			type: "chat/responsePart",
+			turnId: "current",
+			part: { kind: "toolCall", toolCall: fixture.tool(entry) },
+		});
+	tool({ ...commandEntry("build", 0), toolResult: undefined });
+	const group = history.locator("[data-tool-group] > button").first();
+	await expect(group).toHaveAttribute("aria-expanded", "false");
+	await expect(group).toContainText("Running a command");
+	await expectChatEnd(history);
+	await group.click();
+	const command = history
+		.locator('[data-entry-id="build"]')
+		.getByRole("button", { name: /Run command/ });
+	await command.click();
+	await expect(jump).toBeVisible();
+	fixture.send(channel, {
+		type: "chat/toolCallComplete",
+		turnId: "current",
+		toolCallId: "build",
+		result: {
+			success: false,
+			pastTenseMessage: "Build failed",
+			content: [{ type: "text", text: "Compiler error" }],
+		},
+	});
+	await expect(command).toContainText("Failed");
+	tool(commandEntry("retry", 2));
+	await expect(group).toContainText("Ran 2 commands");
+	await expect(group).toContainText("1 failed");
+	await expect(command).toHaveAttribute("aria-expanded", "true");
+	await expect(history).toContainText("Compiler error");
+	await group.click();
+	await expect(history).not.toContainText("Compiler error");
+	await expect(group).toContainText("1 failed");
+	await expectChatEnd(history);
+	finish();
+	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
+	await expect(group).toContainText("1 failed");
+	await group.click();
+	await expect(history).toContainText("Compiler error");
+});
+
 for (const count of [4, 200]) {
 	test(`chat scroll: inspect tool output, scroll manually and resume following (${count} earlier turns)`, async ({
 		page,
@@ -477,6 +714,18 @@ for (const count of [4, 200]) {
 		);
 		await expectChatEnd(history);
 		const command = history.locator('[data-entry-id="command"]');
+		const group = history.getByRole("button", {
+			name: "Ran a command",
+			exact: true,
+		});
+		const groupTop = await group.evaluate(
+			(el) => el.getBoundingClientRect().top,
+		);
+		await group.click();
+		await expect(group).toHaveAttribute("aria-expanded", "true");
+		expect(
+			await group.evaluate((el) => el.getBoundingClientRect().top),
+		).toBeCloseTo(groupTop, 0);
 		const button = command.getByRole("button", { name: /Run command/ });
 		const headerTop = () =>
 			button.evaluate((b) => b.getBoundingClientRect().top);
@@ -545,6 +794,9 @@ test("chat scroll: a completed edit stays at the end when its summary replaces t
 	]);
 	await expectChatEnd(history);
 	const tool = history.locator('[data-entry-id="command"] button').first();
+	await history
+		.getByRole("button", { name: "Ran a command", exact: true })
+		.click();
 	await tool.click();
 	await jump.click();
 	await expectChatEnd(history);
@@ -567,6 +819,9 @@ test("chat scroll: scrolling up inside an open tool leaves the chat following", 
 	]);
 	await expectChatEnd(history);
 	const tool = history.locator('[data-entry-id="command"]');
+	await history
+		.getByRole("button", { name: "Ran a command", exact: true })
+		.click();
 	await tool.getByRole("button", { name: /Run command/ }).click();
 	await tool.getByRole("button", { name: /Show all/ }).click();
 	// The full output has its own capped viewport. Replacing the taller
@@ -604,6 +859,9 @@ test("chat scroll: inspecting a tool survives completion and leaving the virtual
 	);
 	await expectChatEnd(history);
 	const tool = history.locator('[data-entry-id="command"]');
+	await history
+		.getByRole("button", { name: "Ran a command", exact: true })
+		.click();
 	const header = tool.getByRole("button", { name: /Run command/ });
 	await header.click();
 	await expect(jump).toBeVisible();
@@ -662,7 +920,7 @@ test("chat scroll: one working word stays at the end through thinking, tools and
 		turnId: "busy",
 		part: { kind: "toolCall", toolCall: fixture.tool(commandEntry("tool", 2)) },
 	});
-	await expect(history).toContainText("Run command");
+	await expect(history).toContainText("Ran a command");
 	await expectWorking();
 	reply("Streaming the answer.");
 	await expect(history).toContainText("Streaming the answer.");
@@ -724,6 +982,53 @@ test("chat scroll: a title-only thought occupies one row and a longer thought ex
 	await expectChatEnd(history);
 	await details.click();
 	await expect(second.locator("code")).toHaveText("cargo test");
+});
+
+test("chat scroll: consecutive Codex headings share an expandable status and keep the latest title", async ({
+	page,
+}) => {
+	const { history, fixture, channel, jump, finish } = await scrollingChat(
+		page,
+		100,
+	);
+	const thinking = (id: string, content: string, duration: number) =>
+		fixture.send(channel, {
+			type: "chat/responsePart",
+			turnId: "current",
+			part: { kind: "reasoning", id, content, duration },
+		});
+	thinking(
+		"first",
+		"**Updating the view**\n\n*Designing scroll sync*\n**Preserving viewport anchors**",
+		14000,
+	);
+	const first = history.locator('[data-entry-id="first"]');
+	const summary = first.getByRole("button");
+	await expect(summary).toContainText("Preserving viewport anchors");
+	await expect(summary).toHaveAttribute("aria-expanded", "false");
+	await expect(first).not.toContainText("Updating the view");
+	thinking("next", "**Checking offsets**", 9000);
+	await expect(summary).toContainText("Checking offsets");
+	await expect(summary).toContainText("23s");
+	await expect(history.locator('[data-entry-id="next"]')).not.toBeAttached();
+	await expectChatEnd(history);
+	await summary.click();
+	await expect(summary).toHaveAttribute("aria-expanded", "true");
+	await expect(first.locator(".chat-thinking > div")).toHaveText([
+		"Updating the view",
+		"Designing scroll sync",
+		"Preserving viewport anchors",
+	]);
+	await expect(first).not.toContainText(/\*|Thought for/);
+	await expect(jump).toBeVisible();
+	await jump.click();
+	finish();
+	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
+	await expect(summary).toHaveAttribute("aria-expanded", "true");
+	await expectChatEnd(history);
+	await summary.click();
+	await expect(first).not.toContainText("Designing scroll sync");
+	await expect(summary).toContainText("Checking offsets");
 });
 
 test("chat scroll: a delayed send receipt respects a newer scroll gesture", async ({

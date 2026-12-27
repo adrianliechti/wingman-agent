@@ -142,9 +142,15 @@ between conversations in the list on the left. Hover over **Show sessions**
 to peek at the list, or click to keep it open. Drafts and attachments stay
 with their session.
 
-Chat follows new output until you scroll up or expand a tool. Scroll back
-to the end or choose **Jump to latest** to resume. Sending a message also
-returns to the end by default.
+Chat follows new output until you scroll up or expand a tool or thought.
+Scroll back to the end or choose **Jump to latest** to resume. Sending a
+message also returns to the end by default.
+
+Consecutive tool calls share a summary that shows failures even when closed.
+Open it to inspect individual commands and results. When a thought consists
+of several headings, the latest one appears in the chat. Expand it to see
+the earlier headings. Messages you send during a reply appear with their
+attachments where they joined the conversation.
 
 Open **Settings** with the gear in the header or `Ctrl+,` (`⌘,` on macOS).
 On phones, open **Show sessions** first. In **Appearance**, adjust the theme

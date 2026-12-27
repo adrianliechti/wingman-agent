@@ -15,8 +15,6 @@ export function useTurnDisclosures(turn: string, cache?: DisclosureCache) {
 			set(name: string, open: boolean) {
 				const next = new Map(choices);
 				next.set(name, open);
-				// Don't fold a tool the user opened when the answer completes.
-				if (open && name.startsWith("detail:")) next.set("steps", true);
 				cache?.set(turn, next);
 				setChoices(next);
 			},

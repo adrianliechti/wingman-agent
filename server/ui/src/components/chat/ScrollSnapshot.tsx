@@ -28,8 +28,8 @@ export class ScrollSnapshot extends Component<Props> {
 			return null;
 		// Removing the working indicator can clamp scrollTop mid-commit,
 		// before the summary is inserted. Capture the reader's intent first.
-		if (scroll.following.current)
-			return el.scrollTop === scroll.lastTop.current ? "end" : null;
+		if (scroll.following.current && el.scrollTop === scroll.lastTop.current)
+			return "end";
 		const viewport = el.getBoundingClientRect();
 		const anchors: Anchor[] = [];
 		for (const element of content.querySelectorAll<HTMLElement>(
@@ -54,11 +54,20 @@ export class ScrollSnapshot extends Component<Props> {
 			scroll.writeTop(el.scrollHeight);
 			return;
 		}
-		const anchor = snapshot.find(({ element }) => element.isConnected);
-		if (anchor)
+		// A thought may still be mounted, but if its entire remaining height
+		// is above the viewport it no longer anchors anything the user sees.
+		const top = el.getBoundingClientRect().top;
+		const anchor = snapshot.find(
+			({ element, top: before }) =>
+				element.isConnected &&
+				before + element.getBoundingClientRect().height > top,
+		);
+		if (anchor) {
+			scroll.following.current = false;
 			scroll.writeTop(
 				el.scrollTop + anchor.element.getBoundingClientRect().top - anchor.top,
 			);
+		}
 	}
 
 	render() {

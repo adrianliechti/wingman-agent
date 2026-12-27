@@ -10,7 +10,22 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
+
+const historyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII="
+
+func TestUserInputImageRoundTrip(t *testing.T) {
+	want := acp.ImageBlock(historyPNG, "image/png")
+	input := promptToInput([]acp.ContentBlock{want})
+	raw, err := json.Marshal(input[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := userInputToBlock(raw); !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("replayed image as %+v, want an image block", got)
+	}
+}
 
 func TestUserInputImageReferences(t *testing.T) {
 	for _, tc := range []struct {
@@ -18,6 +33,9 @@ func TestUserInputImageReferences(t *testing.T) {
 		metadata  map[string]any
 	}{
 		{`{"type":"image","url":"https://example.test/a.png"}`, "[@image](https://example.test/a.png)", nil},
+		{`{"type":"image","url":"data:image/png;base64,!"}`, "Image attachment (preview unavailable)", nil},
+		{`{"type":"image","url":"data:image/png;base64,"}`, "Image attachment (preview unavailable)", nil},
+		{`{"type":"image","url":"data:text/plain;base64,SGk="}`, "Image attachment (preview unavailable)", nil},
 		{`{"type":"image","fileId":"file-a","detail":"original"}`, "Image attachment (preview unavailable): file-a", map[string]any{"codex": map[string]any{"fileId": "file-a", "detail": "original"}}},
 		{`{"type":"image","fileId":"file-b"}`, "Image attachment (preview unavailable): file-b", map[string]any{"codex": map[string]any{"fileId": "file-b"}}},
 		{`{"type":"image"}`, "", nil},
@@ -41,6 +59,7 @@ func TestUserInputImageReferences(t *testing.T) {
 func TestImageHistoryE2EThroughACP(t *testing.T) {
 	const items = `[{"id":"user-images","type":"userMessage","content":[
 		{"type":"text","text":"before"},
+		{"type":"image","url":"data:image/png;base64,` + historyPNG + `"},
 		{"type":"image","url":"https://example.test/a.png"},
 		{"type":"image","fileId":"file-a","detail":"original"},
 		{"type":"text","text":"between"},
@@ -115,14 +134,17 @@ func TestImageHistoryE2EThroughACP(t *testing.T) {
 						blocks = append(blocks, chunk.Content)
 					}
 				}
-				want := []string{"before", "[@image](https://example.test/a.png)", "Image attachment (preview unavailable): file-a", "between", "Image attachment (preview unavailable): file-b", "Image attachment (preview unavailable): file-a"}
-				if len(blocks) != len(want) {
-					t.Fatalf("replayed %d blocks, want %d", len(blocks), len(want))
+				want := []harness.Content{
+					{Text: "before"},
+					{File: &harness.File{Data: "data:image/png;base64," + historyPNG}},
+					{Text: "[@image](https://example.test/a.png)"},
+					{Text: "Image attachment (preview unavailable): file-a"},
+					{Text: "between"},
+					{Text: "Image attachment (preview unavailable): file-b"},
+					{Text: "Image attachment (preview unavailable): file-a"},
 				}
-				for i, text := range want {
-					if blocks[i].Text == nil || blocks[i].Text.Text != text {
-						t.Fatalf("block %d: %+v, want %s", i, blocks[i], text)
-					}
+				if got := acp.ContentFromBlocks(blocks); !reflect.DeepEqual(got, want) {
+					t.Fatalf("load %d replayed %+v, want %+v", load, got, want)
 				}
 			}
 		})

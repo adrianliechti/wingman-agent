@@ -546,7 +546,7 @@ export function ChatPanel({
 			return draft.submit(() => onCompact(focus));
 		}
 		const focused = document.activeElement;
-		const readingAt = scroll.container.current?.scrollTop;
+		const interaction = scroll.interaction.current;
 		const sent = await draft.submit(
 			({ images, files, editingQueueId, attachments }) => {
 				const selected = sentAttachments(text, attachments);
@@ -577,7 +577,7 @@ export function ChatPanel({
 		if (
 			!current.editingQueueId &&
 			chatSettings.scrollOnSend &&
-			scroll.container.current?.scrollTop === readingAt
+			scroll.interaction.current === interaction
 		)
 			scroll.jumpToLatest();
 		historyIdxRef.current = null;
@@ -852,7 +852,7 @@ export function ChatPanel({
 							scroll.jumpToLatest();
 						}
 					}}
-					className="h-full overflow-y-auto overscroll-y-none [overflow-anchor:none]"
+					className="h-full overflow-x-hidden overflow-y-auto overscroll-y-none [overflow-anchor:none]"
 					ref={scroll.container}
 				>
 					{transcriptView === "loading" ? (

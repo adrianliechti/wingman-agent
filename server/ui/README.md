@@ -64,7 +64,7 @@ a local fake model and needs no model account.
 To run the chat scrolling and settings regressions in isolation, use
 
 ```bash
-E2E_GREP='chat scroll:|chat settings:|preserves the visible reply|long transcripts render|reveals scrollbars|expanded tool output renders|runs a coding tool' npm run test:web
+E2E_GREP='chat scroll:|chat settings:|preserves the visible reply|long transcripts render|reveals scrollbars|expanded tool output renders|runs a coding tool|steers an active turn|renders read and fetch image|restores Codex screenshots' npm run test:web
 ```
 
 For WebKit, install it with `npx playwright install webkit` and prefix
@@ -72,5 +72,8 @@ the same command with `E2E_BROWSER=webkit`.
 
 The scrolling tests check the last visible entry as well as the browser's
 scroll limit. Checking the limit alone would miss empty space after the last
-message. The long-chat tests also track changes in scroll range and position
-as the browser measures turns of different heights.
+message. One test streams text between real tool calls without any user
+input. Others exercise scrolling in the workspace browser and terminal,
+opening disclosures, and resuming follow. The long-chat tests also track
+changes in scroll range and position as the browser measures turns of
+different heights.
