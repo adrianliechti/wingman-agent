@@ -24,6 +24,20 @@ The runtime can select a worker UID/GID with `--user` or Kubernetes security
 settings. Make sure that identity can write to the workspace and its home
 directory. Language runtimes and project dependencies must be supplied separately.
 
+## Relay
+
+The `relay` image runs `wingman relay`, through which
+[your devices](../docs/devices.md) reach each other. It needs no volume and no
+secret, and runs as a non-root user.
+
+```bash
+docker build -f docker/relay/Dockerfile -t wingman-relay .
+docker run --rm -p 127.0.0.1:8080:8080 -e WINGMAN_RELAY_GROUPS=GROUP_ID wingman-relay
+```
+
+Connect your HTTPS gateway to port 8080. Run one instance per host name, since
+the devices of a group must meet in the same process.
+
 ## Build and publish
 
 With Task installed, `task image:build` builds all image directories locally.

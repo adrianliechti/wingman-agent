@@ -79,7 +79,7 @@ func TestSessionIsSharedWithAnotherDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(devices.Close)
-	handler, err := remoteHostHandler(device.URL(home.ID), devices.Transport())
+	handler, err := remoteHostHandler("office-token", device.URL(home.ID), devices.Transport())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestSessionIsSharedWithAnotherDevice(t *testing.T) {
 	session := hostTestSession(t, atHome, "ahp-session:/shared", project)
 	homeChat, homeSub := subscribeChat(t, atHome, *session.DefaultChat)
 
-	atOffice := protocolTestClient(t, "ws"+strings.TrimPrefix(proxy.URL, "http")+"/ahp", "office-window")
+	atOffice := protocolTestClient(t, "ws"+strings.TrimPrefix(proxy.URL, "http")+"/ahp?tkn=office-token", "office-window")
 	var list types.ListSessionsResult
 	if err := atOffice.Request(t.Context(), "listSessions", types.ListSessionsParams{Channel: types.RootResourceURI}, &list); err != nil {
 		t.Fatal(err)
@@ -110,13 +110,18 @@ func TestSessionIsSharedWithAnotherDevice(t *testing.T) {
 		t.Fatalf("turns at home %+v, at the office %+v", homeChat.Turns, officeChat.Turns)
 	}
 
-	for name, change := range map[string]func(*http.Request){
-		"another website":  func(r *http.Request) { r.Header.Set("Origin", "https://evil.example.com") },
-		"a rebound domain": func(r *http.Request) { r.Host = "evil.example.com" },
+	for name, attempt := range map[string]struct {
+		change func(*http.Request)
+		status int
+	}{
+		"another website":  {func(r *http.Request) { r.Header.Set("Origin", "https://evil.example.com") }, http.StatusForbidden},
+		"a rebound domain": {func(r *http.Request) { r.Host = "evil.example.com" }, http.StatusForbidden},
+		"no token":         {func(r *http.Request) { r.URL.RawQuery = "" }, http.StatusUnauthorized},
+		"no WebSocket":     {func(*http.Request) {}, http.StatusBadGateway},
 	} {
-		request, _ := http.NewRequest(http.MethodGet, proxy.URL+"/ahp", nil)
-		change(request)
-		if response, err := http.DefaultClient.Do(request); err != nil || response.StatusCode != http.StatusForbidden {
+		request, _ := http.NewRequest(http.MethodGet, proxy.URL+"/ahp?tkn=office-token", nil)
+		attempt.change(request)
+		if response, err := http.DefaultClient.Do(request); err != nil || response.StatusCode != attempt.status {
 			t.Errorf("%s reached the other device: %v %v", name, response, err)
 		}
 	}

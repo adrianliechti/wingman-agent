@@ -141,7 +141,7 @@ func (i *Invite) admit(circuit string) (ID, error) {
 	if role, _ := d.Group.Role(peer); role != Control {
 		return "", errors.New("the device did not accept")
 	}
-	if err := d.setName(peer, hello.Name); err != nil {
+	if err := d.setNames(map[ID]string{peer: hello.Name}); err != nil {
 		return "", err
 	}
 	// The device is added from here on, also if the last message gets lost.

@@ -112,7 +112,7 @@ Add another computer: wingman devices invite
 				Usage:        "Offer another device's agents to programs on this computer",
 				ArgsUsage:    "NAME",
 				Description:  "Opens a local Agent Host Protocol endpoint, for example for VS Code, that ends at the other device.",
-				Flags:        []cli.Flag{cli.Option[portNumber]{Name: "port", Usage: "Listen on local port `N`. If the default is busy, use a free port", DefaultText: strconv.Itoa(server.DefaultHostPort)}},
+				Flags:        []cli.Flag{cli.Option[portNumber]{Name: "port", Usage: "Listen on local port `N`. If the default is busy, use a free port", DefaultText: strconv.Itoa(server.DefaultHostPort)}, cli.StringFlag{Name: "token", Usage: "Require clients to supply `TOKEN`", EnvVar: "WINGMAN_HOST_TOKEN"}},
 				ValidateArgs: cli.ExactArgs(1),
 				Action:       connectDevice,
 			},
@@ -168,6 +168,9 @@ func listDevices(ctx context.Context, cmd *cli.Command) error {
 	}
 	defer client.Close()
 	online, offline := client.Online(ctx)
+	if errors.Is(offline, device.ErrRemoved) {
+		return offline
+	}
 	exchange(ctx, client, d, online)
 
 	fmt.Fprintf(cmd.Writer, "Group %s\n\n", d.Group.ID())
@@ -191,8 +194,10 @@ func listDevices(ctx context.Context, cmd *cli.Command) error {
 		} else if offline != nil && role != device.Enroll {
 			state = "unknown"
 		}
-		if id == d.ID {
-			state += " (this one)"
+		if id == d.ID && state == "online" {
+			state = "online, this one"
+		} else if id == d.ID {
+			state = "this one"
 		}
 		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", d.NameOf(id), id.Short(), kind, state)
 	}
@@ -270,7 +275,7 @@ func connectDevice(ctx context.Context, cmd *cli.Command) error {
 		return fmt.Errorf("%s is offline; run 'wingman host --remote' there", d.NameOf(id))
 	}
 	fmt.Fprintf(os.Stderr, "Connected to %s (%s)\n", d.NameOf(id), id.Short())
-	return server.ServeRemoteHost(ctx, cmd.Int("port"), device.URL(id), client.Transport())
+	return server.ServeRemoteHost(ctx, cmd.Int("port"), cmd.String("token"), device.URL(id), client.Transport())
 }
 
 func removeDevice(ctx context.Context, cmd *cli.Command) error {
@@ -295,11 +300,14 @@ func removeDevice(ctx context.Context, cmd *cli.Command) error {
 		}
 	}
 	name, dependents := d.NameOf(id), d.Group.Dependents(id)
+	removed, _ := d.Group.Role(id)
 	if err := d.Remove(id, recovery); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.Writer, "Removed %s.\n", name)
-	if len(dependents) > 0 {
+	if len(dependents) > 0 && removed == device.Enroll {
+		fmt.Fprintln(cmd.Writer, "Its workers stop.")
+	} else if len(dependents) > 0 {
 		fmt.Fprintf(cmd.Writer, "It had added %s, which must be added again.\n", deviceNames(d, dependents))
 	}
 	if relayErr == nil {
@@ -316,8 +324,8 @@ func removeDevice(ctx context.Context, cmd *cli.Command) error {
 	if len(heard) > 0 {
 		fmt.Fprintf(cmd.Writer, "Confirmed by %s.\n", deviceNames(d, heard))
 	}
-	if len(missing) > 0 {
-		fmt.Fprintf(cmd.Writer, "Not confirmed by %s. Until it hears of this, it would still let %s in.\n", deviceNames(d, missing), name)
+	if len(missing) > 0 && removed == device.Control {
+		fmt.Fprintf(cmd.Writer, "Not confirmed by %s. A device that accepts control lets %s in until it hears of this.\n", deviceNames(d, missing), name)
 	}
 	return relayErr
 }

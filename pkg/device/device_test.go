@@ -377,7 +377,7 @@ func TestRecoveryKeyRemovesAnyDevice(t *testing.T) {
 }
 
 func TestWorkersOutliveTheRelayAndNotTheirKey(t *testing.T) {
-	relay, home, _, _ := pair(t)
+	relay, home, office, _ := pair(t)
 	key, err := home.NewWorkerKey("ci", 0)
 	if err != nil {
 		t.Fatal(err)
@@ -400,6 +400,16 @@ func TestWorkersOutliveTheRelayAndNotTheirKey(t *testing.T) {
 	info, err := c.Exchange(t.Context(), second.ID)
 	if err != nil || info.Name != "two[31m" {
 		t.Fatalf("%q, %v", info.Name, err)
+	}
+	// The office hears the key's name from the home computer, not from a worker.
+	if err := office.hear(second.ID, Info{Name: "two", Names: map[ID]string{home.Group.AddedBy(second.ID): "spoofed"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := office.hear(home.ID, home.info()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := office.Find("ci"); err != nil {
+		t.Fatal(err)
 	}
 	if err := home.Remove(first.ID, ""); err == nil {
 		t.Fatal("removed a single worker, which would come back")
@@ -447,6 +457,20 @@ func TestImpostorIsNotTheDialledDevice(t *testing.T) {
 	if got, err := get(c, home.ID, "/hello"); err == nil || !strings.Contains(err.Error(), "another device answered") {
 		t.Fatalf("%q, %v", got, err)
 	}
+}
+
+func TestHostLimitsWhatTheRelayCanOpen(t *testing.T) {
+	_, home, _, _ := pair(t)
+	h := &host{device: home, ctx: t.Context(), accept: make(chan net.Conn), slots: make(chan struct{}, 1), live: map[*hostConn]ID{}}
+	h.slots <- struct{}{}
+	h.open("refused while full")
+	conn := &hostConn{Conn: &net.TCPConn{}, host: h}
+	_, _ = conn.Close(), conn.Close()
+	if len(h.slots) != 0 {
+		t.Fatal("closing did not free the slot once")
+	}
+	h.open("does not exist")
+	eventually(t, "a failed circuit frees its slot", func() bool { return len(h.slots) == 0 })
 }
 
 func TestInvitationWorksOnce(t *testing.T) {

@@ -201,6 +201,7 @@ func (d *Device) write() error {
 	d.mu.Lock()
 	names := maps.Clone(d.names)
 	d.mu.Unlock()
+	maps.DeleteFunc(names, func(id ID, _ string) bool { return d.Group.Enrolled(id) || len(d.Group.history(id)) == 0 })
 	data, err := json.MarshalIndent(state{Key: d.key.Seed(), Name: d.Name, Relay: d.relay.String(), Group: d.Group.ID(), Statements: d.Group.Statements(false), Names: names}, "", "  ")
 	if err != nil {
 		return err
@@ -261,15 +262,17 @@ func (d *Device) NameOf(id ID) string {
 	return id.Short()
 }
 
-func (d *Device) setName(id ID, name string) error {
-	name = cleanName(name)
+func (d *Device) setNames(names map[ID]string) error {
+	changed := false
 	d.mu.Lock()
-	same := name == "" || d.names[id] == name
-	if !same {
-		d.names[id] = name
+	for id, name := range names {
+		if name = cleanName(name); name != "" && d.names[id] != name {
+			d.names[id] = name
+			changed = changed || !d.Group.Enrolled(id)
+		}
 	}
 	d.mu.Unlock()
-	if same || d.Group.Enrolled(id) {
+	if !changed {
 		return nil
 	}
 	return d.sync(true)
@@ -348,7 +351,7 @@ func (d *Device) NewWorkerKey(name string, valid time.Duration) (string, error) 
 	if err := d.learn([]Signed{signed}); err != nil {
 		return "", err
 	}
-	if err := d.setName(idOf(key), name); err != nil {
+	if err := d.setNames(map[ID]string{idOf(key): name}); err != nil {
 		return "", err
 	}
 	chain := d.Group.chain(idOf(key))

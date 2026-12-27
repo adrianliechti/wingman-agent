@@ -1,6 +1,7 @@
 # Devices: control Wingman on one machine from another
 
-Design proposal, not implemented. Checked against `main` at `cf321873`.
+Design and plan. Step 1 of the [order of work](#order-of-work) is built;
+[docs/devices.md](docs/devices.md) describes how to use it.
 
 Every Wingman (desktop, CLI, container) is a **device** with its own key.
 Devices you own form a **group**. They meet at a **relay**, which passes on
@@ -39,28 +40,32 @@ Three layers, each replaceable without touching the others:
 Membership is a set of signed statements, nothing else:
 
 ```json
-{"group":"<id>","op":"add","device":"<id>","grants":["control"],"by":"<id>","expires":"…"}
-{"group":"<id>","op":"remove","device":"<id>","by":"<id>"}
+{"op":"add","group":"<id>","device":"<id>","role":"control","by":"<id>","expires":1790000000}
+{"op":"remove","group":"<id>","device":"<id>","by":"<id>"}
 ```
 
-The signature covers `"wingman-device-v1\0"` and the exact bytes sent, so
-nothing depends on canonical JSON.
+The signature covers a fixed prefix and the exact bytes sent, so nothing
+depends on canonical JSON. A statement with an unknown field is refused, since
+the field may restrict it. An `add` carries two signatures: the signer's, and
+the new device's own, which accepts that signer.
 
-| Grant | May |
+| Role | May |
 | --- | --- |
 | `control` | open connections to other devices, and add devices |
-| `enroll` | add devices without grants, and nothing else (a worker key) |
-| none | be controlled |
+| `enroll` | add workers, and nothing else (a worker key) |
+| `worker` | be controlled |
 
-A device is trusted if a path of `add` statements leads to it from the group
-key, each signer holding the grant it needs. A path is void when a device on it
-was removed by the group key or by a device earlier on the same path.
+A device accepts one `add`, so it has one parent. It is trusted if the way up
+leads to the group key, over signers with the role they need, and nobody on
+that way (the group key, a parent, the device itself) removed it. A device that
+accepts two different `add`s cheats and is out. Without the second signature a
+stolen laptop could adopt someone else's device and then remove it.
 
 What follows from this rule:
 
 - You remove what you added, directly or indirectly. The recovery key removes anything.
-- Removing a stolen laptop also voids what it added, even back-dated. The UI
-  lists those devices so you can add the good ones again.
+- Removing a stolen laptop also voids what it added, even back-dated. You pair
+  the good ones again.
 - A junior device cannot evict a senior one by signing extra statements.
 - Merging is set union. With no versions and no order, the relay can neither
   fork nor roll back membership. It can only withhold statements.
@@ -69,8 +74,8 @@ What follows from this rule:
 Names and platforms are not in statements. Devices tell each other over the
 encrypted channel, so the relay never learns them.
 
-`control` is one grant on purpose. Whoever can prompt an agent and approve its
-commands has a shell as that user, so finer grants would promise a boundary that
+`control` is one role on purpose. Whoever can prompt an agent and approve its
+commands has a shell as that user, so finer roles would promise a boundary that
 is not there. Being controllable is a local setting, off by default: a device
 that did not turn it on accepts no connection, whatever the statements say.
 
@@ -84,11 +89,15 @@ cannot use the relay or knock a device off it, not for secrecy.
 | Direction | Message | |
 | --- | --- | --- |
 | relay → device | `challenge {nonce}` | |
-| device → relay | `hello {group, device, statements, signature}` | signs `"wingman-relay-v1\0"`, the relay's host and the nonce; the host stops replay to another relay |
+| device → relay | `hello {group, device, listen, statements, signature}` | signs the nonce, `listen` and the relay's host, which stops replay to another relay; only a listening device can be dialled |
 | relay → device | `peers {online, statements}` | verified by the device, never believed |
-| device → relay | `dial {device}` | answered with `circuit {id}` or `offline` |
+| device → relay | `learn {statements}` | passed on to the group |
+| device → relay | `dial {device}` | answered with `circuit {id}` or an error |
 | relay → device | `incoming {circuit}` | to the dialled device |
-| device → relay | `pairing {id, expires}` | opens one meeting point for a new device |
+| device → relay | `pairing {id}` | opens one meeting point for a new device, while the connection lasts |
+
+A device that was removed gets the signed statements that say so. It does not
+stop on the relay's word alone.
 
 Both devices then open `GET /circuit/{id}` (random 128 bits, one use, ten
 seconds) and the relay copies binary frames between them. Each circuit is its
@@ -112,8 +121,8 @@ HTTP runs inside, unchanged: HTTP/2 puts all REST calls on one circuit, and each
 AHP WebSocket gets a circuit of its own. A client addresses
 `https://<device id>.device.wingman/`, so one `http.Transport` reaches every device.
 
-The host serves `/device` (name, version, protocol number, statements), `/ahp`,
-`/api/`, `/content` and `/preview`. It does not serve the web UI, `/__wingman/`
+The host serves `/device` (names and statements) and `/ahp`; `/api/`, `/content`
+and `/preview` follow with step 2. It does not serve the web UI, `/__wingman/`
 or browser control. `LocalHostOnly` does not apply here; the TLS identity
 replaces it, and the loopback listener keeps it.
 
@@ -124,17 +133,17 @@ replaces it, and the loopback listener keeps it.
    for ten minutes by default.
 2. The new device dials the pairing point with the ALPN `wingman-pair` and
    requires the inviter's key from the link. The relay cannot get in between.
-3. It sends the secret and its own key. The inviter burns the secret, signs an
-   `add`, and returns the statements.
-4. Every device shows "office-pc was added by home-pc".
+3. It sends the secret. The inviter offers an `add` for the key of this very
+   connection, the new device accepts it, and the inviter returns the statements.
+   The link is spent.
 
 The secret has full entropy and is only ever sent to the pinned inviter, so no
 password protocol is needed. A pairing connection reaches the pairing handler only.
 
 ### Containers and cloud
 
-`wingman devices worker --expires 90d` prints one string for
-`WINGMAN_DEVICE_KEY`: relay address, a private key with only the `enroll` grant,
+`wingman devices worker --days 90` prints one string for
+`WINGMAN_DEVICE_KEY`: relay address, a private key with only the `enroll` role,
 and its statements. Each container makes its own device key at start and signs
 its own `add` with it. Any number can start without anyone approving. These
 `add`s are kept only while the container is online.
@@ -155,8 +164,8 @@ TLS towards the internet comes from your gateway, as before.
 | Attacker | Gets | Does not get |
 | --- | --- | --- |
 | Relay, or whoever breaks into it | IP addresses, device keys, who talks to whom, when, how much; can refuse service | content, names, control, membership |
-| Container with a hostile agent | what is in the container; can send bad data to a controller that opens it | any other device |
-| Leaked invite link, within its lifetime | full control | — so it is short, single use, and announced everywhere |
+| Container with a hostile agent | what is in the container, its worker key included; can send bad data to a controller that opens it | any other device |
+| Leaked invite link, within its lifetime | full control | — so it is short and single use |
 | Stolen `control` device | every host it can reach, until removed | |
 
 Risks that stay:
@@ -165,9 +174,10 @@ Risks that stay:
   the removal from a host it alone connects. `devices remove` therefore lists
   which hosts confirmed it, over the encrypted channel, and which did not.
 - **Agents on a `control` device.** An agent with an unrestricted shell could
-  read the device key and reach your other hosts. `device.json` joins
-  `CredentialStateFiles`, which covers Wingman's file tools and sandbox but not
-  external agents or commands run outside it. The OS key store comes later.
+  read the device key and reach your other hosts. `device.json` is hidden from
+  Wingman's file tools and from its sandbox when that hides credentials, and
+  reading it needs approval, but external agents have their own rules. The OS
+  key store comes later.
 - **A hostile host attacks the controller's UI.** See the next section.
 
 ## What changes in Wingman
@@ -197,7 +207,7 @@ Risks that stay:
    sessions visible and controllable, and gives `wingman --device home` for free.
    Until then a terminal session is listed elsewhere as saved, not live.
    `pkg/session` locks a journal only within one process, so opening a session
-   that a TUI still runs already risks two writers; refuse that in the first step.
+   that a TUI still runs already risks two writers. That needs a lock first.
 
 ## Commands
 
@@ -211,8 +221,10 @@ wingman relay --group <group id>
 
 # office PC
 wingman devices join <link>
+wingman host --remote                                    # accept control, on either computer
 wingman devices                                          # list, with online state
-wingman --device home
+wingman devices connect home                             # its AHP endpoint, on localhost
+wingman --device home                                    # step 3
 
 # container
 docker run -e WINGMAN_DEVICE_KEY wingman-agent:slim host
@@ -220,28 +232,23 @@ docker run -e WINGMAN_DEVICE_KEY wingman-agent:slim host
 
 ## Order of work
 
-1. `pkg/device` (keys, statements, TLS, transport), `wingman relay`,
-   `wingman devices`, the device listener on the host, containers, journal lock.
+1. **Done.** `pkg/device` (keys, statements, TLS, transport), `wingman relay`,
+   `wingman devices`, `wingman host --remote` and workers.
 2. Desktop and web UI: device list, merged sessions, remote windows.
 3. TUI on the shared host.
 4. Later: direct LAN connections, OS key store, phone app, push notifications.
 
-## Checked in a prototype
+## Notes from building it
 
-Standard library plus `coder/websocket`, which the module already uses; no new
-dependency. All with the race detector:
-
-- 51 REST calls used one circuit; a WebSocket through `ReverseProxy` used a second
-- the relay saw no plaintext; flipped bits, an unknown device and a relay that
-  routes to an impostor all fail the handshake
-- an unread 64 MiB response stopped after about 4 MiB
-- the negotiated key exchange was `X25519MLKEM768`
-
-One trap: `websocket.NetConn` closes the connection when a deadline expires, and
-`net/http` expires a read to hijack it, so AHP sockets died at once. Bridging it
-through `net.Pipe` fixes that.
-
-Not prototyped: statements, pairing, worker keys, real network latency.
+- No new dependency: the standard library and `coder/websocket`.
+- `websocket.NetConn` closes the connection when a deadline expires, and
+  `net/http` expires a read to hijack it, so AHP sockets died at once.
+  `circuitConn` bridges it through `net.Pipe`.
+- Circuits do not depend on a device's connection to the relay, but they do run
+  through the relay process: restarting it cuts them, and clients reconnect.
+- In a prototype, an unread 64 MiB response stopped after about 4 MiB.
+- Not measured yet: latency over a real network, and gateways that close idle
+  sockets. The relay pings each socket every 25 seconds against that.
 
 ## Considered and left out
 

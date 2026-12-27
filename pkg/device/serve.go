@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"runtime"
@@ -16,18 +17,41 @@ import (
 	"time"
 )
 
-const devicePath = "/device"
+const (
+	devicePath = "/device"
+	// maxHostConns limits what a hostile relay can make this device open.
+	maxHostConns = 256
+)
 
 // Info is what two devices tell each other over their own connection, so that
 // neither names nor a missing removal depend on the relay.
 type Info struct {
-	Name       string   `json:"name"`
-	Platform   string   `json:"platform"`
-	Statements []Signed `json:"statements"`
+	Name       string        `json:"name"`
+	Platform   string        `json:"platform"`
+	Statements []Signed      `json:"statements"`
+	Names      map[ID]string `json:"names,omitempty"` // of other devices, heard from computers only
 }
 
 func (d *Device) info() Info {
-	return Info{Name: d.Name, Platform: runtime.GOOS, Statements: d.Group.Statements(false)}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return Info{Name: d.Name, Platform: runtime.GOOS, Statements: d.Group.Statements(false), Names: maps.Clone(d.names)}
+}
+
+func (d *Device) hear(from ID, info Info) error {
+	if err := d.learn(info.Statements); err != nil {
+		return err
+	}
+	names := map[ID]string{}
+	if role, _ := d.Group.Role(from); role == Control {
+		for id, name := range info.Names {
+			if _, known := d.Group.Role(id); known && id != d.ID && d.NameOf(id) == id.Short() {
+				names[id] = name
+			}
+		}
+	}
+	names[from] = info.Name
+	return d.setNames(names)
 }
 
 // Exchange swaps names and statements with a device.
@@ -53,7 +77,7 @@ func (c *Client) Exchange(ctx context.Context, id ID) (Info, error) {
 		return info, err
 	}
 	info.Name, info.Platform = cleanName(info.Name), cleanName(info.Platform)
-	return info, errors.Join(c.device.learn(info.Statements), c.device.setName(id, info.Name))
+	return info, c.device.hear(id, info)
 }
 
 // Serve lets the group's controlling devices use the handler until ctx ends
@@ -62,7 +86,7 @@ func (c *Client) Exchange(ctx context.Context, id ID) (Info, error) {
 func (d *Device) Serve(ctx context.Context, handler http.Handler, status func(error)) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	h := &host{device: d, handler: handler, ctx: ctx, accept: make(chan net.Conn), live: map[*hostConn]ID{}}
+	h := &host{device: d, handler: handler, ctx: ctx, accept: make(chan net.Conn), slots: make(chan struct{}, maxHostConns), live: map[*hostConn]ID{}}
 	config, err := tlsConfig(d.key, []string{"h2", "http/1.1"}, func(peer ID, _ tls.ConnectionState) error {
 		if !h.allowed(peer) {
 			return errors.New("the device may not control this one")
@@ -131,6 +155,7 @@ type host struct {
 	handler http.Handler
 	ctx     context.Context
 	accept  chan net.Conn
+	slots   chan struct{}
 
 	mu   sync.Mutex
 	live map[*hostConn]ID // by who uses the connection, hijacked ones included
@@ -144,8 +169,11 @@ type hostConn struct {
 
 func (c *hostConn) Close() error {
 	c.host.mu.Lock()
-	c.closed = true
-	delete(c.host.live, c)
+	if !c.closed {
+		c.closed = true
+		delete(c.host.live, c)
+		<-c.host.slots
+	}
 	c.host.mu.Unlock()
 	return c.Conn.Close()
 }
@@ -156,14 +184,22 @@ func (h *host) allowed(id ID) bool {
 }
 
 func (h *host) open(circuit string) {
+	select {
+	case h.slots <- struct{}{}:
+	default:
+		slog.Debug("device: too many connections")
+		return
+	}
 	go func() {
-		conn, err := h.device.openCircuit(h.ctx, circuitPath+circuit)
+		raw, err := h.device.openCircuit(h.ctx, circuitPath+circuit)
 		if err != nil {
+			<-h.slots
 			slog.Debug("device: incoming circuit", "error", err)
 			return
 		}
+		conn := &hostConn{Conn: raw, host: h}
 		select {
-		case h.accept <- &hostConn{Conn: conn, host: h}:
+		case h.accept <- conn:
 		case <-h.ctx.Done():
 			_ = conn.Close()
 		}
@@ -245,7 +281,7 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid device information", http.StatusBadRequest)
 		return
 	}
-	if err := errors.Join(h.device.learn(info.Statements), h.device.setName(peer, info.Name)); err != nil {
+	if err := h.device.hear(peer, info); err != nil {
 		slog.Warn("device: save what another device told", "error", err)
 	}
 	h.closeUnless(h.allowed)

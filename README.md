@@ -217,6 +217,9 @@ To use Wingman in VS Code's Agents window, connect to the server's
 `wingman host` for a host without the web UI that opens any project in your home
 directory, at `ws://localhost:9100/ahp`.
 
+To reach the agents on another computer or in a container, see
+[control Wingman on another computer](docs/devices.md).
+
 ## Language servers
 
 Wingman uses installed language servers to report diagnostics after agent

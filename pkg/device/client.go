@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -84,7 +85,8 @@ func (d *Device) connect(ctx context.Context, listen bool, incoming func(circuit
 func closeError(err error) error {
 	var closed websocket.CloseError
 	if !errors.As(err, &closed) || closed.Code != websocket.StatusPolicyViolation {
-		return err
+		slog.Debug("device: relay connection", "error", err)
+		return errors.New("the connection to the relay was lost")
 	}
 	if closed.Reason == errReplaced.Error() {
 		return errReplaced
