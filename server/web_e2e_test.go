@@ -31,6 +31,7 @@ type webE2EModel struct {
 	requests      atomic.Int32
 	voiceActive   atomic.Int32
 	steerRequests atomic.Int32
+	scrollBatches atomic.Int32
 
 	steerStarted chan struct{}
 	steerRelease chan struct{}
@@ -47,12 +48,20 @@ func emitE2EEvent(w http.ResponseWriter, event any) {
 }
 
 func emitE2ETextResponse(w http.ResponseWriter, id, text string) {
+	emitE2ETextDelta(w, id, text, 1)
+	finishE2ETextResponse(w, id, text, 2)
+}
+
+func emitE2ETextDelta(w http.ResponseWriter, id, text string, sequence int) {
 	emitE2EEvent(w, map[string]any{
-		"type": "response.output_text.delta", "sequence_number": 1,
+		"type": "response.output_text.delta", "sequence_number": sequence,
 		"item_id": id, "output_index": 0, "content_index": 0, "delta": text,
 	})
+}
+
+func finishE2ETextResponse(w http.ResponseWriter, id, text string, sequence int) {
 	emitE2EEvent(w, map[string]any{
-		"type": "response.completed", "sequence_number": 2,
+		"type": "response.completed", "sequence_number": sequence,
 		"response": map[string]any{
 			"output": []any{map[string]any{
 				"type": "message", "id": id, "role": "assistant", "status": "completed", "phase": "final_answer",
@@ -125,6 +134,40 @@ func (m *webE2EModel) handleSteer(w http.ResponseWriter, r *http.Request) {
 	emitE2ETextResponse(w, "msg_steer_2", "Steering applied")
 }
 
+// Alternate a streaming paragraph with real tool calls. Let the controller
+// commit each batch to history, exactly as it does during a long live turn.
+func (m *webE2EModel) streamToolBatch(w http.ResponseWriter, r *http.Request) {
+	batch := m.scrollBatches.Add(1)
+	id := fmt.Sprintf("progress_%d", batch)
+	var text strings.Builder
+	for i := range 18 {
+		delta := fmt.Sprintf("Test group %d, part %d. The compiler finished checking the results. ", batch, i)
+		if i%3 == 2 {
+			delta += "\n\n"
+		}
+		text.WriteString(delta)
+		emitE2ETextDelta(w, id, delta, i+1)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(19 * time.Millisecond):
+		}
+	}
+	if batch >= 14 {
+		finishE2ETextResponse(w, id, text.String(), 19)
+		return
+	}
+	items := []any{map[string]any{
+		"type": "message", "id": id, "role": "assistant", "status": "completed", "phase": "commentary",
+		"content": []any{map[string]any{"type": "output_text", "text": text.String(), "annotations": []any{}}},
+	}}
+	for i := range 3 {
+		items = append(items, e2eTaskCall(fmt.Sprintf("check_%d_%d", batch, i), "read", map[string]any{"file_path": "readme-preview.md", "limit": int(batch) + i}))
+	}
+	emitE2ETaskCalls(w, items...)
+}
+
 func (m *webE2EModel) handleElicit(w http.ResponseWriter, body []byte) {
 	var req struct {
 		Input []map[string]any `json:"input"`
@@ -167,6 +210,10 @@ func (m *webE2EModel) handleElicit(w http.ResponseWriter, body []byte) {
 
 func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
+	case "/scout-scroll":
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<!doctype html><title>Top of page</title><body style="height:5000px"
+			onscroll="document.title=scrollY?'Scrolled down':'Top of page'">Scroll this page</body>`)
 	case "/scout-test":
 		w.Header().Set("Content-Type", "text/html")
 		fmt.Fprint(w, `<!doctype html><title>Scout fixture</title><body style="margin:0">
@@ -199,6 +246,27 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		switch {
+		case strings.Contains(string(body), "interleaved scrolling fixture"):
+			m.streamToolBatch(w, r)
+		case strings.Contains(string(body), "workspace scrolling fixture"):
+			const id = "msg_workspace_scroll"
+			text := ""
+			steps := []string{"", "terminal", "browser", "reading", "closing"}
+			for i, step := range steps {
+				delta := strings.Repeat("Starting the test.\n\n", 60) + "Before opening workspace."
+				if step != "" {
+					select {
+					case <-m.taskRelease(step).done:
+					case <-r.Context().Done():
+						return
+					}
+					delta = "\n\n" + strings.Repeat("More output.\n\n", 12) + "After " + step + "."
+				}
+				text += delta
+				emitE2ETextDelta(w, id, delta, i+1)
+				w.(http.Flusher).Flush()
+			}
+			finishE2ETextResponse(w, id, text, len(steps)+1)
 		case strings.Contains(string(body), "scout tab fixture"):
 			var request struct {
 				Tools []struct{ Name string }
@@ -526,7 +594,10 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	web := httptest.NewServer(app)
 	defer web.Close()
 
-	playwrightArgs := []string{"playwright", "test", "e2e/web.spec.ts", "--config", "playwright.config.ts"}
+	playwrightArgs := []string{"playwright", "test", "e2e/web.spec.ts", "e2e/chat.spec.ts", "--config", "playwright.config.ts"}
+	if browser := os.Getenv("E2E_BROWSER"); browser != "" {
+		playwrightArgs = append(playwrightArgs, "--browser", browser)
+	}
 	grepPattern := os.Getenv("E2E_GREP")
 	if grepPattern != "" {
 		playwrightArgs = append(playwrightArgs, "--grep", grepPattern)

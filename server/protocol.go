@@ -39,19 +39,20 @@ type Frame struct {
 	Session string `json:"session,omitempty"`
 	Backend string `json:"backend,omitempty"`
 
-	Text      string                 `json:"text,omitempty"`
-	ID        string                 `json:"id,omitempty"`
-	Name      string                 `json:"name,omitempty"`
-	Kind      string                 `json:"kind,omitempty"`
-	Args      string                 `json:"args,omitempty"`
-	Locations []harness.ToolLocation `json:"locations,omitempty"`
-	Hint      string                 `json:"hint,omitempty"`
-	Content   string                 `json:"content,omitempty"`
-	Phase     string                 `json:"phase,omitempty"`
-	Message   string                 `json:"message,omitempty"`
-	Part      int                    `json:"part,omitempty"`
-	Partial   bool                   `json:"partial,omitempty"`
-	Input     *TurnQueueEntry        `json:"input,omitempty"`
+	Text       string                 `json:"text,omitempty"`
+	ID         string                 `json:"id,omitempty"`
+	Name       string                 `json:"name,omitempty"`
+	Kind       string                 `json:"kind,omitempty"`
+	Args       string                 `json:"args,omitempty"`
+	Locations  []harness.ToolLocation `json:"locations,omitempty"`
+	Hint       string                 `json:"hint,omitempty"`
+	Content    string                 `json:"content,omitempty"`
+	Phase      string                 `json:"phase,omitempty"`
+	Message    string                 `json:"message,omitempty"`
+	Part       int                    `json:"part,omitempty"`
+	Partial    bool                   `json:"partial,omitempty"`
+	ToolFailed bool                   `json:"toolFailed,omitempty"`
+	Input      *TurnQueueEntry        `json:"input,omitempty"`
 }
 
 type TurnQueueEntry struct {

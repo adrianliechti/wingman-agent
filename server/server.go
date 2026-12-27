@@ -267,6 +267,7 @@ func (s *Server) registerRoutes(r chi.Router) {
 		s.registerSessionRoutes(r)
 
 		r.Post("/settings/window.sidebar.position", s.handleWindowSidebarSettings)
+		r.Get("/usage", ServeDesktopUsage)
 		r.Get("/workspace/skills", s.handleSkills)
 		r.Get("/workspace/mcp", s.handleMCPServers)
 		r.Get("/workspace/plugins", s.handlePlugins)
@@ -299,15 +300,21 @@ func (s *Server) registerRoutes(r chi.Router) {
 		})
 	})
 
-	fileServer := http.FileServer(http.FS(StaticFS))
-	r.Handle("/*", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if p := strings.Trim(path.Clean(req.URL.Path), "/"); p != "" {
+	r.Handle("/*", UIHandler())
+}
+
+// UIHandler serves this build's UI for both the web server and native windows.
+// Chat URLs load the entry page. Missing assets must return a real 404.
+func UIHandler() http.Handler {
+	fileServer := http.FileServerFS(StaticFS)
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if p := strings.Trim(path.Clean(req.URL.Path), "/"); p != "" && !strings.HasPrefix(p, "assets/") {
 			if _, err := fs.Stat(StaticFS, p); err != nil {
 				req.URL.Path = "/"
 			}
 		}
 		fileServer.ServeHTTP(w, req)
-	}))
+	})
 }
 
 type workspaceResponse struct {

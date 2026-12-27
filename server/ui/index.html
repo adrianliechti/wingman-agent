@@ -8,9 +8,12 @@
 				background-color: #191919;
 			}
 			@media (prefers-color-scheme: light) {
-				html {
+				html:not([data-theme="dark"]) {
 					background-color: #ffffff;
 				}
+			}
+			html[data-theme="light"] {
+				background-color: #ffffff;
 			}
 		</style>
 		<meta
@@ -20,9 +23,13 @@
 		<link rel="icon" type="image/png" href="/wingman.png" />
 		<script>
 			(() => {
-				const theme = matchMedia("(prefers-color-scheme: light)").matches
+				let theme = matchMedia("(prefers-color-scheme: light)").matches
 					? "light"
 					: "dark";
+				try {
+					const saved = localStorage.getItem("wingman.theme");
+					if (saved === "light" || saved === "dark") theme = saved;
+				} catch {}
 				document.documentElement.dataset.theme = theme;
 				document.documentElement.style.colorScheme = theme;
 				document.documentElement.classList.toggle("dark", theme === "dark");

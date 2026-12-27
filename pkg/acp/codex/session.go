@@ -770,6 +770,9 @@ func userInputToBlock(raw json.RawMessage) (acp.ContentBlock, bool) {
 			block.Text.Meta = acpjson.Metadata(map[string]any{"codex": metadata})
 			return block, true
 		}
+		if strings.HasPrefix(it.URL, "data:") {
+			return historyImage(it.URL), true
+		}
 		if it.URL != "" {
 			return acp.TextBlock(formatURIAsLink("image", it.URL)), true
 		}

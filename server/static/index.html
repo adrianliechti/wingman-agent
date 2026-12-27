@@ -3,7 +3,7 @@
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="color-scheme" content="light dark" />
-		<style>html{background-color:#191919}@media (prefers-color-scheme:light){html{background-color:#fff}}</style>
+		<style>html{background-color:#191919}@media (prefers-color-scheme:light){html:not([data-theme=dark]){background-color:#fff}}html[data-theme=light]{background-color:#fff}</style>
 		<meta
 			name="viewport"
 			content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
@@ -11,9 +11,13 @@
 		<link rel="icon" type="image/png" href="/wingman.png" />
 		<script>
 			(() => {
-				const theme = matchMedia("(prefers-color-scheme: light)").matches
+				let theme = matchMedia("(prefers-color-scheme: light)").matches
 					? "light"
 					: "dark";
+				try {
+					const saved = localStorage.getItem("wingman.theme");
+					if (saved === "light" || saved === "dark") theme = saved;
+				} catch {}
 				document.documentElement.dataset.theme = theme;
 				document.documentElement.style.colorScheme = theme;
 				document.documentElement.classList.toggle("dark", theme === "dark");

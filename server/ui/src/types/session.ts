@@ -24,12 +24,15 @@ export interface ChatEntry {
 	/** The message's attachments that are neither files nor images, as sent. */
 	attachments?: MessageAttachment[];
 	inputId?: string;
+	/** A user message that joined the running turn. */
+	steering?: boolean;
 	toolName?: string;
 	toolKind?: string;
 	toolArgs?: string;
 	toolLocations?: ToolLocation[];
 	toolHint?: string;
 	toolResult?: string;
+	toolFailed?: boolean;
 	toolId?: string;
 	toolPartial?: boolean;
 	reasoningId?: string;

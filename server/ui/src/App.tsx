@@ -10,6 +10,10 @@ import {
 	WorkspaceLauncher,
 	type WorkspaceAction,
 } from "./components/WorkspaceViews";
+import {
+	SettingsDialog,
+	type SettingsPage,
+} from "./components/settings/SettingsDialog";
 import { MobileNavigation } from "./components/MobileNavigation";
 import {
 	useWorkspace,
@@ -50,6 +54,8 @@ import {
 	PanelRightOpen,
 	Plus,
 	Search,
+	Settings,
+	ChartNoAxesColumn,
 	Terminal,
 	Wrench,
 } from "lucide-react";
@@ -351,8 +357,12 @@ export default function App({
 		setWorkspaceMode(fullscreen ? "split" : "fullscreen");
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
 	const [worktrees, setWorktrees] = useState<string | null>(null);
+	const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
+	const openSettings = () => setSettingsPage("Appearance");
 	const [searchType, setSearchType] = useState<SearchType | null>(null);
-	const preview = useSessionsPreview(!mobile && !sessionsOpen && !searchType);
+	const preview = useSessionsPreview(
+		!mobile && !sessionsOpen && !searchType && !settingsPage,
+	);
 	const searchSessions = () => setSearchType("Sessions");
 	const searchCode = () => setSearchType("Code");
 	const gitState = useQuery({
@@ -1288,8 +1298,19 @@ export default function App({
 		{ label: "Background tasks", icon: Bot, run: showTasks },
 	];
 	const handleShortcutKey = useEffectEvent((e: KeyboardEvent) => {
+		if (settingsPage) return;
 		if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.isComposing) {
 			const key = e.key.toLowerCase();
+			if (
+				key === "," &&
+				!e.shiftKey &&
+				!document.querySelector('[aria-modal="true"]')
+			) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) openSettings();
+				return;
+			}
 			if (key === "f" && e.shiftKey) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -1380,6 +1401,21 @@ export default function App({
 					},
 				]
 			: []),
+		{
+			id: "settings",
+			label: "Open settings",
+			alias: "Preferences appearance chat font size theme scrolling",
+			hint: IS_MAC ? "⌘," : "Ctrl+,",
+			icon: <Settings size={12} className="shrink-0 text-fg-dim" />,
+			run: openSettings,
+		},
+		{
+			id: "usage",
+			label: "Show usage",
+			alias: "Usage tokens models",
+			icon: <ChartNoAxesColumn size={12} className="shrink-0 text-fg-dim" />,
+			run: () => setSettingsPage("Usage"),
+		},
 		{
 			id: "next-attention",
 			label: "Go to next session that needs you",
@@ -1937,6 +1973,16 @@ export default function App({
 						/>
 					</button>
 				)}
+				<button
+					type="button"
+					className="toolbar-button"
+					title={IS_MAC ? "Settings (⌘,)" : "Settings (Ctrl+,)"}
+					aria-label="Settings"
+					aria-haspopup="dialog"
+					onClick={openSettings}
+				>
+					<Settings size={16} />
+				</button>
 				{showNewSession && (
 					<button
 						type="button"
@@ -2099,6 +2145,7 @@ export default function App({
 				<FleetWatch shown={shownChats} onOpen={(id) => openSession(id)} />
 				{mobile && (
 					<MobileNavigation
+						onSettings={openSettings}
 						onSearch={searchSessions}
 						opening={opening}
 						title={sessionTitle}
@@ -2190,6 +2237,15 @@ export default function App({
 						</div>
 						<div className="min-h-0 flex-1">{sessionsList}</div>
 					</div>
+				)}
+				{settingsPage !== null && (
+					<SettingsDialog
+						page={settingsPage}
+						onSelect={setSettingsPage}
+						onClose={() => setSettingsPage(null)}
+						sessionId={sessionId}
+						usage={usage}
+					/>
 				)}
 				{worktrees !== null && (
 					<WorktreesDialog

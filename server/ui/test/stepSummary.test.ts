@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatEntry } from "../src/types/session.ts";
-import { summarizeSteps } from "../src/components/chat/stepSummary.ts";
+import {
+	summarizeSteps,
+	summarizeTools,
+} from "../src/components/chat/stepSummary.ts";
 
 let next = 0;
 const tool = (
@@ -29,6 +32,27 @@ test("describes tool runs by what they did", () => {
 		]),
 		"Edited 2 files, ran a command, read 2 files",
 	);
+});
+
+test("counts failures separately and names just the calls still running", () => {
+	const pending = tool("Run command", "execute");
+	const done = { ...tool("Run command", "execute"), toolResult: "" };
+	const failed = { ...done, id: "failed", toolFailed: true };
+	assert.deepEqual(summarizeTools([pending], true), {
+		label: "Running a command",
+		running: 1,
+		failed: 0,
+	});
+	assert.deepEqual(summarizeTools([done, failed, pending], true), {
+		label: "Ran 2 commands · 1 running",
+		running: 1,
+		failed: 1,
+	});
+	assert.deepEqual(summarizeTools([done, failed], false), {
+		label: "Ran 2 commands",
+		running: 0,
+		failed: 1,
+	});
 });
 
 test("counts distinct files across repeated edits", () => {

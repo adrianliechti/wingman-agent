@@ -324,6 +324,21 @@ func TestAHPIdleSteeringWaitsForATurn(t *testing.T) {
 	if len(c.state.Turns) != 1 || !strings.Contains(truncateJSON(t, c.state.Turns[0].ResponseParts), "keep it very short") {
 		t.Fatalf("the turn does not show the steering: %s", truncateJSON(t, c.state.Turns))
 	}
+	var steers []string
+	for _, part := range c.state.Turns[0].ResponseParts {
+		p, ok := part.Value.(*types.SystemNotificationResponsePart)
+		if !ok || p.Meta["wingman.steering"] == nil {
+			continue
+		}
+		var input struct{ ID string }
+		if err := json.Unmarshal(p.Meta["wingman.steering"], &input); err != nil {
+			t.Fatal(err)
+		}
+		steers = append(steers, input.ID)
+	}
+	if !slices.Equal(steers, []string{"input:first", "input:second"}) {
+		t.Fatalf("steering identities in turn = %v", steers)
+	}
 }
 
 func TestAHPWaitingSteeringBelongsToTheQueue(t *testing.T) {

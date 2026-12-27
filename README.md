@@ -142,6 +142,29 @@ between conversations in the list on the left. Hover over **Show sessions**
 to peek at the list, or click to keep it open. Drafts and attachments stay
 with their session.
 
+Chat follows new output until you scroll up or expand a tool or thought.
+Scroll back to the end or choose **Jump to latest** to resume. Sending a
+message also returns to the end by default.
+
+Consecutive tool calls share a summary that shows failures even when closed.
+Open it to inspect individual commands and results. When a thought consists
+of several headings, the latest one appears in the chat. Expand it to see
+the earlier headings. Messages you send during a reply appear with their
+attachments where they joined the conversation.
+
+Open **Settings** with the gear in the header or `Ctrl+,` (`⌘,` on macOS).
+On phones, open **Show sessions** first. In **Appearance**, adjust the theme
+and chat and code fonts, or turn off **Scroll to the bottom on send** to
+keep your place. Turn off **Virtualize long chats** to make the entire
+transcript available to browser search and screen readers. These preferences
+are saved in your browser.
+
+**Usage** shows daily activity and tokens by model. **Total** counts requests
+from all apps using the local Wingman gateway. It reads the daily counters in
+`$WINGMAN_HOME/usage.json` without changing them. When a conversation is open,
+you can switch to **Chat** for the turns and tokens reported by its agent.
+One turn can include several requests.
+
 Open **Search** with `Ctrl+K` (`⌘K` on macOS) to find sessions, files, code
 and actions. Use `Ctrl+P` (`⌘P`) to search filenames or `Ctrl+Shift+F`
 (`⇧⌘F`) to search file contents. Use the arrow keys to pick a result and

@@ -31,8 +31,9 @@ type Chat struct {
 	offered          map[string]string            // the client behind each tool the agent was last given
 	clientCalls      map[string]*clientCall
 	browser          *liveBrowser
-	decoded          map[string]decodedMessage // the queued messages by input
-	projected        bool                      // turns created after the first projection are live, not history
+	decoded          map[string]decodedMessage  // the queued messages by input
+	steering         map[string]json.RawMessage // attachment metadata by steering entry ID
+	projected        bool                       // turns created after the first projection are live, not history
 	projectedInput   string
 	projectedOutcome string
 	projectedPrompts []PromptView
@@ -388,6 +389,7 @@ func (a *Chat) transcript(c *sessionController) ([]types.Turn, *types.ActiveTurn
 	}
 	turns := []types.Turn{}
 	anchors := [][]string{} // per turn: its user entry, then the entry of each part
+	var steering map[string]json.RawMessage
 	seen := map[string]bool{}
 	for _, e := range c.entries {
 		if e.Type == "user" {
@@ -398,7 +400,29 @@ func (a *Chat) transcript(c *sessionController) ([]types.Turn, *types.ActiveTurn
 			}
 			if joined != "" && len(turns) > 0 && turns[len(turns)-1].Id == joined {
 				last := &turns[len(turns)-1]
-				last.ResponseParts = append(last.ResponseParts, types.ResponsePart{Value: &types.SystemNotificationResponsePart{Kind: types.ResponsePartKindSystemNotification, Content: types.NewStringOrMarkdownPlain(e.Content)}})
+				// AHP has one user message per turn. Keep the plain notification
+				// for other clients and identify the additional user input for ours.
+				// Like a turn's initial message, a sent input is immutable. Reuse
+				// its attachments across tool updates and history replacement,
+				// which may omit the original client source.
+				meta := a.steering[e.ID]
+				if meta == nil {
+					meta, _ = json.Marshal(struct {
+						ID          string                    `json:"id"`
+						Attachments []types.MessageAttachment `json:"attachments,omitempty"`
+					}{e.ID, a.project.message(e.Source, e.Content, e.Files, e.Images).Attachments})
+				}
+				if e.InputID != "" {
+					if steering == nil {
+						steering = make(map[string]json.RawMessage)
+					}
+					steering[e.ID] = meta
+				}
+				last.ResponseParts = append(last.ResponseParts, types.ResponsePart{Value: &types.SystemNotificationResponsePart{
+					Kind:    types.ResponsePartKindSystemNotification,
+					Content: types.NewStringOrMarkdownPlain(e.Content),
+					Meta:    map[string]json.RawMessage{"wingman.steering": meta},
+				}})
 				anchors[len(anchors)-1] = append(anchors[len(anchors)-1], e.ID)
 				continue
 			}
@@ -450,6 +474,7 @@ func (a *Chat) transcript(c *sessionController) ([]types.Turn, *types.ActiveTurn
 			anchors[len(anchors)-1] = append(anchors[len(anchors)-1], e.ID)
 		}
 	}
+	a.steering = steering
 	for id := range a.reasoning {
 		if !seen[id] {
 			delete(a.reasoning, id)
@@ -587,7 +612,7 @@ func (p *Project) entryPart(e TranscriptEntry) (types.ResponsePart, bool) {
 		input := &types.ToolInput{Inline: &e.ToolArgs}
 		var call types.ToolCallState
 		if e.ToolResult != nil {
-			call.Value = &types.ToolCallCompletedState{Meta: meta, ToolCallId: id, ToolName: e.ToolName, DisplayName: e.ToolName, Intention: intention, Status: types.ToolCallStatusCompleted, InvocationMessage: invocation, ToolInput: input, Confirmed: types.ToolCallConfirmationReasonNotNeeded, Success: true, PastTenseMessage: invocation, Content: content}
+			call.Value = &types.ToolCallCompletedState{Meta: meta, ToolCallId: id, ToolName: e.ToolName, DisplayName: e.ToolName, Intention: intention, Status: types.ToolCallStatusCompleted, InvocationMessage: invocation, ToolInput: input, Confirmed: types.ToolCallConfirmationReasonNotNeeded, Success: !e.ToolFailed, PastTenseMessage: invocation, Content: content}
 		} else if e.ToolPartial {
 			call.Value = &types.ToolCallStreamingState{Meta: meta, ToolCallId: id, ToolName: e.ToolName, DisplayName: e.ToolName, Intention: intention, Status: types.ToolCallStatusStreaming, PartialInput: &e.ToolArgs}
 		} else {

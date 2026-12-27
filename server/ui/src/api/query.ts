@@ -4,6 +4,10 @@ import type { ServerMessage } from "../types/protocol";
 export const queryKeys = {
 	all: ["server"] as const,
 	workspace: ["server", "workspace"] as const,
+	usage: {
+		desktop: ["server", "usage", "desktop"] as const,
+		chat: (id: string) => ["server", "usage", "chat", id] as const,
+	},
 	skills: {
 		all: ["server", "skills"] as const,
 		list: ["server", "skills", "list"] as const,
