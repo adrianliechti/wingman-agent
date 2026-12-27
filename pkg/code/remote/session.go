@@ -197,7 +197,8 @@ func steeringOf(p *types.SystemNotificationResponsePart) ([]types.MessageAttachm
 		Attachments []types.MessageAttachment `json:"attachments"`
 	}
 	data, ok := p.Meta["wingman.steering"]
-	return steering.Attachments, ok && json.Unmarshal(data, &steering) == nil
+	ok = ok && json.Unmarshal(data, &steering) == nil
+	return steering.Attachments, ok
 }
 
 // An approval is a tool call of its own; it is asked, not shown.

@@ -398,6 +398,17 @@ func (v *turnView) next(s *session) turnUpdate {
 		}
 		return update
 	}
+	if update.settled = settled(parts); update.state == turnEnded {
+		update.settled = len(parts)
+	}
+	// Steering shows nothing here, and the host may move it.
+	parts = slices.DeleteFunc(slices.Clone(parts), func(part types.ResponsePart) bool {
+		p, ok := part.Value.(*types.SystemNotificationResponsePart)
+		if ok {
+			_, ok = steeringOf(p)
+		}
+		return ok
+	})
 	for i, part := range parts {
 		id, message, next := partDelta(part, v.at(i))
 		// The host can take back what an attempt that failed had said.
@@ -420,9 +431,6 @@ func (v *turnView) next(s *session) turnUpdate {
 	if len(parts) < len(v.shown) {
 		v.shown = v.shown[:len(parts)]
 		update.reset = true
-	}
-	if update.settled = settled(parts); update.state == turnEnded {
-		update.settled = len(parts)
 	}
 	return update
 }
@@ -488,9 +496,6 @@ func partDelta(part types.ResponsePart, shown shownPart) (string, harness.Messag
 		}
 		return next.id, message, next
 	case *types.SystemNotificationResponsePart:
-		if _, steering := steeringOf(p); steering {
-			return "steering", message, shownPart{id: "steering"}
-		}
 		return "notice", message, shownPart{id: "notice"}
 	case *types.InputRequestResponsePart:
 		return p.Request.Id, message, shownPart{id: p.Request.Id}
