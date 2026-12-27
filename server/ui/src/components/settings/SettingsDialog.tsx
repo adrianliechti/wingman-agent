@@ -15,6 +15,7 @@ import {
 	useFileSettings,
 } from "../../hooks/useFileSettings";
 import type { SessionFields } from "../../state/sessionStore";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { Dialog } from "../ui/Feedback";
 
 const UsagePanel = lazy(() => import("./UsagePanel"));
@@ -88,9 +89,17 @@ export function SettingsDialog({
 					{page === "Appearance" && <Appearance />}
 					{page === "Code" && <Code />}
 					{page === "Usage" && (
-						<Suspense fallback={<p role="status">Loading usage…</p>}>
-							<UsagePanel sessionId={sessionId} usage={usage} />
-						</Suspense>
+						<ErrorBoundary
+							fallback={() => (
+								<p role="alert">
+									Couldn’t open Usage. Reload the window to try again.
+								</p>
+							)}
+						>
+							<Suspense fallback={<p role="status">Loading usage…</p>}>
+								<UsagePanel sessionId={sessionId} usage={usage} />
+							</Suspense>
+						</ErrorBoundary>
 					)}
 				</section>
 			</div>

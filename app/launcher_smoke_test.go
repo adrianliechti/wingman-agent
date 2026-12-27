@@ -496,6 +496,65 @@ func TestWindowReplacesAnUnusedHostOfAnotherBuild(t *testing.T) {
 	}
 }
 
+// A window can load its entry point before attaching to a busy host from
+// an older installation. That host doesn't have the new window's chunks.
+func TestWindowKeepsItsUIWithAnOlderHost(t *testing.T) {
+	testenv.UserHome(t)
+	home := testenv.WingmanHome(t)
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/__wingman/host":
+			writeJSON(w, map[string]string{"version": "older-build"})
+		case "/__wingman/stop":
+			http.Error(w, "in use", http.StatusConflict)
+		case "/api/workspace":
+			writeJSON(w, map[string]string{"host": "busy"})
+		default:
+			// Older hosts served their HTML shell for unknown asset URLs.
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte("<!doctype html><title>Old build</title>"))
+		}
+	}))
+	t.Cleanup(old.Close)
+	if err := writeHostInfo(hostInfo{URL: old.URL, Token: "old-host"}); err != nil {
+		t.Fatal(err)
+	}
+	app := newTestApp(newTestHosts(t, hostsThatStay))
+	entry := serve(app, "GET", "/assets/index.js", "")
+	if !strings.Contains(entry.Body.String(), "UsagePanel.js") {
+		t.Fatal("entry point does not reference the lazy Usage panel")
+	}
+	dir := t.TempDir()
+	openFolder(t, app, dir)
+	if rec := serve(app, "GET", "/api/workspace", ""); !strings.Contains(rec.Body.String(), `"host":"busy"`) {
+		t.Fatal("the workspace is no longer on the busy host")
+	}
+	for path, mime := range map[string]string{
+		"/assets/UsagePanel.js": "javascript",
+		"/assets/index.js":      "javascript",
+		"/assets/index.css":     "text/css",
+		"/wingman.png":          "image/png",
+	} {
+		rec := serve(app, "GET", path, "")
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), mime) {
+			t.Errorf("%s returned %d %s", path, rec.Code, rec.Header().Get("Content-Type"))
+		}
+	}
+	if rec := serve(app, "GET", "/wingman?project="+url.QueryEscape(dir), ""); !strings.Contains(rec.Body.String(), `src="/assets/index.js"`) {
+		t.Error("reloading the chat returned the old host's UI")
+	}
+	if rec := serve(app, "GET", "/assets/missing.js", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("missing chunk returned %d", rec.Code)
+	}
+	data := `[{"date":"` + time.Now().Format(time.DateOnly) + `","model":"local","requests":5}]`
+	if err := os.WriteFile(filepath.Join(home, "usage.json"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := serve(app, "GET", "/app/usage", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"requests":5`) {
+		t.Errorf("usage: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestWindowReplacesAnOldHostThatDropsTheStopReply(t *testing.T) {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)

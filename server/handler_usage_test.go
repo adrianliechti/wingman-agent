@@ -18,7 +18,7 @@ func TestDesktopUsage(t *testing.T) {
 	read := func(status int) string {
 		t.Helper()
 		w := httptest.NewRecorder()
-		new(Server).handleUsage(w, httptest.NewRequest(http.MethodGet, "/api/usage", nil))
+		ServeDesktopUsage(w, httptest.NewRequest(http.MethodGet, "/api/usage", nil))
 		if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("unexpected response %d %v: %s", w.Code, w.Header(), w.Body.String())
 		}

@@ -44,7 +44,11 @@ export default function UsagePanel({
 	const [source, setSource] = useState<string>();
 	const desktop = useQuery({
 		queryKey: queryKeys.usage.desktop,
-		queryFn: ({ signal }) => fetchJSON<UsageRow[]>("/api/usage", { signal }),
+		// The desktop window can be newer than the shared workspace host.
+		queryFn: ({ signal }) =>
+			fetchJSON<UsageRow[]>(window.shell ? "/app/usage" : "/api/usage", {
+				signal,
+			}),
 		staleTime: 0,
 		refetchInterval: 30_000,
 	});
@@ -76,22 +80,22 @@ export default function UsagePanel({
 		<>
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<h3 className="font-semibold">Usage</h3>
-				<select
-					aria-label="Usage source"
-					className="settings-control"
-					value={useDesktop ? "desktop" : "chat"}
-					onChange={(e) => setSource(e.target.value)}
-				>
-					<option value="desktop">Wingman Desktop</option>
-					<option value="chat" disabled={!hasChat}>
-						This chat
-					</option>
-				</select>
+				{hasChat && (
+					<select
+						aria-label="Usage source"
+						className="settings-control max-w-28"
+						value={useDesktop ? "desktop" : "chat"}
+						onChange={(e) => setSource(e.target.value)}
+					>
+						<option value="desktop">Total</option>
+						<option value="chat">Chat</option>
+					</select>
+				)}
 			</div>
 			<p className="mt-2 mb-5 text-[13px] text-fg-dim">
 				{useDesktop
-					? "Requests through the Wingman Desktop gateway on this host."
-					: "Usage reported for dated turns in this chat. Input counts the last request of each turn."}
+					? "Requests from all apps using the Wingman gateway on this computer."
+					: "Usage reported for this chat. Input tokens count the last request in each turn."}
 			</p>
 			{query.isPending ? (
 				<p role="status">Loading usage…</p>
@@ -108,8 +112,8 @@ export default function UsagePanel({
 			) : rows.length === 0 ? (
 				<div className="rounded-lg border border-border p-5 text-center text-fg-muted">
 					{useDesktop
-						? "No Wingman Desktop requests recorded on this host."
-						: "No dated turns in this chat yet."}
+						? "No requests recorded by the gateway yet."
+						: "No usage recorded for this chat yet."}
 				</div>
 			) : (
 				<>

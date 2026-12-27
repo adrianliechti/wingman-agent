@@ -152,10 +152,11 @@ keep your place. Turn off **Virtualize long chats** to make the entire
 transcript available to browser search and screen readers. These preferences
 are saved in your browser.
 
-**Usage** shows daily activity and tokens by model. Switch between the
-current chat's reported turns and Wingman Desktop's gateway totals when
-available. The server reads the daily counters in `$WINGMAN_HOME/usage.json`
-without changing them. The two views are counted separately.
+**Usage** shows daily activity and tokens by model. **Total** counts requests
+from all apps using the local Wingman gateway. It reads the daily counters in
+`$WINGMAN_HOME/usage.json` without changing them. When a conversation is open,
+you can switch to **Chat** for the turns and tokens reported by its agent.
+One turn can include several requests.
 
 Open **Search** with `Ctrl+K` (`⌘K` on macOS) to find sessions, files, code
 and actions. Use `Ctrl+P` (`⌘P`) to search filenames or `Ctrl+Shift+F`

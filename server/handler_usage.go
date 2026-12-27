@@ -22,7 +22,8 @@ type desktopUsageRow struct {
 	CachedTokens int64  `json:"cached_tokens,omitempty"`
 }
 
-func (s *Server) handleUsage(w http.ResponseWriter, _ *http.Request) {
+// ServeDesktopUsage reads machine-wide counters independently of any workspace.
+func ServeDesktopUsage(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	path, err := layout.WingmanPath("usage.json")
 	if err != nil {

@@ -851,6 +851,60 @@ test("chat settings: resizing and disabling virtualization preserve the visible 
 	await expectChatEnd(history);
 });
 
+test("chat settings: a new native window shows local totals without a chat switcher", async ({
+	page,
+}) => {
+	await page.addInitScript(() => {
+		Object.defineProperty(window, "shell", { value: { platform: "macos" } });
+	});
+	await page.route("**/api/usage", (route) => route.fulfill({ status: 404 }));
+	await page.route("**/app/usage", (route) =>
+		route.fulfill({
+			json: [
+				{
+					date: dayKey(new Date()),
+					model: "Window model",
+					requests: 3,
+					errors: 0,
+					input_tokens: 250,
+					output_tokens: 10,
+				},
+			],
+		}),
+	);
+	await page.goto("/wingman");
+	await expect(page.getByPlaceholder("Message Wingman…")).toBeEnabled();
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	const dialog = page.getByRole("dialog", { name: "Settings" });
+	await dialog.getByRole("button", { name: "Usage", exact: true }).click();
+	await expect(dialog).toContainText("260 tokens, 3 requests");
+	await expect(dialog).toContainText("Window model");
+	await expect(dialog.getByLabel("Usage source")).toHaveCount(0);
+	await expect(dialog).toContainText("all apps using the Wingman gateway");
+});
+
+test("chat settings: a failed Usage module leaves the draft and live chat intact", async ({
+	page,
+}) => {
+	await page.route("**/assets/UsagePanel.js", (route) =>
+		route.fulfill({
+			contentType: "text/html",
+			body: "<!doctype html><title>Old UI</title>",
+		}),
+	);
+	const { input, append } = await scrollingChat(page, 0);
+	await input.fill("Keep this draft");
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	const dialog = page.getByRole("dialog", { name: "Settings" });
+	await dialog.getByRole("button", { name: "Usage", exact: true }).click();
+	await expect(dialog.getByRole("alert")).toContainText("Couldn’t open Usage");
+	await dialog.getByRole("button", { name: "Appearance" }).click();
+	await expect(dialog.getByLabel("Chat font size")).toBeVisible();
+	await dialog.getByRole("button", { name: "Close settings" }).click();
+	await expect(input).toHaveValue("Keep this draft");
+	await append("Still streaming");
+});
+
 test("chat settings: separate Desktop requests from dated chat usage, including cached tokens", async ({
 	page,
 }) => {
@@ -889,6 +943,7 @@ test("chat settings: separate Desktop requests from dated chat usage, including 
 	await dialog.getByRole("button", { name: "Usage", exact: true }).click();
 	const source = dialog.getByLabel("Usage source");
 	await expect(source).toHaveValue("desktop");
+	await expect(source.locator("option")).toHaveText(["Total", "Chat"]);
 	await expect(dialog).toContainText("624 tokens, 10 requests");
 	const recent = dialog.locator("dl").first();
 	await expect(recent.locator("dd")).toHaveText(["3", "1", "270", "42"]);
@@ -902,7 +957,7 @@ test("chat settings: separate Desktop requests from dated chat usage, including 
 		"32",
 		"12",
 	]);
-	await source.selectOption("chat");
+	await source.selectOption({ label: "Chat" });
 	await expect(dialog).toContainText("140 tokens, 1 turn");
 	await expect(recent.locator("dd")).toHaveText(["1", "0", "128", "12"]);
 	await expect(dialog).toContainText("32 cached input tokens");
@@ -977,8 +1032,11 @@ test.describe("phone", () => {
 		await expect(dialog.getByLabel("Usage source")).toHaveValue("chat");
 		await expect(dialog).toContainText("1 turn since");
 		await fits();
-		await dialog.getByLabel("Usage source").selectOption("desktop");
-		await expect(dialog).toContainText("No Wingman Desktop requests recorded");
+		await dialog.getByLabel("Usage source").selectOption({ label: "Total" });
+		await expect(dialog).toContainText(
+			"No requests recorded by the gateway yet.",
+		);
+		await fits();
 		await dialog.getByRole("button", { name: "Code", exact: true }).tap();
 		await fits();
 		await dialog.getByLabel("Tab size").selectOption("8");
