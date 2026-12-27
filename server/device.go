@@ -167,7 +167,7 @@ func (s *Server) handleOpenFolder(w http.ResponseWriter, r *http.Request) {
 	if !IsSessionFolder(path) {
 		_, _ = settings.Update(func(value *settings.Settings) { value.AddWorkspace(path) })
 	}
-	writeJSON(w, map[string]string{"path": path})
+	writeJSON(w, map[string]string{"path": canonicalPath(path)})
 }
 
 // deviceHeaders are what an answer of another device may set here. A device

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,6 +67,9 @@ type App struct {
 
 	branch   string
 	branchAt time.Time
+
+	agents    *AgentSource
+	following bool // a turn of another device
 
 	showWelcome bool
 
@@ -321,6 +325,8 @@ func (a *App) activateSession(id string) {
 	a.syncQueuedInputs()
 	a.motion = tuiMotion{enabled: a.motion.enabled}
 	a.refreshUsage()
+	a.following = false
+	a.followTurn()
 
 	a.startTaskPump()
 }
@@ -342,6 +348,7 @@ func (a *App) refreshMetadata() {
 		return
 	}
 	a.refreshUsage()
+	a.followTurn()
 	a.refreshCommandCenter()
 	if a.popup != nil && a.popup.kind == popupCommands && a.editor != nil {
 		a.popup = nil
@@ -682,24 +689,29 @@ func (a *App) Run() error {
 		})
 	}
 
-	a.agent.Workspace().SetMCPChangedHandler(a.requestRender)
-	startup.Go(func() {
-		a.agent.Workspace().WarmUp()
-		a.post(func() { a.pollDiffPanel(false) })
+	if _, remote := a.remote(); remote {
+		a.setPhase(PhaseIdle)
+		a.followTurn()
+	} else {
+		a.agent.Workspace().SetMCPChangedHandler(a.requestRender)
+		startup.Go(func() {
+			a.agent.Workspace().WarmUp()
+			a.post(func() { a.pollDiffPanel(false) })
 
-		if err := a.agent.Workspace().InitMCP(startupCtx, a); err != nil && startupCtx.Err() == nil {
-			a.post(func() {
-				a.appendChat(cellError("MCP initialization failed", err.Error(), a.width()))
-			})
-		}
-
-		a.post(func() {
-			if a.getPhase() == PhasePreparing {
-				a.setPhase(PhaseIdle)
+			if err := a.agent.Workspace().InitMCP(startupCtx, a); err != nil && startupCtx.Err() == nil {
+				a.post(func() {
+					a.appendChat(cellError("MCP initialization failed", err.Error(), a.width()))
+				})
 			}
-			a.invalidate()
+
+			a.post(func() {
+				if a.getPhase() == PhasePreparing {
+					a.setPhase(PhaseIdle)
+				}
+				a.invalidate()
+			})
 		})
-	})
+	}
 
 	a.refreshUsage()
 	if messages := a.agent.Messages(a.sessionID); len(messages) > 0 {
@@ -822,6 +834,13 @@ func (a *App) shutdown() {
 	}
 
 	a.turns.SetHandler(nil)
+	if agent, ok := a.remote(); ok {
+		if a.isStreaming() {
+			computer, _ := agent.Location()
+			fmt.Fprintf(os.Stderr, "\n  This turn continues on %s.\n", computer)
+		}
+		agent.Detach()
+	}
 	a.turns.Close()
 	messages := a.agent.Messages(a.sessionID)
 	usage := a.agent.Usage(a.sessionID)
@@ -835,6 +854,9 @@ func (a *App) shutdown() {
 			fmt.Fprintf(os.Stderr, "  Tokens: ↑%s ↓%s\n", tui.FormatTokens(usage.InputTokens), tui.FormatTokens(usage.OutputTokens))
 		}
 		if name != "" && name != code.BuiltinAgentName {
+			if strings.ContainsRune(name, ' ') {
+				name = strconv.Quote(name)
+			}
 			fmt.Fprintf(os.Stderr, "  Resume: wingman --agent %s --resume %s\n", name, a.sessionID)
 		} else {
 			fmt.Fprintf(os.Stderr, "  Resume: wingman --resume %s\n", a.sessionID)
@@ -1141,7 +1163,7 @@ func (a *App) handleEvent(ev inline.Event) {
 }
 
 func (a *App) terminalTitle() string {
-	project := filepath.Base(filepath.Clean(a.agent.Workspace().RootPath))
+	project := a.projectName()
 	if project == "" || project == "." || project == string(filepath.Separator) {
 		return "Wingman"
 	}
@@ -1183,6 +1205,11 @@ func (a *App) handlePaste(text string) {
 	}
 
 	paths := detectFilePaths(text, a.agent.Workspace().RootPath)
+	if _, remote := a.remote(); remote && !a.pasteImages(paths) {
+		paths = nil
+	} else if remote {
+		return
+	}
 	if len(paths) > 0 {
 		before := len(a.pendingFiles)
 		for _, p := range paths {
@@ -1351,7 +1378,7 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 		return
 	}
 
-	if ev.Key == inline.KeyRune && ev.Rune == '@' && !ev.Alt && a.popup == nil && !a.isStreaming() && !a.isShellInput() {
+	if _, remote := a.remote(); !remote && ev.Key == inline.KeyRune && ev.Rune == '@' && !ev.Alt && a.popup == nil && !a.isStreaming() && !a.isShellInput() {
 		a.showFilePicker()
 		return
 	}

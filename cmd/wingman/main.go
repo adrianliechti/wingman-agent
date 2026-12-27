@@ -66,4 +66,4 @@ func command() cli.Command {
 	}
 }
 
-const agentUsage = "Select an agent by `NAME`"
+const agentUsage = "Select an agent by `NAME`, or by NAME@COMPUTER[:FOLDER] on another computer"

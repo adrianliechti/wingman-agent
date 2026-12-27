@@ -15,6 +15,7 @@ import (
 
 	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/code/remote"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -151,7 +152,10 @@ func runExec(ctx context.Context, cmd *cli.Command) (err error) {
 	}
 	defer leave("")
 	opts.WorkDir = wd
-	host, err := newAgentHost(ctx, wd, opts.Agent)
+	if _, ok := parseRemoteName(opts.Agent); ok && (cmd.String("cd") != "" || opts.Worktree != "") {
+		return errors.New("--cd and --worktree are for this computer; use --agent NAME@COMPUTER:FOLDER")
+	}
+	host, err := newAgentHost(ctx, wd, opts.Agent, opts.SessionID)
 	if err != nil {
 		return err
 	}
@@ -296,7 +300,8 @@ func executeScript(ctx context.Context, a code.Agent, opts scriptOptions, prompt
 	}
 
 	input := []harness.Content{{Text: prompt}}
-	if !code.IsAgentCommand(a, sessionID, opts.Prompt) {
+	// Another computer knows its own skills.
+	if _, ok := a.(*remote.Agent); !ok && !code.IsAgentCommand(a, sessionID, opts.Prompt) {
 		input, _, err = a.Workspace().ExpandSkills(opts.Prompt, input)
 		if err != nil {
 			return err

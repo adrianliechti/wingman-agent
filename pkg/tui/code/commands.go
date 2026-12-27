@@ -60,6 +60,9 @@ func (a *App) builtinCommands() []slashCommand {
 		{Name: "/copy", Desc: "Copy a response, code block, or blockquote", Busy: true, Run: (*App).showCopyPicker},
 		{Name: "/export", Desc: "Export conversation as Markdown (optional file path)", Busy: true, Run: (*App).showExportPicker, RunArgs: (*App).exportTranscript},
 	}...)
+	if a.agents != nil {
+		cmds = append(cmds, slashCommand{Name: "/harness", Desc: "Switch to another agent, here or on another computer", Run: func(a *App) { a.showAgentPicker(false) }})
+	}
 	modes, _ := a.agent.Modes(a.sessionID)
 	for _, mode := range modes {
 		description := fmt.Sprintf("Switch to %s mode", mode.Name)
@@ -79,19 +82,22 @@ func (a *App) builtinCommands() []slashCommand {
 			Run: (*App).toggleUnattendedMode,
 		})
 	}
-	cmds = append(cmds,
-		slashCommand{Name: "/diff", Desc: "Show or hide working tree changes", Busy: true, Run: (*App).showDiffView},
-	)
+	_, remote := a.remote()
+	if !remote {
+		cmds = append(cmds, slashCommand{Name: "/diff", Desc: "Show or hide working tree changes", Busy: true, Run: (*App).showDiffView})
+	}
 	if _, ok := a.agent.(contextStatsProvider); ok {
 		cmds = append(cmds, slashCommand{Name: "/context", Desc: "Show context window usage", Busy: true, Run: (*App).showContextStats})
 	}
 	if a.agent.Name() == code.BuiltinAgentName {
 		cmds = append(cmds, slashCommand{Name: "/mcp", Desc: "Show MCP servers and their tools", Busy: true, Run: (*App).showMCPServers})
 	}
-	cmds = append(cmds,
-		slashCommand{Name: "/skills", Desc: "Show available skills", Busy: true, Run: (*App).showSkills},
-		slashCommand{Name: "/plugins", Desc: "Show installed plugins", Busy: true, Run: (*App).showPlugins},
-	)
+	if !remote {
+		cmds = append(cmds,
+			slashCommand{Name: "/skills", Desc: "Show available skills", Busy: true, Run: (*App).showSkills},
+			slashCommand{Name: "/plugins", Desc: "Show installed plugins", Busy: true, Run: (*App).showPlugins},
+		)
+	}
 	if _, ok := a.agent.(taskProvider); ok {
 		cmds = append(cmds, slashCommand{Name: "/agents", Desc: "Watch agents and view scheduled tasks", Busy: true, Run: (*App).showAgents})
 	}
@@ -410,7 +416,8 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 		}
 	}
 
-	if !code.IsAgentCommand(a.agent, a.sessionID, query) {
+	// The other computer knows its own skills.
+	if _, remote := a.remote(); !remote && !code.IsAgentCommand(a.agent, a.sessionID, query) {
 		expanded, changed, err := workspace.ExpandSkills(query, input)
 		if changed {
 			a.metadataPending.Store(true)
@@ -443,6 +450,11 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 }
 
 func (a *App) runUserShellCommand(raw, command string) {
+	if agent, remote := a.remote(); remote {
+		computer, _ := agent.Location()
+		a.showToast("Commands cannot run on "+computer+" from here; ask the agent", theme.Default.Yellow)
+		return
+	}
 	if command == "" {
 		a.editor.SetText("")
 		a.saveCurrentDraft()

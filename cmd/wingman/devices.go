@@ -159,18 +159,9 @@ func connectDevice(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer client.Close()
-	// Workers only become known once the relay names those that are online.
-	online, err := client.Online(ctx)
+	id, err := reachDevice(ctx, d, client, cmd.Args().First())
 	if err != nil {
 		return err
-	}
-	exchange(ctx, client, d, online)
-	id, err := d.Find(cmd.Args().First())
-	if err != nil {
-		return err
-	}
-	if !slices.Contains(online, id) {
-		return fmt.Errorf("%s is offline; run 'wingman host' there", d.NameOf(id))
 	}
 	fmt.Fprintf(os.Stderr, "Connected to %s (%s)\n", d.NameOf(id), id.Short())
 	return server.ServeRemoteHost(ctx, cmd.Int("port"), cmd.String("token"), device.URL(id), client.Transport())
