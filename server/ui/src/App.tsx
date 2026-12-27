@@ -96,6 +96,7 @@ import { readStored, writeStored } from "./utils/storage.ts";
 import { openNewWindow } from "./api/workspaces";
 import { TurnChanges } from "./components/chat/TurnChanges";
 import { SessionChatPanel } from "./components/SessionChatPanel";
+import { MarkdownWorkspace } from "./components/markdownWorkspace";
 import { TabStrip } from "./components/TabStrip";
 import {
 	tabSession,
@@ -2113,7 +2114,23 @@ export default function App({
 			data-layout-panel="center"
 			className="relative flex h-full min-w-0 flex-col overflow-hidden bg-bg"
 		>
-			{centerMain}
+			<MarkdownWorkspace
+				value={{
+					root: workspace?.path ?? "",
+					open: ({ path, line, column }) => {
+						// An HTML link in a reply is meant to be viewed. The file
+						// tree still opens HTML as source, as do links to a line.
+						if (!line && textPreviewKind(path) === "html")
+							setFileViews((views) => ({
+								...views,
+								["file:" + path]: "preview",
+							}));
+						openFile(path, line, column);
+					},
+				}}
+			>
+				{centerMain}
+			</MarkdownWorkspace>
 		</Panel>
 	);
 

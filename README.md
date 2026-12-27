@@ -152,6 +152,11 @@ of several headings, the latest one appears in the chat. Expand it to see
 the earlier headings. Messages you send during a reply appear with their
 attachments where they joined the conversation.
 
+Images from your workspace appear inline in replies. Click an image to enlarge
+it, or follow a file link to open it in the workspace. HTML links open an
+interactive preview. Links to a line of code open the source at that line.
+Web links open in your browser.
+
 Open **Settings** with the gear in the header or `Ctrl+,` (`⌘,` on macOS).
 On phones, open **Show sessions** first. In **Appearance**, adjust the theme
 and chat and code fonts, or turn off **Scroll to the bottom on send** to

@@ -177,6 +177,147 @@ test("session command picker preserves completion metadata through reload and se
 const pixelPNG =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
 
+test("Codex replies show workspace screenshots and open local HTML galleries", async ({
+	page,
+}) => {
+	const folder = "build/console-preview";
+	const root = (
+		await (await page.request.get("/api/workspace")).json()
+	).path.replaceAll("\\", "/");
+	const absolute = `${root}/${folder}`;
+	await mkdir(workspacePath(folder), { recursive: true });
+	const png = await readFile("public/wingman.png");
+	await writeFile(workspacePath(`${folder}/ready screen.png`), png);
+	await writeFile(
+		workspacePath(`${folder}/index.html`),
+		`<img src="ready%20screen.png" alt="Ready"><button onclick="this.textContent='Opened'">Next</button>`,
+	);
+	const rawRequests: string[] = [];
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname.includes("/console-preview/"))
+			rawRequests.push(request.url());
+	});
+	const fixture = await ahpFixture(page);
+	fixture.add(
+		"codex",
+		{ id: "gallery", title: "Gallery", updated_at: new Date().toISOString() },
+		[
+			...earlierTurns(100),
+			{ id: "ask", type: "user", content: "Show me the console." },
+			{
+				id: "answer",
+				type: "assistant",
+				content: [
+					`![Boot screen](${encodeURI(absolute)}/ready%20screen.png)`,
+					"[![Console](./pixel.png)](theme-preview.html)",
+					`[**View all screenshots**](${encodeURI(absolute)}/index.html)`,
+					"[Documentation](https://example.com/guide#ready)",
+				].join("\n\n"),
+			},
+		],
+	);
+	await page.goto("/codex/gallery");
+	const history = page.getByLabel("Chat history");
+	const image = history.getByRole("img", { name: "Boot screen" });
+	const gallery = history.getByRole("link", { name: "View all screenshots" });
+	const width = png.readUInt32BE(16);
+	for (let pass = 0; pass < 2; pass++) {
+		if (pass) await page.reload();
+		await expect(image).toHaveJSProperty("naturalWidth", width);
+		const src = new URL(await image.evaluate((img) => img.src));
+		expect(src.pathname).toBe("/content");
+		expect(src.searchParams.get("path")).toBe(`${folder}/ready screen.png`);
+		expect(src.searchParams.get("instance")).toBe(process.env.E2E_INSTANCE);
+		await expectChatEnd(history);
+	}
+	await image.click();
+	const viewer = page.getByRole("dialog", { name: "Boot screen" });
+	await expect(viewer.locator("img")).toHaveJSProperty("naturalWidth", width);
+	await page.keyboard.press("Escape");
+	await expect(viewer).toBeHidden();
+	await expect(
+		history.getByRole("link", { name: "Documentation" }),
+	).toHaveAttribute("href", "https://example.com/guide#ready");
+	await expect(gallery).toHaveAttribute("href", /^\/preview\?path=/);
+	const sessionURL = page.url();
+	await gallery.click();
+	const frame = page.frameLocator(
+		`iframe[title="Preview of ${folder}/index.html"]`,
+	);
+	await expect(frame.getByRole("img")).toHaveJSProperty("naturalWidth", width);
+	await frame.getByRole("button", { name: "Next" }).click();
+	await expect(frame.getByRole("button", { name: "Opened" })).toBeVisible();
+	await expect(page).toHaveURL(sessionURL);
+	await history.getByRole("img", { name: "Console" }).click();
+	await expect(page.getByTitle("Preview of theme-preview.html")).toBeVisible();
+	await expect(viewer).toBeHidden();
+	expect(rawRequests).toEqual([]);
+});
+
+test("Markdown files resolve their own images, source lines and downloads within the workspace", async ({
+	page,
+}) => {
+	const dir = "build/markdown";
+	await mkdir(workspacePath(dir), { recursive: true });
+	await writeFile(
+		workspacePath(`${dir}/screen.png`),
+		await readFile(workspacePath("pixel.png")),
+	);
+	await writeFile(
+		workspacePath(`${dir}/bundle.bin`),
+		Buffer.from([0, 1, 2, 3]),
+	);
+	await writeFile(
+		workspacePath(`${dir}/guide.md`),
+		[
+			"![Screen](screen.png)",
+			"![Missing](missing.png)",
+			"![Outside](../../../outside.png)",
+			"[Invalid](../../../outside.html)",
+			"[Bundle](bundle.bin)",
+			"[Source](../../readme-preview.md#L3)",
+		].join("\n\n"),
+	);
+	const requests: string[] = [];
+	page.on("request", (req) => {
+		if (req.url().includes("outside.")) requests.push(req.url());
+	});
+	const fixture = await ahpFixture(page);
+	fixture.add(
+		"codex",
+		{ id: "guide", title: "Guide", updated_at: new Date().toISOString() },
+		[
+			{ id: "ask", type: "user", content: "Show me the guide." },
+			{
+				id: "answer",
+				type: "assistant",
+				content: `[Read the guide](./${dir}/guide.md)`,
+			},
+		],
+	);
+	await page.goto("/codex/guide");
+	const link = page.getByRole("link", { name: "Read the guide" });
+	await link.click();
+	const doc = page.getByRole("article", { name: `Preview of ${dir}/guide.md` });
+	await expect(doc.getByRole("img", { name: "Screen" })).toHaveJSProperty(
+		"naturalWidth",
+		1,
+	);
+	await expect(doc).toContainText("Missing (unavailable)");
+	await expect(doc).toContainText("Outside (unavailable)");
+	await expect(doc.getByRole("link", { name: "Invalid" })).toHaveCount(0);
+	expect(requests).toEqual([]);
+	await doc.getByRole("link", { name: "Source" }).click();
+	await expect(
+		page.locator('[data-source-view="readme-preview.md"] [data-line="3"]'),
+	).toHaveClass(/border-info/);
+	await link.click();
+	await doc.getByRole("link", { name: "Bundle" }).click();
+	const download = page.waitForEvent("download");
+	await page.getByRole("link", { name: "Download file" }).click();
+	expect((await download).suggestedFilename()).toBe("bundle.bin");
+});
+
 test("restores Codex screenshots from typed attachments and legacy inline links", async ({
 	page,
 }) => {
@@ -974,11 +1115,22 @@ test("a slow session switch keeps the current chat and a later choice wins", asy
 test("search dialog arrow keys remain stable while scrolling under the pointer", async ({
 	page,
 }) => {
+	// Keep the list fixed while moving through it. A late batch of real
+	// sessions would insert rows ahead of the action under the pointer.
+	await mockSavedSessions(
+		page,
+		Array.from({ length: 5 }, (_, i) => ({
+			id: `recent-${i}`,
+			title: `Recent chat ${i}`,
+			updated_at: `2026-08-14T10:00:0${i}Z`,
+		})),
+	);
 	await composer(page);
 	await page.keyboard.press("Control+k");
 	const palette = page.getByRole("dialog", { name: "Search" });
 	const input = palette.getByRole("combobox", { name: "Search" });
 	const options = palette.getByRole("option");
+	await expect(options.filter({ hasText: "Recent chat" })).toHaveCount(5);
 	await expect(options.nth(15)).toBeAttached();
 	await options.nth(3).hover();
 	await expect(options.nth(3)).toHaveAttribute("aria-selected", "true");
@@ -4116,6 +4268,7 @@ test("renders streaming Markdown with TanStack highlighting", async ({
 test("preserves highlighted code, aliases and links without loading Monaco", async ({
 	page,
 	context,
+	browserName,
 }) => {
 	const samples = [
 		{ lang: "c", code: "int main() {\n\treturn 42;\n}", token: "return" },
@@ -4247,7 +4400,12 @@ test("preserves highlighted code, aliases and links without loading Monaco", asy
 			),
 		),
 	).toBe(false);
-	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	// WebKit allows writing on click and only exposes clipboard-read.
+	await context.grantPermissions(
+		browserName === "webkit"
+			? ["clipboard-read"]
+			: ["clipboard-read", "clipboard-write"],
+	);
 	await shellBlock
 		.getByRole("button", { name: "Copy code", exact: true })
 		.click();
