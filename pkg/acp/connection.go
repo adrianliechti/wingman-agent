@@ -31,6 +31,27 @@ type Agent interface {
 	SetClientConnection(ClientConnection)
 }
 
+// AuthStatusProvider reports a connection-wide snapshot without refreshing credentials.
+type AuthStatusProvider interface {
+	AuthStatus(context.Context, AuthStatusRequest) (AuthStatusResponse, error)
+}
+
+// AuthStatusNotifier is optional on both the connection and the client.
+// Each notification replaces the previous snapshot.
+type AuthStatusNotifier interface {
+	AuthStatusUpdate(context.Context, AuthStatusResponse) error
+}
+
+// SessionOptionsProvider reports a read-only snapshot without opening a session.
+type SessionOptionsProvider interface {
+	SessionOptions(context.Context, SessionOptionsRequest) (SessionOptionsResponse, error)
+}
+
+// SessionTitleSetter can also rename stored sessions that are not active.
+type SessionTitleSetter interface {
+	SetSessionTitle(context.Context, SetSessionTitleRequest) (SetSessionTitleResponse, error)
+}
+
 // SessionDeleter is implemented by an agent that advertises the session
 // delete capability.
 type SessionDeleter interface {

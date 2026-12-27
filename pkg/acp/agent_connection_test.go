@@ -239,6 +239,8 @@ func TestV2UnknownAndUnadvertisedMethods(t *testing.T) {
 		{"session/set_mode", map[string]any{"sessionId": "s", "modeId": "plan"}},
 		{"session/fork", map[string]any{"sessionId": "s", "cwd": t.TempDir()}},
 		{"session/delete", map[string]any{"sessionId": "s"}},
+		{"session/options", map[string]any{"cwd": t.TempDir()}},
+		{"session/set_title", map[string]any{"sessionId": "s", "title": "Example"}},
 		{"_example.org/unknown", nil},
 	} {
 		_, err := p.request(t.Context(), tt.method, tt.params)
@@ -250,8 +252,8 @@ func TestV2UnknownAndUnadvertisedMethods(t *testing.T) {
 	if deleted != 0 {
 		t.Fatal("an unadvertised delete reached the agent")
 	}
-	if code := p.code(t, "session/fork", map[string]any{"sessionId": "missing", "cwd": t.TempDir()}); code != acp.CodeResourceNotFound {
-		t.Fatalf("fork of an unknown session: code %d", code)
+	if code := p.code(t, "session/fork", map[string]any{"sessionId": "missing", "cwd": t.TempDir()}); code != acp.CodeMethodNotFound {
+		t.Fatalf("unadvertised fork: code %d", code)
 	}
 	// Closing is idempotent, also for a session this connection never had.
 	for _, id := range []string{"s", "s", "never-opened"} {
@@ -421,17 +423,22 @@ func TestV2TurnEndCarriesStopReasonAndUsage(t *testing.T) {
 	agent := &versionedAgent{model: "one"}
 	cached := int64(4)
 	agent.prompt = func(context.Context, acp.PromptRequest) (acp.TurnResult, error) {
-		return acp.TurnResult{StopReason: acp.StopReasonMaxTokens, Usage: &acp.Usage{TotalTokens: 30, InputTokens: 10, OutputTokens: 20, CachedReadTokens: &cached}}, nil
+		return acp.TurnResult{StopReason: acp.StopReasonMaxTokens, Usage: &acp.Usage{TotalTokens: 34, InputTokens: 10, OutputTokens: 20, CachedReadTokens: &cached}}, nil
 	}
 	w := newWireClient(t, agent)
 	w.initialize()
 	w.send("p", "session/prompt", textPrompt("question"))
 	idle := w.idle()
 	// A turn without output is accepted when it ends.
-	w.expectLog("user_message", "state_update running", "p", "state_update idle max_tokens")
-	usage, _ := idle["usage"].(map[string]any)
-	if usage["totalTokens"] != 30.0 || usage["inputTokens"] != 10.0 || usage["outputTokens"] != 20.0 || usage["cachedReadTokens"] != 4.0 {
-		t.Fatalf("idle = %v", idle)
+	w.expectLog("user_message", "state_update running", "p", "token_usage", "usage_update", "state_update idle max_tokens")
+	for _, usage := range []any{w.updates[2]["usage"], w.updates[3]["cumulativeUsage"]} {
+		counts := usage.(map[string]any)
+		if counts["totalTokens"] != 34.0 || counts["inputTokens"] != 14.0 || counts["outputTokens"] != 20.0 || counts["cachedReadTokens"] != 4.0 {
+			t.Fatalf("usage = %v", counts)
+		}
+	}
+	if _, legacy := idle["usage"]; legacy {
+		t.Fatalf("obsolete turn usage on idle = %v", idle)
 	}
 	if _, failed := idle["error"]; failed {
 		t.Fatalf("idle = %v", idle)
@@ -477,6 +484,40 @@ func TestV2TurnErrorBeforeAndAfterAcceptance(t *testing.T) {
 	w.expectLog("refused",
 		"user_message", "state_update running", "broken", "state_update idle error",
 		"user_message", "state_update running", "quota", "state_update idle error")
+}
+
+func TestV2CloseBeforeAcceptanceReportsCancellationOnBackendExit(t *testing.T) {
+	entered := make(chan struct{})
+	agent := &versionedAgent{model: "one"}
+	agent.prompt = func(ctx context.Context, _ acp.PromptRequest) (acp.TurnResult, error) {
+		close(entered)
+		<-ctx.Done()
+		return acp.TurnResult{}, errors.New("process exited unexpectedly")
+	}
+	w := newWireClient(t, agent)
+	w.initialize()
+	w.send("p", "session/prompt", textPrompt("work"))
+	select {
+	case <-entered:
+	case <-deadline(t).Done():
+		t.Fatal("prompt never reached the backend")
+	}
+	w.send("close", "session/close", map[string]string{"sessionId": "s"})
+	for range 2 {
+		frame := w.next()
+		switch frame["id"] {
+		case "p":
+			if e, _ := frame["error"].(map[string]any); e["code"] != -32800.0 {
+				t.Fatalf("prompt response = %v", frame)
+			}
+		case "close":
+			if frame["error"] != nil {
+				t.Fatal(frame)
+			}
+		default:
+			t.Fatal(frame)
+		}
+	}
 }
 
 // A cancelled turn ends as cancelled, whatever its backend reports.
@@ -742,7 +783,7 @@ func TestV2CancelWithdrawsThePendingPermissionRequest(t *testing.T) {
 	acptest.ValidateV2Strict(t, "RequestPermissionRequest", request["params"])
 	w.send("", "session/cancel", map[string]any{"sessionId": "s"})
 
-	// The agent takes its request back and ends the turn, in either order.
+	// The agent withdraws the request before reporting idle.
 	var cancelled any
 	var idle map[string]any
 	for cancelled == nil || idle == nil {
@@ -763,10 +804,66 @@ func TestV2CancelWithdrawsThePendingPermissionRequest(t *testing.T) {
 	}
 	answered := slices.Index(w.log, "p")
 	w.log = slices.Delete(w.log, answered, answered+1)
-	slices.Sort(w.log[4:])
 	w.expectLog("user_message", "state_update running", "state_update requires_action", "session/request_permission", "$/cancel_request", "state_update idle cancelled")
 	if err := <-failed; !errors.Is(err, context.Canceled) {
 		t.Fatalf("permission after cancel = %v", err)
+	}
+}
+
+func TestFailedReplayReleasesLiveTrafficAfterErrorOnlyIfActive(t *testing.T) {
+	for _, active := range []bool{true, false} {
+		name := "inactive"
+		if active {
+			name = "active"
+		}
+		t.Run(name, func(t *testing.T) {
+			a := &versionedAgent{model: "one"}
+			a.replay = func(ctx context.Context, r acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+				// Replay got as far as a terminal tool state before failing.
+				err := acp.Notify(ctx, a.conn, r.SessionId, acp.StartToolCall("job", "Old job", acp.WithStartStatus(acp.ToolCallStatusCompleted)))
+				if err != nil {
+					return acp.ResumeSessionResponse{}, err
+				}
+				for _, u := range []acp.SessionUpdate{
+					acp.UpdateNotice(acp.NoticeSeverityInfo, "Live notice", ""),
+					acp.StartToolCall("job", "Live job", acp.WithStartStatus(acp.ToolCallStatusInProgress)),
+					acp.UpdateAgentMessageText("one"), acp.UpdateAgentMessageText("two"),
+				} {
+					if err := acp.Notify(t.Context(), a.conn, r.SessionId, u); err != nil {
+						return acp.ResumeSessionResponse{}, err
+					}
+				}
+				return acp.ResumeSessionResponse{}, errors.New("truncated transcript")
+			}
+			w := newWireClient(t, a)
+			w.initialize()
+			id := "s"
+			if !active {
+				id = "other"
+			}
+			w.send("resume", acp.MethodSessionResume, map[string]any{"sessionId": id, "cwd": t.TempDir(), "replayFrom": map[string]any{"type": "start"}})
+			if code := errorCode(w.response("resume")); code != acp.CodeInternalError {
+				t.Fatalf("resume returned %d", code)
+			}
+			w.expectLog("tool_call_update", "resume")
+			if active {
+				for range 5 {
+					w.next()
+				}
+				w.expectLog("tool_call_update", "resume", "notice", "tool_call_update", "agent_message", "agent_message_chunk", "agent_message_chunk")
+				if w.updates[2]["status"] != "in_progress" || w.updates[4]["messageId"] != w.updates[5]["messageId"] {
+					t.Fatalf("live state changed by failed replay: %v", w.updates)
+				}
+			} else {
+				prompt := textPrompt("not active")
+				prompt["sessionId"] = id
+				w.send("prompt", acp.MethodSessionPrompt, prompt)
+				if code := errorCode(w.response("prompt")); code != acp.CodeResourceNotFound {
+					t.Fatalf("prompt returned %d", code)
+				}
+				w.expectLog("tool_call_update", "resume", "prompt")
+			}
+		})
 	}
 }
 

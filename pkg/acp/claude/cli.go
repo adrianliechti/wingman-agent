@@ -151,38 +151,39 @@ func headerMap(headers []acp.HttpHeader) map[string]string {
 }
 
 type cliEnvelope struct {
-	UUID               string          `json:"uuid,omitempty"`
-	Type               string          `json:"type"`
-	Subtype            string          `json:"subtype,omitempty"`
-	RequestID          string          `json:"request_id,omitempty"`
-	Message            json.RawMessage `json:"message,omitempty"`
-	Event              json.RawMessage `json:"event,omitempty"`
-	Content            json.RawMessage `json:"content,omitempty"`
-	State              string          `json:"state,omitempty"`
-	Level              string          `json:"level,omitempty"`
-	Status             string          `json:"status,omitempty"`
-	CompactResult      string          `json:"compact_result,omitempty"`
-	SessionID          string          `json:"session_id,omitempty"`
-	Model              string          `json:"model,omitempty"`
-	OriginalModel      string          `json:"original_model,omitempty"`
-	FallbackModel      string          `json:"fallback_model,omitempty"`
-	Direction          string          `json:"direction,omitempty"`
-	RefusalCategory    string          `json:"api_refusal_category,omitempty"`
-	RefusalExplanation string          `json:"api_refusal_explanation,omitempty"`
-	ParentToolUseID    string          `json:"parent_tool_use_id,omitempty"`
-	ParentAgentID      string          `json:"parent_agent_id,omitempty"`
-	TaskID             string          `json:"task_id,omitempty"`
-	TaskType           string          `json:"task_type,omitempty"`
-	IsBackgrounded     bool            `json:"is_backgrounded,omitempty"`
-	ToolUseID          string          `json:"tool_use_id,omitempty"`
-	ToolName           string          `json:"tool_name,omitempty"`
-	ElapsedTimeSeconds float64         `json:"elapsed_time_seconds,omitempty"`
-	SubagentType       string          `json:"subagent_type,omitempty"`
-	SubagentRetry      map[string]any  `json:"subagent_retry,omitempty"`
-	Description        string          `json:"description,omitempty"`
-	LastToolName       string          `json:"last_tool_name,omitempty"`
-	Summary            string          `json:"summary,omitempty"`
-	CompactMetadata    *struct {
+	InterruptedByCancel bool            `json:"interruptedByCancel,omitempty"`
+	UUID                string          `json:"uuid,omitempty"`
+	Type                string          `json:"type"`
+	Subtype             string          `json:"subtype,omitempty"`
+	RequestID           string          `json:"request_id,omitempty"`
+	Message             json.RawMessage `json:"message,omitempty"`
+	Event               json.RawMessage `json:"event,omitempty"`
+	Content             json.RawMessage `json:"content,omitempty"`
+	State               string          `json:"state,omitempty"`
+	Level               string          `json:"level,omitempty"`
+	Status              string          `json:"status,omitempty"`
+	CompactResult       string          `json:"compact_result,omitempty"`
+	SessionID           string          `json:"session_id,omitempty"`
+	Model               string          `json:"model,omitempty"`
+	OriginalModel       string          `json:"original_model,omitempty"`
+	FallbackModel       string          `json:"fallback_model,omitempty"`
+	Direction           string          `json:"direction,omitempty"`
+	RefusalCategory     string          `json:"api_refusal_category,omitempty"`
+	RefusalExplanation  string          `json:"api_refusal_explanation,omitempty"`
+	ParentToolUseID     string          `json:"parent_tool_use_id,omitempty"`
+	ParentAgentID       string          `json:"parent_agent_id,omitempty"`
+	TaskID              string          `json:"task_id,omitempty"`
+	TaskType            string          `json:"task_type,omitempty"`
+	IsBackgrounded      bool            `json:"is_backgrounded,omitempty"`
+	ToolUseID           string          `json:"tool_use_id,omitempty"`
+	ToolName            string          `json:"tool_name,omitempty"`
+	ElapsedTimeSeconds  float64         `json:"elapsed_time_seconds,omitempty"`
+	SubagentType        string          `json:"subagent_type,omitempty"`
+	SubagentRetry       map[string]any  `json:"subagent_retry,omitempty"`
+	Description         string          `json:"description,omitempty"`
+	LastToolName        string          `json:"last_tool_name,omitempty"`
+	Summary             string          `json:"summary,omitempty"`
+	CompactMetadata     *struct {
 		PostTokens *int `json:"post_tokens,omitempty"`
 	} `json:"compact_metadata,omitempty"`
 
@@ -280,6 +281,9 @@ type cliUsage struct {
 	OutputTokens             int `json:"output_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	OutputDetails            *struct {
+		ThinkingTokens *int64 `json:"thinking_tokens"`
+	} `json:"output_tokens_details"`
 }
 
 type cliModelUsage struct {

@@ -23,6 +23,7 @@ type codexClient struct {
 	handlers             map[string]*threadHandlers
 	onGlobalNotification notificationHandler
 	tokenTotals          map[string]tokenBreakdown
+	unloading            map[string]chan struct{}
 
 	mcpStartupVersion uint64
 	mcpStartup        map[mcpStartupKey]mcpStartupState
@@ -37,8 +38,9 @@ type mcpStartupKey struct {
 }
 
 type mcpStartupState struct {
-	status  string
-	version uint64
+	notified bool
+	status   string
+	version  uint64
 }
 
 type threadHandlers struct {
@@ -54,6 +56,7 @@ func newCodexClient(rpc *rpcClient) *codexClient {
 	c := &codexClient{
 		rpc: rpc, handlers: make(map[string]*threadHandlers),
 		tokenTotals: make(map[string]tokenBreakdown),
+		unloading:   make(map[string]chan struct{}),
 		mcpStartup:  make(map[mcpStartupKey]mcpStartupState), mcpStartupChanged: make(chan struct{}),
 	}
 	rpc.onNotification = c.dispatchNotification
@@ -106,6 +109,20 @@ func (c *codexClient) dispatchNotification(method string, params json.RawMessage
 		ThreadID string `json:"threadId"`
 	}
 	_ = json.Unmarshal(params, &probe)
+	if probe.ThreadID != "" && method == "thread/closed" {
+		c.mu.Lock()
+		if unloaded := c.unloading[probe.ThreadID]; unloaded != nil {
+			delete(c.unloading, probe.ThreadID)
+			close(unloaded)
+		}
+		delete(c.tokenTotals, probe.ThreadID)
+		for key := range c.mcpStartup {
+			if key.threadID == probe.ThreadID {
+				delete(c.mcpStartup, key)
+			}
+		}
+		c.mu.Unlock()
+	}
 	if probe.ThreadID != "" && method == "thread/tokenUsage/updated" {
 		var p tokenUsageUpdate
 		if json.Unmarshal(params, &p) == nil && p.TokenUsage.Total != nil {
@@ -138,6 +155,20 @@ func (c *codexClient) recordMCPStartup(params json.RawMessage) {
 	c.mcpStartup[mcpStartupKey{threadID: p.ThreadID, name: p.Name}] = mcpStartupState{status: p.Status, version: c.mcpStartupVersion}
 	close(c.mcpStartupChanged)
 	c.mcpStartupChanged = make(chan struct{})
+}
+
+func (c *codexClient) takeMCPFailures(threadID string, after uint64) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var names []string
+	for key, state := range c.mcpStartup {
+		if key.threadID == threadID && state.version > after && state.status == "failed" && !state.notified {
+			names = append(names, key.name)
+			state.notified = true
+			c.mcpStartup[key] = state
+		}
+	}
+	return names
 }
 
 func (c *codexClient) currentMCPStartupVersion() uint64 {
@@ -255,12 +286,14 @@ type threadStartParams struct {
 }
 
 type threadStartResponse struct {
+	ServiceTier     string     `json:"serviceTier"`
 	Thread          threadInfo `json:"thread"`
 	Model           string     `json:"model"`
 	ReasoningEffort *string    `json:"reasoningEffort"`
 }
 
 type threadInfo struct {
+	Name            string    `json:"name,omitempty"`
 	ID              string    `json:"id"`
 	Cwd             string    `json:"cwd"`
 	Model           string    `json:"model,omitempty"`
@@ -285,6 +318,7 @@ type threadResumeParams struct {
 }
 
 type threadResumeResponse struct {
+	ServiceTier       string                  `json:"serviceTier"`
 	Thread            threadInfo              `json:"thread"`
 	Model             string                  `json:"model"`
 	ReasoningEffort   *string                 `json:"reasoningEffort"`
@@ -292,6 +326,7 @@ type threadResumeResponse struct {
 }
 
 type threadForkParams struct {
+	LastTurnID    string         `json:"lastTurnId,omitempty"`
 	ThreadID      string         `json:"threadId"`
 	ExcludeTurns  bool           `json:"excludeTurns,omitempty"`
 	Cwd           string         `json:"cwd,omitempty"`
@@ -300,6 +335,7 @@ type threadForkParams struct {
 }
 
 type threadForkResponse struct {
+	ServiceTier     string     `json:"serviceTier"`
 	Thread          threadInfo `json:"thread"`
 	Model           string     `json:"model"`
 	ReasoningEffort *string    `json:"reasoningEffort"`
@@ -353,7 +389,8 @@ type collaborationModeSettings struct {
 }
 
 type configReadParams struct {
-	IncludeLayers bool `json:"includeLayers"`
+	Cwd           string `json:"cwd,omitempty"`
+	IncludeLayers bool   `json:"includeLayers"`
 }
 
 type configReadResponse struct {
@@ -385,7 +422,14 @@ type modelListResponse struct {
 	NextCursor *string      `json:"nextCursor,omitempty"`
 }
 
+type modelServiceTier struct {
+	ID          string `json:"id"`
+	Description string `json:"description"`
+}
+
 type codexModel struct {
+	ServiceTiers              []modelServiceTier      `json:"serviceTiers"`
+	AdditionalSpeedTiers      []string                `json:"additionalSpeedTiers"`
 	ID                        string                  `json:"id"`
 	DisplayName               string                  `json:"displayName"`
 	Description               string                  `json:"description"`
@@ -409,13 +453,14 @@ type threadSummary struct {
 }
 
 type turnStartParams struct {
-	ClientUserMessageID string `json:"clientUserMessageId,omitempty"`
-	ThreadID            string `json:"threadId"`
-	Input               []any  `json:"input"`
-	ApprovalPolicy      any    `json:"approvalPolicy,omitempty"`
-	SandboxPolicy       any    `json:"sandboxPolicy,omitempty"`
-	Model               string `json:"model,omitempty"`
-	Effort              string `json:"effort,omitempty"`
+	ServiceTier         acp.Patch[string] `json:"serviceTier,omitzero"`
+	ClientUserMessageID string            `json:"clientUserMessageId,omitempty"`
+	ThreadID            string            `json:"threadId"`
+	Input               []any             `json:"input"`
+	ApprovalPolicy      any               `json:"approvalPolicy,omitempty"`
+	SandboxPolicy       any               `json:"sandboxPolicy,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	Effort              string            `json:"effort,omitempty"`
 }
 
 type turnStartResponse struct {
@@ -712,7 +757,38 @@ func (c *codexClient) threadReadWithHistory(ctx context.Context, threadID string
 }
 
 func (c *codexClient) threadUnsubscribe(ctx context.Context, p threadUnsubscribeParams) error {
-	return c.rpc.call(ctx, "thread/unsubscribe", p, nil)
+	// With thread_unload_delay_secs=0, unsubscribe acknowledges detachment
+	// before the writer is released. An immediate rename or resume can see
+	// a transient "thread not found" until thread/closed arrives.
+	c.mu.Lock()
+	done := c.unloading[p.ThreadID]
+	if done == nil {
+		done = make(chan struct{})
+		c.unloading[p.ThreadID] = done
+	}
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		if c.unloading[p.ThreadID] == done {
+			delete(c.unloading, p.ThreadID)
+		}
+		c.mu.Unlock()
+	}()
+	var reply struct {
+		Status string `json:"status"`
+	}
+	if err := c.rpc.call(ctx, "thread/unsubscribe", p, &reply); err != nil || reply.Status != "unsubscribed" {
+		return err
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.rpc.done:
+	case <-time.After(2 * time.Second):
+		// Older servers and threads with other subscribers can stay loaded.
+	}
+	return nil
 }
 
 func (c *codexClient) threadSetName(ctx context.Context, p threadSetNameParams) error {

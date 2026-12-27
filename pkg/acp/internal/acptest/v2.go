@@ -62,13 +62,13 @@ func RunV2(t *testing.T, factory Factory) {
 						method, _ := f["method"].(string)
 						names := map[string]string{"session/update": "UpdateSessionNotification", "session/request_permission": "RequestPermissionRequest", "elicitation/create": "CreateElicitationRequest"}
 						if name := names[method]; name != "" {
-							ValidateV2(t, name, f["params"])
+							ValidateV2Strict(t, name, f["params"])
 						}
 						if method == "" {
 							names := map[string]string{"init": "InitializeResponse", "new": "NewSessionResponse", "prompt": "PromptResponse"}
 							id, _ := f["id"].(string)
 							if name := names[id]; name != "" {
-								ValidateV2(t, name, f["result"])
+								ValidateV2Strict(t, name, f["result"])
 							}
 						}
 					}

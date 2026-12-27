@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"unicode/utf8"
 
@@ -27,6 +29,7 @@ type AgentConnection struct {
 	mu           sync.Mutex
 	sessions     map[SessionId]*agentSession
 	capabilities SessionCapabilities
+	authReady    <-chan struct{}
 	agentName    string
 	initialized  bool
 	initializing bool
@@ -38,14 +41,31 @@ type AgentConnection struct {
 	previousPrompt <-chan struct{}
 }
 
+// sessionView is the state that a replay can replace. Keep the previous
+// view until the marker so a failed replay cannot corrupt live updates.
+type sessionView struct {
+	info             SessionInfoUpdate
+	config           []SessionConfigOption
+	commands         []AvailableCommand
+	lastConfig       []byte
+	reportedEntities map[string]bool
+	lastAnchor       CursorAnchor
+	latestCursor     string
+	cursors          map[string]forkCursor
+	toolStatuses     map[ToolCallId]ToolCallStatus
+	lastKind         string
+	lastMessage      MessageId
+}
+
 type agentSession struct {
+	sessionView
+	draft                                 bool // no turn yet, may be absent from the backend's index
 	ready, closed                         bool
 	restoring, replaying, inactiveRestore bool
 	closing                               chan struct{}
 	closeErr                              error
 	workspace                             []byte
 	cwd                                   string
-	info                                  SessionInfoUpdate
 	replayMessage                         int
 	replaySequence                        uint64
 	afterReplay                           []SessionUpdate
@@ -53,15 +73,11 @@ type agentSession struct {
 	ctx                                   context.Context
 	cancel                                context.CancelFunc
 	requests                              sync.WaitGroup
-	config                                []SessionConfigOption
-	commands                              []AvailableCommand
-	lastConfig                            []byte
+	settings                              PromptGate
+	tokens                                *TokenCounts
 	setup                                 <-chan struct{}
 	deferred                              []SessionUpdate
-	reportedEntities                      map[string]bool
-	toolStatuses                          map[ToolCallId]ToolCallStatus
-	lastKind                              string
-	lastMessage                           MessageId
+	forking                               int
 	turn                                  *agentTurn
 	pending                               []*agentTurn
 	keyed                                 map[string]*agentTurn
@@ -71,19 +87,21 @@ type agentSession struct {
 }
 
 type agentTurn struct {
-	start        chan struct{}
-	accept       func(string)
-	ctx          context.Context
-	cancel       context.CancelFunc
-	accepted     chan struct{}
-	done         chan struct{}
-	mu           sync.Mutex
-	sealed       bool
-	messageID    MessageId
-	sequence     uint64
-	acknowledged <-chan struct{}
-	result       TurnResult
-	err          error
+	interactions   sync.WaitGroup
+	start          chan struct{}
+	accept         func(string)
+	ctx            context.Context
+	cancel         context.CancelFunc
+	accepted       chan struct{}
+	done           chan struct{}
+	mu             sync.Mutex
+	sealed         bool
+	messageID      MessageId
+	sequence       uint64
+	acknowledged   <-chan struct{}
+	result         TurnResult
+	err            error
+	reportedTokens bool // guarded by AgentConnection.mu
 }
 
 // promptOrder keeps prompts in the order they arrived although their
@@ -138,6 +156,16 @@ func (c *AgentConnection) dispatch(ctx context.Context, method string, raw json.
 			}
 		}
 		defer order.registered()
+	}
+	// Methods that return a result must never be invoked as notifications:
+	// a malformed frame must not create or delete a session.
+	if d, ok := ctx.Value(deliveryKey{}).(*delivery); ok && !strings.HasPrefix(method, "_") {
+		if d.notification != 0 && method != MethodSessionCancel {
+			return nil, nil
+		}
+		if d.notification == 0 && method == MethodSessionCancel {
+			return nil, NewMethodNotFound(method)
+		}
 	}
 	return c.handle(ctx, method, raw)
 }
@@ -204,12 +232,22 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 	switch method {
 	case MethodInitialize:
 		return c.initialize(ctx, raw)
+	case MethodSessionOptions:
+		return c.sessionOptions(ctx, raw)
+	case MethodSessionSetTitle:
+		return c.setTitle(ctx, raw)
 	case MethodSessionNew, MethodSessionResume, MethodSessionFork:
+		if method == MethodSessionFork && c.capabilities.Fork == nil {
+			return nil, NewMethodNotFound(method)
+		}
 		return c.setup(ctx, method, raw)
 	case MethodSessionPrompt:
 		p, err := decodeRequest[PromptRequest](raw)
 		if err != nil {
 			return nil, err
+		}
+		if p.SessionId == "" {
+			return nil, NewInvalidParams("sessionId is required")
 		}
 		if len(p.Prompt) == 0 {
 			return nil, NewInvalidParams(map[string]any{"reason": "prompt must not be empty"})
@@ -257,9 +295,12 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 		if err != nil {
 			return nil, err
 		}
+		if p.SessionId == "" {
+			return nil, NewInvalidParams("sessionId is required")
+		}
 		return CloseSessionResponse{}, c.closeSession(ctx, p.SessionId, nil)
 	case MethodSessionList:
-		return callRequest(ctx, raw, c.agent.ListSessions)
+		return callRequest(ctx, raw, c.listSessions)
 	case MethodSessionDelete:
 		p, err := decodeRequest[DeleteSessionRequest](raw)
 		if err != nil {
@@ -269,6 +310,9 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 		if !ok || c.capabilities.Delete == nil {
 			return nil, NewMethodNotFound(method)
 		}
+		if p.SessionId == "" {
+			return nil, NewInvalidParams("sessionId is required")
+		}
 		err = c.closeSession(ctx, p.SessionId, func() error { _, err := deleter.DeleteSession(ctx, p); return err })
 		return DeleteSessionResponse{}, err
 	case MethodSessionSetConfigOption:
@@ -277,6 +321,12 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 		return callRequest(ctx, raw, c.agent.Login)
 	case MethodAuthLogout:
 		return callRequest(ctx, raw, c.agent.Logout)
+	case MethodAuthStatus:
+		provider, ok := c.agent.(AuthStatusProvider)
+		if !ok || c.authReady == nil {
+			return nil, NewMethodNotFound(method)
+		}
+		return callRequest(ctx, raw, provider.AuthStatus)
 	default:
 		if len(method) > 0 && method[0] == '_' {
 			if agent, ok := c.agent.(ExtensionMethodHandler); ok {
@@ -356,9 +406,34 @@ func (c *AgentConnection) initialize(ctx context.Context, raw json.RawMessage) (
 	c.mu.Lock()
 	c.agentName = response.Info.Name
 	c.capabilities = session
+	c.authReady = nil
+	if caps.Auth != nil && caps.Auth.Status != nil {
+		c.authReady = ResponseSent(ctx)
+	}
 	c.initialized = true
 	c.mu.Unlock()
 	return response, nil
+}
+
+func (c *AgentConnection) AuthStatusUpdate(ctx context.Context, status AuthStatusResponse) error {
+	c.mu.Lock()
+	ready := c.authReady
+	c.mu.Unlock()
+	if ready == nil {
+		return nil
+	}
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.ctx.Done():
+		return c.ctx.Err()
+	}
+	params, err := wire(status)
+	if err != nil {
+		return err
+	}
+	return c.rpc.SendNotification(ctx, MethodAuthStatusUpdate, params)
 }
 
 // Mark the session closed under the registration lock before waiting for
@@ -398,6 +473,10 @@ func (c *AgentConnection) closeSession(ctx context.Context, id SessionId, remove
 	}
 	c.mu.Lock()
 	s.closeErr = err
+	if remove != nil && err == nil {
+		s.cursors, s.latestCursor, s.tokens = nil, "", nil
+		clear(s.receipts)
+	}
 	close(s.closing)
 	s.closing = nil
 	c.mu.Unlock()
@@ -407,6 +486,9 @@ func (c *AgentConnection) closeSession(ctx context.Context, id SessionId, remove
 func (c *AgentConnection) sendSnapshot(ctx context.Context, id SessionId, s *agentSession) error {
 	info := s.info
 	if err := c.sendLocked(ctx, id, SessionUpdate{SessionInfoUpdate: &info}); err != nil {
+		return err
+	}
+	if err := c.sendCumulativeUsage(ctx, id, s); err != nil {
 		return err
 	}
 	state := SessionStateIdle
@@ -425,10 +507,12 @@ func (c *AgentConnection) sessionLocked(id SessionId) *agentSession {
 		ctx, cancel := context.WithCancel(c.ctx)
 		s = &agentSession{
 			ctx: ctx, cancel: cancel,
-			reportedEntities: map[string]bool{},
-			toolStatuses:     map[ToolCallId]ToolCallStatus{},
-			keyed:            map[string]*agentTurn{},
-			receipts:         map[string]MessageId{},
+			sessionView: sessionView{
+				reportedEntities: map[string]bool{},
+				toolStatuses:     map[ToolCallId]ToolCallStatus{},
+			},
+			keyed:    map[string]*agentTurn{},
+			receipts: map[string]MessageId{},
 		}
 		c.sessions[id] = s
 	}
@@ -438,18 +522,22 @@ func (c *AgentConnection) sessionLocked(id SessionId) *agentSession {
 // setupRequest holds the fields session/new, session/resume and session/fork
 // share, and the ones only some of them have.
 type setupRequest struct {
-	SessionId             SessionId       `json:"sessionId"`
-	CursorId              json.RawMessage `json:"cursorId"`
-	Cwd                   string          `json:"cwd"`
-	AdditionalDirectories []string        `json:"additionalDirectories"`
-	McpServers            []McpServer     `json:"mcpServers"`
-	ReplayFrom            *ReplayFrom     `json:"replayFrom"`
-	SystemPrompt          json.RawMessage `json:"systemPrompt"`
-	Meta                  Meta            `json:"_meta"`
+	forkPoint             string
+	resolver              ForkCursorResolver
+	ConfigOptions         []InitialSessionConfigOption `json:"configOptions"`
+	SessionId             SessionId                    `json:"sessionId"`
+	CursorId              *string                      `json:"cursorId"`
+	Cwd                   string                       `json:"cwd"`
+	AdditionalDirectories []string                     `json:"additionalDirectories"`
+	McpServers            []McpServer                  `json:"mcpServers"`
+	ReplayFrom            *ReplayFrom                  `json:"replayFrom"`
+	SystemPrompt          json.RawMessage              `json:"systemPrompt"`
+	Meta                  Meta                         `json:"_meta"`
 }
 
 // setupResponse is what an agent answered to any of the three.
 type setupResponse struct {
+	forkPoint         string
 	SessionId         SessionId
 	ConfigOptions     []SessionConfigOption
 	AvailableCommands []AvailableCommand
@@ -461,22 +549,26 @@ func present(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "
 func (c *AgentConnection) setup(ctx context.Context, method string, raw json.RawMessage) (resultValue any, err error) {
 	sequence, sent := Arrival(ctx), ResponseSent(ctx)
 	var p setupRequest
-	if len(raw) == 0 || decodeParams(raw, &p) != nil {
-		return nil, NewInvalidParams(nil)
+	if err := decodeSetup(c, raw, &p, "mcpServers", "configOptions"); err != nil {
+		return nil, err
+	}
+	if method != MethodSessionNew && p.SessionId == "" {
+		return nil, NewInvalidParams("sessionId is required")
 	}
 	if present(p.SystemPrompt) {
 		return nil, NewInvalidParams(map[string]any{"reason": "systemPrompt is not advertised"})
 	}
-	for _, server := range p.McpServers {
-		switch {
-		case server.Stdio != nil:
-		case server.Http != nil:
-			if c.capabilities.Mcp == nil || c.capabilities.Mcp.Http == nil {
-				return nil, NewInvalidParams(map[string]any{"reason": "HTTP MCP is not advertised"})
-			}
-		default:
-			return nil, NewInvalidParams(map[string]any{"reason": "unsupported MCP transport", "type": server.Type()})
-		}
+	if p.ConfigOptions != nil && c.capabilities.Options == nil {
+		return nil, NewInvalidParams("session.options is not advertised")
+	}
+	if err := validateInitialConfig(p.ConfigOptions); err != nil {
+		return nil, err
+	}
+	if p.Cwd, p.AdditionalDirectories, err = NormalizeSessionRoots(p.Cwd, p.AdditionalDirectories); err != nil {
+		return nil, err
+	}
+	if err := ValidateMCPServers(p.McpServers, *c.capabilities.Mcp); err != nil {
+		return nil, err
 	}
 	id := p.SessionId
 	workspace, _ := json.Marshal(struct {
@@ -485,20 +577,22 @@ func (c *AgentConnection) setup(ctx context.Context, method string, raw json.Raw
 		McpServers            []McpServer `json:"mcpServers,omitempty"`
 	}{p.Cwd, p.AdditionalDirectories, p.McpServers})
 	if method == MethodSessionFork {
-		c.mu.Lock()
-		parent := c.sessions[id]
-		active := parent != nil && parent.ready && !parent.closed
-		c.mu.Unlock()
-		if !active {
-			return nil, SessionNotFound(id)
-		}
-		if _, ok := c.agent.(SessionForker); !ok || c.capabilities.Fork == nil {
+		if _, ok := c.agent.(SessionForker); !ok {
 			return nil, NewMethodNotFound(method)
 		}
-		if present(p.CursorId) {
-			// No agent reports cursors. Forking the whole session would
-			// silently include history beyond the point the client asked for.
-			return nil, NewInvalidParams(map[string]any{"cursorId": p.CursorId, "reason": "unknown fork cursor"})
+		finish, err := c.beginFork(&p)
+		if err != nil {
+			return nil, err
+		}
+		defer finish()
+		if p.resolver != nil {
+			p.forkPoint, err = p.resolver.ResolveForkCursor(ctx, p.SessionId, p.Cwd, *p.CursorId)
+			if err != nil {
+				return nil, err
+			}
+			if p.forkPoint == "" {
+				return nil, NewInvalidParams("unknown or expired fork cursor")
+			}
 		}
 	}
 	replay := p.ReplayFrom != nil
@@ -526,17 +620,31 @@ func (c *AgentConnection) setup(ctx context.Context, method string, raw json.Raw
 			c.mu.Unlock()
 			return nil, context.Canceled
 		}
-		if s.restoring {
+		if s.restoring || s.forking > 0 {
 			c.mu.Unlock()
 			return nil, &RequestError{Code: CodeInvalidRequest, Message: "Session is already being restored"}
 		}
 		if s.ready && !s.closed && !replay && bytes.Equal(s.workspace, workspace) && (s.turn != nil || !c.reloads()) {
+			if len(p.ConfigOptions) > 0 {
+				s.requests.Add(1)
+				c.mu.Unlock()
+				defer s.requests.Done()
+				if err := c.configureActive(ctx, id, s, p.ConfigOptions); err != nil {
+					return nil, err
+				}
+				c.mu.Lock()
+				if s.closed {
+					c.mu.Unlock()
+					return nil, context.Canceled
+				}
+			}
 			defer c.mu.Unlock()
 			if err := c.sendSnapshot(ctx, id, s); err != nil {
 				return nil, err
 			}
 			return s.setupResult(), nil
 		}
+		var previousView *sessionView
 		wasReady, wasClosed, oldWorkspace, oldCwd := s.ready, s.closed, s.workspace, s.cwd
 		s.restoring = true
 		s.inactiveRestore = !wasReady || wasClosed
@@ -554,12 +662,26 @@ func (c *AgentConnection) setup(ctx context.Context, method string, raw json.Raw
 			stop()
 			cancel()
 			c.mu.Lock()
-			s.restoring, s.replaying, s.inactiveRestore = false, false, false
-			s.afterReplay = nil
-			s.startNext()
+			s.restoring, s.replaying = false, false
+			if err != nil {
+				s.inactiveRestore = false
+			}
 			if err != nil && !s.closed {
 				s.ready, s.closed, s.workspace, s.cwd = wasReady, wasClosed, oldWorkspace, oldCwd
+				if previousView != nil {
+					s.sessionView = *previousView
+				}
+				// A failed active replay has no marker. Live traffic must follow
+				// the error so it cannot be mistaken for more history.
+				if wasReady && !wasClosed && previousView != nil {
+					c.deferUntilResponse(s, id, sent)
+					for _, u := range s.afterReplay {
+						_ = c.updateLocked(c.ctx, id, s, u)
+					}
+				}
 			}
+			s.afterReplay = nil
+			s.startNext()
 			c.mu.Unlock()
 			s.requests.Done()
 		}()
@@ -572,6 +694,10 @@ func (c *AgentConnection) setup(ctx context.Context, method string, raw json.Raw
 				return nil, ctx.Err()
 			}
 		}
+		if err := s.settings.Lock(ctx); err != nil {
+			return nil, err
+		}
+		defer s.settings.Unlock()
 		c.mu.Lock()
 		if s.closed {
 			c.mu.Unlock()
@@ -581,7 +707,11 @@ func (c *AgentConnection) setup(ctx context.Context, method string, raw json.Raw
 		s.replaySequence = sequence
 		s.workspace, s.cwd = workspace, p.Cwd
 		if replay {
+			previousView = new(s.sessionView)
+			s.cursors = maps.Clone(s.cursors)
+			s.toolStatuses = maps.Clone(s.toolStatuses)
 			s.reportedEntities = map[string]bool{}
+			s.lastAnchor = CursorAnchor{}
 		}
 		s.lastKind, s.lastMessage = "", ""
 		s.replayMessage = 0
@@ -611,12 +741,17 @@ func (c *AgentConnection) setup(ctx context.Context, method string, raw json.Raw
 	}
 	if method == MethodSessionResume {
 		if replay {
+			if err := c.announceCursor(ctx, id, s, response.forkPoint); err != nil {
+				return nil, err
+			}
 			if err := c.sendLocked(ctx, id, SessionUpdate{ReplayComplete: &ReplayComplete{}}); err != nil {
 				return nil, err
 			}
 		}
 		s.replaying = false
-		for _, update := range s.afterReplay {
+		for len(s.afterReplay) > 0 {
+			update := s.afterReplay[0]
+			s.afterReplay = s.afterReplay[1:]
 			if err := c.updateLocked(ctx, id, s, update); err != nil {
 				return nil, err
 			}
@@ -628,12 +763,20 @@ func (c *AgentConnection) setup(ctx context.Context, method string, raw json.Raw
 	}
 	result := s.setupResult()
 	if method != MethodSessionResume {
+		s.draft = true
 		result["sessionId"] = id
 	}
 	if len(response.Meta) > 0 {
 		result["_meta"] = response.Meta
 	}
 	s.lastConfig, _ = json.Marshal(result["configOptions"])
+	c.deferUntilResponse(s, id, sent)
+	return result, nil
+}
+
+// Called with c.mu held. A client can send its next request immediately
+// after reading the response, before this goroutine gets to run.
+func (c *AgentConnection) deferUntilResponse(s *agentSession, id SessionId, sent <-chan struct{}) {
 	s.setup = sent
 	go func() {
 		select {
@@ -648,7 +791,6 @@ func (c *AgentConnection) setup(ctx context.Context, method string, raw json.Raw
 		}
 		c.flushSetupLocked(s, id)
 	}()
-	return result, nil
 }
 
 func (c *AgentConnection) reloads() bool {
@@ -670,30 +812,44 @@ func (c *AgentConnection) openSession(ctx context.Context, method string, p setu
 	switch method {
 	case MethodSessionNew:
 		r, err := c.agent.NewSession(ctx, NewSessionRequest{
-			Cwd: p.Cwd, AdditionalDirectories: p.AdditionalDirectories, McpServers: p.McpServers, Meta: p.Meta,
+			Cwd: p.Cwd, AdditionalDirectories: p.AdditionalDirectories, McpServers: p.McpServers, ConfigOptions: p.ConfigOptions, Meta: p.Meta,
 		})
-		return setupResponse{r.SessionId, r.ConfigOptions, r.AvailableCommands, r.Meta}, err
+		return setupResponse{SessionId: r.SessionId, ConfigOptions: r.ConfigOptions, AvailableCommands: r.AvailableCommands, Meta: r.Meta}, err
 	case MethodSessionFork:
 		r, err := c.agent.(SessionForker).ForkSession(ctx, ForkSessionRequest{
-			SessionId: p.SessionId, Cwd: p.Cwd, AdditionalDirectories: p.AdditionalDirectories, McpServers: p.McpServers, Meta: p.Meta,
+			ForkPoint: p.forkPoint,
+			SessionId: p.SessionId, Cwd: p.Cwd, AdditionalDirectories: p.AdditionalDirectories, McpServers: p.McpServers, ConfigOptions: p.ConfigOptions, Meta: p.Meta,
 		})
-		return setupResponse{r.SessionId, r.ConfigOptions, r.AvailableCommands, r.Meta}, err
+		return setupResponse{SessionId: r.SessionId, ConfigOptions: r.ConfigOptions, AvailableCommands: r.AvailableCommands, Meta: r.Meta}, err
 	case MethodSessionResume:
 		r, err := c.agent.ResumeSession(ctx, ResumeSessionRequest{
-			SessionId: p.SessionId, Cwd: p.Cwd, AdditionalDirectories: p.AdditionalDirectories, McpServers: p.McpServers,
+			SessionId: p.SessionId, Cwd: p.Cwd, AdditionalDirectories: p.AdditionalDirectories, McpServers: p.McpServers, ConfigOptions: p.ConfigOptions,
 			ReplayFrom: p.ReplayFrom, Meta: p.Meta,
 		})
-		return setupResponse{p.SessionId, r.ConfigOptions, r.AvailableCommands, r.Meta}, err
+		return setupResponse{SessionId: p.SessionId, ConfigOptions: r.ConfigOptions, AvailableCommands: r.AvailableCommands, Meta: r.Meta, forkPoint: r.ForkPoint}, err
 	}
 	return setupResponse{}, NewMethodNotFound(method)
 }
 
 func (c *AgentConnection) flushSetupLocked(s *agentSession, id SessionId) {
 	s.setup = nil
+	s.inactiveRestore = false
 	for _, update := range s.deferred {
 		_ = c.sendLocked(c.ctx, id, update)
 	}
 	s.deferred = nil
+}
+
+// A resume can send history and the current state before the session is
+// active. Only the successful response enables new work on this connection.
+func (c *AgentConnection) activeLocked(id SessionId, s *agentSession) bool {
+	if s == nil || !s.ready || s.closed {
+		return false
+	}
+	if s.inactiveRestore && s.setup != nil {
+		c.flushWrittenSetupLocked(s, id)
+	}
+	return !s.inactiveRestore
 }
 
 func (c *AgentConnection) prompt(ctx context.Context, p PromptRequest, key string) (any, error) {
@@ -705,7 +861,7 @@ func (c *AgentConnection) prompt(ctx context.Context, p PromptRequest, key strin
 		c.mu.Unlock()
 		return nil, context.Canceled
 	}
-	if s == nil || !s.ready || s.closed || s.inactiveRestore {
+	if !c.activeLocked(id, s) {
 		c.mu.Unlock()
 		return nil, SessionNotFound(id)
 	}
@@ -745,6 +901,7 @@ func (c *AgentConnection) prompt(ctx context.Context, p PromptRequest, key strin
 		if key != "" {
 			s.receipts[key] = t.messageID
 		}
+		c.retireTip(c.ctx, id, s)
 		_ = c.sendLocked(c.ctx, id, SessionUpdate{UserMessage: &Message{MessageId: t.messageID, Content: PatchSet(p.Prompt)}})
 		_ = c.sendLocked(c.ctx, id, SessionUpdate{StateUpdate: &StateUpdate{State: SessionStateRunning}})
 		c.mu.Unlock()
@@ -811,6 +968,13 @@ func (c *AgentConnection) prompt(ctx context.Context, p PromptRequest, key strin
 		default:
 		}
 		c.mu.Lock()
+		if s.turn == t && turnCtx.Err() != nil {
+			// No new foreground interaction can register after cancellation.
+			// Let any outstanding requests send $/cancel_request before idle.
+			c.mu.Unlock()
+			t.interactions.Wait()
+			c.mu.Lock()
+		}
 		defer c.mu.Unlock()
 		if s.turn == t {
 			s.turn = nil
@@ -821,16 +985,30 @@ func (c *AgentConnection) prompt(ctx context.Context, p PromptRequest, key strin
 		if recorded != "" {
 			return
 		}
+		// Cancellation can interrupt a backend write and retire its whole
+		// transport. For an unaccepted prompt the client needs the outcome
+		// of insertion, even when the backend reported EOF first.
+		if err := turnCtx.Err(); err != nil {
+			t.err = err
+		}
 		select {
 		case <-t.accepted:
+			s.draft = false
 			reason := t.result.StopReason
-			idle := &StateUpdate{State: SessionStateIdle, StopReason: &reason, Usage: t.result.Usage}
+			idle := &StateUpdate{State: SessionStateIdle, StopReason: &reason}
 			if errors.Is(t.err, context.Canceled) || turnCtx.Err() != nil {
 				reason = StopReasonCancelled
 			} else if t.err != nil {
 				reason = StopReasonError
 				idle.Error = asRequestError(t.err)
 			}
+			// Some backends only deliver one combined count at turn end.
+			// Never repeat the calls an adapter already streamed.
+			if !t.reportedTokens && t.result.Usage != nil {
+				_ = c.updateLocked(c.ctx, id, s, SessionUpdate{TokenUsage: &TokenUsage{Usage: t.result.Usage.TokenCounts()}})
+			}
+			_ = c.sendCumulativeUsage(c.ctx, id, s)
+			_ = c.announceCursor(c.ctx, id, s, t.result.ForkPoint)
 			_ = c.sendLocked(c.ctx, id, SessionUpdate{StateUpdate: idle})
 		default:
 		}
@@ -839,7 +1017,7 @@ func (c *AgentConnection) prompt(ctx context.Context, p PromptRequest, key strin
 }
 
 func (s *agentSession) startNext() {
-	if s.turn == nil && len(s.pending) > 0 && !s.closed && !s.restoring {
+	if s.turn == nil && len(s.pending) > 0 && !s.closed && !s.restoring && s.forking == 0 {
 		s.turn = s.pending[0]
 		s.pending = s.pending[1:]
 		s.lastKind, s.lastMessage = "", ""
@@ -878,20 +1056,6 @@ func (t *agentTurn) wait(ctx context.Context) (any, error) {
 	}
 }
 
-func (s *agentSession) acceptsConfig(request SetSessionConfigOptionRequest) bool {
-	for _, config := range s.config {
-		switch {
-		case request.ValueId != nil && config.Select != nil && config.Select.ConfigId == request.ValueId.ConfigId:
-			return slices.ContainsFunc(ConfigValues(config.Select.Options), func(choice SessionConfigSelectOption) bool {
-				return choice.Value == request.ValueId.Value
-			})
-		case request.Boolean != nil && config.Boolean != nil && config.Boolean.ConfigId == request.Boolean.ConfigId:
-			return true
-		}
-	}
-	return false
-}
-
 func (c *AgentConnection) setConfig(ctx context.Context, raw json.RawMessage) (any, error) {
 	request, err := decodeRequest[SetSessionConfigOptionRequest](raw)
 	if err != nil {
@@ -901,13 +1065,28 @@ func (c *AgentConnection) setConfig(ctx context.Context, raw json.RawMessage) (a
 		return nil, NewInvalidParams(map[string]any{"reason": "unsupported config value type"})
 	}
 	id, _ := request.Target()
+	if id == "" {
+		return nil, NewInvalidParams("sessionId is required")
+	}
 	c.mu.Lock()
 	s := c.sessions[id]
-	if s == nil || !s.ready || s.closed {
+	if !c.activeLocked(id, s) {
 		c.mu.Unlock()
 		return nil, SessionNotFound(id)
 	}
-	valid := s.acceptsConfig(request)
+	s.requests.Add(1)
+	sessionCtx := s.ctx
+	c.mu.Unlock()
+	defer s.requests.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(sessionCtx, cancel)
+	defer func() { stop(); cancel() }()
+	if err := s.settings.Lock(ctx); err != nil {
+		return nil, err
+	}
+	defer s.settings.Unlock()
+	c.mu.Lock()
+	valid := acceptsConfig(s.config, request)
 	c.mu.Unlock()
 	if !valid {
 		return nil, NewInvalidParams(map[string]any{"reason": "unknown config option or value"})

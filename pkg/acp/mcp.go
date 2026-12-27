@@ -2,12 +2,16 @@ package acp
 
 import (
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"strings"
+
+	"golang.org/x/net/http/httpguts"
 )
 
 // ValidateMCPServers checks the transport union and the fields needed to hand
-// an ACP-provided server to an underlying agent. Stdio is part of baseline ACP;
-// optional transports must be advertised through capabilities.
+// an ACP-provided server to an underlying agent. All Wingman bridges
+// support stdio and opt into additional transports explicitly.
 func ValidateMCPServers(servers []McpServer, capabilities McpCapabilities) error {
 	if err := validateMCPServers(servers, capabilities); err != nil {
 		return NewInvalidParams(err.Error())
@@ -25,6 +29,14 @@ func validateMCPServers(servers []McpServer, capabilities McpCapabilities) error
 			if strings.TrimSpace(server.Stdio.Command) == "" {
 				return fmt.Errorf("MCP server %d (%s): stdio command is required", i+1, name)
 			}
+			if !filepath.IsAbs(server.Stdio.Command) || strings.ContainsRune(server.Stdio.Command, '\x00') {
+				return fmt.Errorf("MCP server %d (%s): stdio command must be an absolute path", i+1, name)
+			}
+			for _, arg := range server.Stdio.Args {
+				if strings.ContainsRune(arg, '\x00') {
+					return fmt.Errorf("MCP server %d (%s): invalid command argument", i+1, name)
+				}
+			}
 			if err := validateEnvironment(server.Stdio.Env); err != nil {
 				return fmt.Errorf("MCP server %d (%s): %w", i+1, name, err)
 			}
@@ -35,6 +47,10 @@ func validateMCPServers(servers []McpServer, capabilities McpCapabilities) error
 			}
 			if strings.TrimSpace(server.Http.Url) == "" {
 				return fmt.Errorf("MCP server %d (%s): HTTP URL is required", i+1, name)
+			}
+			u, err := url.Parse(server.Http.Url)
+			if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+				return fmt.Errorf("MCP server %d (%s): expected an HTTP or HTTPS URL", i+1, name)
 			}
 			if err := validateHeaders(server.Http.Headers); err != nil {
 				return fmt.Errorf("MCP server %d (%s): %w", i+1, name, err)
@@ -62,6 +78,9 @@ func validateEnvironment(variables []EnvVariable) error {
 		if name == "" {
 			return fmt.Errorf("environment variable name is required")
 		}
+		if strings.ContainsAny(variable.Name, "=\x00") || strings.ContainsRune(variable.Value, '\x00') {
+			return fmt.Errorf("invalid environment variable")
+		}
 		if seen[name] {
 			return fmt.Errorf("duplicate environment variable %q", name)
 		}
@@ -77,6 +96,9 @@ func validateHeaders(headers []HttpHeader) error {
 		if name == "" {
 			return fmt.Errorf("HTTP header name is required")
 		}
+		if !httpguts.ValidHeaderFieldName(header.Name) || !httpguts.ValidHeaderFieldValue(header.Value) {
+			return fmt.Errorf("invalid HTTP header")
+		}
 		key := strings.ToLower(name)
 		if seen[key] {
 			return fmt.Errorf("duplicate HTTP header %q", name)
@@ -84,4 +106,10 @@ func validateHeaders(headers []HttpHeader) error {
 		seen[key] = true
 	}
 	return nil
+}
+
+// MCPUnavailable deliberately omits launch errors. They may contain command
+// arguments or credentials embedded in a server's URL.
+func MCPUnavailable(name string) SessionUpdate {
+	return UpdateNotice(NoticeSeverityWarning, "MCP server unavailable", fmt.Sprintf("Could not connect to %q. This session will continue without its tools.", name))
 }

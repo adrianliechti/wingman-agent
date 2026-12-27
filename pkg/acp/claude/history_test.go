@@ -38,6 +38,60 @@ func TestScanSessionMetadataPrefersLatestAITitle(t *testing.T) {
 	}
 }
 
+func TestRenameWhileFirstTranscriptIsBeingCreated(t *testing.T) {
+	config, cwd := t.TempDir(), resolveProjectCwd(t.TempDir())
+	a := New(Options{Env: []string{"CLAUDE_CONFIG_DIR=" + config}})
+	id := acp.SessionId(uuid.NewString())
+	s := a.newSession(id, cwd, "default", "", nil)
+	a.storeSession(s)
+	s.started = true
+	rename := func(name string) {
+		t.Helper()
+		r, err := a.SetSessionTitle(t.Context(), acp.SetSessionTitleRequest{SessionId: id, Title: name})
+		if err != nil || r.Title != name {
+			t.Fatalf("rename %q = %+v, %v", name, r, err)
+		}
+	}
+	rename("Before creation")
+	dir := filepath.Join(config, "projects", encodeCwd(cwd))
+	path := filepath.Join(dir, string(id)+".jsonl")
+	writeHistoryTranscript(t, path, cwd, "original text")
+	sidecar := filepath.Join(dir, string(id), "custom-title.json")
+	if err := os.MkdirAll(filepath.Dir(sidecar), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sidecar, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rename("Latest")
+	s.pushTitleUpdate(t.Context())
+	if title, _ := scanSessionMetadata(path); title != "Latest" || s.pendingTitle != "" {
+		t.Fatalf("title = %q, pending = %q", title, s.pendingTitle)
+	}
+	if b, err := os.ReadFile(sidecar); err != nil || strings.TrimSpace(string(b)) != `{"customTitle":"Latest"}` {
+		t.Errorf("sidecar = %s, %v", b, err)
+	}
+}
+
+func TestForkPositionIgnoresMetadataAndHandlesLongLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	long := strings.Repeat("x", 80*1024)
+	for _, suffix := range []string{"", long} {
+		data := `{"type":"user","uuid":"first","text":"` + long + `"}
+{"type":"assistant","uuid":"last","text":"` + suffix + `"}
+{"type":"custom-title","uuid":"metadata","customTitle":"last"}`
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := transcriptEnd(t.Context(), path); err != nil || got != "last" {
+			t.Fatalf("end = %q, %v", got, err)
+		}
+		if !hasMessage(t.Context(), path, "first") || hasMessage(t.Context(), path, "metadata") {
+			t.Fatal("unexpected message lookup")
+		}
+	}
+}
+
 func TestScanSessionModelUsesLatestAssistantModel(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "session.jsonl")
@@ -136,7 +190,7 @@ func TestReplayHidesInjectedAndLoginText(t *testing.T) {
 		`{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Not logged in · Please run /login"}]}}`,
 		`{"type":"assistant","message":{"model":"claude-sonnet-5","content":[{"type":"text","text":"yes"}]}}`,
 	}, "\n")
-	if err := streamHistory(context.Background(), conn, "s", t.TempDir(), strings.NewReader(history)); err != nil {
+	if err := streamHistory(context.Background(), conn, "s", t.TempDir(), strings.NewReader(history), ""); err != nil {
 		t.Fatal(err)
 	}
 	var user []string

@@ -16,7 +16,7 @@ import (
 // JSON-RPC string IDs are compared by value, regardless of their escape
 // spelling. Numeric IDs must keep their precision and remain distinct from strings.
 func TestV2PromptCompletesWithRequestIDs(t *testing.T) {
-	for _, id := range []any{"prompt", "<prompt>", "prompt&reply", "line\u2028separator", "1", json.Number("1"), json.Number("9007199254740993")} {
+	for _, id := range []any{"prompt", "<prompt>", "prompt&reply", "line\u2028separator", "1", json.Number("1"), json.Number("9007199254740991"), "9007199254740993"} {
 		t.Run(fmt.Sprintf("%T=%v", id, id), func(t *testing.T) {
 			testV2PromptRequestID(t, id)
 		})

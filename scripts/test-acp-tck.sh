@@ -2,13 +2,20 @@
 set -euo pipefail
 
 # Pin the experimental suite so CI and local results use the same requirements.
-revision=1429053848f43b40be6ee9f90747e205ca7e3199
+revision=9ac481c8f418471fe53cc3305990cba219f8345c
+schema_revision=507bb6e52d209f2e923ac27493478d4661b2fb1b
 root=$(cd "$(dirname "$0")/.." && pwd)
 live=false
-if [[ ${1:-} == --live ]]; then
-  live=true
+upstream=false
+while [[ ${1:-} == --* ]]; do
+  case "$1" in
+    --live) live=true ;;
+    --upstream) upstream=true ;;
+    --help) echo "Usage: $0 [--live] [--upstream] [claude|codex|pi|server ...]"; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
   shift
-fi
+done
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/wingman-acp-tck.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 reports=${ACP_TCK_REPORT_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/wingman-acp-reports.XXXXXX")}
@@ -17,8 +24,24 @@ reports=$(cd "$reports" && pwd)
 tck=${ACP_TCK_DIR:-$build_dir/tck}
 if [[ -z ${ACP_TCK_DIR:-} ]]; then
   mkdir -p "$tck"
-  curl -fLsS "https://codeload.github.com/agentclientprotocol/acp-tck/tar.gz/$revision" -o "$build_dir/tck.tar.gz"
+  curl --retry 3 -fLsS "https://codeload.github.com/agentclientprotocol/acp-tck/tar.gz/$revision" -o "$build_dir/tck.tar.gz"
   tar -xzf "$build_dir/tck.tar.gz" -C "$tck" --strip-components=1
+  # The pinned TCK ships beta.7. Follow its schema/VENDORED.md refresh
+  # instructions in the temporary checkout only. Keep every test and rule
+  # intact, including the independent check of the hand-maintained enum.
+  if ! $upstream; then
+    echo "Testing ACP TCK $revision with v2 schema $schema_revision"
+    protocol="$tck/src/tck/v2"
+    for file in schema.unstable.json meta.unstable.json; do
+      curl --retry 3 -fLsS "https://raw.githubusercontent.com/agentclientprotocol/agent-client-protocol/$schema_revision/schema/v2/$file" -o "$protocol/schema/$file"
+    done
+    sed -e "s/^SCHEMA_REVISION = .*/SCHEMA_REVISION = \"$schema_revision\"/" \
+        -e '/^        "usage_update",$/a\
+        "token_usage",
+' "$protocol/protocol.py" > "$build_dir/protocol.py"
+    mv "$build_dir/protocol.py" "$protocol/protocol.py"
+    (cd "$tck" && uv run --locked --group dev pytest -q -n 0 tests/v2/test_validation.py tests/v2/test_registry.py)
+  fi
 fi
 
 cd "$root"

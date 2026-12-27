@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
@@ -10,15 +11,16 @@ import (
 )
 
 func TestRequestedMCPConfigConvertsStdio(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "server")
 	servers, err := requestedMCPConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{
-		Name: "files", Command: "server", Args: []string{"--stdio"},
+		Name: "files", Command: command, Args: []string{"--stdio"},
 		Env: []acp.EnvVariable{{Name: "TOKEN", Value: "secret"}},
 	}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := servers["files"]
-	if got.Command != "server" || len(got.Args) != 1 || got.Args[0] != "--stdio" || got.Env["TOKEN"] != "secret" {
+	if got.Command != command || len(got.Args) != 1 || got.Args[0] != "--stdio" || got.Env["TOKEN"] != "secret" {
 		t.Fatalf("stdio config = %#v", got)
 	}
 }
@@ -51,11 +53,12 @@ func TestRequestedMCPConfigRejectsUnknownTransport(t *testing.T) {
 }
 
 func TestWorkspaceKeyIncludesRequestedMCPConfig(t *testing.T) {
-	a, err := requestedMCPConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "a", Command: "one"}}})
+	dir := t.TempDir()
+	a, err := requestedMCPConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "a", Command: filepath.Join(dir, "one")}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := requestedMCPConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "a", Command: "two"}}})
+	b, err := requestedMCPConfig([]acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "a", Command: filepath.Join(dir, "two")}}})
 	if err != nil {
 		t.Fatal(err)
 	}

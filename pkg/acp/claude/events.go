@@ -1,11 +1,14 @@
 package claude
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
@@ -13,7 +16,7 @@ import (
 type streamedBlock struct {
 	index int
 	kind  string
-	text  string
+	text  []byte
 }
 
 // streamedBlockTracker records the text and thinking that reached the client
@@ -21,11 +24,13 @@ type streamedBlock struct {
 // blocks, but its message id is not stable across every gateway, so content is
 // the reliable correlation key.
 type streamedBlockTracker struct {
-	blocks []streamedBlock
+	messageID string
+	blocks    []streamedBlock
 }
 
-func (t *streamedBlockTracker) reset() {
+func (t *streamedBlockTracker) resetBlocks() {
 	if t != nil {
+		clear(t.blocks)
 		t.blocks = t.blocks[:0]
 	}
 }
@@ -35,10 +40,10 @@ func (t *streamedBlockTracker) append(index int, kind, text string) {
 		return
 	}
 	if n := len(t.blocks); n > 0 && t.blocks[n-1].index == index && t.blocks[n-1].kind == kind {
-		t.blocks[n-1].text += text
+		t.blocks[n-1].text = append(t.blocks[n-1].text, text...)
 		return
 	}
-	t.blocks = append(t.blocks, streamedBlock{index: index, kind: kind, text: text})
+	t.blocks = append(t.blocks, streamedBlock{index: index, kind: kind, text: []byte(text)})
 }
 
 // consume removes the prefix of each assembled block that was already sent as
@@ -48,7 +53,9 @@ func (t *streamedBlockTracker) consume(content []cliMsgBlock) []cliMsgBlock {
 	if t == nil {
 		return content
 	}
-	defer t.reset()
+	// One API message may produce several consolidated blocks. Keep its
+	// identity until the next message_start even after a block is consumed.
+	defer t.resetBlocks()
 
 	kept := make([]cliMsgBlock, 0, len(content))
 	streamPos := 0
@@ -68,9 +75,9 @@ func (t *streamedBlockTracker) consume(content []cliMsgBlock) []cliMsgBlock {
 		}
 		if streamPos < len(t.blocks) {
 			streamed := t.blocks[streamPos]
-			if streamed.kind == kind && streamed.text != "" && strings.HasPrefix(full, streamed.text) {
+			if streamed.kind == kind && bytes.HasPrefix([]byte(full), streamed.text) {
 				streamPos++
-				remainder := strings.TrimPrefix(full, streamed.text)
+				remainder := full[len(streamed.text):]
 				if remainder == "" {
 					continue
 				}
@@ -86,6 +93,22 @@ func (t *streamedBlockTracker) consume(content []cliMsgBlock) []cliMsgBlock {
 	return kept
 }
 
+// The CLI envelope UUID is only known once a block has finished. The API
+// message ID is already present at message_start and in the saved transcript.
+func identifyAssistant(sid acp.SessionId, id string, u acp.SessionUpdate) acp.SessionUpdate {
+	if id == "" {
+		return u
+	}
+	key := fmt.Appendf(nil, "%s/%s/%s", sid, id, u.Kind())
+	messageID := acp.MessageId(uuid.NewSHA1(uuid.NameSpaceOID, key).String())
+	if u.AgentMessageChunk != nil {
+		u.AgentMessageChunk.MessageId = messageID
+	} else if u.AgentThoughtChunk != nil {
+		u.AgentThoughtChunk.MessageId = messageID
+	}
+	return u
+}
+
 func emitStreamEvent(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, raw json.RawMessage, streamed *streamedBlockTracker) error {
 	if len(raw) == 0 {
 		return nil
@@ -95,7 +118,10 @@ func emitStreamEvent(ctx context.Context, conn acp.ClientConnection, sid acp.Ses
 		return nil
 	}
 	if e.Type == "message_start" {
-		streamed.reset()
+		streamed.resetBlocks()
+		if streamed != nil {
+			streamed.messageID = e.Message.ID
+		}
 		return nil
 	}
 	if e.Type != "content_block_delta" {
@@ -115,6 +141,9 @@ func emitStreamEvent(ctx context.Context, conn acp.ClientConnection, sid acp.Ses
 		update = acp.UpdateAgentThoughtText(e.Delta.Thinking)
 	default:
 		return nil
+	}
+	if streamed != nil {
+		update = identifyAssistant(sid, streamed.messageID, update)
 	}
 	if err := acp.Notify(ctx, conn, sid, update); err != nil {
 		return err
@@ -139,7 +168,11 @@ func emitAssistant(ctx context.Context, conn acp.ClientConnection, sid acp.Sessi
 		return fmt.Errorf("parse assistant message: %w", err)
 	}
 	content := m.Content
+	id := m.ID
 	if parentToolUseID == "" {
+		if streamed != nil && streamed.messageID != "" && len(streamed.blocks) > 0 {
+			id = streamed.messageID
+		}
 		content = streamed.consume(content)
 	}
 	for _, b := range content {
@@ -174,7 +207,7 @@ func emitAssistant(ctx context.Context, conn acp.ClientConnection, sid acp.Sessi
 		default:
 			continue
 		}
-		if err := acp.Notify(ctx, conn, sid, update); err != nil {
+		if err := acp.Notify(ctx, conn, sid, identifyAssistant(sid, id, update)); err != nil {
 			return err
 		}
 	}

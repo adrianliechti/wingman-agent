@@ -6,7 +6,7 @@ run commands, and help you review changes.
 
 - Work in a terminal UI or a browser with file previews, Git diffs, and terminals.
 - Use an OpenAI-compatible API, OpenRouter, Ollama, or a Wingman gateway.
-- Connect the installed Claude, Codex, and Pi CLIs, or an external agent that speaks ACP v2.
+- Connect Claude Code, Codex, Pi, or an [external agent that speaks ACP v2](pkg/acp/README.md).
 - Let the agent look up symbols with your installed language servers.
 - Extend your workflow with skills, plugins, and MCP servers.
 
@@ -106,8 +106,9 @@ wingman --agent claude
 wingman --agent pi
 ```
 
-Sign in through that agent's own CLI first. These agents use their own provider
-settings, including inherited environment variables.
+Sign in through that agent's own CLI first. The `claude` command uses Claude Code.
+These agents use their own provider settings, including inherited environment
+variables.
 
 Sessions are saved automatically:
 
@@ -385,7 +386,7 @@ Windows, or `pw-play`, `paplay`, or `aplay` on Linux. Microphone access is requi
 remote SSH terminals do not capture the remote machine's microphone.
 
 To route another coding CLI through your Wingman gateway, use
-`wingman run claude`, `wingman run codex`, or another supported target.
+`wingman run codex`, `wingman run pi`, or another target from `wingman run --help`.
 Run `wingman --help` for the full command list and `wingman <command> --help`
 for command options.
 

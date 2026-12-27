@@ -17,6 +17,7 @@ func TestForkSessionPreservesRequestedConfiguration(t *testing.T) {
 	t.Cleanup(func() { _ = a.Close() })
 	cwd := t.TempDir()
 	additional := t.TempDir()
+	writeHistoryTranscript(t, filepath.Join(projectDirsFor(cwd, a.env)[0], "source-session.jsonl"), cwd, "original")
 	server := acp.McpServer{Http: &acp.McpServerHttp{
 		Name: "remote", Url: "https://example.test/mcp",
 		Headers: []acp.HttpHeader{{Name: "Authorization", Value: "Bearer " + strings.Repeat("test-token", 20000)}},

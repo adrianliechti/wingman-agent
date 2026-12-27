@@ -85,11 +85,11 @@ func add(x, y int) int { return x + y }
 type promptTokenUsage struct {
 	// Owned by the prompt's event loop; the RPC reader tracks thread totals
 	// separately on codexClient.
-	start, previous *tokenBreakdown
-	summed          tokenBreakdown
-	reported        bool
-	useSum          bool
-	modelWork       bool
+	previous  *tokenBreakdown
+	summed    tokenBreakdown
+	reported  bool
+	useSum    bool
+	modelWork bool
 }
 
 // newPromptTokenUsage starts from the thread total before the prompt, or nil
@@ -98,7 +98,7 @@ func newPromptTokenUsage(start *tokenBreakdown) *promptTokenUsage {
 	u := &promptTokenUsage{}
 	if start != nil {
 		s := *start
-		u.start, u.previous = &s, &s
+		u.previous = &s
 	}
 	return u
 }
@@ -111,19 +111,21 @@ func (u *promptTokenUsage) observeModelWork() { u.modelWork = true }
 // its baseline, tagged with an older turn. Refresh only before new model work.
 func (u *promptTokenUsage) observeHistory(total tokenBreakdown) {
 	if !u.modelWork {
-		u.start, u.previous = &total, &total
+		u.previous = &total
 	}
 }
 
-func (u *promptTokenUsage) observe(total, last tokenBreakdown) {
+// Return just the new usage so repeated thread totals never double count on
+// the ACP stream. The local turn result sums exactly the same deltas.
+func (u *promptTokenUsage) observe(total, last tokenBreakdown) *acp.Usage {
 	if u.previous != nil && *u.previous == total {
-		return
+		return nil
 	}
 	if !u.modelWork {
 		// Reports before model work describe earlier history. They can also
 		// refresh a baseline after interrupt cleanup.
-		u.start, u.previous = &total, &total
-		return
+		u.previous = &total
+		return nil
 	}
 	// Codex fills a context-overflow report to the model's window and also
 	// emits context estimates after compaction. A positive total without any
@@ -133,22 +135,24 @@ func (u *promptTokenUsage) observe(total, last tokenBreakdown) {
 	if last.TotalTokens > 0 && last == (tokenBreakdown{TotalTokens: last.TotalTokens}) {
 		u.previous = &total
 		u.useSum = true
-		return
+		return nil
 	}
-	if u.previous != nil && total.below(*u.previous) {
+	if u.previous == nil || total.below(*u.previous) {
 		u.useSum = true
 	}
-	u.summed = u.summed.combine(last, add)
+	delta := last
+	if !u.useSum {
+		delta = total.combine(*u.previous, sub)
+	}
+	u.summed = u.summed.combine(delta, add)
 	u.previous, u.reported = &total, true
+	return delta.acpUsage()
 }
 
 // usage reports the prompt's usage so far, or nil when Codex reported none.
 func (u *promptTokenUsage) usage() *acp.Usage {
 	if !u.reported {
 		return nil
-	}
-	if u.start != nil && !u.useSum {
-		return u.previous.combine(*u.start, sub).acpUsage()
 	}
 	return u.summed.acpUsage()
 }

@@ -35,6 +35,7 @@ type preparedMCPBridge struct {
 	args       []string
 	env        []string
 	statusPath string
+	failed     []string
 	cleanup    func()
 }
 
@@ -122,14 +123,16 @@ func (b *preparedMCPBridge) waitReady(ctx context.Context, proc *process) error 
 	for {
 		if data, err := os.ReadFile(b.statusPath); err == nil {
 			var status struct {
-				Ready bool   `json:"ready"`
-				Error string `json:"error"`
+				Ready  bool     `json:"ready"`
+				Failed []string `json:"failed"`
+				Error  string   `json:"error"`
 			}
 			if json.Unmarshal(data, &status) == nil {
 				if status.Error != "" {
 					return fmt.Errorf("initialize Pi MCP bridge: %s", status.Error)
 				}
 				if status.Ready {
+					b.failed = status.Failed
 					return nil
 				}
 			}

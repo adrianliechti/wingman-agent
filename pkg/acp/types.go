@@ -151,6 +151,28 @@ func (b ContentBlock) MarshalJSON() ([]byte, error) {
 	return nil, fmt.Errorf("acp: empty content block")
 }
 
+// Go decodes null into a scalar as its zero value. Check required fields
+// separately so false, an empty string, and an absent value stay distinct.
+func requireFields(data []byte, keys ...string) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if !present(fields[key]) {
+			return fmt.Errorf("acp: %s is required", key)
+		}
+	}
+	return nil
+}
+
+func unmarshalRequired(data []byte, target any, keys ...string) error {
+	if err := requireFields(data, keys...); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, target)
+}
+
 func (b *ContentBlock) UnmarshalJSON(data []byte) error {
 	tag, err := tagOf(data, "type")
 	if err != nil {
@@ -160,19 +182,19 @@ func (b *ContentBlock) UnmarshalJSON(data []byte) error {
 	switch tag {
 	case "text":
 		b.Text = &ContentBlockText{}
-		return json.Unmarshal(data, b.Text)
+		return unmarshalRequired(data, b.Text, "text")
 	case "image":
 		b.Image = &ContentBlockImage{}
-		return json.Unmarshal(data, b.Image)
+		return unmarshalRequired(data, b.Image, "data", "mimeType")
 	case "audio":
 		b.Audio = &ContentBlockAudio{}
-		return json.Unmarshal(data, b.Audio)
+		return unmarshalRequired(data, b.Audio, "data", "mimeType")
 	case "resource_link":
 		b.ResourceLink = &ContentBlockResourceLink{}
-		return json.Unmarshal(data, b.ResourceLink)
+		return unmarshalRequired(data, b.ResourceLink, "name", "uri")
 	case "resource":
 		b.Resource = &ContentBlockResource{}
-		return json.Unmarshal(data, b.Resource)
+		return unmarshalRequired(data, b.Resource, "resource")
 	}
 	b.Other = append(json.RawMessage(nil), data...)
 	return nil
@@ -194,11 +216,14 @@ func (r *EmbeddedResourceResource) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*r = EmbeddedResourceResource{}
-	if _, ok := fields["text"]; ok {
+	if (present(fields["text"]) || present(fields["blob"])) && !present(fields["uri"]) {
+		return fmt.Errorf("acp: embedded resource requires a URI")
+	}
+	if present(fields["text"]) {
 		r.TextResourceContents = &TextResourceContents{}
 		return json.Unmarshal(data, r.TextResourceContents)
 	}
-	if _, ok := fields["blob"]; ok {
+	if present(fields["blob"]) {
 		r.BlobResourceContents = &BlobResourceContents{}
 		return json.Unmarshal(data, r.BlobResourceContents)
 	}

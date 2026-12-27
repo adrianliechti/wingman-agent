@@ -57,12 +57,12 @@ type Agent struct {
 	updateRunning bool
 
 	configMu sync.RWMutex
-	// config is what a session last offered. It answers what the agent
-	// offers while no session exists; the defaults are what the user chose
-	// then, for the next session.
-	config        []acp.SessionConfigOption
-	modelDefault  string
-	effortDefault string
+	// The initial preview is advisory. Once a session exists, prefer the
+	// options it actually offered. Defaults are the user's next-session choices.
+	config          []acp.SessionConfigOption
+	previewCommands []acp.AvailableCommand
+	modelDefault    string
+	effortDefault   string
 
 	mu       sync.Mutex
 	sessions map[string]*sessionState
@@ -407,6 +407,18 @@ func (a *Agent) connect(ctx context.Context) error {
 	a.caps = *resp.Capabilities.Session
 	a.login, a.loginMethod = loginHint(resp.AuthMethods)
 	a.title = agentTitle(resp.Info)
+	if a.caps.Options != nil {
+		// Previewing must not turn a missing login or a slow model
+		// catalog into a connection failure. Setup supplies fresh values.
+		preview, cancelPreview := context.WithTimeout(ctx, 3*time.Second)
+		options, err := a.conn.SessionOptions(preview, acp.SessionOptionsRequest{Cwd: a.workspace.RootPath})
+		cancelPreview()
+		if err == nil {
+			a.refreshConfig(nil, options.ConfigOptions)
+			a.previewCommands = options.AvailableCommands
+		}
+		return ctx.Err()
+	}
 	return nil
 }
 
@@ -592,8 +604,29 @@ func (a *Agent) refreshConfig(sess *sessionState, options []acp.SessionConfigOpt
 	}
 }
 
-// applySessionDefaults gives a new session the model and effort the user
-// chose before it existed.
+// The model can change the available effort levels. Preserve that order and
+// use the IDs the agent advertised, including implementation-specific IDs.
+func (a *Agent) initialConfig() []acp.InitialSessionConfigOption {
+	if a.caps.Options == nil {
+		return nil
+	}
+	a.configMu.RLock()
+	defer a.configMu.RUnlock()
+	var initial []acp.InitialSessionConfigOption
+	add := func(option *acp.SessionConfigOptionSelect, value string) {
+		if option != nil && option.ConfigId != "" && value != "" {
+			initial = append(initial, acp.InitialSessionConfigOption{
+				ConfigId: option.ConfigId, ValueId: new(acp.SessionConfigValueId(value)),
+			})
+		}
+	}
+	add(modelOption(a.config), a.modelDefault)
+	add(effortOption(a.config), a.effortDefault)
+	return initial
+}
+
+// Apply remaining choices after setup for agents without a preview or
+// options that only became available once the session was created.
 func (a *Agent) applySessionDefaults(ctx context.Context, sess *sessionState) error {
 	a.configMu.RLock()
 	modelID, effortID := a.modelDefault, a.effortDefault
@@ -672,7 +705,7 @@ func (a *Agent) listSessions(ctx context.Context, cwd *string) ([]code.SessionIn
 
 func (a *Agent) NewSession(ctx context.Context) (string, error) {
 	resp, err := withLogin(ctx, a, func() (acp.NewSessionResponse, error) {
-		return a.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: a.workspace.RootPath})
+		return a.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: a.workspace.RootPath, ConfigOptions: a.initialConfig()})
 	})
 	if err != nil {
 		return "", err
@@ -965,8 +998,12 @@ func (a *Agent) HistoryVersion(id string) code.HistoryVersion {
 
 // Commands lists the slash commands the session's agent offers.
 func (a *Agent) Commands(id string) []code.Command {
+	available := a.previewCommands
+	if id != "" {
+		available = readSession(a, id, func(s *sessionState) []acp.AvailableCommand { return s.commands })
+	}
 	var commands []code.Command
-	for _, c := range readSession(a, id, func(s *sessionState) []acp.AvailableCommand { return s.commands }) {
+	for _, c := range available {
 		// A name with white space in it cannot be typed as a command.
 		if c.Name == "" || strings.ContainsAny(c.Name, " \t\n\r") {
 			continue

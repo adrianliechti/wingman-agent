@@ -473,7 +473,7 @@ func TestConnectionAnswersUnderTheRequestID(t *testing.T) {
 	_, peer := newRawPeer(t, func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		return json.RawMessage(params), nil
 	})
-	for _, id := range []string{`9007199254740993`, `-9007199254740993`, `0`, `1`, `"1"`, `""`, `"prompt"`, `"<prompt&reply>"`, `"line\u2028separator"`, `"\u0070rompt"`, `"quote\"d"`, `"ünïcode"`, `123456789012345678901234567890`} {
+	for _, id := range []string{`9007199254740991`, `-9007199254740991`, `0`, `1`, `"1"`, `""`, `"prompt"`, `"<prompt&reply>"`, `"line\u2028separator"`, `"\u0070rompt"`, `"quote\"d"`, `"ünïcode"`, `"123456789012345678901234567890"`} {
 		peer.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"method":"echo","params":{"big":9007199254740993}}`, id))
 		frame := peer.read()
 		// A number comes back digit for digit. A string comes back with the
@@ -483,6 +483,25 @@ func TestConnectionAnswersUnderTheRequestID(t *testing.T) {
 		}
 		if string(frame["result"]) != `{"big":9007199254740993}` {
 			t.Fatalf("result = %s", frame["result"])
+		}
+	}
+}
+
+func TestConnectionSwitchesToStringIDsBeyondSafeIntegerRange(t *testing.T) {
+	conn, peer := newRawPeer(t, nil)
+	conn.nextID.Store(maxRequestID - 1)
+	for _, id := range []string{`9007199254740991`, `"9007199254740992"`, `"9007199254740993"`} {
+		done := make(chan error, 1)
+		go func() {
+			_, err := SendRequest[bool](conn, t.Context(), "ask", nil)
+			done <- err
+		}()
+		if got := string(peer.read()["id"]); got != id {
+			t.Fatalf("sent id %s, want %s", got, id)
+		}
+		peer.write(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":true}`, id))
+		if err := receive(t, done); err != nil {
+			t.Fatalf("response for %s: %v", id, err)
 		}
 	}
 }
@@ -545,6 +564,13 @@ func TestConnectionRejectsFramesThatAreNotMessages(t *testing.T) {
 		{`{"jsonrpc":"2.0","id":1,"method":""}`, CodeInvalidRequest},
 		{`{"jsonrpc":"2.0","id":1,"method":7}`, CodeInvalidRequest},
 		{`{"jsonrpc":"2.0","id":null,"method":"m"}`, CodeInvalidRequest},
+		{`{"jsonrpc":"2.0"}`, CodeInvalidRequest},
+		{`{"jsonrpc":"2.0","id":1}`, CodeInvalidRequest},
+		{`{"jsonrpc":"2.0","id":1,"method":"m","result":true}`, CodeInvalidRequest},
+		{`{"jsonrpc":"2.0","id":9007199254740992,"method":"m"}`, CodeInvalidRequest},
+		{`{"jsonrpc":"2.0","id":-9007199254740992,"method":"m"}`, CodeInvalidRequest},
+		{`{"jsonrpc":"2.0","id":123456789012345678901234567890,"method":"m"}`, CodeInvalidRequest},
+		{`{"jsonrpc":"2.0","id":1,"method":"` + "\xff" + `"}`, CodeParseError},
 		{`{"jsonrpc":"2.0","id":1.5,"method":"m"}`, CodeInvalidRequest},
 		{`{"jsonrpc":"2.0","id":1e3,"method":"m"}`, CodeInvalidRequest},
 		{`{"jsonrpc":"2.0","id":true,"method":"m"}`, CodeInvalidRequest},
@@ -562,7 +588,6 @@ func TestConnectionRejectsFramesThatAreNotMessages(t *testing.T) {
 	peer.write(``)
 	peer.write(`   `)
 	peer.write(`{"jsonrpc":"2.0","id":5,"result":"unexpected"}`)
-	peer.write(`{"jsonrpc":"2.0"}`)
 	peer.write(`{"jsonrpc":"2.0","method":"initialize","params":{}}`)
 	if handled.Load() != 0 {
 		t.Fatal("a rejected frame reached the handler")

@@ -9,12 +9,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-
-	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	picli "github.com/adrianliechti/wingman-agent/pkg/external/pi"
@@ -34,8 +33,9 @@ type Agent struct {
 	conn acp.ClientConnection
 	opts Options
 
-	mu       sync.Mutex
-	sessions map[acp.SessionId]*session
+	mu              sync.Mutex
+	sessions        map[acp.SessionId]*session
+	formElicitation bool
 }
 
 var (
@@ -75,7 +75,10 @@ func (a *Agent) Close() error {
 	return nil
 }
 
-func (a *Agent) Initialize(context.Context, acp.InitializeRequest) (acp.InitializeResponse, error) {
+func (a *Agent) Initialize(_ context.Context, p acp.InitializeRequest) (acp.InitializeResponse, error) {
+	a.mu.Lock()
+	a.formElicitation = p.Capabilities != nil && p.Capabilities.Elicitation != nil && p.Capabilities.Elicitation.Form != nil
+	a.mu.Unlock()
 	return acp.InitializeResponse{
 		Info: acp.Implementation{
 			Name:    "pi-acp",
@@ -88,8 +91,10 @@ func (a *Agent) Initialize(context.Context, acp.InitializeRequest) (acp.Initiali
 					Image:           &acp.Capability{},
 					EmbeddedContext: &acp.Capability{},
 				},
-				Fork:   a.forkCapability(),
-				Delete: a.deleteCapability(),
+				Options: &acp.Capability{},
+				Title:   &acp.Capability{},
+				Fork:    a.forkCapability(),
+				Delete:  a.deleteCapability(),
 			},
 		},
 	}, nil
@@ -152,48 +157,19 @@ func (a *Agent) NewSession(ctx context.Context, params acp.NewSessionRequest) (a
 		return acp.NewSessionResponse{}, err
 	}
 
-	modelsData, err := proc.getAvailableModels(ctx)
+	s, err := a.loadSession(ctx, proc, bridge, cwd, params.McpServers)
 	if err != nil {
-		proc.dispose()
-		bridge.cleanup()
 		return acp.NewSessionResponse{}, err
 	}
-	models := parseAvailableModels(modelsData)
-	if len(models) == 0 {
-		proc.dispose()
-		bridge.cleanup()
-		return acp.NewSessionResponse{}, acp.NewAuthRequired(nil)
-	}
-
-	stateData, err := proc.getState(ctx)
-	if err != nil {
-		proc.dispose()
-		bridge.cleanup()
-		return acp.NewSessionResponse{}, err
-	}
-	state := parseState(stateData)
-
-	id := acp.SessionId(state.SessionID)
-	if id == "" {
-		id = acp.SessionId(uuid.NewString())
-	}
-
-	s := newSession(id, cwd, proc)
-	s.cleanup = bridge.cleanup
-	s.models = models
 	s.autoTitle = true
-	if err := s.refreshConfiguration(ctx); err != nil {
+	options, err := s.configure(ctx, params.ConfigOptions)
+	if err != nil {
 		s.close()
 		return acp.NewSessionResponse{}, err
 	}
-
-	a.storeSession(s)
+	a.publishSession(ctx, s, bridge)
 	a.publishInitialUsage(s)
-
-	return acp.NewSessionResponse{
-		SessionId:     id,
-		ConfigOptions: s.configOptions(),
-	}, nil
+	return acp.NewSessionResponse{SessionId: s.id, ConfigOptions: options, AvailableCommands: s.commands}, nil
 }
 
 func (a *Agent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.TurnResult, error) {
@@ -219,18 +195,36 @@ func (a *Agent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.TurnR
 }
 
 func (a *Agent) SetSessionConfigOption(ctx context.Context, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	if params.ValueId == nil {
-		return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("only value-id config options supported")
-	}
-	v := params.ValueId
-	s := a.lookup(v.SessionId)
+	id, _ := params.Target()
+	s := a.lookup(id)
 	if s == nil {
-		return acp.SetSessionConfigOptionResponse{}, acp.SessionNotFound(v.SessionId)
+		return acp.SetSessionConfigOptionResponse{}, acp.SessionNotFound(id)
+	}
+	result, err := s.setConfig(ctx, params)
+	if err == nil && params.ValueId != nil && params.ValueId.ConfigId == modelConfigID {
+		s.publishContextUsage(ctx, a.conn)
+	}
+	return result, err
+}
+
+func (s *session) configure(ctx context.Context, initial []acp.InitialSessionConfigOption) ([]acp.SessionConfigOption, error) {
+	return acp.ApplyInitialConfig(s.id, initial, s.configOptions(), func(request acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+		return s.setConfig(ctx, request)
+	})
+}
+
+func (s *session) setConfig(ctx context.Context, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	v := params.ValueId
+	if v == nil {
+		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams("expected a value id")
 	}
 	value := string(v.Value)
 
 	switch string(v.ConfigId) {
 	case modelConfigID:
+		if findModel(s.models, value) == nil {
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams("unknown model")
+		}
 		provider, modelID, ok := strings.Cut(value, "/")
 		if !ok {
 			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(fmt.Sprintf("invalid model id %q", value))
@@ -241,8 +235,6 @@ func (a *Agent) SetSessionConfigOption(ctx context.Context, params acp.SetSessio
 		if err := s.refreshConfiguration(ctx); err != nil {
 			return acp.SetSessionConfigOptionResponse{}, err
 		}
-		// Models differ in context window size.
-		s.publishContextUsage(ctx, a.conn)
 
 	case effortConfigID:
 		s.mu.Lock()
@@ -280,6 +272,15 @@ func (a *Agent) disposeSession(id acp.SessionId) {
 	}
 }
 
+func (a *Agent) publishSession(ctx context.Context, s *session, bridge *preparedMCPBridge) {
+	a.storeSession(s)
+	if a.conn != nil {
+		for _, name := range bridge.failed {
+			_ = acp.Notify(ctx, a.conn, s.id, acp.MCPUnavailable(name))
+		}
+	}
+}
+
 func (a *Agent) storeSession(s *session) {
 	a.mu.Lock()
 	old := a.sessions[s.id]
@@ -302,7 +303,9 @@ func (a *Agent) ListSessions(_ context.Context, params acp.ListSessionsRequest) 
 	} else {
 		a.mu.Lock()
 		for _, s := range a.sessions {
-			all = append(all, sessionFileInfo{ID: string(s.id), Cwd: s.cwd})
+			s.mu.Lock()
+			all = append(all, sessionFileInfo{ID: string(s.id), Cwd: s.cwd, Title: s.title})
+			s.mu.Unlock()
 		}
 		a.mu.Unlock()
 		slices.SortFunc(all, func(a, b sessionFileInfo) int { return strings.Compare(a.ID, b.ID) })
@@ -367,11 +370,15 @@ func (a *Agent) ResumeSession(ctx context.Context, params acp.ResumeSessionReque
 	if err := acp.ValidateMCPServers(params.McpServers, acp.McpCapabilities{}); err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
-	if s := a.lookup(params.SessionId); s != nil && !s.isClosed() && s.cwd == cwd && len(params.McpServers) == 0 {
+	if s := a.lookup(params.SessionId); s != nil && !s.isClosed() && s.cwd == cwd && (len(params.McpServers) == 0 && len(s.servers) == 0 || reflect.DeepEqual(s.servers, params.McpServers)) {
+		options, err := s.configure(ctx, params.ConfigOptions)
+		if err != nil {
+			return acp.ResumeSessionResponse{}, err
+		}
 		if err := a.restoreUpdates(ctx, s, replay); err != nil {
 			return acp.ResumeSessionResponse{}, err
 		}
-		return acp.ResumeSessionResponse{ConfigOptions: s.configOptions()}, nil
+		return acp.ResumeSessionResponse{ConfigOptions: options, AvailableCommands: s.commands}, nil
 	}
 	if a.opts.SessionsDir == "" {
 		return acp.ResumeSessionResponse{}, acp.SessionNotFound(params.SessionId)
@@ -381,43 +388,35 @@ func (a *Agent) ResumeSession(ctx context.Context, params acp.ResumeSessionReque
 		return acp.ResumeSessionResponse{}, acp.SessionNotFound(params.SessionId)
 	}
 
-	proc, bridge, err := a.spawnSessionProcess(ctx, cwd, []string{"--session", file.Path}, params.McpServers)
+	proc, bridge, err := a.spawnSessionProcess(ctx, cwd, append([]string{"--session", file.Path}, a.storedOptions(file.Path)...), params.McpServers)
 	if err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
 
-	modelsData, err := proc.getAvailableModels(ctx)
+	s, err := a.loadSession(ctx, proc, bridge, cwd, params.McpServers)
 	if err != nil {
-		proc.dispose()
-		bridge.cleanup()
 		return acp.ResumeSessionResponse{}, err
 	}
-	models := parseAvailableModels(modelsData)
-	if len(models) == 0 {
-		proc.dispose()
-		bridge.cleanup()
-		return acp.ResumeSessionResponse{}, acp.NewAuthRequired(nil)
+	if s.id != params.SessionId {
+		s.close()
+		return acp.ResumeSessionResponse{}, acp.SessionNotFound(params.SessionId)
 	}
-
-	s := newSession(params.SessionId, cwd, proc)
-	s.cleanup = bridge.cleanup
-	s.models = models
-	if err := s.refreshConfiguration(ctx); err != nil {
+	options, err := s.configure(ctx, params.ConfigOptions)
+	if err != nil {
 		s.close()
 		return acp.ResumeSessionResponse{}, err
 	}
-
 	if err := a.restoreUpdates(ctx, s, replay); err != nil {
 		s.close()
 		return acp.ResumeSessionResponse{}, err
 	}
-	a.storeSession(s)
+	a.publishSession(ctx, s, bridge)
 	if u := s.titleUpdate(s.restoreTitle(file.Path), false); u != nil {
 		_ = acp.Notify(ctx, a.conn, s.id, *u)
 	}
 	s.publishContextUsage(ctx, a.conn)
 
-	return acp.ResumeSessionResponse{ConfigOptions: s.configOptions()}, nil
+	return acp.ResumeSessionResponse{ConfigOptions: options, AvailableCommands: s.commands}, nil
 }
 
 func (a *Agent) restoreUpdates(ctx context.Context, s *session, replay bool) error {
@@ -433,7 +432,7 @@ func (a *Agent) restoreUpdates(ctx context.Context, s *session, replay bool) err
 		if sendErr == nil {
 			sendErr = acp.Notify(ctx, a.conn, s.id, update)
 		}
-	}, data, s.cwd)
+	}, data, s.cwd, s.id)
 	return sendErr
 }
 
@@ -485,10 +484,10 @@ func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) 
 	}
 	file, ok := findSessionFile(a.opts.SessionsDir, string(params.SessionId))
 	if !ok {
-		return a.forkUnpersistedSession(ctx, params.SessionId, cwd, servers)
+		return a.forkUnpersistedSession(ctx, params.SessionId, cwd, servers, params.ConfigOptions)
 	}
 
-	proc, bridge, err := a.spawnSessionProcess(ctx, cwd, []string{"--session", file.Path}, servers)
+	proc, bridge, err := a.spawnSessionProcess(ctx, cwd, append([]string{"--session", file.Path}, a.storedOptions(file.Path)...), servers)
 	if err != nil {
 		return acp.ForkSessionResponse{}, err
 	}
@@ -518,39 +517,27 @@ func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) 
 		return fail(errors.New("pi clone was cancelled"))
 	}
 
-	modelsData, err := proc.getAvailableModels(ctx)
+	s, err := a.loadSession(ctx, proc, bridge, cwd, servers)
 	if err != nil {
-		return fail(err)
+		return acp.ForkSessionResponse{}, err
 	}
-	models := parseAvailableModels(modelsData)
-	if len(models) == 0 {
-		return fail(acp.NewAuthRequired(nil))
+	if s.id == params.SessionId {
+		s.close()
+		return acp.ForkSessionResponse{}, fmt.Errorf("pi clone returned its source session id")
 	}
-	stateData, err := proc.getState(ctx)
+	options, err := s.configure(ctx, params.ConfigOptions)
 	if err != nil {
-		return fail(err)
+		s.close()
+		return acp.ForkSessionResponse{}, err
 	}
-	state := parseState(stateData)
-	id := acp.SessionId(state.SessionID)
-	if id == "" || id == params.SessionId {
-		return fail(fmt.Errorf("pi clone returned invalid session id %q", id))
-	}
-
-	s := newSession(id, cwd, proc)
-	s.cleanup = bridge.cleanup
-	s.models = models
-	if err := s.refreshConfiguration(ctx); err != nil {
-		return fail(err)
-	}
-
-	a.storeSession(s)
+	a.publishSession(ctx, s, bridge)
 	a.publishInitialUsage(s)
-	return acp.ForkSessionResponse{SessionId: id, ConfigOptions: s.configOptions()}, nil
+	return acp.ForkSessionResponse{SessionId: s.id, ConfigOptions: options, AvailableCommands: s.commands}, nil
 }
 
 // Pi does not create a session file until the first assistant message. An empty
 // live session can still be forked by starting one with the same configuration.
-func (a *Agent) forkUnpersistedSession(ctx context.Context, id acp.SessionId, cwd string, servers []acp.McpServer) (acp.ForkSessionResponse, error) {
+func (a *Agent) forkUnpersistedSession(ctx context.Context, id acp.SessionId, cwd string, servers []acp.McpServer, initial []acp.InitialSessionConfigOption) (acp.ForkSessionResponse, error) {
 	source := a.lookup(id)
 	if source == nil || source.isClosed() {
 		return acp.ForkSessionResponse{}, acp.SessionNotFound(id)
@@ -590,5 +577,10 @@ func (a *Agent) forkUnpersistedSession(ctx context.Context, id acp.SessionId, cw
 		a.disposeSession(s.id)
 		return acp.ForkSessionResponse{}, err
 	}
-	return acp.ForkSessionResponse{SessionId: s.id, ConfigOptions: s.configOptions()}, nil
+	options, err := s.configure(ctx, initial)
+	if err != nil {
+		a.disposeSession(s.id)
+		return acp.ForkSessionResponse{}, err
+	}
+	return acp.ForkSessionResponse{SessionId: s.id, ConfigOptions: options, AvailableCommands: s.commands}, nil
 }

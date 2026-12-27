@@ -19,7 +19,12 @@ type ClientSideConnection struct {
 	rpc    *Connection
 
 	mu    sync.Mutex
-	turns map[SessionId]chan turnEnd
+	turns map[SessionId]*clientTurn
+}
+
+type clientTurn struct {
+	idle   chan turnEnd
+	tokens *TokenCounts
 }
 
 type turnEnd struct {
@@ -30,7 +35,7 @@ type turnEnd struct {
 // NewClientSideConnection connects client to the agent that reads from out
 // and writes to in.
 func NewClientSideConnection(client Client, out io.Writer, in io.Reader) *ClientSideConnection {
-	c := &ClientSideConnection{client: client, turns: map[SessionId]chan turnEnd{}}
+	c := &ClientSideConnection{client: client, turns: map[SessionId]*clientTurn{}}
 	c.rpc = NewConnection(c.handle, out, in)
 	return c
 }
@@ -46,6 +51,15 @@ func (c *ClientSideConnection) SetLogger(logger *slog.Logger) { c.rpc.SetLogger(
 
 func (c *ClientSideConnection) handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	switch method {
+	case MethodAuthStatusUpdate:
+		if observer, ok := c.client.(AuthStatusNotifier); ok {
+			status, err := decodeRequest[AuthStatusResponse](raw)
+			if err != nil {
+				return nil, err
+			}
+			return nil, observer.AuthStatusUpdate(ctx, normalizeAuthStatus(status))
+		}
+		return nil, nil
 	case MethodSessionUpdate:
 		p, err := decodeRequest[SessionNotification](raw)
 		if err != nil {
@@ -53,7 +67,7 @@ func (c *ClientSideConnection) handle(ctx context.Context, method string, raw js
 		}
 		err = c.client.SessionUpdate(ctx, p)
 		// The turn ends for its caller once the client has seen its last update.
-		c.updateState(p.SessionId, p.Update.StateUpdate)
+		c.updateTurn(p.SessionId, p.Update)
 		return nil, err
 	case MethodSessionRequestPermission:
 		return callRequest(ctx, raw, c.client.RequestPermission)
@@ -66,11 +80,27 @@ func (c *ClientSideConnection) handle(ctx context.Context, method string, raw js
 	return nil, NewMethodNotFound(method)
 }
 
-func (c *ClientSideConnection) updateState(id SessionId, state *StateUpdate) {
-	if state == nil || state.State != SessionStateIdle {
+func (c *ClientSideConnection) updateTurn(id SessionId, update SessionUpdate) {
+	state := update.StateUpdate
+	if update.TokenUsage == nil && (state == nil || state.State != SessionStateIdle) {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	turn := c.turns[id]
+	if turn == nil {
+		return
+	}
+	if update.TokenUsage != nil {
+		// A cumulativeUsage snapshot can include other turns and background
+		// work. Only the per-call deltas belong in the local turn result.
+		turn.tokens = turn.tokens.plus(update.TokenUsage.Usage)
 		return
 	}
 	end := turnEnd{result: TurnResult{StopReason: StopReasonEndTurn, Usage: state.Usage}}
+	if turn.tokens != nil {
+		end.result.Usage = turn.tokens.turnUsage()
+	}
 	if state.StopReason != nil && *state.StopReason != "" {
 		end.result.StopReason = *state.StopReason
 	}
@@ -81,14 +111,10 @@ func (c *ClientSideConnection) updateState(id SessionId, state *StateUpdate) {
 			end.err = errors.New("ACP agent reported a turn error")
 		}
 	}
-	c.mu.Lock()
-	if idle := c.turns[id]; idle != nil {
-		select {
-		case idle <- end:
-		default:
-		}
+	select {
+	case turn.idle <- end:
+	default:
 	}
-	c.mu.Unlock()
 }
 
 // Initialize negotiates the protocol version and checks what the agent
@@ -117,6 +143,28 @@ func (c *ClientSideConnection) Login(ctx context.Context, p LoginRequest) (Login
 
 func (c *ClientSideConnection) Logout(ctx context.Context, p LogoutRequest) (LogoutResponse, error) {
 	return SendRequest[LogoutResponse](c.rpc, ctx, MethodAuthLogout, p)
+}
+
+func (c *ClientSideConnection) AuthStatus(ctx context.Context, p AuthStatusRequest) (AuthStatusResponse, error) {
+	status, err := SendRequest[AuthStatusResponse](c.rpc, ctx, MethodAuthStatus, p)
+	return normalizeAuthStatus(status), err
+}
+
+func normalizeAuthStatus(status AuthStatusResponse) AuthStatusResponse {
+	switch status.State {
+	case AuthStateAuthenticated, AuthStateUnauthenticated, AuthStateNotRequired:
+	default:
+		status.State = AuthStateUnknown
+	}
+	return status
+}
+
+func (c *ClientSideConnection) SessionOptions(ctx context.Context, p SessionOptionsRequest) (SessionOptionsResponse, error) {
+	return SendRequest[SessionOptionsResponse](c.rpc, ctx, MethodSessionOptions, p)
+}
+
+func (c *ClientSideConnection) SetSessionTitle(ctx context.Context, p SetSessionTitleRequest) (SetSessionTitleResponse, error) {
+	return SendRequest[SetSessionTitleResponse](c.rpc, ctx, MethodSessionSetTitle, p)
 }
 
 func (c *ClientSideConnection) NewSession(ctx context.Context, p NewSessionRequest) (NewSessionResponse, error) {
@@ -174,7 +222,7 @@ func (c *ClientSideConnection) Prompt(ctx context.Context, p PromptRequest, acce
 		c.mu.Unlock()
 		return TurnResult{}, errors.New("ACP prompt already pending")
 	}
-	c.turns[p.SessionId] = idle
+	c.turns[p.SessionId] = &clientTurn{idle: idle}
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
