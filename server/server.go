@@ -18,7 +18,6 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/adrianliechti/wingman-agent/pkg/remote"
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
@@ -35,9 +34,7 @@ var StaticFS, _ = fs.Sub(staticFiles, "static")
 const DefaultPort = 9000
 
 type ServerOptions struct {
-	NoBrowser   bool
-	RemoteURL   string
-	RemoteToken string
+	NoBrowser bool
 	// Projects makes the server show every project of the machine, as the
 	// desktop app does: its windows open any folder and its session list holds
 	// the sessions of every folder. Without it the server shows the folder it
@@ -102,9 +99,6 @@ func (s *Server) startWeb(opts *ServerOptions) (err error) {
 		return err
 	}
 	s.handler = LocalHostOnly(http.NewCrossOriginProtection().Handler(http.HandlerFunc(s.routeWindow)))
-	if opts.RemoteURL != "" {
-		return s.startRemote(remote.ClientOptions{Relay: opts.RemoteURL, Token: opts.RemoteToken})
-	}
 	return nil
 }
 

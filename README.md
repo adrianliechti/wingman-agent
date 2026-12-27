@@ -211,8 +211,6 @@ needs you first. In the desktop app it holds the sessions of every project, and
 opening a session of another project moves the window there while all agents
 keep running; see [sessions and recovery](docs/sessions.md#resume-a-conversation).
 
-For access from a phone or another computer, see [remote web access](docs/remote-control.md).
-
 To use Wingman in VS Code's Agents window, connect to the server's
 [Agent Host Protocol endpoint](docs/ahp.md) at `ws://localhost:9000/ahp`, or run
 `wingman host` for a host without the web UI that opens any project in your home

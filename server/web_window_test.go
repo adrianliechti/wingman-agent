@@ -188,8 +188,7 @@ func TestServerOfEveryProjectOpensAnyFolderAfterItsChecks(t *testing.T) {
 }
 
 // A server started for one folder, as `wingman server` is, shows that folder
-// and no other: a browser, or a phone through the relay, reaches it, and any
-// website can send a browser to its address.
+// and no other: any website can send a browser to its address.
 func TestServerOfOneFolderShowsNoOtherProject(t *testing.T) {
 	testenv.WingmanHome(t)
 	protocolTestGateway(t)

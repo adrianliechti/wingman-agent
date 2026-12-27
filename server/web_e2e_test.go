@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
-	"github.com/adrianliechti/wingman-agent/pkg/remote"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -526,16 +525,6 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	}
 	web := httptest.NewServer(app)
 	defer web.Close()
-	relay := remote.NewRelay("test-token")
-	relayWeb := httptest.NewServer(relay)
-	defer func() { relay.Close(); relayWeb.Close() }()
-	credentials := remote.NewCredentials()
-	stopRemote := connectTestRemote(t, app, relayWeb.URL, credentials)
-	defer stopRemote()
-	pairURL, err := remote.PairURL(relayWeb.URL, credentials)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	playwrightArgs := []string{"playwright", "test", "e2e/web.spec.ts", "--config", "playwright.config.ts"}
 	grepPattern := os.Getenv("E2E_GREP")
@@ -557,8 +546,6 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 		"E2E_OTHER_PROJECT="+otherProject,
 		"E2E_SESSION_FOLDERS="+string(sessionFolders),
 		"E2E_WORKTREE_PROJECT="+worktreeProject,
-		"E2E_RELAY_URL="+relayWeb.URL,
-		"E2E_PAIR_URL="+pairURL,
 	)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
