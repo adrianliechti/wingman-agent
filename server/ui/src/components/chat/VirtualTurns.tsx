@@ -1,4 +1,8 @@
-import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
+import {
+	defaultRangeExtractor,
+	observeElementOffset,
+	useVirtualizer,
+} from "@tanstack/react-virtual";
 import type { DisclosureCache } from "./disclosures";
 import { useLayoutEffect, useMemo, useState } from "react";
 import { turnHeightEstimator } from "./turnHeight";
@@ -51,6 +55,14 @@ export function VirtualTurns({
 		count: turns.length,
 		paddingStart: TOP_PADDING,
 		getScrollElement: () => scroll.container.current,
+		// The virtualizer's scroll-end timer can see a new position before
+		// the browser delivers its scroll event. Record the movement before
+		// either path mounts rows and changes the scroll range.
+		observeElementOffset: (list, report) =>
+			observeElementOffset(list, (top, scrolling) => {
+				scroll.onOffset.current?.(top);
+				report(top, scrolling);
+			}),
 		// Mount the tail on the very first render, before the scroll element has
 		// a measured size. Otherwise the browser can clamp to an empty sizer.
 		initialRect: { width: 0, height: 1 },

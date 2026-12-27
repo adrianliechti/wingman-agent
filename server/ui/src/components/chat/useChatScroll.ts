@@ -20,6 +20,7 @@ export function useChatScroll(
 ) {
 	const container = useRef<HTMLDivElement>(null);
 	const content = useRef<HTMLDivElement>(null);
+	const onOffset = useRef<((top: number) => void) | null>(null);
 	const following = useRef(true);
 	const lastTop = useRef(0);
 	const lastEnd = useRef(0);
@@ -156,11 +157,8 @@ export function useChatScroll(
 		});
 		observer.observe(el);
 		observer.observe(body);
-		// Read the gesture before the virtualizer corrects for newly mounted
-		// rows. Nested code blocks and tool outputs have their own scroll.
-		const onScroll = (event: Event) => {
-			if (event.target !== el) return;
-			if (el.scrollTop !== lastTop.current) sync(paintedEnd, true);
+		onOffset.current = (top) => {
+			if (top !== lastTop.current) sync(paintedEnd, true);
 			if (!following.current) rememberPosition();
 		};
 		// WebKit can coalesce an upward wheel step with a follow write in
@@ -204,14 +202,13 @@ export function useChatScroll(
 		};
 		body.addEventListener("click", onExpand, true);
 		el.addEventListener("wheel", onWheel, { passive: true });
-		el.addEventListener("scroll", onScroll, { passive: true, capture: true });
 		return () => {
+			onOffset.current = null;
 			observer.disconnect();
 			cancelAnimationFrame(frame);
 			cancelAnimationFrame(readFrame);
 			body.removeEventListener("click", onExpand, true);
 			el.removeEventListener("wheel", onWheel);
-			el.removeEventListener("scroll", onScroll, true);
 		};
 	}, [visible]);
 
@@ -226,6 +223,7 @@ export function useChatScroll(
 
 	return {
 		container,
+		onOffset,
 		metrics,
 		content,
 		following,

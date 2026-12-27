@@ -974,11 +974,22 @@ test("a slow session switch keeps the current chat and a later choice wins", asy
 test("search dialog arrow keys remain stable while scrolling under the pointer", async ({
 	page,
 }) => {
+	// Keep the list fixed while moving through it. A late batch of real
+	// sessions would insert rows ahead of the action under the pointer.
+	await mockSavedSessions(
+		page,
+		Array.from({ length: 5 }, (_, i) => ({
+			id: `recent-${i}`,
+			title: `Recent chat ${i}`,
+			updated_at: `2026-08-14T10:00:0${i}Z`,
+		})),
+	);
 	await composer(page);
 	await page.keyboard.press("Control+k");
 	const palette = page.getByRole("dialog", { name: "Search" });
 	const input = palette.getByRole("combobox", { name: "Search" });
 	const options = palette.getByRole("option");
+	await expect(options.filter({ hasText: "Recent chat" })).toHaveCount(5);
 	await expect(options.nth(15)).toBeAttached();
 	await options.nth(3).hover();
 	await expect(options.nth(3)).toHaveAttribute("aria-selected", "true");

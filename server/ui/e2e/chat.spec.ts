@@ -167,6 +167,8 @@ for (const count of [5, 1000]) {
 		await expectChatEnd(history);
 		await page.setViewportSize({ width: 860, height: 600 });
 		await expectChatEnd(history);
+		// Jump while the resize is settling. In a windowed history, measuring
+		// the first rows can change the scroll limit before the scroll event.
 		await history.evaluate((el) => {
 			el.scrollTop = 0;
 		});
@@ -466,7 +468,7 @@ test("chat scroll: keyboard users can leave a stream, reach the end and keep fol
 	const region = page.getByRole("region", { name: "Chat history" });
 	await region.focus();
 	await expect(region).toBeFocused();
-	await region.press("Home");
+	await Promise.all([region.press("Home"), append("Arriving during Home")]);
 	await expect(
 		history.getByText("Question 0", { exact: true }),
 	).toBeInViewport();
