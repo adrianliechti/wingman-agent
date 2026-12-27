@@ -55,34 +55,43 @@ func (d *deviceSite) json(t *testing.T, method, target, instance, body string, o
 	}
 }
 
+func deviceTestRelay(t *testing.T) string {
+	t.Helper()
+	relay := device.NewRelay()
+	front := httptest.NewServer(relay)
+	t.Cleanup(func() { relay.Close(); front.Close() })
+	return front.URL
+}
+
+// newDeviceSite starts the desktop server of a computer with its own state,
+// which stays the state of this process.
+func newDeviceSite(t *testing.T) *deviceSite {
+	t.Helper()
+	site := &deviceSite{home: testenv.WingmanHome(t)}
+	s, err := New(t.Context(), canonicalPath(t.TempDir()), &ServerOptions{NoBrowser: true, Projects: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	site.server, site.web = s, httptest.NewServer(s)
+	t.Cleanup(site.web.Close)
+	return site
+}
+
 // deviceSites starts the desktop servers of two computers and joins them
 // through the API their settings page uses.
 func deviceSites(t *testing.T) (home, office *deviceSite) {
 	t.Helper()
 	protocolTestGateway(t)
-	relay := device.NewRelay()
-	front := httptest.NewServer(relay)
-	t.Cleanup(func() { relay.Close(); front.Close() })
+	relay := deviceTestRelay(t)
 	start := func(name, password string) *deviceSite {
-		site := &deviceSite{home: testenv.WingmanHome(t)}
-		s, err := New(t.Context(), canonicalPath(t.TempDir()), &ServerOptions{NoBrowser: true, Projects: true})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(s.Close)
-		site.server, site.web = s, httptest.NewServer(s)
-		t.Cleanup(site.web.Close)
+		site := newDeviceSite(t)
 		var state devicesResponse
 		if site.json(t, http.MethodGet, "/api/devices", "", "", &state); state.Joined || state.Name == "" {
 			t.Fatalf("before joining: %+v", state)
 		}
-		if password == "" {
-			var made struct{ Password string }
-			site.json(t, http.MethodPost, "/api/devices/password", "", "", &made)
-			password = made.Password
-		}
-		body, _ := json.Marshal(map[string]string{"relay": front.URL + "/", "password": password, "name": name})
-		if site.json(t, http.MethodPost, "/api/devices/join", "", string(body), &state); !state.Joined || state.Name != name || state.Relay != front.URL {
+		body, _ := json.Marshal(map[string]string{"relay": relay + "/", "password": password, "name": name})
+		if site.json(t, http.MethodPost, "/api/devices/join", "", string(body), &state); !state.Joined || state.Name != name || state.Relay != relay {
 			t.Fatalf("after joining: %+v", state)
 		}
 		return site

@@ -8,6 +8,7 @@ import {
 	X,
 } from "lucide-react";
 import { useState } from "react";
+import { deviceFoldersQuery } from "../api/devices";
 import type { WorkspaceInfo } from "../api/workspace";
 import { listRecentFolders, removeRecentFolder } from "../api/workspaces";
 import { useToast } from "./ui/Feedback";
@@ -37,6 +38,7 @@ export function ComposerFolderPicker({
 	onBrowseFiles,
 	switching,
 }: Props) {
+	const { device } = workspace;
 	const [open, setOpen] = useState(false);
 	const [button, setButton] = useState<HTMLButtonElement | null>(null);
 	const expanded = !!onChangeFolder && open;
@@ -45,10 +47,16 @@ export function ComposerFolderPicker({
 	const recent = useQuery({
 		queryKey: recentFoldersKey,
 		queryFn: ({ signal }) => listRecentFolders(signal),
-		enabled: expanded,
+		enabled: expanded && !device,
 		staleTime: 0,
 		retry: false,
 	});
+	const remote = useQuery({
+		...deviceFoldersQuery(device?.id ?? ""),
+		enabled: expanded && !!device,
+	});
+	const folders = device ? remote : recent;
+	const paths = device ? remote.data?.recent : recent.data;
 	const remove = useMutation({
 		mutationFn: removeRecentFolder,
 		onSuccess: (paths) => queryClient.setQueryData(recentFoldersKey, paths),
@@ -60,7 +68,9 @@ export function ComposerFolderPicker({
 			}),
 	});
 	const chooseFolder = workspace.sessionFolder && onChangeFolder;
-	const name = chooseFolder ? "Open a folder" : workspace.name;
+	const name =
+		(chooseFolder ? "Open a folder" : workspace.name) +
+		(device ? ` on ${device.name}` : "");
 	const Icon = chooseFolder ? FolderOpen : Folder;
 	const select = (folder?: string | null) => {
 		setOpen(false);
@@ -120,9 +130,7 @@ export function ComposerFolderPicker({
 						Use session files
 					</button>
 				)}
-				{((recent.data?.length ?? 0) > 0 ||
-					recent.isPending ||
-					recent.isError) && (
+				{((paths?.length ?? 0) > 0 || folders.isPending || folders.isError) && (
 					<>
 						<div role="separator" className="my-1 border-t border-border" />
 						<div role="group" aria-label="Recent folders">
@@ -132,17 +140,17 @@ export function ComposerFolderPicker({
 							>
 								Recent folders
 							</div>
-							{recent.isPending && (
+							{folders.isPending && (
 								<div role="status" className="px-2 py-1 text-xs text-fg-dim">
 									Loading recent folders…
 								</div>
 							)}
-							{recent.isError && (
+							{folders.isError && (
 								<div role="status" className="px-2 py-1 text-xs text-fg-dim">
 									Recent folders unavailable
 								</div>
 							)}
-							{recent.data?.map((path) => (
+							{paths?.map((path) => (
 								<div key={path} className="group flex items-center">
 									<button
 										type="button"
@@ -171,17 +179,19 @@ export function ComposerFolderPicker({
 											/>
 										)}
 									</button>
-									<button
-										type="button"
-										role="menuitem"
-										aria-label={`Remove ${folderName(path)} from recent folders`}
-										title="Remove from recent folders"
-										className="picker-control grid size-6 shrink-0 place-items-center rounded text-fg-dim hover:bg-bg-hover hover:text-fg [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
-										disabled={remove.isPending}
-										onClick={() => remove.mutate(path)}
-									>
-										<X size={13} aria-hidden="true" />
-									</button>
+									{!device && (
+										<button
+											type="button"
+											role="menuitem"
+											aria-label={`Remove ${folderName(path)} from recent folders`}
+											title="Remove from recent folders"
+											className="picker-control grid size-6 shrink-0 place-items-center rounded text-fg-dim hover:bg-bg-hover hover:text-fg [@media(hover:hover)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+											disabled={remove.isPending}
+											onClick={() => remove.mutate(path)}
+										>
+											<X size={13} aria-hidden="true" />
+										</button>
+									)}
 								</div>
 							))}
 						</div>

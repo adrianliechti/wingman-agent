@@ -37,6 +37,7 @@ import { queryKeys } from "../api/query";
 import type { FileEntry, GitFileStatus } from "../types/protocol";
 import type { TabDisposition } from "../types/tabs";
 import { useAddFiles } from "../hooks/useAddFiles";
+import { workspaceClient } from "../state/workspaceClient";
 import { beginFileDrag, bringsFiles, droppedItems } from "../utils/fileDrag";
 import { Dialog, dialogButtonClass, useToast } from "./ui/Feedback";
 import { FileIcon } from "./ui/FileIcon";
@@ -1000,7 +1001,7 @@ function ContextMenu({
 					onClick={onCopyRelativePath}
 				/>
 			)}
-			{menu.node && (
+			{menu.node && !workspaceClient().scope.device && (
 				<MenuItem
 					icon={<FolderSearch size={15} />}
 					label={revealLabel(platform)}

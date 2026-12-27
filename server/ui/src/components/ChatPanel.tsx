@@ -82,7 +82,7 @@ export interface ChatPanelProps {
 	draft: ComposerDraft;
 	draftId: string;
 	sessionId?: string;
-	onSelectBackend: (id: string) => void;
+	onSelectBackend: (id: string, device?: string) => void;
 	onBrowseFiles: () => void;
 	onChangeFolder?: (folder?: string | null) => void;
 	switchingFolder: boolean;
@@ -1290,9 +1290,9 @@ export function ChatPanel({
 											? workspaceClient().backendOf(sessionId)
 											: undefined
 									}
-									onSelect={(id) => {
+									onSelect={(id, device) => {
 										if (!entries.length) setStartupSettings(pickerSettings);
-										onSelectBackend(id);
+										onSelectBackend(id, device);
 									}}
 									newChat={
 										entries.length > 0 ||

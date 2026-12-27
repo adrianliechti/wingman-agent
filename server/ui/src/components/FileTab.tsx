@@ -14,6 +14,7 @@ import { DataPreview } from "./DataPreview";
 import { MarkdownContent } from "./MarkdownContent";
 import { MarkdownDocumentPath } from "./markdownWorkspace";
 import { SourceView, type SourceLocation } from "./SourceView";
+import { PanelEmptyState } from "./ui/EmptyState";
 import { beginFileDrag } from "../utils/fileDrag";
 
 export function FileTab({
@@ -75,12 +76,19 @@ export function FileTab({
 			? previewKind
 			: null;
 	const previewSrc = workspaceFilePreviewURL(file.path);
+	const remote = !!workspaceClient().scope.device;
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			{toolbar &&
 				createPortal(<CopyFileButton text={file.content ?? ""} />, toolbar)}
 			<div className="min-h-0 flex-1">
-				{previewKind === "html" && view === "preview" ? (
+				{previewKind === "html" && view === "preview" && remote ? (
+					<PanelEmptyState
+						icon={FileDigit}
+						title="No preview"
+						hint="HTML previews work only for files on this computer."
+					/>
+				) : previewKind === "html" && view === "preview" ? (
 					<iframe
 						key={file.revision}
 						src={previewSrc}

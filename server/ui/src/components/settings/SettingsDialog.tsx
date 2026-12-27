@@ -1,4 +1,10 @@
-import { ChartNoAxesColumn, CodeXml, Palette, X } from "lucide-react";
+import {
+	ChartNoAxesColumn,
+	CodeXml,
+	MonitorSmartphone,
+	Palette,
+	X,
+} from "lucide-react";
 import { lazy, Suspense, type ReactNode } from "react";
 import {
 	chatDefaults,
@@ -19,10 +25,12 @@ import { ErrorBoundary } from "../ErrorBoundary";
 import { Dialog } from "../ui/Feedback";
 
 const UsagePanel = lazy(() => import("./UsagePanel"));
+const DevicesPanel = lazy(() => import("./DevicesPanel"));
 const sections = {
 	Appearance: Palette,
 	Usage: ChartNoAxesColumn,
 	Code: CodeXml,
+	Environments: MonitorSmartphone,
 };
 export type SettingsPage = keyof typeof sections;
 
@@ -66,6 +74,7 @@ export function SettingsDialog({
 					className="flex shrink-0 gap-1 border-b border-border bg-bg p-2 sm:w-48 sm:flex-col sm:border-r sm:border-b-0 sm:p-3"
 				>
 					{(Object.keys(sections) as SettingsPage[]).map((name) => {
+						if (name === "Environments" && !window.shell) return null;
 						const Icon = sections[name];
 						return (
 							<button
@@ -88,6 +97,19 @@ export function SettingsDialog({
 				>
 					{page === "Appearance" && <Appearance />}
 					{page === "Code" && <Code />}
+					{page === "Environments" && (
+						<ErrorBoundary
+							fallback={() => (
+								<p role="alert">
+									Couldn’t open Environments. Reload the window to try again.
+								</p>
+							)}
+						>
+							<Suspense fallback={<p role="status">Loading environments…</p>}>
+								<DevicesPanel />
+							</Suspense>
+						</ErrorBoundary>
+					)}
 					{page === "Usage" && (
 						<ErrorBoundary
 							fallback={() => (

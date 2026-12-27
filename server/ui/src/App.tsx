@@ -114,6 +114,7 @@ import {
 	type SearchType,
 	type SearchSkill,
 } from "./components/SearchDialog";
+import { DeviceFolderDialog } from "./components/DeviceFolderDialog";
 import { DiffsPanel } from "./components/DiffsPanel";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -394,6 +395,12 @@ export default function App({
 		switchProject,
 		switchChat,
 	} = useSessionNavigation(changeProject);
+
+	const [choosingFolder, setChoosingFolder] = useState(false);
+	const changeFolder = (folder?: string | null) => {
+		if (folder === undefined && client.scope.device) setChoosingFolder(true);
+		else requestFolderChange(folder);
+	};
 
 	const createTerminal = async () => {
 		if (terminalCreatingRef.current) return;
@@ -756,7 +763,7 @@ export default function App({
 		const command = (event as CustomEvent<unknown>).detail;
 		switch (command) {
 			case "open-folder":
-				requestFolderChange();
+				changeFolder();
 				break;
 			case "new-window":
 				openNewWindow().catch((error: unknown) =>
@@ -917,7 +924,12 @@ export default function App({
 		}
 		selectSession(draftSession(backend));
 	};
-	const handleBackendSelect = (backend: string) => {
+	const device = client.scope.device;
+	const handleBackendSelect = (backend: string, on = device?.id ?? "") => {
+		if (on !== (device?.id ?? "")) {
+			requestFolderChange(null, backend, on);
+			return;
+		}
 		if (backend === client.backendOf(sessionId)) return;
 		if (composerDrafts.get(session).getSnapshot().submitting) return;
 		const view = client.store.getSnapshot()[sessionId];
@@ -1137,6 +1149,10 @@ export default function App({
 	};
 
 	const openBrowser = async () => {
+		if (device) {
+			toast({ title: "The browser works only with sessions on this computer" });
+			return;
+		}
 		try {
 			const id = await createSessionForDraft();
 			const tab: WorkspaceTab = {
@@ -1579,7 +1595,7 @@ export default function App({
 				onSelectBackend={handleBackendSelect}
 				onConversationSession={createSessionForDraft}
 				onBrowseFiles={() => showNavigator("files")}
-				onChangeFolder={window.shell ? requestFolderChange : undefined}
+				onChangeFolder={window.shell ? changeFolder : undefined}
 				switchingFolder={workspaceSwitching}
 				onOpenChanges={(id, path) =>
 					showNavigator("changes", { sessionId, id, path })
@@ -2057,6 +2073,21 @@ export default function App({
 			aria-label="Session list"
 			className="flex h-full flex-col overflow-hidden border-r border-border bg-bg-surface"
 		>
+			{device && (
+				<div className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pr-1.5 pl-3 text-xs">
+					<span className="min-w-0 flex-1 truncate text-fg-muted">
+						Sessions on {device.name}
+					</span>
+					<button
+						type="button"
+						className="shrink-0 rounded px-2 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg"
+						disabled={workspaceSwitching}
+						onClick={() => requestFolderChange(null, "wingman", "")}
+					>
+						This computer
+					</button>
+				</div>
+			)}
 			<div className="min-h-0 flex-1">
 				<SessionsPanel
 					preview={preview.visible}
@@ -2262,6 +2293,16 @@ export default function App({
 						onClose={() => setSettingsPage(null)}
 						sessionId={sessionId}
 						usage={usage}
+					/>
+				)}
+				{choosingFolder && device && (
+					<DeviceFolderDialog
+						device={device}
+						onClose={() => setChoosingFolder(false)}
+						onOpen={(path) => {
+							setChoosingFolder(false);
+							requestFolderChange(path);
+						}}
 					/>
 				)}
 				{worktrees !== null && (

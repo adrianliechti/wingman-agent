@@ -5,6 +5,7 @@ import {
 	type ChangeProject,
 	fetchWorkspace,
 	projectHref,
+	scopeStorage,
 	windowProject,
 } from "./state/workspaceClient.ts";
 import { WorkspaceProvider } from "./state/WorkspaceProvider.tsx";
@@ -116,7 +117,7 @@ const changeProject: ChangeProject = async (project, chat, signal, confirm) => {
 	try {
 		next.start();
 		const [drafts] = await Promise.all([
-			loadComposerDrafts(scope.workspaceId),
+			loadComposerDrafts(scopeStorage(scope)),
 			next.ahp.ready(),
 		]);
 		signal.throwIfAborted();
@@ -142,7 +143,7 @@ openWindowWorkspace()
 	.then(async (scope) => {
 		const client = new WorkspaceClient(scope);
 		client.start();
-		showWorkspace(scope, client, await loadComposerDrafts(scope.workspaceId));
+		showWorkspace(scope, client, await loadComposerDrafts(scopeStorage(scope)));
 	})
 	.catch((error) => {
 		const project = windowProject();
