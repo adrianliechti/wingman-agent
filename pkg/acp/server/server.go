@@ -147,12 +147,12 @@ func (e *sessionEntry) shown(id acp.ToolCallId) bool {
 }
 
 type workspaceEntry struct {
-	ws    *code.Workspace
-	agent *agent.Agent
-	key   string
-	refs  int
-	ready chan struct{}
-	err   error
+	ws         *code.Workspace
+	agent      *agent.Agent
+	key        string
+	refs       int
+	ready      chan struct{}
+	missingMCP []string
 }
 
 func (s *Server) Initialize(_ context.Context, params acp.InitializeRequest) (acp.InitializeResponse, error) {
@@ -509,7 +509,7 @@ func (s *Server) NewSession(ctx context.Context, params acp.NewSessionRequest) (
 		return acp.NewSessionResponse{}, err
 	}
 
-	s.pushAvailableCommands(ctx, acpSid, w.agent)
+	s.pushWorkspaceUpdates(ctx, acpSid, w)
 	return acp.NewSessionResponse{
 		SessionId:     acpSid,
 		ConfigOptions: sessionConfigOptions(w.agent, sid),
@@ -576,27 +576,17 @@ func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServ
 	ws.WarmUp()
 	mcpCtx, cancelMCP := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	if err := ws.InitMCP(mcpCtx); err != nil {
-		// A local stdio server that won't start is a misconfiguration worth
-		// failing on; a remote one is usually transient and must not take the
-		// whole session down with it.
-		var missing []string
-		for _, name := range missingRequestedMCPServers(requested, ws.MCP.Sessions()) {
-			if requested[name].Transport == "" {
-				missing = append(missing, name)
-			}
+		// A transport error disables only the unavailable servers. Invalid
+		// definitions were already rejected before starting the workspace.
+		if ws.MCP != nil {
+			w.missingMCP = missingRequestedMCPServers(requested, ws.MCP.Sessions())
 		}
-		if len(missing) > 0 {
-			w.err = fmt.Errorf("initialize requested MCP servers %s: %w", strings.Join(missing, ", "), err)
-		} else {
-			slog.Warn("workspace mcp init failed", "cwd", cwd, "err", err)
-		}
+		slog.Warn("workspace MCP initialization incomplete", "cwd", cwd, "missing", w.missingMCP)
 	}
 	cancelMCP()
-	if w.err == nil {
-		modelCtx, cancelModels := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		wa.FetchModels(modelCtx)
-		cancelModels()
-	}
+	modelCtx, cancelModels := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	wa.FetchModels(modelCtx)
+	cancelModels()
 	close(w.ready)
 	return s.awaitWorkspace(ctx, w)
 }
@@ -650,10 +640,6 @@ func workspaceKey(cwd string, requested map[string]mcp.ServerConfig) string {
 func (s *Server) awaitWorkspace(ctx context.Context, w *workspaceEntry) (*workspaceEntry, error) {
 	select {
 	case <-w.ready:
-		if w.err != nil {
-			s.releaseWorkspace(w)
-			return nil, w.err
-		}
 		return w, nil
 	case <-ctx.Done():
 		s.releaseWorkspace(w)
@@ -869,9 +855,13 @@ func (s *Server) retainSession(ctx context.Context, id acp.SessionId, cancel con
 	}
 }
 
-func (s *Server) pushAvailableCommands(ctx context.Context, sid acp.SessionId, ag *agent.Agent) {
+func (s *Server) pushWorkspaceUpdates(ctx context.Context, sid acp.SessionId, w *workspaceEntry) {
+	ag := w.agent
 	if s.conn == nil || ag == nil {
 		return
+	}
+	for _, name := range w.missingMCP {
+		_ = acp.Notify(ctx, s.conn, sid, acp.MCPUnavailable(name))
 	}
 	// ACP exposes skills through its available commands list.
 	skills := ag.Workspace().Skills()
@@ -1109,7 +1099,7 @@ func (s *Server) ResumeSession(ctx context.Context, params acp.ResumeSessionRequ
 			return acp.ResumeSessionResponse{}, err
 		}
 	}
-	s.pushAvailableCommands(ctx, params.SessionId, w.agent)
+	s.pushWorkspaceUpdates(ctx, params.SessionId, w)
 	return acp.ResumeSessionResponse{
 		ConfigOptions: sessionConfigOptions(w.agent, string(params.SessionId)),
 	}, nil
@@ -1141,7 +1131,7 @@ func (s *Server) ForkSession(ctx context.Context, params acp.ForkSessionRequest)
 		s.releaseWorkspace(w)
 		return acp.ForkSessionResponse{}, err
 	}
-	s.pushAvailableCommands(ctx, acpSid, w.agent)
+	s.pushWorkspaceUpdates(ctx, acpSid, w)
 	return acp.ForkSessionResponse{
 		SessionId:     acpSid,
 		ConfigOptions: sessionConfigOptions(w.agent, sid),

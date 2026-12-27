@@ -82,6 +82,94 @@ func transcriptText(updates []acp.SessionUpdate) string {
 	return text.String()
 }
 
+func TestTurnForkPointUsesRootReplyUUID(t *testing.T) {
+	const reply = `{"type":"assistant","uuid":"reply","message":{"id":"one","content":[{"type":"text","text":"done"}]}}`
+	const nested = `{"type":"assistant","uuid":"nested","parent_tool_use_id":"tool","message":{"id":"two","content":[{"type":"text","text":"other"}]}}`
+	const tool = `{"type":"assistant","uuid":"call","message":{"id":"one","content":[{"type":"tool_use","id":"tool","name":"Bash","input":{}}]}}`
+	_, result := captureCLITranscript(t, t.Context(), reply, nested, cumulativeResultFrame)
+	if got := result.result().ForkPoint; got != "reply" {
+		t.Fatalf("fork point = %q", got)
+	}
+	_, result = captureCLITranscript(t, t.Context(), reply, tool, cumulativeResultFrame)
+	if got := result.result().ForkPoint; got != "" {
+		t.Fatalf("previous reply retained after a tool call: %q", got)
+	}
+}
+
+func TestMessageIdentitySurvivesConsolidatedThinkingBlock(t *testing.T) {
+	const thought = `{"type":"assistant","message":{"id":"one","content":[{"type":"thinking","thinking":"check"}]}}`
+	const text = `{"type":"assistant","message":{"id":"one","content":[{"type":"text","text":"done"}]}}`
+	live, _ := captureCLITranscript(t, t.Context(),
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"one"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"check"}}}`,
+		thought,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"do"}}}`,
+		text, cumulativeResultFrame,
+	)
+	conn, rec := recordUpdates()
+	if err := streamHistory(t.Context(), conn, "s", t.TempDir(), strings.NewReader(thought+"\n"+text+"\n"), ""); err != nil {
+		t.Fatal(err)
+	}
+	replayed := rec.snapshot()
+	if len(replayed) != 2 || replayed[0].AgentThoughtChunk == nil || replayed[1].AgentMessageChunk == nil {
+		t.Fatalf("replay = %+v", replayed)
+	}
+	thinkingID, textID := replayed[0].AgentThoughtChunk.MessageId, replayed[1].AgentMessageChunk.MessageId
+	if thinkingID == "" || textID == "" || thinkingID == textID || transcriptText(live) != "done" {
+		t.Fatalf("thinking id = %q, text id = %q, text = %q", thinkingID, textID, transcriptText(live))
+	}
+	var thoughts, chunks int
+	for _, u := range live {
+		if c := u.AgentThoughtChunk; c != nil {
+			thoughts++
+			if c.MessageId != thinkingID {
+				t.Errorf("live thought %q, replay %q", c.MessageId, thinkingID)
+			}
+		}
+		if c := u.AgentMessageChunk; c != nil {
+			chunks++
+			if c.MessageId != textID {
+				t.Errorf("live text %q, replay %q", c.MessageId, textID)
+			}
+		}
+	}
+	if thoughts != 1 || chunks != 2 {
+		t.Fatalf("got %d thoughts and %d text chunks", thoughts, chunks)
+	}
+}
+
+func TestReportsEachCompletedCallOnlyWhenItMatchesTheTurnTotal(t *testing.T) {
+	calls := []string{
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"1","model":"first","usage":{"input_tokens":5,"cache_read_input_tokens":2}}}}`,
+		`{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":1}}}`,
+		`{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":3,"output_tokens_details":{"thinking_tokens":2}}}}`,
+		`{"type":"stream_event","event":{"type":"message_stop"}}`,
+		`{"type":"stream_event","event":{"type":"message_stop"}}`,
+		`{"type":"stream_event","event":{"type":"message_start","message":{"id":"2","model":"second","usage":{"input_tokens":9}}}}`,
+		`{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":4}}}`,
+		`{"type":"stream_event","event":{"type":"message_stop"}}`,
+	}
+	complete := `{"type":"result","subtype":"success","usage":{"input_tokens":14,"cache_read_input_tokens":2,"output_tokens":7}}`
+	updates, result := captureCLITranscript(t, t.Context(), append(calls, complete)...)
+	var reports []*acp.TokenUsage
+	for _, u := range updates {
+		if u.TokenUsage != nil {
+			reports = append(reports, u.TokenUsage)
+		}
+	}
+	if len(reports) != 2 || *reports[0].Model != "first" || *reports[1].Model != "second" ||
+		reports[0].Usage.TotalTokens != 10 || *reports[0].Usage.ThoughtTokens != 2 || *reports[0].Usage.OutputTokens != 3 ||
+		reports[1].Usage.TotalTokens != 13 || result.usage.TotalTokens != 23 {
+		t.Fatalf("reports = %+v, result = %+v", reports, result)
+	}
+	// The result covers more than the streamed calls. Let the connection
+	// report the combined total instead of silently dropping those tokens.
+	updates, result = captureCLITranscript(t, t.Context(), append(calls, cumulativeResultFrame)...)
+	if slices.ContainsFunc(updates, func(u acp.SessionUpdate) bool { return u.TokenUsage != nil }) || result.usage.TotalTokens != 320000 {
+		t.Fatalf("unexpected per-call events for an incomplete stream: %+v", updates)
+	}
+}
+
 func TestContextUsageUsesLatestRootResponse(t *testing.T) {
 	for _, tt := range []struct {
 		name   string

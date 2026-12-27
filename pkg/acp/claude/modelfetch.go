@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/process"
@@ -20,7 +21,7 @@ func (a *Agent) fetchModels(ctx context.Context) ([]ModelEntry, []acp.AvailableC
 	args := append(slices.Clone(a.args),
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
-		"--verbose",
+		"--verbose", "--no-session-persistence", "--strict-mcp-config",
 	)
 	cmd := exec.CommandContext(ctx, a.path, args...)
 	process.Hide(cmd)
@@ -76,7 +77,12 @@ func (a *Agent) fetchModels(ctx context.Context) ([]ModelEntry, []acp.AvailableC
 		if resp.Response.Subtype != "success" {
 			return nil, nil, fmt.Errorf("claude initialize failed: %s", resp.Response.Subtype)
 		}
-		return modelsFromCLI(resp.Response.Response.Models), commandsFromCLI(resp.Response.Response.Commands), nil
+		init := resp.Response.Response
+		models := modelsFromCLI(init.Models)
+		for i := range models {
+			models[i].FastModeEnabled = init.FastModeState == "on" || init.FastModeState == "cooldown"
+		}
+		return gatewayPicker(models, a.args), commandsFromCLI(init.Commands), nil
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, nil, fmt.Errorf("read claude init: %w", err)
@@ -84,9 +90,55 @@ func (a *Agent) fetchModels(ctx context.Context) ([]ModelEntry, []acp.AvailableC
 	return nil, nil, fmt.Errorf("claude closed without an initialize response")
 }
 
+// The CLI's picker can omit gateway IDs with a provider prefix even when
+// it accepts them via --model. Wingman's managed policy is the exact
+// gateway catalog. Keep the CLI's aliases and capabilities where known.
+func gatewayPicker(models []ModelEntry, args []string) []ModelEntry {
+	i := slices.Index(args, "--managed-settings")
+	var policy struct {
+		AvailableModels []string `json:"availableModels"`
+		Match           string   `json:"availableModelsMatch"`
+		Providers       []string `json:"allowedProviders"`
+	}
+	if i < 0 || i+1 >= len(args) || json.Unmarshal([]byte(args[i+1]), &policy) != nil ||
+		policy.Match != "exact" || !slices.Equal(policy.Providers, []string{"customEndpoint"}) || len(policy.AvailableModels) == 0 {
+		return models
+	}
+	allowed := make(map[string]bool, len(policy.AvailableModels))
+	for _, id := range policy.AvailableModels {
+		if id != "" && !strings.HasPrefix(id, "-") && !strings.ContainsRune(id, '\x00') {
+			allowed[id] = true
+		}
+	}
+	var out []ModelEntry
+	seen := make(map[string]bool)
+	for _, m := range models {
+		if m.ResolvedModel == "" && allowed[m.ID] {
+			m.ResolvedModel = m.ID
+		}
+		if allowed[m.ResolvedModel] {
+			out = append(out, m)
+			seen[m.ResolvedModel] = true
+			seen[m.ID] = true
+		}
+	}
+	for _, id := range policy.AvailableModels {
+		if allowed[id] && !seen[id] {
+			out = append(out, ModelEntry{ID: id, Name: id, ResolvedModel: id})
+			seen[id] = true
+		}
+	}
+	return out
+}
+
 func modelsFromCLI(list []cliModel) []ModelEntry {
 	out := make([]ModelEntry, 0, len(list))
+	seen := make(map[string]bool)
 	for _, m := range list {
+		if m.Value == "" || seen[m.Value] {
+			continue
+		}
+		seen[m.Value] = true
 		name := m.DisplayName
 		if name == "" {
 			name = m.Value
@@ -96,11 +148,12 @@ func modelsFromCLI(list []cliModel) []ModelEntry {
 			efforts = m.SupportedEffortLevels
 		}
 		out = append(out, ModelEntry{
-			ID:            m.Value,
-			Name:          name,
-			Description:   m.Description,
-			ResolvedModel: m.ResolvedModel,
-			EffortLevels:  efforts,
+			ID:               m.Value,
+			Name:             name,
+			Description:      m.Description,
+			ResolvedModel:    m.ResolvedModel,
+			EffortLevels:     efforts,
+			SupportsFastMode: m.SupportsFastMode,
 		})
 	}
 	return out
@@ -140,8 +193,9 @@ type initControlResponse struct {
 		Subtype   string `json:"subtype"`
 		RequestID string `json:"request_id"`
 		Response  struct {
-			Models   []cliModel   `json:"models"`
-			Commands []cliCommand `json:"commands"`
+			FastModeState string       `json:"fast_mode_state"`
+			Models        []cliModel   `json:"models"`
+			Commands      []cliCommand `json:"commands"`
 		} `json:"response"`
 	} `json:"response"`
 }
@@ -157,6 +211,7 @@ type cliModel struct {
 	DisplayName           string   `json:"displayName"`
 	Description           string   `json:"description"`
 	ResolvedModel         string   `json:"resolvedModel"`
+	SupportsFastMode      bool     `json:"supportsFastMode"`
 	SupportsEffort        bool     `json:"supportsEffort"`
 	SupportedEffortLevels []string `json:"supportedEffortLevels"`
 }

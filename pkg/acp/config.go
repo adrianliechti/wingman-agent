@@ -43,7 +43,12 @@ func IsValidEffort(levels []string, level string) bool {
 
 // SelectConfigOption builds a flat select using the adapter's labels and choices.
 func SelectConfigOption(id SessionConfigId, name, current string, choices SessionConfigSelectOptionsUngrouped) SessionConfigOption {
+	var category *SessionConfigOptionCategory
+	if id == "model" {
+		category = new(SessionConfigOptionCategoryModel)
+	}
 	return SessionConfigOption{Select: &SessionConfigOptionSelect{
+		Category: category,
 		ConfigId: id, Name: name, CurrentValue: SessionConfigValueId(current),
 		Options: SessionConfigSelectOptions{Ungrouped: &choices},
 	}}
@@ -75,7 +80,12 @@ func EffortConfigOption(levels []string, currentEffort string) *SessionConfigOpt
 	ungrouped := SessionConfigSelectOptionsUngrouped{
 		{Value: "default", Name: "Default"},
 	}
+	seen := map[string]bool{"default": true, "": true}
 	for _, lvl := range levels {
+		if seen[lvl] {
+			continue
+		}
+		seen[lvl] = true
 		ungrouped = append(ungrouped, SessionConfigSelectOption{
 			Value: SessionConfigValueId(lvl),
 			Name:  TitleCase(lvl),

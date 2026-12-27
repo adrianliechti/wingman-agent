@@ -6,6 +6,29 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
+func TestModelSpeedTiersRespectFeatureFlags(t *testing.T) {
+	models := modelsFromCodex([]codexModel{{
+		ID: "selectable", ServiceTiers: []modelServiceTier{{ID: "priority", Description: "Priority service"}, {ID: "default"}},
+		AdditionalSpeedTiers: []string{"ultrafast", "fast", "unknown"},
+	}})
+	m := &models[0]
+	option := speedConfigOption(m, initialSpeed("priority")).Select
+	choices := acp.ConfigValues(option.Options)
+	if *option.Category != acp.SessionConfigOptionCategorySpeed || option.CurrentValue != "fast" ||
+		len(choices) != 3 || choices[0].Value != "off" || choices[1].Value != "fast" ||
+		*choices[1].Description != "Priority service" || choices[2].Value != "ultrafast" {
+		t.Fatalf("speed = %+v", option)
+	}
+	filterSpeedTiers(models, map[string]any{"features": map[string]any{"fast_mode": false}})
+	if m.supportsSpeed("fast") || !m.supportsSpeed("ultrafast") || speedConfigOption(m, "fast").Select.CurrentValue != "off" {
+		t.Fatalf("filtered tiers = %+v", m.SpeedTiers)
+	}
+	filterSpeedTiers(models, map[string]any{"features": map[string]any{"ultrafast_mode": false}})
+	if speedConfigOption(m, "off") != nil {
+		t.Fatal("a disabled speed option was advertised")
+	}
+}
+
 func TestNormalizeSessionConfig(t *testing.T) {
 	models := []modelEntry{
 		{ID: "gpt-default", Default: true, EffortLevels: []string{"low", "high"}},

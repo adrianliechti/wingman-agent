@@ -508,6 +508,84 @@ func (*emptySessionIDAgent) NewSession(context.Context, acp.NewSessionRequest) (
 	return acp.NewSessionResponse{}, nil
 }
 
+type previewAgent struct {
+	*adapterProtocolAgent
+	initial    chan []acp.InitialSessionConfigOption
+	previewErr error
+}
+
+func (a *previewAgent) SessionOptions(_ context.Context, p acp.SessionOptionsRequest) (acp.SessionOptionsResponse, error) {
+	if p.Cwd == "" || p.SessionId != nil {
+		return acp.SessionOptionsResponse{}, errors.New("expected a new session preview")
+	}
+	return acp.SessionOptionsResponse{
+		ConfigOptions: a.options, AvailableCommands: []acp.AvailableCommand{{Name: "preview", Description: "Preview"}},
+	}, a.previewErr
+}
+
+func (a *previewAgent) NewSession(_ context.Context, p acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	a.initial <- p.ConfigOptions
+	options := a.options
+	for _, opt := range p.ConfigOptions {
+		options = cloneOptionsWithCurrent(options, opt.ConfigId, *opt.ValueId)
+	}
+	return acp.NewSessionResponse{SessionId: "s", ConfigOptions: options, AvailableCommands: []acp.AvailableCommand{{Name: "actual", Description: "Actual"}}}, nil
+}
+
+func TestPreviewBeforeFirstSessionAndApplyDefaultsInSetup(t *testing.T) {
+	for _, authRequired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("login required=%t", authRequired), func(t *testing.T) {
+			remote := &previewAgent{
+				adapterProtocolAgent: &adapterProtocolAgent{
+					caps: acp.SessionCapabilities{Options: &acp.Capability{}},
+					options: []acp.SessionConfigOption{
+						selectOptions(acp.SessionConfigOptionCategoryModel, "model-choice", "small", "small", "large"),
+						selectOptions(acp.SessionConfigOptionCategoryThoughtLevel, "thinking", "low", "low", "high"),
+					},
+				},
+				initial: make(chan []acp.InitialSessionConfigOption, 1),
+			}
+			if authRequired {
+				remote.previewErr = acp.NewAuthRequired(nil)
+			}
+			a := newAdapterForTest(t, remote)
+			if len(remote.initial) != 0 {
+				t.Fatal("preview created a session")
+			}
+			if !authRequired {
+				if models, current := a.Models(""); len(models) != 2 || current != "small" {
+					t.Fatalf("preview models=%v, current=%q", models, current)
+				}
+				if commands := a.Commands(""); len(commands) != 1 || commands[0].Name != "preview" {
+					t.Fatalf("preview commands=%v", commands)
+				}
+			}
+			if err := a.SetModel(t.Context(), "", "large"); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.SetEffort(t.Context(), "", "high"); err != nil {
+				t.Fatal(err)
+			}
+			id, err := a.NewSession(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial := <-remote.initial
+			if authRequired {
+				if len(initial) != 0 || len(remote.configCalls()) != 2 {
+					t.Fatal("failed preview did not fall back to post-setup configuration")
+				}
+			} else if len(initial) != 2 || initial[0].ConfigId != "model-choice" || *initial[0].ValueId != "large" ||
+				initial[1].ConfigId != "thinking" || *initial[1].ValueId != "high" || len(remote.configCalls()) != 0 {
+				t.Fatalf("initial settings=%+v, setters=%d", initial, len(remote.configCalls()))
+			}
+			if commands := a.Commands(id); len(commands) != 1 || commands[0].Name != "actual" {
+				t.Fatalf("session commands=%v", commands)
+			}
+		})
+	}
+}
+
 func TestGroupedCategoryConfigAndNewSessionDefaults(t *testing.T) {
 	modelCategory := acp.SessionConfigOptionCategoryModel
 	models := acp.SessionConfigSelectOptionsGrouped{{

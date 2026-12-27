@@ -37,6 +37,8 @@ type SessionUpdate struct {
 	ConfigOptionUpdate      *ConfigOptionUpdate
 	SessionInfoUpdate       *SessionInfoUpdate
 	UsageUpdate             *UsageUpdate
+	TokenUsage              *TokenUsage
+	CursorUpdate            *CursorUpdate
 	Notice                  *Notice
 	ReplayComplete          *ReplayComplete
 	// Other is an update of a kind this package does not model, such as a
@@ -76,8 +78,10 @@ type StateUpdate struct {
 	Background []BackgroundWork `json:"background,omitempty"`
 	StopReason *StopReason      `json:"stopReason,omitempty"`
 	Error      *RequestError    `json:"error,omitempty"`
-	Usage      *Usage           `json:"usage,omitempty"`
 	Meta       Meta             `json:"_meta,omitempty"`
+	// Earlier v2 previews carried the turn's usage on the idle update.
+	// It is read for compatibility, never sent.
+	Usage *Usage `json:"-"`
 }
 
 // BackgroundWork is work that continues while the session is otherwise idle
@@ -212,10 +216,11 @@ type Cost struct {
 // UsageUpdate reports how much of the context window is in use, and what the
 // session has cost.
 type UsageUpdate struct {
-	Used Patch[int64] `json:"used,omitzero"`
-	Size Patch[int64] `json:"size,omitzero"`
-	Cost Patch[Cost]  `json:"cost,omitzero"`
-	Meta Patch[Meta]  `json:"_meta,omitzero"`
+	Used            Patch[int64]           `json:"used,omitzero"`
+	Size            Patch[int64]           `json:"size,omitzero"`
+	Cost            Patch[Cost]            `json:"cost,omitzero"`
+	CumulativeUsage Patch[CumulativeUsage] `json:"cumulativeUsage,omitzero"`
+	Meta            Patch[Meta]            `json:"_meta,omitzero"`
 }
 
 type NoticeSeverity string
@@ -275,6 +280,10 @@ func (u SessionUpdate) MarshalJSON() ([]byte, error) {
 		return tagged(sessionUpdateKey, "session_info_update", u.SessionInfoUpdate)
 	case u.UsageUpdate != nil:
 		return tagged(sessionUpdateKey, "usage_update", u.UsageUpdate)
+	case u.CursorUpdate != nil:
+		return tagged(sessionUpdateKey, "cursor_update", u.CursorUpdate)
+	case u.TokenUsage != nil:
+		return tagged(sessionUpdateKey, "token_usage", u.TokenUsage)
 	case u.Notice != nil:
 		return tagged(sessionUpdateKey, "notice", u.Notice)
 	case u.ReplayComplete != nil:
@@ -312,8 +321,16 @@ func (u *SessionUpdate) UnmarshalJSON(data []byte) error {
 		u.AgentThought = &Message{}
 		target = u.AgentThought
 	case "state_update":
-		u.StateUpdate = &StateUpdate{}
-		target = u.StateUpdate
+		var state struct {
+			StateUpdate
+			LegacyUsage *Usage `json:"usage"`
+		}
+		if err := json.Unmarshal(data, &state); err != nil {
+			return err
+		}
+		state.Usage = state.LegacyUsage
+		u.StateUpdate = &state.StateUpdate
+		return nil
 	case "tool_call_update":
 		u.ToolCallUpdate = &ToolCallUpdate{}
 		target = u.ToolCallUpdate
@@ -348,6 +365,12 @@ func (u *SessionUpdate) UnmarshalJSON(data []byte) error {
 	case "usage_update":
 		u.UsageUpdate = &UsageUpdate{}
 		target = u.UsageUpdate
+	case "cursor_update":
+		u.CursorUpdate = &CursorUpdate{}
+		target = u.CursorUpdate
+	case "token_usage":
+		u.TokenUsage = &TokenUsage{}
+		target = u.TokenUsage
 	case "notice":
 		u.Notice = &Notice{}
 		target = u.Notice
@@ -394,6 +417,10 @@ func (u SessionUpdate) Kind() string {
 		return "session_info_update"
 	case u.UsageUpdate != nil:
 		return "usage_update"
+	case u.CursorUpdate != nil:
+		return "cursor_update"
+	case u.TokenUsage != nil:
+		return "token_usage"
 	case u.Notice != nil:
 		return "notice"
 	case u.ReplayComplete != nil:

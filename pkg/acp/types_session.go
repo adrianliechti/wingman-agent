@@ -11,7 +11,9 @@ const (
 	MethodAuthLogin                = "auth/login"
 	MethodAuthLogout               = "auth/logout"
 	MethodAuthStatus               = "auth/status"
+	MethodAuthStatusUpdate         = "auth/status_update"
 	MethodSessionNew               = "session/new"
+	MethodSessionOptions           = "session/options"
 	MethodSessionResume            = "session/resume"
 	MethodSessionFork              = "session/fork"
 	MethodSessionClose             = "session/close"
@@ -99,6 +101,7 @@ type SessionCapabilities struct {
 	SystemPrompt          *SessionSystemPromptCapabilities `json:"systemPrompt,omitempty"`
 	Fork                  *Capability                      `json:"fork,omitempty"`
 	Title                 *Capability                      `json:"title,omitempty"`
+	Options               *Capability                      `json:"options,omitempty"`
 	Meta                  Meta                             `json:"_meta,omitempty"`
 }
 
@@ -245,10 +248,20 @@ type EnvVariable struct {
 	Meta  Meta   `json:"_meta,omitempty"`
 }
 
+func (v *EnvVariable) UnmarshalJSON(data []byte) error {
+	type plain EnvVariable
+	return unmarshalRequired(data, (*plain)(v), "name", "value")
+}
+
 type HttpHeader struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 	Meta  Meta   `json:"_meta,omitempty"`
+}
+
+func (h *HttpHeader) UnmarshalJSON(data []byte) error {
+	type plain HttpHeader
+	return unmarshalRequired(data, (*plain)(h), "name", "value")
 }
 
 // McpServer is an MCP server the agent connects to for a session.
@@ -294,12 +307,43 @@ func (s *McpServer) UnmarshalJSON(data []byte) error {
 	switch tag {
 	case "stdio":
 		s.Stdio = &McpServerStdio{}
-		return json.Unmarshal(data, s.Stdio)
+		if err := checkArrays(data, "args", "env"); err != nil {
+			return err
+		}
+		return unmarshalRequired(data, s.Stdio, "name", "command")
 	case "http":
 		s.Http = &McpServerHttp{}
-		return json.Unmarshal(data, s.Http)
+		if err := checkArrays(data, "headers"); err != nil {
+			return err
+		}
+		return unmarshalRequired(data, s.Http, "name", "url")
 	}
 	s.Other = append(json.RawMessage(nil), data...)
+	return nil
+}
+
+// A missing list is optional. JSON null (including an element like
+// args:[null]) would otherwise silently decode as the Go zero value.
+func checkArrays(data []byte, keys ...string) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, key := range keys {
+		value, ok := fields[key]
+		if !ok {
+			continue
+		}
+		var items []json.RawMessage
+		if !present(value) || json.Unmarshal(value, &items) != nil {
+			return fmt.Errorf("acp: %s must be an array", key)
+		}
+		for _, item := range items {
+			if !present(item) {
+				return fmt.Errorf("acp: %s must not contain null", key)
+			}
+		}
+	}
 	return nil
 }
 
@@ -329,12 +373,26 @@ type SystemPrompt struct {
 	Meta    Meta             `json:"_meta,omitempty"`
 }
 
+type SessionOptionsRequest struct {
+	Cwd                   string     `json:"cwd"`
+	AdditionalDirectories []string   `json:"additionalDirectories,omitempty"`
+	SessionId             *SessionId `json:"sessionId,omitempty"`
+	Meta                  Meta       `json:"_meta,omitempty"`
+}
+
+type SessionOptionsResponse struct {
+	ConfigOptions     []SessionConfigOption `json:"configOptions,omitempty"`
+	AvailableCommands []AvailableCommand    `json:"availableCommands,omitempty"`
+	Meta              Meta                  `json:"_meta,omitempty"`
+}
+
 type NewSessionRequest struct {
-	Cwd                   string        `json:"cwd"`
-	AdditionalDirectories []string      `json:"additionalDirectories,omitempty"`
-	McpServers            []McpServer   `json:"mcpServers,omitempty"`
-	SystemPrompt          *SystemPrompt `json:"systemPrompt,omitempty"`
-	Meta                  Meta          `json:"_meta,omitempty"`
+	ConfigOptions         []InitialSessionConfigOption `json:"configOptions,omitempty"`
+	Cwd                   string                       `json:"cwd"`
+	AdditionalDirectories []string                     `json:"additionalDirectories,omitempty"`
+	McpServers            []McpServer                  `json:"mcpServers,omitempty"`
+	SystemPrompt          *SystemPrompt                `json:"systemPrompt,omitempty"`
+	Meta                  Meta                         `json:"_meta,omitempty"`
 }
 
 type NewSessionResponse struct {
@@ -379,16 +437,20 @@ func (r *ReplayFrom) UnmarshalJSON(data []byte) error {
 }
 
 type ResumeSessionRequest struct {
-	SessionId             SessionId     `json:"sessionId"`
-	Cwd                   string        `json:"cwd"`
-	AdditionalDirectories []string      `json:"additionalDirectories,omitempty"`
-	McpServers            []McpServer   `json:"mcpServers,omitempty"`
-	ReplayFrom            *ReplayFrom   `json:"replayFrom,omitempty"`
-	SystemPrompt          *SystemPrompt `json:"systemPrompt,omitempty"`
-	Meta                  Meta          `json:"_meta,omitempty"`
+	ConfigOptions         []InitialSessionConfigOption `json:"configOptions,omitempty"`
+	SessionId             SessionId                    `json:"sessionId"`
+	Cwd                   string                       `json:"cwd"`
+	AdditionalDirectories []string                     `json:"additionalDirectories,omitempty"`
+	McpServers            []McpServer                  `json:"mcpServers,omitempty"`
+	ReplayFrom            *ReplayFrom                  `json:"replayFrom,omitempty"`
+	SystemPrompt          *SystemPrompt                `json:"systemPrompt,omitempty"`
+	Meta                  Meta                         `json:"_meta,omitempty"`
 }
 
 type ResumeSessionResponse struct {
+	// ForkPoint is a backend history position. Only the connection's
+	// opaque cursor ID crosses the ACP wire.
+	ForkPoint         string                `json:"-"`
 	ConfigOptions     []SessionConfigOption `json:"configOptions,omitempty"`
 	AvailableCommands []AvailableCommand    `json:"availableCommands,omitempty"`
 	Meta              Meta                  `json:"_meta,omitempty"`
@@ -396,13 +458,17 @@ type ResumeSessionResponse struct {
 
 // ForkSessionRequest is not part of the stable protocol yet.
 type ForkSessionRequest struct {
-	SessionId             SessionId     `json:"sessionId"`
-	CursorId              *string       `json:"cursorId,omitempty"`
-	Cwd                   string        `json:"cwd"`
-	AdditionalDirectories []string      `json:"additionalDirectories,omitempty"`
-	McpServers            []McpServer   `json:"mcpServers,omitempty"`
-	SystemPrompt          *SystemPrompt `json:"systemPrompt,omitempty"`
-	Meta                  Meta          `json:"_meta,omitempty"`
+	// ForkPoint is a backend history position. Only the connection's
+	// opaque cursor ID crosses the ACP wire.
+	ForkPoint             string                       `json:"-"`
+	ConfigOptions         []InitialSessionConfigOption `json:"configOptions,omitempty"`
+	SessionId             SessionId                    `json:"sessionId"`
+	CursorId              *string                      `json:"cursorId,omitempty"`
+	Cwd                   string                       `json:"cwd"`
+	AdditionalDirectories []string                     `json:"additionalDirectories,omitempty"`
+	McpServers            []McpServer                  `json:"mcpServers,omitempty"`
+	SystemPrompt          *SystemPrompt                `json:"systemPrompt,omitempty"`
+	Meta                  Meta                         `json:"_meta,omitempty"`
 }
 
 type ForkSessionResponse struct {
@@ -646,6 +712,11 @@ func (r *SetSessionConfigOptionRequest) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	*r = SetSessionConfigOptionRequest{}
+	if tag == "id" || tag == "boolean" {
+		if err := requireFields(data, "sessionId", "configId", "value"); err != nil {
+			return err
+		}
+	}
 	switch tag {
 	case "id":
 		r.ValueId = &SetSessionConfigOptionValueId{}
@@ -796,8 +867,9 @@ const (
 	StopReasonError           StopReason = "error"
 )
 
-// Usage counts the tokens of a turn. It is not part of the stable protocol
-// yet.
+// Usage is the local turn result used by Wingman's adapters and benchmarks.
+// Input and output exclude the separately counted cache and reasoning tokens.
+// On the ACP wire, TokenCounts includes those subsets in input and output.
 type Usage struct {
 	TotalTokens       int64  `json:"totalTokens"`
 	InputTokens       int64  `json:"inputTokens"`
@@ -810,6 +882,9 @@ type Usage struct {
 
 // TurnResult is how a turn ended.
 type TurnResult struct {
+	// ForkPoint is a backend history position. Only the connection's
+	// opaque cursor ID crosses the ACP wire.
+	ForkPoint  string `json:"-"`
 	StopReason StopReason
 	Usage      *Usage
 }

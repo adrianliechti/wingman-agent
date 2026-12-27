@@ -117,7 +117,7 @@ func ensureClaudeContractHistory() {
 		return
 	}
 	history := map[string]any{
-		"type": "user", "cwd": cwd,
+		"type": "user", "uuid": uuid.NewString(), "cwd": cwd,
 		"message": map[string]any{"role": "user", "content": acptest.NormalPrompt},
 	}
 	b, _ := json.Marshal(history)

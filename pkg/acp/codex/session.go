@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ type session struct {
 	unprompted            bool
 	closedCh              chan struct{}
 	modelID               string
+	speed                 string
 	effort                string
 	mode                  string
 	collaborationMode     string
@@ -48,7 +50,11 @@ func (s *session) isClosed() bool {
 func (s *session) configOptions(models []modelEntry) []acp.SessionConfigOption {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return buildConfigOptions(models, s.modelID, s.effort, s.collaborationMode, s.mode)
+	options := buildConfigOptions(models, s.modelID, s.effort, s.collaborationMode, s.mode)
+	if speed := speedConfigOption(findModel(models, s.modelID), s.speed); speed != nil {
+		options = slices.Insert(options, len(options)-2, *speed)
+	}
+	return options
 }
 
 func (s *session) markClosed() {
@@ -153,6 +159,7 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 	s.interruptPending = false
 	s.interruptDone = nil
 	model := s.modelID
+	speed := s.speed
 	effort := s.effort
 	mode := modeFor(s.mode)
 	collaborationMode := s.collaborationMode
@@ -197,6 +204,7 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 		disp = newEventDispatcher(runCtx, conn, s.id)
 		disp.messageID = messageID
 		disp.tokens = tokens
+		disp.usageModel = model
 		disp.cwd = s.cwd
 		runDisp := disp
 		app := newApprover(runCtx, conn, s.id, clientCapabilities)
@@ -281,6 +289,15 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 		messageID = "" // Follow-up plan turns must not reuse the user's message id.
 		if model != "" && model != "default" {
 			params.Model = model
+		}
+		// Explicit null resets a previously selected tier. Omission leaves it
+		// unchanged, including tiers managed by a newer app-server.
+		if speed != "" {
+			if speed == "off" || !findModel(models, model).supportsSpeed(speed) {
+				params.ServiceTier = acp.PatchNull[string]()
+			} else {
+				params.ServiceTier = acp.PatchSet(speed)
+			}
 		}
 		if effort != "" && effort != "default" {
 			params.Effort = effort
@@ -374,7 +391,7 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 	tc, err := run(promptToInput(prompt))
 	if err != nil {
 		if turnCtx.Err() != nil {
-			return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage()}, nil
+			return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage(), ForkPoint: tc.Turn.ID}, nil
 		}
 		return acp.TurnResult{}, err
 	}
@@ -382,32 +399,31 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 		return acp.TurnResult{}, err
 	}
 	if stopReasonFor(tc.Turn.Status) != acp.StopReasonEndTurn || collaborationMode != planCollaborationMode {
-		return acp.TurnResult{StopReason: stopReasonFor(tc.Turn.Status), Usage: disp.getUsage()}, nil
+		return acp.TurnResult{StopReason: stopReasonFor(tc.Turn.Status), Usage: disp.getUsage(), ForkPoint: tc.Turn.ID}, nil
 	}
 
 	plan := disp.takeCompletedPlan()
 	if plan == nil {
-		return acp.TurnResult{StopReason: acp.StopReasonEndTurn, Usage: disp.getUsage()}, nil
+		return acp.TurnResult{StopReason: acp.StopReasonEndTurn, Usage: disp.getUsage(), ForkPoint: tc.Turn.ID}, nil
 	}
 	approved, err := requestPlanImplementation(turnCtx, conn, s.id, plan)
 	if turnCtx.Err() != nil {
-		return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage()}, nil
+		return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage(), ForkPoint: tc.Turn.ID}, nil
 	}
 	if err != nil {
 		return acp.TurnResult{}, err
 	}
 	if !approved {
-		return acp.TurnResult{StopReason: acp.StopReasonEndTurn, Usage: disp.getUsage()}, nil
+		return acp.TurnResult{StopReason: acp.StopReasonEndTurn, Usage: disp.getUsage(), ForkPoint: tc.Turn.ID}, nil
 	}
 	if err := cc.threadSettingsUpdate(turnCtx, newThreadSettingsUpdate(threadID, model, effort, defaultCollaborationMode)); err != nil {
 		return acp.TurnResult{}, fmt.Errorf("thread/settings/update: %w", err)
 	}
 	s.mu.Lock()
 	s.collaborationMode = defaultCollaborationMode
-	currentMode := s.mode
 	s.mu.Unlock()
 	if err := notifyClient(turnCtx, conn, s.id, acp.SessionUpdate{ConfigOptionUpdate: &acp.ConfigOptionUpdate{
-		ConfigOptions: buildConfigOptions(models, model, effort, defaultCollaborationMode, currentMode),
+		ConfigOptions: s.configOptions(models),
 	}}); err != nil {
 		return acp.TurnResult{}, err
 	}
@@ -415,14 +431,14 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, cc *co
 	tc, err = run(promptToInput([]acp.ContentBlock{acp.TextBlock("Implement the approved plan.")}))
 	if err != nil {
 		if turnCtx.Err() != nil {
-			return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage()}, nil
+			return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: disp.getUsage(), ForkPoint: tc.Turn.ID}, nil
 		}
 		return acp.TurnResult{}, err
 	}
 	if err := disp.getFailure(); err != nil {
 		return acp.TurnResult{}, err
 	}
-	return acp.TurnResult{StopReason: stopReasonFor(tc.Turn.Status), Usage: disp.getUsage()}, nil
+	return acp.TurnResult{StopReason: stopReasonFor(tc.Turn.Status), Usage: disp.getUsage(), ForkPoint: tc.Turn.ID}, nil
 }
 
 func interruptLateStartedTurn(cc *codexClient, threadID string, started <-chan turnStartResult, cancelStart context.CancelFunc) {
@@ -556,6 +572,9 @@ func streamThreadHistory(ctx context.Context, conn acp.ClientConnection, sid acp
 			if sendErr != nil {
 				return sendErr
 			}
+		}
+		if len(turn.Items) > 0 {
+			acp.ReplayForkPoint(ctx, conn, sid, turn.ID)
 		}
 	}
 	return nil

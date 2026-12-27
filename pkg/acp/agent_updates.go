@@ -71,27 +71,40 @@ func namespacedMetaKey(name string) bool {
 	return ok && local != "" && (prefix == MetaNamespace || strings.Contains(prefix, "."))
 }
 
+func (c *AgentConnection) sendCumulativeUsage(ctx context.Context, id SessionId, s *agentSession) error {
+	if s.tokens == nil {
+		return nil
+	}
+	return c.sendLocked(ctx, id, SessionUpdate{UsageUpdate: &UsageUpdate{
+		CumulativeUsage: PatchSet(CumulativeUsage{TokenCounts: *s.tokens}),
+	}})
+}
+
+// A client may react to a response as the write is returning. Flush pending
+// updates first so subsequent requests and notifications keep their order.
+func (c *AgentConnection) flushWrittenSetupLocked(s *agentSession, id SessionId) {
+	c.rpc.awaitWrite()
+	select {
+	case <-s.setup:
+		c.flushSetupLocked(s, id)
+	default:
+	}
+}
+
 func (c *AgentConnection) sendLocked(ctx context.Context, id SessionId, update SessionUpdate) error {
 	if s := c.sessions[id]; s != nil {
 		if s.closed && !cancelledIdle(update.StateUpdate) {
 			return nil
 		}
 		if s.setup != nil {
-			// Once the response that set the session up is on the wire, send
-			// what waited for it, so that this update and the responses and
-			// requests after it keep their place. The client may already be
-			// reacting to a response whose write is only now returning.
-			c.rpc.awaitWrite()
-			select {
-			case <-s.setup:
-				c.flushSetupLocked(s, id)
-			default:
-			}
+			c.flushWrittenSetupLocked(s, id)
 		}
 		if !s.ready || s.setup != nil {
+			s.recordEntity(update)
 			s.deferred = append(s.deferred, update)
 			return nil
 		}
+		s.recordEntity(update)
 		if update.ConfigOptionUpdate != nil {
 			config, err := json.Marshal(nonNil(update.ConfigOptionUpdate.ConfigOptions))
 			if err != nil {
@@ -160,7 +173,7 @@ func (c *AgentConnection) SessionUpdate(ctx context.Context, p SessionNotificati
 	if s.closed {
 		return nil
 	}
-	if s.replaying && (Arrival(ctx) != s.replaySequence || update.Notice != nil || update.UsageUpdate != nil) {
+	if s.replaying && (Arrival(ctx) != s.replaySequence || update.Notice != nil || update.UsageUpdate != nil || update.TokenUsage != nil) {
 		// Only the resume request produces history. Hold live updates back
 		// before assigning message IDs or applying tool transitions. The
 		// caller may reuse what it passed once this returns.
@@ -251,6 +264,11 @@ func resolveLocations(locations []ToolCallLocation, cwd string) []ToolCallLocati
 
 func (c *AgentConnection) updateLocked(ctx context.Context, id SessionId, s *agentSession, u SessionUpdate) error {
 	switch {
+	case u.TokenUsage != nil:
+		s.tokens = s.tokens.plus(u.TokenUsage.Usage)
+		if s.turn != nil {
+			s.turn.reportedTokens = true
+		}
 	case u.SessionInfoUpdate != nil:
 		if !u.SessionInfoUpdate.Title.IsUnset() {
 			s.info.Title = u.SessionInfoUpdate.Title
@@ -295,9 +313,8 @@ func (c *AgentConnection) updateLocked(ctx context.Context, id SessionId, s *age
 			chunk.MessageId = s.lastMessage
 		}
 		s.lastKind, s.lastMessage = kind, chunk.MessageId
-		key := kind + ":" + string(chunk.MessageId)
+		key := strings.TrimSuffix(kind, "_chunk") + ":" + string(chunk.MessageId)
 		if !s.reportedEntities[key] {
-			s.reportedEntities[key] = true
 			// Creating the message replaces its content and metadata, so a
 			// client that resumes with messages it already holds does not
 			// append to them twice.
@@ -347,7 +364,6 @@ func (c *AgentConnection) updateLocked(ctx context.Context, id SessionId, s *age
 		key := "tool:" + string(call.ToolCallId)
 		firstReplay := s.replaying && !s.reportedEntities[key]
 		if firstReplay {
-			s.reportedEntities[key] = true
 			if _, ok := call.Meta.Value(); !ok {
 				call.Meta = PatchNull[Meta]()
 			} else if err := c.sendLocked(ctx, id, SessionUpdate{ToolCallUpdate: &ToolCallUpdate{ToolCallId: call.ToolCallId, Meta: PatchNull[Meta]()}}); err != nil {
@@ -389,7 +405,7 @@ func (c *AgentConnection) updateLocked(ctx context.Context, id SessionId, s *age
 func (c *AgentConnection) interaction(ctx context.Context, id SessionId, background bool) (context.Context, func()) {
 	c.mu.Lock()
 	s := c.sessionLocked(id)
-	combined, cancel := context.WithCancel(ctx)
+	combined, cancel := context.WithCancel(context.WithValue(ctx, orderedCancellationKey{}, true))
 	stop := context.AfterFunc(s.ctx, cancel)
 	if s.closed {
 		cancel()
@@ -398,11 +414,17 @@ func (c *AgentConnection) interaction(ctx context.Context, id SessionId, backgro
 	}
 	registered := !s.closed
 	stopTurn := func() bool { return false }
-	if s.turn != nil {
-		stopTurn = context.AfterFunc(s.turn.ctx, cancel)
+	turn := s.turn
+	if turn != nil && !background {
+		if turn.ctx.Err() != nil {
+			cancel()
+		} else {
+			stopTurn = context.AfterFunc(turn.ctx, cancel)
+		}
 	}
-	foreground := !background && !s.closed && s.turn != nil
+	foreground := !background && !s.closed && turn != nil && combined.Err() == nil
 	if foreground {
+		turn.interactions.Add(1)
 		s.interactions++
 		if s.interactions == 1 {
 			_ = c.sendLocked(ctx, id, SessionUpdate{StateUpdate: &StateUpdate{State: SessionStateRequiresAction}})
@@ -419,8 +441,9 @@ func (c *AgentConnection) interaction(ctx context.Context, id SessionId, backgro
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if foreground {
+			defer turn.interactions.Done()
 			s.interactions--
-			if s.interactions == 0 && s.turn != nil && s.turn.ctx.Err() == nil {
+			if s.interactions == 0 && s.turn == turn && turn.ctx.Err() == nil {
 				_ = c.sendLocked(c.ctx, id, SessionUpdate{StateUpdate: &StateUpdate{State: SessionStateRunning}})
 			}
 		}

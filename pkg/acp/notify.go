@@ -23,7 +23,7 @@ func UpdateAvailableCommands(commands []AvailableCommand) SessionUpdate {
 // Configuration updates replace the complete list, including options removed
 // by a model change. Publish before returning a successful setter response.
 func NotifyConfig(ctx context.Context, conn ClientConnection, sid SessionId, before, after []SessionConfigOption) error {
-	if conn == nil || reflect.DeepEqual(before, after) {
+	if conn == nil || ctx.Value(initialConfigKey{}) != nil || reflect.DeepEqual(before, after) {
 		return nil
 	}
 	return Notify(ctx, conn, sid, SessionUpdate{ConfigOptionUpdate: &ConfigOptionUpdate{ConfigOptions: after}})

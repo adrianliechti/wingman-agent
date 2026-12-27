@@ -5,17 +5,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 const (
@@ -56,12 +56,15 @@ func listSessionFiles(sessionsDir string) []sessionFileInfo {
 }
 
 func scanSessionHeaders(sessionsDir string) []sessionFileInfo {
+	if sessionsDir == "" {
+		return nil
+	}
 	var out []sessionFileInfo
 	_ = pathutil.WalkDir(sessionsDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".jsonl") {
+		if !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".jsonl") {
 			return nil
 		}
 		if id, cwd, ok := parseSessionHeader(readFirstLine(path)); ok {
@@ -281,7 +284,8 @@ func piMessageTexts(content json.RawMessage) []string {
 	return texts
 }
 
-func replayMessages(send func(acp.SessionUpdate), data json.RawMessage, cwd string) {
+func replayMessages(send func(acp.SessionUpdate), data json.RawMessage, cwd string, sessionID acp.SessionId) {
+	var ids messageIDs
 	var d struct {
 		Messages []json.RawMessage `json:"messages"`
 	}
@@ -304,7 +308,7 @@ func replayMessages(send func(acp.SessionUpdate), data json.RawMessage, cwd stri
 			continue
 		}
 
-		messageID := piMessageID(m.Role, m.Timestamp)
+		messageID := ids.next(sessionID, m.Role, m.Timestamp)
 		message := func(update acp.SessionUpdate) {
 			if messageID != "" {
 				switch {
@@ -313,7 +317,7 @@ func replayMessages(send func(acp.SessionUpdate), data json.RawMessage, cwd stri
 				case update.AgentMessageChunk != nil:
 					update.AgentMessageChunk.MessageId = acp.MessageId(messageID)
 				case update.AgentThoughtChunk != nil:
-					update.AgentThoughtChunk.MessageId = acp.MessageId(messageID + "-thought")
+					update.AgentThoughtChunk.MessageId = thoughtID(messageID)
 				}
 			}
 			send(update)
@@ -428,9 +432,34 @@ func piToolResultContent(content json.RawMessage) []acp.ToolCallContent {
 }
 
 // Pi persists message timestamps and includes them in message_start events.
-func piMessageID(role string, timestamp int64) string {
-	if timestamp <= 0 {
+// Pi identifies messages in both RPC events and get_messages by role and
+// timestamp. Several messages can start in the same millisecond. Count
+// ties per role so a quick retry cannot overwrite the cancelled message.
+type messageIDs map[string]struct {
+	timestamp int64
+	index     int
+}
+
+func (ids *messageIDs) next(session acp.SessionId, role string, timestamp int64) string {
+	if timestamp <= 0 || (role != "user" && role != "assistant") {
 		return ""
 	}
-	return role + "-" + strconv.FormatInt(timestamp, 10)
+	if *ids == nil {
+		*ids = make(messageIDs)
+	}
+	last := (*ids)[role]
+	if last.timestamp == timestamp {
+		last.index++
+	} else {
+		last.timestamp, last.index = timestamp, 0
+	}
+	(*ids)[role] = last
+	return uuid.NewSHA1(uuid.NameSpaceOID, fmt.Appendf(nil, "%s/%s/%d/%d", session, role, timestamp, last.index)).String()
+}
+
+func thoughtID(messageID string) acp.MessageId {
+	if messageID == "" {
+		return ""
+	}
+	return acp.MessageId(uuid.NewSHA1(uuid.NameSpaceOID, []byte(messageID+"/thought")).String())
 }

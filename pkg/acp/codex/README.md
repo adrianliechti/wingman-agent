@@ -22,13 +22,17 @@ gateway is `http://localhost:4242`.
 ## Models, plans, and history
 
 Use the model and effort controls offered by your ACP client, or pass
-`--model ID` and `--effort LEVEL` at startup.
+`--model ID` and `--effort LEVEL` at startup. The Speed selector appears when the
+model and the app-server's feature flags allow it. Choosing Standard clears
+the service tier for subsequent turns.
 
 A completed plan appears as conversation text. Clients with plan-implementation
-support can offer to implement it; approval starts a separate backend turn.
+support can offer to implement it. Approval starts a separate backend turn.
 Intermediate task lists are not shown as ACP plan notifications.
 
-Loading a saved session replays its conversation and attachments. Command
+Loading a saved session replays its conversation and attachments. A fork from
+a retained cursor includes history through the corresponding Codex turn.
+Renames use Codex's own thread names, including for inactive threads. Command
 output is shown when the command completes and retains at most the last 1 MiB
 per command, with a marker when earlier output is omitted.
 
@@ -36,11 +40,13 @@ File-citation directives render as Markdown links in streamed replies and
 history. Codex's Visualize skill is disabled for these editor sessions.
 
 Clients advertising form elicitation can answer Codex's asynchronous questions
-while it continues working. Answers are sent to the turn that asked them;
-finishing or cancelling that turn closes its outstanding forms.
+while it continues working. Answers go to the turn that asked the question.
+Finishing or cancelling that turn closes its outstanding forms.
 
 ## Troubleshooting
 
+Clients can check `auth/status` without refreshing credentials. An unknown
+status means the app-server could not confirm the active provider's state.
 If authentication fails, sign in through the CLI and check inherited API
 credentials. If Codex reports an active writer, close the other process using
 that thread before resuming it. Restore a missing workspace directory or open

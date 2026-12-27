@@ -13,6 +13,8 @@ type contextUsage struct {
 	used        *int
 	window      int
 	streamUsage *cliUsage
+	streamModel string
+	calls       []acp.TokenUsage
 }
 
 func (u cliUsage) totalTokens() int {
@@ -52,6 +54,7 @@ func (c *contextUsage) observeStream(event streamEvent) {
 	switch event.Type {
 	case "message_start":
 		c.observeAssistant(event.Message)
+		c.streamModel = realModelID(event.Message.Model)
 	case "message_delta":
 		if c.streamUsage != nil && len(event.Usage) > 0 {
 			// Usage deltas may omit the input/cache fields from message_start.
@@ -61,7 +64,35 @@ func (c *contextUsage) observeStream(event streamEvent) {
 				c.used = new(usage.totalTokens())
 			}
 		}
+	case "message_stop":
+		if c.streamModel != "" && c.streamUsage != nil && c.streamUsage.totalTokens() > 0 {
+			counts := resultUsage(cliResult{Usage: c.streamUsage}).TokenCounts()
+			c.calls = append(c.calls, acp.TokenUsage{Model: new(c.streamModel), Usage: counts})
+		}
+		c.streamModel = ""
 	}
+}
+
+// The CLI can fall back to non-streaming output and can include internal
+// model calls in the result. Only replace its combined figure with per-call
+// reports if they cover the same tokens. Never send both.
+func (c *contextUsage) finishCalls(result *cliUsage) []acp.TokenUsage {
+	calls := c.calls
+	c.calls = nil
+	c.streamModel = ""
+	if result == nil {
+		return calls
+	}
+	input := int64(result.InputTokens + result.CacheReadInputTokens + result.CacheCreationInputTokens)
+	output := int64(result.OutputTokens)
+	for _, call := range calls {
+		input -= *call.Usage.InputTokens
+		output -= *call.Usage.OutputTokens
+	}
+	if input != 0 || output != 0 {
+		return nil
+	}
+	return calls
 }
 
 func (c *contextUsage) compact(postTokens *int) {

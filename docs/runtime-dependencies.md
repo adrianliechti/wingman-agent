@@ -16,7 +16,7 @@ commands and environment you choose.
 | --- | --- |
 | Desktop startup | The app starts its own executable as a local host. On Unix it also tries an interactive login shell (`$SHELL`, default `/bin/zsh`) to recover the user's `PATH`. Failure is nonfatal, with a five-second timeout. |
 | Git remote authentication | HTTPS can use a configured helper or the platform's credential helper, such as `git-credential-osxkeychain`, `git-credential-manager` or `git-credential-libsecret`. Wingman runs a named helper directly. An explicitly configured `!` helper script needs `sh`. SSH uses go-git's transport and may need a running SSH agent. Local repository operations need none of these. |
-| External agents | The selected executable, such as Claude Code, Codex, Pi, Antigravity or a configured ACP command, and its own runtime. The Claude Desktop integration can use `pgrep`, `open` and `osascript` on macOS or PowerShell on Windows. |
+| External agents | The selected executable, such as Claude Code, Codex, Pi, Antigravity or a configured ACP command, and its own runtime. |
 | Language navigation | An installed language server for the language in use, such as `gopls`. |
 | MCP and hooks | Configured stdio server commands and approved command hooks, including their interpreters. HTTP integrations do not need a local server executable in Wingman. |
 | Integrated terminals and terminal shortcuts | The chosen shell or command. This is separate from the model's shell tool. |

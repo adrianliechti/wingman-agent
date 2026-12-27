@@ -179,6 +179,14 @@ func testSessionContract(t *testing.T, factory Factory) {
 		newReq.McpServers = append(newReq.McpServers, acp.McpServer{Http: &acp.McpServerHttp{Name: "contract-http", Url: "https://example.invalid/mcp"}})
 	}
 
+	if caps.Options != nil {
+		checkOptions(t, ctx, h, newReq.Cwd, nil)
+		newReq.ConfigOptions = []acp.InitialSessionConfigOption{
+			{ConfigId: "removed", Boolean: new(false)},
+			{ConfigId: "model", ValueId: new(acp.SessionConfigValueId("removed"))},
+			{ConfigId: "effort", ValueId: new(acp.SessionConfigValueId("medium"))},
+		}
+	}
 	session, err := h.conn.NewSession(ctx, newReq)
 	if err != nil {
 		t.Fatalf("session/new: %v", err)
@@ -188,7 +196,20 @@ func testSessionContract(t *testing.T, factory Factory) {
 	}
 	validateConfigOptions(t, session.ConfigOptions)
 	validateCommands(t, session.AvailableCommands)
+	if caps.Options != nil {
+		options := checkOptions(t, ctx, h, newReq.Cwd, &session.SessionId)
+		for _, list := range [][]acp.SessionConfigOption{session.ConfigOptions, options} {
+			if !slices.ContainsFunc(list, func(o acp.SessionConfigOption) bool {
+				return o.Select != nil && o.Select.ConfigId == "effort" && o.Select.CurrentValue == "medium"
+			}) {
+				t.Fatal("initial effort was not applied")
+			}
+		}
+	}
 
+	if caps.Title != nil {
+		checkTitle(t, ctx, h, newReq.Cwd, session.SessionId, true)
+	}
 	// Setting every option to the value it has, the mode among them, changes
 	// nothing and answers with the whole list.
 	for _, option := range session.ConfigOptions {
@@ -253,10 +274,26 @@ func testSessionContract(t *testing.T, factory Factory) {
 	if !containsToolCall(updates) {
 		t.Fatal("contract backend did not exercise the ACP tool-call lifecycle")
 	}
+	if caps.Title != nil {
+		checkTitle(t, ctx, h, newReq.Cwd, session.SessionId, true)
+	}
 
 	if caps.Fork != nil {
+		var cursor *string
+		for _, n := range updates {
+			if u := n.Update.CursorUpdate; u != nil && Value(u.Capabilities).Fork != nil {
+				if u.Anchor == nil || u.Anchor.Position != "after" || u.CursorId == "" {
+					t.Fatalf("invalid fork cursor: %+v", u)
+				}
+				cursor = &u.CursorId
+			}
+		}
+		if cursor == nil {
+			t.Fatal("missing fork cursor at the end of a completed turn")
+		}
 		forkUpdateStart := len(h.client.snapshot())
 		forked, err := h.conn.ForkSession(ctx, acp.ForkSessionRequest{
+			CursorId:              cursor,
 			SessionId:             session.SessionId,
 			Cwd:                   newReq.Cwd,
 			AdditionalDirectories: newReq.AdditionalDirectories,
@@ -297,6 +334,17 @@ func testSessionContract(t *testing.T, factory Factory) {
 	}
 	if _, err := h.conn.Prompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("after close")}}, nil); err == nil {
 		t.Fatal("closed session still accepted a prompt")
+	}
+	if caps.Options != nil {
+		checkOptions(t, ctx, h, newReq.Cwd, &session.SessionId)
+	}
+	if caps.Title != nil {
+		checkTitle(t, ctx, h, newReq.Cwd, session.SessionId, false)
+	}
+	if caps.Title != nil || caps.Options != nil {
+		if _, err := h.conn.SendPrompt(ctx, acp.PromptRequest{SessionId: session.SessionId, Prompt: []acp.ContentBlock{acp.TextBlock("inactive")}}); err == nil {
+			t.Fatal("reading options or renaming reactivated the session")
+		}
 	}
 
 	// A resume without replay sends no history, only the session's state.
@@ -414,11 +462,6 @@ func testPromptAfterCancelContract(t *testing.T, factory Factory) {
 	updates := h.client.snapshot()
 	validateUpdates(t, session.SessionId, updates)
 	validateTurns(t, updates, []acp.MessageId{first.MessageId, second.MessageId}, []acp.StopReason{acp.StopReasonCancelled, acp.StopReasonEndTurn})
-	for _, n := range updates {
-		if state := n.Update.StateUpdate; state != nil && state.State == acp.SessionStateIdle {
-			validateUsage(t, state.Usage)
-		}
-	}
 	if !containsText(updates, NormalText) {
 		t.Fatalf("output after cancel did not contain %q", NormalText)
 	}
@@ -569,6 +612,60 @@ func validateUsage(t *testing.T, usage *acp.Usage) {
 	}
 }
 
+func checkOptions(t *testing.T, ctx context.Context, h *harness, cwd string, session *acp.SessionId) []acp.SessionConfigOption {
+	t.Helper()
+	options, err := h.conn.SessionOptions(ctx, acp.SessionOptionsRequest{Cwd: cwd, SessionId: session})
+	if err != nil {
+		t.Fatalf("session/options: %v", err)
+	}
+	validateConfigOptions(t, options.ConfigOptions)
+	validateCommands(t, options.AvailableCommands)
+	if session == nil && len(h.client.snapshot()) > 0 {
+		t.Fatal("session/options sent a session update before creating a session")
+	}
+	return options.ConfigOptions
+}
+
+func checkTitle(t *testing.T, ctx context.Context, h *harness, cwd string, id acp.SessionId, active bool) {
+	t.Helper()
+	title := "Active session"
+	if !active {
+		title = "Stored session"
+	}
+	start := len(h.client.snapshot())
+	response, err := h.conn.SetSessionTitle(ctx, acp.SetSessionTitleRequest{
+		SessionId: id, Title: "  " + strings.ReplaceAll(title, " ", "\n  ") + " ",
+	})
+	if err != nil || response.Title != title {
+		t.Fatalf("session/set_title = %+v, %v", response, err)
+	}
+	notified := slices.ContainsFunc(h.client.snapshot()[start:], func(n acp.SessionNotification) bool {
+		u := n.Update.SessionInfoUpdate
+		return n.SessionId == id && u != nil && Value(u.Title) == title
+	})
+	if notified != active {
+		t.Fatalf("title notification = %v for active=%v", notified, active)
+	}
+	list, err := h.conn.ListSessions(ctx, acp.ListSessionsRequest{Cwd: &cwd})
+	if err != nil || !slices.ContainsFunc(list.Sessions, func(s acp.SessionInfo) bool {
+		return s.SessionId == id && s.Title != nil && *s.Title == title
+	}) {
+		t.Fatalf("session/list after rename to %q = %+v, %v", title, list, err)
+	}
+}
+
+func validateCounts(t *testing.T, u acp.TokenCounts) {
+	t.Helper()
+	if u.TotalTokens < 0 || (u.InputTokens != nil && u.OutputTokens != nil && *u.InputTokens+*u.OutputTokens != u.TotalTokens) {
+		t.Fatalf("invalid totalTokens: %+v", u)
+	}
+	for _, count := range []*int64{u.InputTokens, u.OutputTokens, u.ThoughtTokens, u.CachedReadTokens, u.CachedWriteTokens} {
+		if count != nil && (*count < 0 || *count > u.TotalTokens) {
+			t.Fatalf("invalid token count %d, total %d", *count, u.TotalTokens)
+		}
+	}
+}
+
 // validateUpdates checks the updates of one session as a client receives
 // them, from the first update that mentions each message and tool call.
 func validateUpdates(t *testing.T, sessionID acp.SessionId, updates []acp.SessionNotification) {
@@ -580,6 +677,14 @@ func validateUpdates(t *testing.T, sessionID acp.SessionId, updates []acp.Sessio
 			t.Fatalf("notification sessionId = %q, want %q", notification.SessionId, sessionID)
 		}
 		u := notification.Update
+		if u.TokenUsage != nil {
+			validateCounts(t, u.TokenUsage.Usage)
+		}
+		if u.UsageUpdate != nil {
+			if total, ok := u.UsageUpdate.CumulativeUsage.Value(); ok {
+				validateCounts(t, total.TokenCounts)
+			}
+		}
 		for _, message := range []*acp.Message{u.UserMessage, u.AgentMessage, u.AgentThought} {
 			if message == nil {
 				continue

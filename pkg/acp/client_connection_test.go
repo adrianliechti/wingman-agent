@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -204,7 +205,7 @@ func TestClientPromptRunsOneTurn(t *testing.T) {
 				return acp.TurnResult{}, err
 			}
 		}
-		return acp.TurnResult{StopReason: acp.StopReasonEndTurn, Usage: &acp.Usage{TotalTokens: 12, InputTokens: 5, OutputTokens: 7, ThoughtTokens: &thought}}, nil
+		return acp.TurnResult{StopReason: acp.StopReasonEndTurn, Usage: &acp.Usage{TotalTokens: 15, InputTokens: 5, OutputTokens: 7, ThoughtTokens: &thought}}, nil
 	}
 	client := &testClient{}
 	conn, _ := connectClient(t, agent, client)
@@ -217,11 +218,11 @@ func TestClientPromptRunsOneTurn(t *testing.T) {
 	if err != nil || result.StopReason != acp.StopReasonEndTurn {
 		t.Fatalf("prompt = %+v, %v", result, err)
 	}
-	if result.Usage == nil || result.Usage.TotalTokens != 12 || result.Usage.InputTokens != 5 || result.Usage.OutputTokens != 7 || *result.Usage.ThoughtTokens != 3 {
+	if result.Usage == nil || result.Usage.TotalTokens != 15 || result.Usage.InputTokens != 5 || result.Usage.OutputTokens != 7 || *result.Usage.ThoughtTokens != 3 {
 		t.Fatalf("usage = %+v", result.Usage)
 	}
 	// When the call returns, the client has seen the whole turn.
-	want := []string{"user_message", "state_update running", "agent_message", "agent_message_chunk", "agent_message_chunk", "state_update idle end_turn"}
+	want := []string{"user_message", "state_update running", "agent_message", "agent_message_chunk", "agent_message_chunk", "token_usage", "usage_update", "state_update idle end_turn"}
 	if got := client.kinds(); !slices.Equal(got, want) {
 		t.Fatalf("updates when the prompt returned: %v", got)
 	}
@@ -579,7 +580,7 @@ func TestClientSessionRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	cwd := t.TempDir()
-	created, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "tools", Command: "tools", Args: []string{"serve"}}}}})
+	created, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: cwd, McpServers: []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "tools", Command: filepath.Join(cwd, "tools"), Args: []string{"serve"}}}}})
 	if err != nil || created.SessionId != "s" || len(created.ConfigOptions) != 2 || created.ConfigOptions[1].ID() != acp.ModeConfigID {
 		t.Fatalf("session/new = %+v, %v", created, err)
 	}
@@ -604,7 +605,7 @@ func TestClientSessionRequests(t *testing.T) {
 	}
 	// The replay is complete, and the session's state known, when the
 	// request returns.
-	want := []string{"config_option_update", "agent_message", "agent_message_chunk", "agent_message_chunk", "replay_complete", "session_info_update", "state_update idle"}
+	want := []string{"config_option_update", "agent_message", "agent_message_chunk", "agent_message_chunk", "cursor_update", "replay_complete", "session_info_update", "state_update idle"}
 	if kinds := client.kinds(); !slices.Equal(kinds, want) {
 		t.Fatalf("updates after the replay = %v", kinds)
 	}

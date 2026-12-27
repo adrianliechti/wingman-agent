@@ -279,15 +279,20 @@ func TestStateUpdatesOnTheWire(t *testing.T) {
 			t.Fatalf("stop reason = %q, want %q", *idle.StateUpdate.StopReason, reason)
 		}
 	}
-	usage := updateForm(t, acp.SessionUpdate{StateUpdate: &acp.StateUpdate{State: acp.SessionStateIdle, StopReason: new(acp.StopReasonEndTurn), Usage: &acp.Usage{
-		TotalTokens: 12, InputTokens: 5, OutputTokens: 7, ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(2)), CachedWriteTokens: new(int64(0)), Meta: wireMeta,
-	}}}, `{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn",
+	usage := updateForm(t, acp.SessionUpdate{TokenUsage: &acp.TokenUsage{Model: new("model-a"), Usage: acp.TokenCounts{
+		TotalTokens: 12, InputTokens: new(int64(5)), OutputTokens: new(int64(7)), ThoughtTokens: new(int64(3)), CachedReadTokens: new(int64(2)), CachedWriteTokens: new(int64(0)), Meta: wireMeta,
+	}}}, `{"sessionUpdate":"token_usage","model":"model-a",
 		"usage":{"totalTokens":12,"inputTokens":5,"outputTokens":7,"thoughtTokens":3,"cachedReadTokens":2,"cachedWriteTokens":0,`+wireMetaJSON+`}}`)
-	if got := usage.StateUpdate.Usage; got.TotalTokens != 12 || *got.ThoughtTokens != 3 || *got.CachedWriteTokens != 0 {
+	if got := usage.TokenUsage.Usage; got.TotalTokens != 12 || *got.ThoughtTokens != 3 || *got.CachedWriteTokens != 0 {
 		t.Fatalf("usage = %+v", got)
 	}
-	updateForm(t, acp.SessionUpdate{StateUpdate: &acp.StateUpdate{State: acp.SessionStateIdle, StopReason: new(acp.StopReasonEndTurn), Usage: &acp.Usage{}}},
-		`{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","usage":{"totalTokens":0,"inputTokens":0,"outputTokens":0}}`)
+	updateForm(t, acp.SessionUpdate{TokenUsage: &acp.TokenUsage{}},
+		`{"sessionUpdate":"token_usage","usage":{"totalTokens":0}}`)
+	updateForm(t, acp.SessionUpdate{UsageUpdate: &acp.UsageUpdate{CumulativeUsage: acp.PatchSet(acp.CumulativeUsage{
+		TokenCounts: acp.TokenCounts{TotalTokens: 12}, Models: []acp.ModelUsage{{Model: "model-a", Usage: acp.TokenCounts{TotalTokens: 12}}},
+	})}}, `{"sessionUpdate":"usage_update","cumulativeUsage":{"totalTokens":12,"models":[{"model":"model-a","usage":{"totalTokens":12}}]}}`)
+	updateForm(t, acp.SessionUpdate{UsageUpdate: &acp.UsageUpdate{CumulativeUsage: acp.PatchNull[acp.CumulativeUsage]()}},
+		`{"sessionUpdate":"usage_update","cumulativeUsage":null}`)
 
 	// A failed turn carries the error beside its stop reason.
 	failed := updateForm(t, acp.SessionUpdate{StateUpdate: &acp.StateUpdate{State: acp.SessionStateIdle, StopReason: new(acp.StopReasonError),
@@ -590,7 +595,7 @@ func TestSessionUpdatesOnTheWire(t *testing.T) {
 		acp.SelectConfigOption("model", "Model", "one", acp.SessionConfigSelectOptionsUngrouped{{Value: "one", Name: "One"}, {Value: "two", Name: "Two"}}),
 		{Boolean: &acp.SessionConfigOptionBoolean{ConfigId: "web", Name: "Web search"}},
 	}, Meta: wireMeta}}, `{"sessionUpdate":"config_option_update","configOptions":[
-		{"type":"select","configId":"model","name":"Model","currentValue":"one","options":[{"value":"one","name":"One"},{"value":"two","name":"Two"}]},
+		{"type":"select","configId":"model","name":"Model","category":"model","currentValue":"one","options":[{"value":"one","name":"One"},{"value":"two","name":"Two"}]},
 		{"type":"boolean","configId":"web","name":"Web search","currentValue":false}],`+wireMetaJSON+`}`)
 	if list := options.ConfigOptionUpdate.ConfigOptions; len(list) != 2 || list[0].Select.CurrentValue != "one" || list[1].Boolean == nil || list[1].Boolean.CurrentValue {
 		t.Fatalf("options = %+v", list)
@@ -636,9 +641,14 @@ func TestSessionUpdatesOnTheWire(t *testing.T) {
 	updateForm(t, acp.SessionUpdate{ReplayComplete: &acp.ReplayComplete{}}, `{"sessionUpdate":"replay_complete"}`)
 	updateForm(t, acp.SessionUpdate{ReplayComplete: &acp.ReplayComplete{Meta: wireMeta}}, `{"sessionUpdate":"replay_complete",`+wireMetaJSON+`}`)
 
+	updateForm(t, acp.SessionUpdate{CursorUpdate: &acp.CursorUpdate{
+		CursorId: "c1", Capabilities: acp.PatchSet(acp.CursorCapabilities{Fork: &acp.Capability{}}),
+		Anchor: &acp.CursorAnchor{Type: "agent_message", MessageId: "m", Position: "after"},
+	}}, `{"sessionUpdate":"cursor_update","cursorId":"c1","capabilities":{"fork":{}},"anchor":{"type":"agent_message","messageId":"m","position":"after"}}`)
+	updateForm(t, acp.SessionUpdate{CursorUpdate: &acp.CursorUpdate{CursorId: "c1", Capabilities: acp.PatchNull[acp.CursorCapabilities]()}}, `{"sessionUpdate":"cursor_update","cursorId":"c1","capabilities":null}`)
+
 	// Updates this package does not model reach the client as they came.
 	for _, unknown := range []string{
-		`{"sessionUpdate":"cursor_update","cursorId":"c1"}`,
 		`{"sessionUpdate":"terminal_update","terminalId":"term-1","command":"go test ./...","cwd":"/work"}`,
 		`{"sessionUpdate":"_example.org/progress","done":9007199254740993,"of":[1,2]}`,
 	} {
@@ -1112,7 +1122,7 @@ func TestElicitationsOnTheWire(t *testing.T) {
 
 	// An elicitation belongs to a session or to a request of the client,
 	// whose ID travels as the client wrote it.
-	for _, id := range []string{`7`, `"login-1"`, `9007199254740993`} {
+	for _, id := range []string{`7`, `"login-1"`, `9007199254740991`, `"9007199254740993"`} {
 		scoped := wireForm(t, "CreateElicitationRequest", acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{Message: "Token?", Request: &acp.ElicitationRequestScope{RequestId: json.RawMessage(id)}}},
 			`{"mode":"form","message":"Token?","requestId":`+id+`,"requestedSchema":{"type":"object","properties":{}}}`)
 		if scoped.SessionId() != "" || scoped.Form.Session != nil || string(scoped.Form.Request.RequestId) != id {

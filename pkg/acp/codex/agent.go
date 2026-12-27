@@ -33,6 +33,7 @@ type Agent struct {
 	sessions map[acp.SessionId]*session
 
 	initMu        sync.Mutex
+	authUpdateMu  sync.Mutex
 	initialized   bool
 	defaultModel  string
 	defaultEffort string
@@ -88,6 +89,13 @@ func (a *Agent) lookup(id acp.SessionId) *session {
 }
 
 func (a *Agent) handleGlobalNotification(threadID, method string, params json.RawMessage) {
+	if method == "account/updated" {
+		if client, ok := a.connection().(acp.AuthStatusNotifier); ok {
+			// The RPC reader must stay free to receive the account/read reply.
+			go a.publishAuthStatus(client)
+		}
+		return
+	}
 	// Account-scoped: no threadId, so warn on every live session.
 	if method == "account/rateLimits/updated" {
 		note := rateLimitNote(params)
@@ -102,9 +110,19 @@ func (a *Agent) handleGlobalNotification(threadID, method string, params json.Ra
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			for _, id := range ids {
-				_ = notifyClient(ctx, conn, id, acp.UpdateAgentMessageText(note))
+				_ = notifyClient(ctx, conn, id, acp.UpdateNotice(acp.NoticeSeverityWarning, "Codex usage limit", strings.TrimSpace(note)))
 			}
 		}()
+		return
+	}
+	if method == "mcpServer/startupStatus/updated" {
+		var status struct{ Name, Status string }
+		if json.Unmarshal(params, &status) == nil && status.Status == "failed" && status.Name != "" {
+			id := acp.SessionId(threadID)
+			if conn := a.sessionConnection(id); conn != nil {
+				go a.reportMCPFailures(context.Background(), conn, id, 0)
+			}
+		}
 		return
 	}
 	if method != "thread/name/updated" {
@@ -142,6 +160,11 @@ func (a *Agent) loadModels(ctx context.Context) {
 		cursor = resp.NextCursor
 	}
 	a.models = modelsFromCodex(all)
+	if slices.ContainsFunc(a.models, func(m modelEntry) bool { return len(m.SpeedTiers) > 0 }) {
+		if r, err := a.codex.configRead(ctx, configReadParams{}); err == nil {
+			filterSpeedTiers(a.models, r.Config)
+		}
+	}
 }
 
 // resumeModelProvider returns the currently configured provider so resumed
@@ -182,11 +205,14 @@ func (a *Agent) Initialize(ctx context.Context, req acp.InitializeRequest) (acp.
 			Version: "0.1.0",
 		},
 		Capabilities: &acp.AgentCapabilities{
+			Auth: &acp.AgentAuthCapabilities{Status: &acp.Capability{}},
 			Session: &acp.SessionCapabilities{
 				Prompt: &acp.PromptCapabilities{
 					Image:           &acp.Capability{},
 					EmbeddedContext: &acp.Capability{},
 				},
+				Options:               &acp.Capability{},
+				Title:                 &acp.Capability{},
 				Mcp:                   &acp.McpCapabilities{Http: &acp.Capability{}},
 				AdditionalDirectories: &acp.Capability{},
 				Fork:                  &acp.Capability{},
@@ -232,19 +258,16 @@ func (a *Agent) NewSession(ctx context.Context, params acp.NewSessionRequest) (a
 		return acp.NewSessionResponse{}, err
 	}
 
-	s := a.registerSession(acp.SessionId(resp.Thread.ID), cwd, resp.Model, derefEffort(resp.ReasoningEffort), defaultCollaborationMode, additional)
-	s.mu.Lock()
+	s := a.prepareSession(acp.SessionId(resp.Thread.ID), cwd, resp.Model, derefEffort(resp.ReasoningEffort), defaultCollaborationMode, additional)
 	s.unprompted = true
-	s.mu.Unlock()
-	// A new thread has used no tokens yet.
-	a.codex.setThreadTokenTotal(string(s.id), tokenBreakdown{})
-	if err := a.sendAvailableCommands(ctx, s.id); err != nil {
+	s.speed = initialSpeed(resp.ServiceTier)
+	options, err := a.configureSession(ctx, s, params.ConfigOptions)
+	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	return acp.NewSessionResponse{
-		SessionId:     s.id,
-		ConfigOptions: s.configOptions(a.models),
-	}, nil
+	a.storeSession(ctx, s, mcpVersion)
+	a.codex.setThreadTokenTotal(string(s.id), tokenBreakdown{})
+	return acp.NewSessionResponse{SessionId: s.id, ConfigOptions: options, AvailableCommands: availableCommands()}, nil
 }
 
 // awaitMCPStartup honors the experimental _meta.mcpStartupAwaitTimeoutMs: a
@@ -270,7 +293,7 @@ func (a *Agent) awaitMCPStartup(ctx context.Context, threadID string, meta acp.M
 	return nil
 }
 
-func (a *Agent) registerSession(id acp.SessionId, cwd, model, effort, collaborationMode string, additionalDirectories []string) *session {
+func (a *Agent) prepareSession(id acp.SessionId, cwd, model, effort, collaborationMode string, additionalDirectories []string) *session {
 	if model == "" {
 		model = a.defaultModel
 	}
@@ -281,43 +304,56 @@ func (a *Agent) registerSession(id acp.SessionId, cwd, model, effort, collaborat
 	s := newSession(id, model, effort, additionalDirectories)
 	s.collaborationMode = collaborationMode
 	s.cwd = cwd
+	return s
+}
+
+func (a *Agent) storeSession(ctx context.Context, s *session, mcpVersion uint64) {
 	a.mu.Lock()
-	old := a.sessions[id]
+	old := a.sessions[s.id]
+	a.sessions[s.id] = s
+	a.mu.Unlock()
 	if old != nil && old != s {
 		old.markClosed()
 	}
-	a.sessions[id] = s
-	a.mu.Unlock()
-	return s
+	if conn := a.connection(); conn != nil {
+		a.reportMCPFailures(ctx, conn, s.id, mcpVersion)
+	}
 }
 
-func (a *Agent) registerResumedSession(id acp.SessionId, cwd string, resp threadResumeResponse, materialized bool, additionalDirectories []string) *session {
-	model, effort := resp.Model, derefEffort(resp.ReasoningEffort)
-	mode := resumedCollaborationMode(resp.CollaborationMode)
-	if !materialized {
-		// The thread/read fallback reuses the running thread, but omits
-		// collaboration mode and may not reflect model/effort selections that
-		// will be applied on the next turn. Preserve the local configuration.
-		if old := a.lookup(id); old != nil {
-			old.mu.Lock()
-			model, effort = old.modelID, old.effort
-			mode = old.collaborationMode
-			old.mu.Unlock()
-		}
+// Startup notifications can arrive before thread/start has returned the
+// thread ID. Drain those failures on registration, and later ones as they
+// arrive. The app-server can include credentials in the error text.
+func (a *Agent) reportMCPFailures(ctx context.Context, conn acp.ClientConnection, id acp.SessionId, after uint64) {
+	for _, name := range a.codex.takeMCPFailures(string(id), after) {
+		_ = acp.Notify(ctx, conn, id, acp.MCPUnavailable(name))
 	}
-	s := a.registerSession(id, cwd, model, effort, mode, additionalDirectories)
-	s.mu.Lock()
+}
+
+func (a *Agent) prepareResumedSession(id acp.SessionId, cwd string, resp threadResumeResponse, materialized bool, additional []string) *session {
+	s := a.prepareSession(id, cwd, resp.Model, derefEffort(resp.ReasoningEffort), resumedCollaborationMode(resp.CollaborationMode), additional)
 	s.unprompted = !materialized
-	s.mu.Unlock()
+	s.speed = initialSpeed(resp.ServiceTier)
+	if old := a.lookup(id); old != nil {
+		old.mu.Lock()
+		// Policy, model and speed choices take effect on the next turn.
+		// A read of the rollout can still show the previous turn's model.
+		s.mode, s.modelID, s.effort, s.speed = old.mode, old.modelID, old.effort, old.speed
+		if !materialized {
+			s.collaborationMode = old.collaborationMode
+		}
+		old.mu.Unlock()
+	}
 	return s
 }
 
-func (a *Agent) sendAvailableCommands(ctx context.Context, id acp.SessionId) error {
-	conn := a.connection()
-	if conn == nil {
-		return nil
+func (a *Agent) configureSession(ctx context.Context, s *session, initial []acp.InitialSessionConfigOption) ([]acp.SessionConfigOption, error) {
+	options, err := acp.ApplyInitialConfig(s.id, initial, s.configOptions(a.models), func(r acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+		return a.setConfig(ctx, s, r)
+	})
+	if err == nil {
+		err = ctx.Err()
 	}
-	return notifyClient(ctx, conn, id, acp.UpdateAvailableCommands(availableCommands()))
+	return options, err
 }
 
 func availableCommands() []acp.AvailableCommand {
@@ -516,13 +552,18 @@ func (a *Agent) interruptSession(ctx context.Context, s *session) {
 }
 
 func (a *Agent) SetSessionConfigOption(ctx context.Context, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	if params.ValueId == nil {
-		return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("only value-id config options supported")
-	}
-	v := params.ValueId
-	s := a.lookup(v.SessionId)
+	id, _ := params.Target()
+	s := a.lookup(id)
 	if s == nil {
-		return acp.SetSessionConfigOptionResponse{}, acp.SessionNotFound(v.SessionId)
+		return acp.SetSessionConfigOptionResponse{}, acp.SessionNotFound(id)
+	}
+	return a.setConfig(ctx, s, params)
+}
+
+func (a *Agent) setConfig(ctx context.Context, s *session, params acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
+	v := params.ValueId
+	if v == nil {
+		return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams("expected a value id")
 	}
 	value := string(v.Value)
 	before := s.configOptions(a.models)
@@ -534,8 +575,19 @@ func (a *Agent) SetSessionConfigOption(ctx context.Context, params acp.SetSessio
 	s.mu.Unlock()
 
 	switch v.ConfigId {
+	case speedConfigID:
+		if !findModel(a.models, modelID).supportsSpeed(value) {
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams("speed unavailable for selected model")
+		}
+		s.mu.Lock()
+		s.speed = value
+		s.mu.Unlock()
+		return a.configChanged(ctx, s, before)
 	case modelConfigID:
 		m := findModel(a.models, value)
+		if m == nil && value == modelID {
+			return acp.SetSessionConfigOptionResponse{ConfigOptions: before}, nil
+		}
 		if m == nil {
 			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams(fmt.Sprintf("unknown model %q", value))
 		}
@@ -546,7 +598,7 @@ func (a *Agent) SetSessionConfigOption(ctx context.Context, params acp.SetSessio
 	case effortConfigID:
 		m := findModel(a.models, modelID)
 		if m == nil || !acp.IsValidEffort(m.EffortLevels, value) {
-			return acp.SetSessionConfigOptionResponse{}, fmt.Errorf("effort %q invalid for model %s", value, modelID)
+			return acp.SetSessionConfigOptionResponse{}, acp.NewInvalidParams("invalid effort for the selected model")
 		}
 		effort = value
 	case collaborationModeConfigID:
@@ -574,6 +626,9 @@ func (a *Agent) SetSessionConfigOption(ctx context.Context, params acp.SetSessio
 		}
 	}
 	s.mu.Lock()
+	if s.modelID != modelID && s.speed != "" && !findModel(a.models, modelID).supportsSpeed(s.speed) {
+		s.speed = "off"
+	}
 	s.modelID = modelID
 	s.effort = effort
 	s.collaborationMode = collaborationMode
@@ -738,17 +793,44 @@ func (a *Agent) ResumeSession(ctx context.Context, params acp.ResumeSessionReque
 	} else if err := a.awaitMCPStartup(ctx, string(params.SessionId), params.Meta, params.McpServers, mcpVersion); err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
-	s := a.registerResumedSession(params.SessionId, cwd, resp, materialized, additional)
-	if err := a.sendAvailableCommands(ctx, s.id); err != nil {
+	s := a.prepareResumedSession(params.SessionId, cwd, resp, materialized, additional)
+	options, err := a.configureSession(ctx, s, params.ConfigOptions)
+	if err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
+	var point string
 	if replay {
 		outputs := rolloutCommandOutputs(string(params.SessionId), threadPath(thread))
 		if err := streamThreadHistory(ctx, a.connection(), s.id, s.cwd, thread.Turns, outputs); err != nil {
 			return acp.ResumeSessionResponse{}, fmt.Errorf("send session history: %w", err)
 		}
+		if len(thread.Turns) > 0 {
+			point = thread.Turns[len(thread.Turns)-1].ID
+		}
 	}
-	return acp.ResumeSessionResponse{ConfigOptions: s.configOptions(a.models)}, nil
+	if thread.Name != "" && a.connection() != nil {
+		if err := notifyClient(ctx, a.connection(), s.id, sessionTitleUpdate(thread.Name)); err != nil {
+			return acp.ResumeSessionResponse{}, err
+		}
+	}
+	a.storeSession(ctx, s, mcpVersion)
+	return acp.ResumeSessionResponse{ConfigOptions: options, AvailableCommands: availableCommands(), ForkPoint: point}, nil
+}
+
+func (a *Agent) ResolveForkCursor(ctx context.Context, id acp.SessionId, _ string, cursor string) (string, error) {
+	history, err := a.codex.threadReadWithHistory(ctx, string(id))
+	if err != nil {
+		if isUnknownThreadError(err) {
+			return "", acp.SessionNotFound(id)
+		}
+		return "", err
+	}
+	for _, turn := range history.Thread.Turns {
+		if turn.ID != "" && acp.ForkCursorID(id, turn.ID) == cursor {
+			return turn.ID, nil
+		}
+	}
+	return "", nil
 }
 
 func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) (acp.ForkSessionResponse, error) {
@@ -763,13 +845,14 @@ func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) 
 	mcpVersion := a.codex.currentMCPStartupVersion()
 	unprompted := false
 	resp, err := a.codex.threadFork(ctx, threadForkParams{
+		LastTurnID:    params.ForkPoint,
 		ThreadID:      string(params.SessionId),
 		ExcludeTurns:  true,
 		Cwd:           cwd,
 		ModelProvider: a.resumeModelProvider(ctx),
 		Config:        sessionConfig(cwd, additional, servers),
 	})
-	if err != nil && isMissingRolloutError(err) {
+	if err != nil && params.ForkPoint == "" && isMissingRolloutError(err) {
 		if source := a.lookup(params.SessionId); source != nil {
 			source.mu.Lock()
 			empty, model, effort := source.unprompted && !source.closed, source.modelID, source.effort
@@ -792,6 +875,9 @@ func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) 
 		}
 	}
 	if err != nil {
+		if params.ForkPoint != "" && strings.Contains(strings.ToLower(err.Error()), "turn") {
+			return acp.ForkSessionResponse{}, acp.NewInvalidParams("fork point is unavailable")
+		}
 		if isUnknownThreadError(err) {
 			return acp.ForkSessionResponse{}, acp.SessionNotFound(params.SessionId)
 		}
@@ -804,13 +890,15 @@ func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) 
 		return acp.ForkSessionResponse{}, err
 	}
 
-	s := a.registerSession(acp.SessionId(resp.Thread.ID), cwd, resp.Model, derefEffort(resp.ReasoningEffort), defaultCollaborationMode, additional)
+	s := a.prepareSession(acp.SessionId(resp.Thread.ID), cwd, resp.Model, derefEffort(resp.ReasoningEffort), defaultCollaborationMode, additional)
 	s.mu.Lock()
+	s.speed = initialSpeed(resp.ServiceTier)
 	s.unprompted = unprompted
 	s.mu.Unlock()
 	if source := a.lookup(params.SessionId); source != nil {
 		source.mu.Lock()
 		mode, collaborationMode := source.mode, source.collaborationMode
+		s.speed = source.speed
 		source.mu.Unlock()
 		s.mu.Lock()
 		s.mode = mode
@@ -823,13 +911,12 @@ func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) 
 			s.mu.Unlock()
 		}
 	}
-	if err := a.sendAvailableCommands(ctx, s.id); err != nil {
+	options, err := a.configureSession(ctx, s, params.ConfigOptions)
+	if err != nil {
 		return acp.ForkSessionResponse{}, err
 	}
-	return acp.ForkSessionResponse{
-		SessionId:     s.id,
-		ConfigOptions: s.configOptions(a.models),
-	}, nil
+	a.storeSession(ctx, s, mcpVersion)
+	return acp.ForkSessionResponse{SessionId: s.id, ConfigOptions: options, AvailableCommands: availableCommands()}, nil
 }
 
 func threadPath(t threadInfo) string {
@@ -837,4 +924,74 @@ func threadPath(t threadInfo) string {
 		return *t.Path
 	}
 	return ""
+}
+
+func initialSpeed(tier string) string {
+	if speed := speedTier(tier); speed != "off" {
+		return speed
+	}
+	return ""
+}
+
+// SessionOptions only reads metadata. In particular thread/resume would take
+// the writer lease away from another client and change session/list.
+func (a *Agent) SessionOptions(ctx context.Context, p acp.SessionOptionsRequest) (acp.SessionOptionsResponse, error) {
+	var result acp.SessionOptionsResponse
+	cwd, dirs, err := acp.NormalizeSessionRoots(p.Cwd, p.AdditionalDirectories)
+	if err != nil {
+		return result, err
+	}
+	result.AvailableCommands = availableCommands()
+	var thread threadInfo
+	if p.SessionId != nil {
+		if s := a.lookup(*p.SessionId); s != nil {
+			result.ConfigOptions = s.configOptions(a.models)
+			return result, nil
+		}
+		read, err := a.codex.threadRead(ctx, threadReadParams{ThreadID: string(*p.SessionId)})
+		if err != nil {
+			if isUnknownThreadError(err) {
+				return result, acp.SessionNotFound(*p.SessionId)
+			}
+			return result, err
+		}
+		thread = read.Thread
+		if thread.ID == "" {
+			return result, acp.SessionNotFound(*p.SessionId)
+		}
+	}
+	config, err := a.codex.configRead(ctx, configReadParams{Cwd: cwd})
+	if err != nil && ctx.Err() != nil {
+		return result, ctx.Err()
+	}
+	model, effort := a.defaultModel, a.defaultEffort
+	if model == "" || model == "default" {
+		model, _ = config.Config["model"].(string)
+	}
+	if effort == "" || effort == "default" {
+		effort, _ = config.Config["model_reasoning_effort"].(string)
+	}
+	if thread.Model != "" {
+		model = thread.Model
+		effort = derefEffort(thread.ReasoningEffort)
+	}
+	s := a.prepareSession("", cwd, model, effort, defaultCollaborationMode, dirs)
+	tier, _ := config.Config["service_tier"].(string)
+	s.speed = initialSpeed(tier)
+	result.ConfigOptions = s.configOptions(a.models)
+	return result, nil
+}
+
+func (a *Agent) SetSessionTitle(ctx context.Context, p acp.SetSessionTitleRequest) (acp.SetSessionTitleResponse, error) {
+	title, err := acp.NormalizeSessionTitle(p.Title)
+	if err != nil {
+		return acp.SetSessionTitleResponse{}, err
+	}
+	if err := a.codex.threadSetName(ctx, threadSetNameParams{ThreadID: string(p.SessionId), Name: title}); err != nil {
+		if isUnknownThreadError(err) {
+			return acp.SetSessionTitleResponse{}, acp.SessionNotFound(p.SessionId)
+		}
+		return acp.SetSessionTitleResponse{}, fmt.Errorf("thread/name/set: %w", err)
+	}
+	return acp.SetSessionTitleResponse{Title: title}, nil
 }

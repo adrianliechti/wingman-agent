@@ -23,6 +23,8 @@ gateway is `http://localhost:4242`.
 
 Use the model and effort controls offered by your ACP client, or pass
 `--model ID` and `--effort LEVEL` at startup. Available choices come from the CLI.
+The Fast mode switch appears for models that advertise support. Gateway
+launches restrict the list to the gateway catalog.
 
 Plan mode is supported. Approve the resulting plan in the client to continue
 with implementation. Task-list notifications are not forwarded as ACP plan
@@ -31,14 +33,19 @@ updates, so a client may show the plan as conversation text.
 Wingman disables Ultracode workflows and their keyword trigger, remote control,
 and the `ultrathink` effort override in both native and gateway launches. The
 client's model, effort, and mode controls remain authoritative. Gateway launches
-also restrict model choices to the gateway catalog and disable Claude's
-background telemetry and account-management commands.
+also disable Claude's background telemetry and account-management commands.
+
+## History
+
+Renaming a saved session updates its Claude Code transcript. A fork from a
+retained cursor resumes the source up to the corresponding saved message.
+The CLI creates the fork's own history when you start working in it.
 
 ## Troubleshooting
 
 If authentication fails, check the CLI's login and inherited provider environment
 variables. A stalled or terminated Claude process can require reconnecting the
-client. Cancelling a turn ends its unfinished tool calls; background subagents
+client. Cancelling a turn ends its unfinished tool calls. Background subagents
 can continue while the CLI remains running.
 
 See the [ACP setup guide](../README.md) for client configuration and compatibility.
