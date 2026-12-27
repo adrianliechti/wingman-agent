@@ -12,8 +12,11 @@ It supports Linux amd64 and arm64.
 docker build -f docker/slim/Dockerfile -t wingman-agent:slim .
 docker run --rm -i \
   -v "$PWD:/workspace" \
-  -e OPENAI_API_KEY wingman-agent:slim acp
+  -e WINGMAN_SANDBOX=off -e OPENAI_API_KEY wingman-agent:slim acp
 ```
+
+The container isolates the commands. Wingman's own [sandbox](../docs/sessions.md)
+needs `bwrap`, which is not in the image and which Docker blocks by default.
 
 Set `OPENAI_API_KEY` in the host environment first, or pass your other provider
 settings with `-e`. The command above serves ACP over stdio. Without a command
