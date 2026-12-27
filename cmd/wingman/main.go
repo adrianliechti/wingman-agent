@@ -47,7 +47,6 @@ func command() cli.Command {
 			extractCommand(),
 			serverCommand(),
 			hostCommand(),
-			relayCommand(),
 			worktreeCommand(),
 		},
 		ValidateArgs: func(args cli.Args) error {

@@ -24,11 +24,7 @@ The runtime can select a worker UID/GID with `--user` or Kubernetes security
 settings. Make sure that identity can write to the workspace and its home
 directory. Language runtimes and project dependencies must be supplied separately.
 
-## Relay
-
-The relay image runs `wingman relay` for remote browser access. See
-[remote web access](../docs/remote-control.md#run-the-relay-in-docker) for its
-build, HTTPS gateway, and token setup.
+## Build and publish
 
 With Task installed, `task image:build` builds all image directories locally.
 `task image:publish` publishes them to the configured image repository.
