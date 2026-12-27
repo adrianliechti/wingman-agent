@@ -41,8 +41,8 @@ join with `--client`.
 
 ## Work there
 
-**In the desktop app,** the agent selection lists the agents of every
-device that is online. Choose one and a folder there. The window then shows that
+**In the desktop app,** the agent selection lists your other devices that are
+online. Choose one, an agent and a folder there. The window then shows that
 device's sessions, files, changes and terminals.
 
 **In the terminal,** `/harness` switches to another agent, here or elsewhere. You

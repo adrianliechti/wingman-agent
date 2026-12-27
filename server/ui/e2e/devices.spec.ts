@@ -48,15 +48,58 @@ test("joins another device and works there", async ({ page }) => {
 	await shot(page, "settings");
 	await settings.getByRole("button", { name: "Close settings" }).click();
 
-	// Choose an agent that runs at home.
+	// Other devices open their agents beside the menu; those that are offline are left out.
+	await page.route("**/api/devices", async (route) => {
+		const response = await route.fetch();
+		const body = await response.json();
+		const agents = ["wingman", "claude", "codex", "pi"].map((id) => ({
+			id,
+			name: id[0].toUpperCase() + id.slice(1),
+		}));
+		for (const name of ["attic", "garage", "studio"])
+			body.devices.push({
+				id: name,
+				name,
+				kind: "computer",
+				online: name !== "garage",
+				agents: name === "garage" ? [] : agents,
+			});
+		await route.fulfill({ response, json: body });
+	});
 	await harness.click();
-	await page
-		.getByRole("menuitemradio", { name: "Wingman on home", exact: true })
-		.hover();
+	const menu = page.getByRole("menu", { name: "Harness", exact: true });
+	const others = menu.getByRole("group", { name: "Other devices" });
+	await expect(others.getByRole("menuitem")).toHaveText([
+		"home",
+		"attic",
+		"studio",
+	]);
+	await others.getByRole("menuitem", { name: "attic" }).hover();
+	const attic = page.getByRole("menu", { name: "Harness on attic" });
+	await expect(attic.getByRole("menuitemradio")).toHaveCount(4);
+	await expect(menu.getByText("Unattended", { exact: true })).toBeInViewport();
 	await shot(page, "picker");
-	await page
-		.getByRole("menuitemradio", { name: "Wingman on home", exact: true })
-		.click();
+	await menu.getByRole("menuitemradio").first().hover();
+	await expect(attic).toHaveCount(0);
+
+	// The keyboard goes there and back.
+	const home = others.getByRole("menuitem", { name: "home" });
+	const atHome = page.getByRole("menuitemradio", {
+		name: "Wingman on home",
+		exact: true,
+	});
+	await home.focus();
+	await page.keyboard.press("ArrowRight");
+	await expect(atHome).toBeFocused();
+	await page.keyboard.press("ArrowLeft");
+	await expect(home).toBeFocused();
+	await expect(atHome).toHaveCount(0);
+
+	// Choose an agent that runs at home.
+	await home.click();
+	await atHome.click();
+	await expect(menu).toHaveCount(0);
+	await page.unroute("**/api/devices");
 	await expect(harness).toHaveAccessibleName("Harness: Wingman on home");
 
 	// Its folders are at home as well.
@@ -99,6 +142,11 @@ test("joins another device and works there", async ({ page }) => {
 	await shot(page, "sessions");
 
 	await harness.click();
+	await menu
+		.getByRole("group", { name: "Devices", exact: true })
+		.getByRole("menuitem", { name: "This device" })
+		.click();
+	await shot(page, "picker-remote");
 	await page
 		.getByRole("menuitemradio", { name: "Wingman on this device" })
 		.click();
