@@ -36,7 +36,7 @@ func joinRelay(ctx context.Context, cmd *cli.Command) error {
 	}
 	fmt.Fprintf(cmd.Writer, "Joined as %s.\n", joined.Name)
 	if role == device.Control {
-		fmt.Fprintln(cmd.Writer, "Your other computers can use this one while the desktop app or 'wingman host' runs on it.")
+		fmt.Fprintln(cmd.Writer, "Your other devices can use this one while the desktop app or 'wingman host' runs on it.")
 	}
 	if len(joined.Group.Devices()) == 1 {
 		fmt.Fprintln(cmd.Writer, "It is the first one with this password. Join the others in the same way.")
@@ -81,7 +81,7 @@ func listDevices(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	defer client.Close()
-	list, offline := server.ListEnvironments(ctx, client)
+	list, offline := server.ListDevices(ctx, client)
 	if errors.Is(offline, device.ErrRemoved) {
 		return offline
 	}
@@ -122,7 +122,7 @@ func reachDevice(ctx context.Context, client *device.Client, name string) (devic
 		return "", err
 	}
 	if id == d.ID {
-		return "", errors.New("that is this computer")
+		return "", errors.New("that is this device")
 	}
 	if !slices.Contains(online, id) {
 		return "", fmt.Errorf("%s is offline; run 'wingman host' or the desktop app there", d.NameOf(id))
@@ -204,7 +204,7 @@ func forgetGroup(cmd *cli.Command, err error) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(cmd.Writer, "This computer left, and its key is deleted.")
+	fmt.Fprintln(cmd.Writer, "This device left, and its key is deleted.")
 	return nil
 }
 

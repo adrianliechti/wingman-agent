@@ -119,7 +119,7 @@ func (d *Device) claimHost(ctx context.Context, status func(error)) (func(), err
 // of this device serves.
 func (d *Device) Serve(ctx context.Context, handler http.Handler, status func(error)) error {
 	if role, _ := d.Group.Role(d.ID); role == ClientOnly {
-		return errors.New("this computer joined as a client, so others cannot use it")
+		return errors.New("this device joined as a client, so others cannot use it")
 	}
 	release, err := d.claimHost(ctx, status)
 	if err != nil || release == nil {

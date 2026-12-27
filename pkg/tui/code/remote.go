@@ -111,7 +111,7 @@ func (a *App) showAgentPicker(back bool) {
 			items := make([]PopupItem, 0, len(choices))
 			for _, choice := range choices {
 				items = append(items, PopupItem{
-					ID: choice.ID, Label: choice.Name, Detail: cmp.Or(choice.Computer, "this computer"),
+					ID: choice.ID, Label: choice.Name, Detail: cmp.Or(choice.Computer, "this device"),
 					Keywords: choice.ID, Checked: strings.EqualFold(choice.ID, a.agent.Name()),
 				})
 			}

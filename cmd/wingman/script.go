@@ -155,7 +155,7 @@ func runExec(ctx context.Context, cmd *cli.Command) (err error) {
 	defer leave("")
 	opts.WorkDir = wd
 	if _, ok := parseRemoteName(opts.Agent); ok && (cmd.String("cd") != "" || opts.Worktree != "") {
-		return errors.New("--cd and --worktree are for this computer; use --agent NAME@COMPUTER:FOLDER")
+		return errors.New("--cd and --worktree are for this device; use --agent NAME@DEVICE:FOLDER")
 	}
 	host, err := newAgentHost(ctx, wd, opts.Agent, opts.SessionID)
 	if err != nil {

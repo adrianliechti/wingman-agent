@@ -118,11 +118,11 @@ func TestAgentOfAnotherComputer(t *testing.T) {
 		t.Fatalf("%q %v", out, err)
 	}
 	for want, args := range map[string][]string{
-		"no environment":      {"--agent", "wingman@nowhere", "hello"},
-		`no agent "claude"`:   {"--agent", "claude@home", "hello"},
-		"this computer":       {"--agent", "wingman@office", "hello"},
-		"no such file":        {"--agent", "wingman@home:~/missing", "hello"},
-		"for this computer; ": {"--agent", "wingman@home", "--cd", folder, "hello"},
+		"no device":         {"--agent", "wingman@nowhere", "hello"},
+		`no agent "claude"`: {"--agent", "claude@home", "hello"},
+		"this device":       {"--agent", "wingman@office", "hello"},
+		"no such file":      {"--agent", "wingman@home:~/missing", "hello"},
+		"for this device; ": {"--agent", "wingman@home", "--cd", folder, "hello"},
 	} {
 		if _, err := run(args...); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v", args, err)

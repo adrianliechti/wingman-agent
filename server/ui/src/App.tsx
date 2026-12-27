@@ -1150,7 +1150,7 @@ export default function App({
 
 	const openBrowser = async () => {
 		if (device) {
-			toast({ title: "The browser works only with sessions on this computer" });
+			toast({ title: "The browser works only with sessions on this device" });
 			return;
 		}
 		try {
@@ -2084,7 +2084,7 @@ export default function App({
 						disabled={workspaceSwitching}
 						onClick={() => requestFolderChange(null, "wingman", "")}
 					>
-						This computer
+						This device
 					</button>
 				</div>
 			)}

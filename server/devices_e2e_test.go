@@ -15,7 +15,7 @@ import (
 )
 
 // Two desktop servers that share only a relay; the browser sits at the office.
-func TestWebUIE2EEnvironments(t *testing.T) {
+func TestWebUIE2EDevices(t *testing.T) {
 	if dir := os.Getenv("E2E_STATIC_DIR"); dir != "" {
 		previous := StaticFS
 		StaticFS = os.DirFS(dir)
@@ -41,7 +41,7 @@ func TestWebUIE2EEnvironments(t *testing.T) {
 	}
 
 	office := newDeviceSite(t)
-	cmd := exec.CommandContext(t.Context(), "npx", "playwright", "test", "e2e/environments.spec.ts", "--config", "playwright.config.ts")
+	cmd := exec.CommandContext(t.Context(), "npx", "playwright", "test", "e2e/devices.spec.ts", "--config", "playwright.config.ts")
 	cmd.Dir = "ui"
 	cmd.Env = append(os.Environ(),
 		"E2E_BASE_URL="+office.web.URL,

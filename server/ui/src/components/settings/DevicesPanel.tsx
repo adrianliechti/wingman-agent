@@ -22,14 +22,14 @@ export default function DevicesPanel() {
 	const [password, setPassword] = useState("");
 	return (
 		<>
-			<h3 className="font-semibold">Environments</h3>
+			<h3 className="font-semibold">Devices</h3>
 			{error && !data ? (
 				<p role="alert" className="mt-3 text-danger">
 					{error.message}
 				</p>
 			) : !data ? (
 				<p role="status" className="mt-3 text-fg-dim">
-					Loading environments…
+					Loading devices…
 				</p>
 			) : data.joined ? (
 				<Joined state={data} password={password} />
@@ -98,8 +98,9 @@ function Join({
 	return (
 		<form onSubmit={submit}>
 			<p className="mt-1 text-[13px] leading-5 text-fg-dim">
-				Run agents on your other computers and containers from here, and on this
-				computer from there. Join each of them with the same relay and password.
+				Run agents on your other devices, such as computers and containers, from
+				here, and on this one from there. Join each of them with the same relay
+				and password.
 			</p>
 			<Field label="Relay">
 				<input
@@ -115,8 +116,8 @@ function Join({
 				label="Password"
 				note={
 					made
-						? "Save it now. You need it on your other computers, and Wingman does not keep it."
-						: "Generate one on your first computer and use it on the others."
+						? "Save it now. You need it on your other devices, and Wingman does not keep it."
+						: "Generate one on your first device and use it on the others."
 				}
 			>
 				<input
@@ -144,7 +145,7 @@ function Join({
 					</button>
 				)}
 			</Field>
-			<Field label="Name of this computer">
+			<Field label="Name of this device">
 				<input
 					type="text"
 					required
@@ -156,7 +157,7 @@ function Join({
 			</Field>
 			<label className="mt-4 flex items-center justify-between gap-3">
 				<span className="min-w-0">
-					<span className="block">Let my other computers use this one</span>
+					<span className="block">Let my other devices use this one</span>
 					<span className="mt-1 block text-[13px] leading-5 text-fg-dim">
 						They can run commands and change files here. Wingman then keeps
 						running when you close its windows.
@@ -165,7 +166,7 @@ function Join({
 				<input
 					type="checkbox"
 					role="switch"
-					aria-label="Let my other computers use this one"
+					aria-label="Let my other devices use this one"
 					checked={shared}
 					onChange={(e) => setShared(e.target.checked)}
 					className="settings-switch"
@@ -208,8 +209,8 @@ function Joined({ state, password }: { state: Devices; password: string }) {
 			<p className="mt-1 text-[13px] leading-5 text-fg-dim">
 				Joined {state.relay?.replace(/^https?:\/\//, "")} as {state.name}.{" "}
 				{state.client
-					? "Your other computers cannot use this one."
-					: "Your other computers can use this one, also when no window is open."}
+					? "Your other devices cannot use this one."
+					: "Your other devices can use this one, also when no window is open."}
 			</p>
 			{password && (
 				<div className="mt-4 rounded-lg border border-border bg-bg p-3">
@@ -220,7 +221,7 @@ function Joined({ state, password }: { state: Devices; password: string }) {
 						<CopyButton text={password} />
 					</div>
 					<p className="mt-1.5 text-[13px] leading-5 text-fg-dim">
-						Save this password now. You need it on your other computers, and
+						Save this password now. You need it on your other devices, and
 						Wingman does not keep it.
 					</p>
 				</div>
@@ -230,7 +231,7 @@ function Joined({ state, password }: { state: Devices; password: string }) {
 					{state.error}
 				</p>
 			)}
-			<ul aria-label="Your environments" className="mt-3">
+			<ul aria-label="Your devices" className="mt-3">
 				{state.devices.map((device) => (
 					<li
 						key={device.id}
@@ -241,7 +242,7 @@ function Joined({ state, password }: { state: Devices; password: string }) {
 								<span className="block truncate">
 									{device.name}
 									{device.this && (
-										<span className="text-fg-dim"> · this computer</span>
+										<span className="text-fg-dim"> · this device</span>
 									)}
 								</span>
 								<span className="mt-0.5 block text-[13px] leading-5 text-fg-dim">
@@ -254,7 +255,7 @@ function Joined({ state, password }: { state: Devices; password: string }) {
 									className={secondary}
 									aria-label={
 										device.this
-											? "Leave with this computer"
+											? "Leave with this device"
 											: `Remove ${device.name}`
 									}
 									onClick={() => setRemoving(device.id)}
@@ -271,7 +272,7 @@ function Joined({ state, password }: { state: Devices; password: string }) {
 			</ul>
 			{state.devices.length === 1 && (
 				<p className="mt-2 text-[13px] leading-5 text-fg-dim">
-					Join your other computers in the same way. Their agents then appear in
+					Join your other devices in the same way. Their agents then appear in
 					the harness menu of a new session.
 				</p>
 			)}
@@ -304,8 +305,8 @@ function Remove({ device, onClose }: { device: Device; onClose: () => void }) {
 		>
 			<p className="text-[13px] leading-5 text-fg-dim">
 				{device.this
-					? "Your other computers can no longer use this one, and it no longer sees them."
-					: "It loses access to your environments. If someone else has the password, use a new one on all of them."}
+					? "Your other devices can no longer use this one, and it no longer sees them."
+					: "It loses access to your devices. If someone else has the password, use a new one on all of them."}
 			</p>
 			<div className="mt-2 flex items-center gap-2">
 				{!device.this && (

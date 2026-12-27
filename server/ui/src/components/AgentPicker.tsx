@@ -110,7 +110,7 @@ export function AgentPicker({
 						aria-hidden="true"
 						className="truncate px-2 py-1 text-[11px] font-medium text-fg-dim"
 					>
-						{here ? here.name : others.length ? "This computer" : "Harness"}
+						{here ? here.name : others.length ? "This device" : "Harness"}
 					</div>
 					{agents.map((a) => (
 						<button
@@ -168,7 +168,7 @@ function DeviceAgents({
 	device: Device;
 	onSelect: (id: string, device: string) => void;
 }) {
-	const name = device.this ? "This computer" : device.name;
+	const name = device.this ? "This device" : device.name;
 	const usable = device.this || (device.online && !device.error);
 	return (
 		<div role="group" aria-label={`Harness on ${name}`}>
@@ -187,7 +187,7 @@ function DeviceAgents({
 						type="button"
 						role="menuitemradio"
 						aria-checked={false}
-						aria-label={`${formatAgentName(agent.id, agent.name)} on ${device.this ? "this computer" : name}`}
+						aria-label={`${formatAgentName(agent.id, agent.name)} on ${device.this ? "this device" : name}`}
 						key={agent.id}
 						className="picker-control flex w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left text-[12px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg"
 						onClick={() => onSelect(agent.id, device.this ? "" : device.id)}

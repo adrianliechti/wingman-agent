@@ -29,8 +29,8 @@ const (
 )
 
 var (
-	errNotJoined     = errors.New("this computer has not joined the others")
-	errUnknownDevice = errors.New("this computer is not one of yours")
+	errNotJoined     = errors.New("this device has not joined the others")
+	errUnknownDevice = errors.New("this device is not one of yours")
 )
 
 // devices connects a server to the user's other computers while this one
@@ -165,13 +165,13 @@ type devicesResponse struct {
 	Relay  string `json:"relay,omitempty"`
 	Name   string `json:"name"` // of this computer, or a suggestion for it
 	// Client says that the others cannot use this computer.
-	Client  bool          `json:"client,omitempty"`
-	Error   string        `json:"error,omitempty"` // why the others are out of reach
-	Devices []Environment `json:"devices"`
+	Client  bool     `json:"client,omitempty"`
+	Error   string   `json:"error,omitempty"` // why the others are out of reach
+	Devices []Device `json:"devices"`
 }
 
-// Environment is a device of the user: a computer, a container or its key.
-type Environment struct {
+// Device describes one of the user's devices: a computer, a container or its key.
+type Device struct {
 	ID       string       `json:"id"`
 	Name     string       `json:"name"`
 	Kind     string       `json:"kind"` // computer, client, worker or key
@@ -182,19 +182,19 @@ type Environment struct {
 	Error    string       `json:"error,omitempty"`
 }
 
-// ListEnvironments describes the user's devices, this one first. With an
+// ListDevices describes the user's devices, this one first. With an
 // error, who is online is not known.
-func ListEnvironments(ctx context.Context, client *device.Client) ([]Environment, error) {
+func ListDevices(ctx context.Context, client *device.Client) ([]Device, error) {
 	ctx, cancel := context.WithTimeout(ctx, deviceTimeout)
 	defer cancel()
 	self := client.Device()
 	online, offline := client.Online(ctx)
 	ids := self.Group.Devices()
-	list := make([]Environment, len(ids))
+	list := make([]Device, len(ids))
 	var calls sync.WaitGroup
 	for i, id := range ids {
 		role, _ := self.Group.Role(id)
-		list[i] = Environment{ID: string(id), Kind: deviceKind(role), This: id == self.ID, Online: slices.Contains(online, id), Agents: []AgentEntry{}}
+		list[i] = Device{ID: string(id), Kind: deviceKind(role), This: id == self.ID, Online: slices.Contains(online, id), Agents: []AgentEntry{}}
 		if entry := &list[i]; entry.This {
 			entry.Agents, _ = AvailableAgents()
 		} else if entry.Online {
@@ -219,7 +219,7 @@ func ListEnvironments(ctx context.Context, client *device.Client) ([]Environment
 	for i, id := range ids {
 		list[i].Name = self.NameOf(id) // which the exchange told
 	}
-	slices.SortFunc(list, func(a, b Environment) int {
+	slices.SortFunc(list, func(a, b Device) int {
 		if a.This != b.This {
 			if a.This {
 				return -1
@@ -234,12 +234,12 @@ func ListEnvironments(ctx context.Context, client *device.Client) ([]Environment
 func (d *devices) overview(ctx context.Context) devicesResponse {
 	link := d.current()
 	if link == nil {
-		return devicesResponse{Name: ComputerName(), Devices: []Environment{}}
+		return devicesResponse{Name: ComputerName(), Devices: []Device{}}
 	}
 	role, _ := link.device.Group.Role(link.device.ID)
 	result := devicesResponse{Joined: true, Relay: link.device.Relay(), Name: link.device.Name, Client: role == device.ClientOnly}
 	var err error
-	if result.Devices, err = ListEnvironments(ctx, link.client); err != nil {
+	if result.Devices, err = ListDevices(ctx, link.client); err != nil {
 		result.Error = err.Error()
 	}
 	link.mu.Lock()
@@ -381,7 +381,7 @@ func (s *Server) serveDeviceWindow(w http.ResponseWriter, r *http.Request, id de
 		}
 		proxy.ServeHTTP(w, r)
 	default:
-		http.Error(w, "not available for another computer", http.StatusNotFound)
+		http.Error(w, "not available for another device", http.StatusNotFound)
 	}
 }
 
@@ -478,7 +478,7 @@ func (d *devices) handleRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	response := d.overview(r.Context())
 	if untold != nil {
-		response.Error = "The relay was not told, so remove it on the other computers as well: " + untold.Error()
+		response.Error = "The relay was not told, so remove it on the other devices as well: " + untold.Error()
 	}
 	writeJSON(w, response)
 }

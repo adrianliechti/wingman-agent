@@ -18,7 +18,7 @@ import (
 )
 
 var (
-	ErrOffline  = errors.New("the environment is offline")
+	ErrOffline  = errors.New("the device is offline")
 	errReplaced = errors.New("another Wingman host of this device took over")
 	errRejected = errors.New("the relay refused this device")
 )

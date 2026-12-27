@@ -16,7 +16,7 @@ func hostCommand() *cli.Command {
 		Name:        "host",
 		Category:    "Services",
 		Usage:       "Run an Agent Host Protocol server for local projects",
-		Description: "On a computer that joined with 'wingman relay join', your other computers can use it too.",
+		Description: "On a device that joined with 'wingman relay join', your other devices can use it too.",
 		Flags: []cli.Flag{
 			cli.Option[portNumber]{Name: "port", Usage: "Listen on local port `N`. If the default is busy, use a free port", DefaultText: strconv.Itoa(server.DefaultHostPort)},
 			cli.StringFlag{Name: "token", Usage: "Require clients to supply `TOKEN`", EnvVar: "WINGMAN_HOST_TOKEN"},
@@ -46,15 +46,15 @@ func runHost(ctx context.Context, cmd *cli.Command) error {
 	remote.Go(func() {
 		err := d.Serve(ctx, host.DeviceHandler(), func(err error) {
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Your other computers cannot reach this one: %v\n", err)
+				fmt.Fprintf(os.Stderr, "Your other devices cannot reach this one: %v\n", err)
 				return
 			}
-			fmt.Fprintf(os.Stderr, "Your other computers can use this one as %s\n", d.Name)
+			fmt.Fprintf(os.Stderr, "Your other devices can use this one as %s\n", d.Name)
 		})
 		if err == nil {
 			return
 		}
-		fmt.Fprintf(os.Stderr, "Your other computers can no longer reach this one: %v\n", err)
+		fmt.Fprintf(os.Stderr, "Your other devices can no longer reach this one: %v\n", err)
 		if worker {
 			cancel(err)
 		}

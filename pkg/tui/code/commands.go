@@ -61,7 +61,7 @@ func (a *App) builtinCommands() []slashCommand {
 		{Name: "/export", Desc: "Export conversation as Markdown (optional file path)", Busy: true, Run: (*App).showExportPicker, RunArgs: (*App).exportTranscript},
 	}...)
 	if a.agents != nil {
-		cmds = append(cmds, slashCommand{Name: "/harness", Desc: "Switch to another agent, here or on another computer", Run: func(a *App) { a.showAgentPicker(false) }})
+		cmds = append(cmds, slashCommand{Name: "/harness", Desc: "Switch to another agent, here or on another device", Run: func(a *App) { a.showAgentPicker(false) }})
 	}
 	modes, _ := a.agent.Modes(a.sessionID)
 	for _, mode := range modes {

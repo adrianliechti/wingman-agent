@@ -29,10 +29,10 @@ import (
 const StateFile = "device.json"
 
 var (
-	ErrNoGroup = errors.New("this computer has not joined a relay; run 'wingman relay join'")
-	ErrRemoved = errors.New("this environment was removed, or its key has expired")
-	ErrServing = errors.New("another Wingman on this computer already accepts the others")
-	errInGroup = errors.New("this computer has already joined; take it out with 'wingman relay remove' first")
+	ErrNoGroup = errors.New("this device has not joined a relay; run 'wingman relay join'")
+	ErrRemoved = errors.New("this device was removed, or its key has expired")
+	ErrServing = errors.New("another Wingman on this device already accepts the others")
+	errInGroup = errors.New("this device has already joined; take it out with 'wingman relay remove' first")
 )
 
 type state struct {
@@ -289,11 +289,11 @@ func (d *Device) Find(name string) (ID, error) {
 	}
 	switch len(found) {
 	case 0:
-		return "", fmt.Errorf("no environment %q (see 'wingman relay list')", name)
+		return "", fmt.Errorf("no device %q (see 'wingman relay list')", name)
 	case 1:
 		return found[0], nil
 	}
-	return "", fmt.Errorf("%d environments are called %q; use the ID from 'wingman relay list'", len(found), name)
+	return "", fmt.Errorf("%d devices are called %q; use the ID from 'wingman relay list'", len(found), name)
 }
 
 // Remove takes a device out of the group. It needs the password, except for
@@ -319,7 +319,7 @@ func (d *Device) Remove(id ID, password string) error {
 func (d *Device) groupKey(password string) (ed25519.PrivateKey, error) {
 	key, err := groupKey(password)
 	if err == nil && idOf(key) != d.Group.ID() {
-		err = errors.New("this computer joined with another password")
+		err = errors.New("this device joined with another password")
 	}
 	return key, err
 }

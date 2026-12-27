@@ -50,7 +50,7 @@ func groupKey(password string) (ed25519.PrivateKey, error) {
 // It keeps the password nowhere, so a stolen device cannot add others.
 func Join(ctx context.Context, relay, password, name string, role Role) (*Device, error) {
 	if !role.controls() {
-		return nil, errors.New("a computer joins as control or client")
+		return nil, errors.New("a device joins as control or client")
 	}
 	root, err := groupKey(password)
 	if err != nil {

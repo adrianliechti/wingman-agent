@@ -18,7 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/server"
 )
 
-// remoteName is an agent of another computer: NAME@COMPUTER or NAME@COMPUTER:FOLDER.
+// remoteName is an agent of another computer: NAME@DEVICE or NAME@DEVICE:FOLDER.
 type remoteName struct{ agent, computer, folder string }
 
 func parseRemoteName(name string) (remoteName, bool) {
@@ -99,7 +99,7 @@ func listAgents(ctx context.Context) ([]codetui.AgentChoice, error) {
 		return choices, errors.Join(failed, err)
 	}
 	defer devices.Close()
-	list, err := server.ListEnvironments(ctx, devices)
+	list, err := server.ListDevices(ctx, devices)
 	for _, entry := range list {
 		if entry.This {
 			continue

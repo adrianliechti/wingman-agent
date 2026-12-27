@@ -54,7 +54,7 @@ func runTUI(ctx context.Context, opts tuiOptions) (err error) {
 	theme.Auto()
 
 	if _, ok := parseRemoteName(opts.Agent); ok && opts.Worktree != "" {
-		return errors.New("--worktree is for this computer; use --agent NAME@COMPUTER:FOLDER")
+		return errors.New("--worktree is for this device; use --agent NAME@DEVICE:FOLDER")
 	}
 	wd, err := os.Getwd()
 	if err != nil {

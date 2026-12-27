@@ -86,7 +86,7 @@ export function FileTab({
 					<PanelEmptyState
 						icon={FileDigit}
 						title="No preview"
-						hint="HTML previews work only for files on this computer."
+						hint="HTML previews work only for files on this device."
 					/>
 				) : previewKind === "html" && view === "preview" ? (
 					<iframe

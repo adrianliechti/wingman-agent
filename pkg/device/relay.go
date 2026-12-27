@@ -73,7 +73,7 @@ func NewRelay() *Relay {
 	r.mux.HandleFunc("GET "+connectPath, r.handleConnect)
 	r.mux.HandleFunc("GET "+circuitPath+"{id}", r.handleCircuit)
 	r.mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprintln(w, "Wingman relay. Pass this address to 'wingman relay join' on your computers.")
+		_, _ = fmt.Fprintln(w, "Wingman relay. Pass this address to 'wingman relay join' on your devices.")
 	})
 	return r
 }

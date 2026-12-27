@@ -20,7 +20,7 @@ test.beforeEach(async ({ page }) => {
 	await page.route("**/app/workspaces", (route) => route.fulfill({ json: [] }));
 });
 
-test("joins another computer and works there", async ({ page }) => {
+test("joins another device and works there", async ({ page }) => {
 	await page.goto("/");
 	const harness = page.getByRole("button", { name: /^Harness: / });
 	await expect(harness).toHaveAccessibleName("Harness: Wingman");
@@ -28,21 +28,21 @@ test("joins another computer and works there", async ({ page }) => {
 	// Join in Settings.
 	await page.keyboard.press("ControlOrMeta+,");
 	const settings = page.getByRole("dialog", { name: "Settings" });
-	await settings.getByRole("button", { name: "Environments" }).click();
+	await settings.getByRole("button", { name: "Devices" }).click();
 	await settings.getByLabel("Relay").fill(process.env.E2E_RELAY!);
 	const password = settings.getByRole("textbox", { name: "Password" });
 	await settings.getByRole("button", { name: "Generate" }).click();
 	await expect(password).toHaveValue(/^[a-z2-7]{4}(-[a-z2-7]{4}){5}$/);
 	await shot(page, "join");
 	await password.fill("wrong");
-	await settings.getByLabel("Name of this computer").fill("office");
+	await settings.getByLabel("Name of this device").fill("office");
 	await settings.getByRole("button", { name: "Join" }).click();
 	await expect(settings.getByRole("alert")).toBeVisible();
 	await password.fill(process.env.E2E_PASSWORD!);
 	await settings.getByRole("button", { name: "Join" }).click();
-	const list = settings.getByRole("list", { name: "Your environments" });
+	const list = settings.getByRole("list", { name: "Your devices" });
 	await expect(list.getByRole("listitem")).toHaveCount(2);
-	await expect(list).toContainText("office · this computer");
+	await expect(list).toContainText("office · this device");
 	await expect(list).toContainText("home");
 	await expect(list.getByText("Online", { exact: true })).toHaveCount(2);
 	await shot(page, "settings");
@@ -100,7 +100,7 @@ test("joins another computer and works there", async ({ page }) => {
 
 	await harness.click();
 	await page
-		.getByRole("menuitemradio", { name: "Wingman on this computer" })
+		.getByRole("menuitemradio", { name: "Wingman on this device" })
 		.click();
 	await expect(harness).toHaveAccessibleName("Harness: Wingman");
 	await expect(page.getByText("Sessions on home")).toHaveCount(0);
@@ -108,9 +108,9 @@ test("joins another computer and works there", async ({ page }) => {
 
 	// Leaving forgets the others.
 	await page.keyboard.press("ControlOrMeta+,");
-	await settings.getByRole("button", { name: "Environments" }).click();
+	await settings.getByRole("button", { name: "Devices" }).click();
 	await settings
-		.getByRole("button", { name: "Leave with this computer" })
+		.getByRole("button", { name: "Leave with this device" })
 		.click();
 	await settings.getByRole("button", { name: "Leave", exact: true }).click();
 	await expect(settings.getByLabel("Relay")).toBeVisible();

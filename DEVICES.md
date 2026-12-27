@@ -1,9 +1,9 @@
-# How Wingman reaches your other computers
+# How Wingman reaches your other devices
 
 This is the design. [docs/devices.md](docs/devices.md) describes how to use it.
 
 Every Wingman (desktop, terminal, container) is a **device** with its own key.
-Devices that share a password form a **group**; the UI calls them environments.
+Devices that share a password form a **group**.
 They meet at a **relay**, which passes on encrypted bytes and cannot read,
 change or join anything.
 
@@ -23,7 +23,7 @@ change or join anything.
 | Device | TLS 1.3, both sides pinned to device keys | `pkg/device` | secrecy, integrity, identity |
 | Path | the relay | `pkg/device/relay.go` | nothing but delivery |
 
-A session always runs on the host of the computer it belongs to. Everything else
+A session always runs on the host of the device it belongs to. Everything else
 is a client of that host, local or not, so there is one copy of the truth and
 nothing to synchronize.
 
@@ -70,7 +70,7 @@ worker key could spoil a computer by adding it again.
 What follows from this rule:
 
 - With the password you add and remove any device. Without it a device can only
-  remove itself, so a stolen computer cannot take out the others.
+  remove itself, so a stolen device cannot take out the others.
 - A removed device needs a new key and the password to come back.
 - Merging is set union. With no versions and no order, the relay can neither
   fork nor roll back membership. It can only withhold statements.
@@ -138,7 +138,7 @@ Joining derives the group key from the password, makes a device key, signs its
 own `add` with the group key and forgets both secrets. The relay passes the
 `add` on, so no other device has to be online. Nothing is saved unless this
 works. `~/.wingman/device.json` then holds the key and the statements. Every
-Wingman process on the computer follows that file, and one of them at a time
+Wingman process on the device follows that file, and one of them at a time
 accepts the others.
 
 A container gets `WINGMAN_DEVICE_KEY`: relay address, a private key with only the
@@ -148,7 +148,7 @@ anything, and a leaked key only lets someone show up as another worker.
 
 ## The two clients
 
-**Desktop.** The window's files come from this computer; only data comes from the
+**Desktop.** The window's files come from this device; only data comes from the
 other one, through the local server. A project there is `device:<id>:<folder>`.
 The proxy checks the page's origin, sends no cookies or credentials on, and lets
 only a list of headers back, so that a hostile container can neither set a
@@ -166,9 +166,9 @@ hides what needs one.
 | Attacker | Gets | Does not get |
 | --- | --- | --- |
 | Relay, or whoever breaks into it | IP addresses, device keys, who talks to whom, when, how much; can refuse service | content, names, control, membership |
-| Container with a hostile agent | what is in the container, its worker key included; can send bad data to a computer that opens it | any other device |
+| Container with a hostile agent | what is in the container, its worker key included; can send bad data to a device that opens it | any other device |
 | Someone with the password | everything: join, use and remove devices | — so no device stores it; a new password is the only remedy |
-| Stolen computer | every host it can reach, until removed | adding or removing others, or joining again |
+| Stolen device | every host it can reach, until removed | adding or removing others, or joining again |
 | Another group on the same relay | a share of its capacity | which other groups exist |
 
 Risks that stay:
@@ -178,8 +178,8 @@ Risks that stay:
   that confirmed it over the encrypted channel.
 - **An open relay.** Anyone who knows the address can use it for a group of their
   own. That costs bandwidth, not secrecy.
-- **Agents on a computer that joined.** An agent with an unrestricted shell could
-  read the device key and reach your other computers. `device.json` is hidden
+- **Agents on a device that joined.** An agent with an unrestricted shell could
+  read the device key and reach your other devices. `device.json` is hidden
   from Wingman's file tools and from its sandbox when that hides credentials, and
   reading it needs approval, but external agents have their own rules.
 
@@ -196,7 +196,7 @@ Risks that stay:
   own the home PC and nothing could be removed alone.
 - **The relay serving the web UI**: whoever serves the JavaScript can read
   everything, so an untrusted relay cannot offer a browser client.
-- **ACP to the other computer**: a second way to run a remote agent, whose
+- **ACP to the other device**: a second way to run a remote agent, whose
   sessions no other window would see and that a lost connection would end.
 
 Possible later: direct connections in a local network, the OS key store, and a

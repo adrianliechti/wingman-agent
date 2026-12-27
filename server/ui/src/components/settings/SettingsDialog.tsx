@@ -30,7 +30,7 @@ const sections = {
 	Appearance: Palette,
 	Usage: ChartNoAxesColumn,
 	Code: CodeXml,
-	Environments: MonitorSmartphone,
+	Devices: MonitorSmartphone,
 };
 export type SettingsPage = keyof typeof sections;
 
@@ -74,7 +74,7 @@ export function SettingsDialog({
 					className="flex shrink-0 gap-1 border-b border-border bg-bg p-2 sm:w-48 sm:flex-col sm:border-r sm:border-b-0 sm:p-3"
 				>
 					{(Object.keys(sections) as SettingsPage[]).map((name) => {
-						if (name === "Environments" && !window.shell) return null;
+						if (name === "Devices" && !window.shell) return null;
 						const Icon = sections[name];
 						return (
 							<button
@@ -97,15 +97,15 @@ export function SettingsDialog({
 				>
 					{page === "Appearance" && <Appearance />}
 					{page === "Code" && <Code />}
-					{page === "Environments" && (
+					{page === "Devices" && (
 						<ErrorBoundary
 							fallback={() => (
 								<p role="alert">
-									Couldn’t open Environments. Reload the window to try again.
+									Couldn’t open Devices. Reload the window to try again.
 								</p>
 							)}
 						>
-							<Suspense fallback={<p role="status">Loading environments…</p>}>
+							<Suspense fallback={<p role="status">Loading devices…</p>}>
 								<DevicesPanel />
 							</Suspense>
 						</ErrorBoundary>

@@ -328,7 +328,7 @@ func TestHostileComputerCannotControlTheTerminal(t *testing.T) {
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "\x1b]52;c;eA==\a", http.StatusTeapot) })
 	client := deviceTestClient(t, home, mux, office)
 
-	list, err := ListEnvironments(t.Context(), client)
+	list, err := ListDevices(t.Context(), client)
 	if err != nil || len(list) != 2 || len(list[1].Agents) != 1 {
 		t.Fatalf("%+v %v", list, err)
 	}
