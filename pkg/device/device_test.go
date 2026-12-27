@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -521,10 +522,64 @@ func TestRelayForgetsTheLongestIdleGroup(t *testing.T) {
 	}
 }
 
-func TestSecondHostTakesOver(t *testing.T) {
+// Programs of one computer take turns, so that they do not push each other out.
+func TestSecondHostOfAComputerWaits(t *testing.T) {
+	_, home, _, _ := pair(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	first, online := make(chan error, 1), make(chan struct{}, 1)
+	go func() {
+		first <- home.Serve(ctx, testHandler(), func(err error) {
+			if err == nil {
+				online <- struct{}{}
+			}
+		})
+	}()
+	<-online
+	heard := make(chan error, 16)
+	secondCtx, stop := context.WithCancel(t.Context())
+	second := make(chan error, 1)
+	go func() { second <- home.Serve(secondCtx, testHandler(), func(err error) { heard <- err }) }()
+	if err := <-heard; !errors.Is(err, ErrServing) {
+		t.Fatalf("the second host heard %v", err)
+	}
+	select {
+	case err := <-first:
+		t.Fatalf("the first host stopped: %v", err)
+	default:
+	}
+	cancel()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-heard:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second host did not take over")
+	}
+	stop()
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCopiedKeyTakesOver(t *testing.T) {
 	_, home, _, _ := pair(t)
 	stopped := serve(t, home)
-	serve(t, home)
+	saved, err := readState(home.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied, err := newDevice(saved, filepath.Join(t.TempDir(), StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copied.write(); err != nil {
+		t.Fatal(err)
+	}
+	serve(t, copied)
 	select {
 	case err := <-stopped:
 		if !errors.Is(err, errReplaced) {

@@ -12,9 +12,12 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os"
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/adrianliechti/wingman-agent/internal/filelock"
 )
 
 const (
@@ -80,13 +83,51 @@ func (c *Client) Exchange(ctx context.Context, id ID) (Info, error) {
 	return info, c.device.hear(id, info)
 }
 
+// claimHost waits until no other process of this device serves it. It returns
+// no release function when ctx ended first.
+func (d *Device) claimHost(ctx context.Context, status func(error)) (func(), error) {
+	if d.path == "" {
+		return func() {}, nil
+	}
+	file, err := os.OpenFile(d.path+".host", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for waiting := false; ; waiting = true {
+		if unlock, err := filelock.Lock(file, false); err == nil {
+			return func() { unlock(); file.Close() }, nil
+		}
+		if !waiting {
+			status(ErrServing)
+		}
+		select {
+		case <-ctx.Done():
+			file.Close()
+			return nil, nil
+		case <-ticker.C:
+		}
+		if err := d.Check(); err != nil {
+			file.Close()
+			return nil, err
+		}
+	}
+}
+
 // Serve lets the group's controlling devices use the handler until ctx ends
 // or the group removes this device. status hears nil for each connection to
-// the relay and the error that ended it.
+// the relay and the error that ended it, or ErrServing while another process
+// of this device serves.
 func (d *Device) Serve(ctx context.Context, handler http.Handler, status func(error)) error {
 	if role, _ := d.Group.Role(d.ID); role == ClientOnly {
 		return errors.New("this computer joined as a client, so others cannot use it")
 	}
+	release, err := d.claimHost(ctx, status)
+	if err != nil || release == nil {
+		return err
+	}
+	defer release()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	h := &host{device: d, handler: handler, ctx: ctx, accept: make(chan net.Conn), slots: make(chan struct{}, maxHostConns), live: map[*hostConn]ID{}}

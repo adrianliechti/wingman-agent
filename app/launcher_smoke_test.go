@@ -22,6 +22,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
+	"github.com/adrianliechti/wingman-agent/pkg/device"
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 )
 
@@ -430,6 +431,38 @@ func TestHostWaitsForAWindowThatConnects(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("the host did not retire once the window was done")
+	}
+}
+
+// The user's other computers count on a joined one, whether a window is open or not.
+func TestHostStaysWhileOtherComputersMayUseIt(t *testing.T) {
+	testenv.UserHome(t)
+	testenv.WingmanHome(t)
+	testGateway(t)
+	relay := device.NewRelay()
+	front := httptest.NewServer(relay)
+	defer func() { relay.Close(); front.Close() }()
+	joined, err := device.Join(t.Context(), front.URL, device.NewPassword(), "home", device.Control)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- serveHost(t.Context(), t.TempDir(), nil, hostTiming{grace: 500 * time.Millisecond}) }()
+	select {
+	case err := <-done:
+		t.Fatalf("a joined host stopped: %v", err)
+	case <-time.After(3 * time.Second):
+	}
+	if err := joined.Remove(joined.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the host kept running after it left")
 	}
 }
 

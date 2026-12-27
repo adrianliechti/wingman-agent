@@ -31,6 +31,7 @@ const StateFile = "device.json"
 var (
 	ErrNoGroup = errors.New("this computer has not joined a relay; run 'wingman relay join'")
 	ErrRemoved = errors.New("this device was removed, or its key has expired")
+	ErrServing = errors.New("another Wingman on this computer already accepts the other devices")
 	errInGroup = errors.New("this computer has already joined; take it out with 'wingman relay remove' first")
 )
 
@@ -218,6 +219,19 @@ func (d *Device) sync(save bool) error {
 		return d.write()
 	})
 }
+
+// Check returns ErrRemoved once this device left the group, in any process.
+func (d *Device) Check() error {
+	if err := d.sync(false); err != nil {
+		return err
+	}
+	if _, ok := d.Group.Role(d.ID); !ok {
+		return ErrRemoved
+	}
+	return nil
+}
+
+func (d *Device) Relay() string { return d.relay.String() }
 
 // learn merges statements from another device or the relay.
 func (d *Device) learn(list []Signed) error {

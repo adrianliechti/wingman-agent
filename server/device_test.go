@@ -103,12 +103,15 @@ func TestSessionIsSharedWithAnotherDevice(t *testing.T) {
 		"another website":  {func(r *http.Request) { r.Header.Set("Origin", "https://evil.example.com") }, http.StatusForbidden},
 		"a rebound domain": {func(r *http.Request) { r.Host = "evil.example.com" }, http.StatusForbidden},
 		"no token":         {func(r *http.Request) { r.URL.RawQuery = "" }, http.StatusUnauthorized},
-		"no WebSocket":     {func(*http.Request) {}, http.StatusBadGateway},
+		"no WebSocket":     {func(*http.Request) {}, http.StatusUpgradeRequired},
 	} {
 		request, _ := http.NewRequest(http.MethodGet, proxy.URL+"/ahp?tkn=office-token", nil)
 		attempt.change(request)
-		if response, err := http.DefaultClient.Do(request); err != nil || response.StatusCode != attempt.status {
+		response, err := http.DefaultClient.Do(request)
+		if err != nil || response.StatusCode != attempt.status {
 			t.Errorf("%s reached the other device: %v %v", name, response, err)
+		} else if name == "no WebSocket" && !strings.HasPrefix(response.Header.Get("Content-Security-Policy"), "sandbox") {
+			t.Errorf("the other device can show a page here: %v", response.Header)
 		}
 	}
 }
