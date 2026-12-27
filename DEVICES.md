@@ -247,8 +247,10 @@ docker run -e WINGMAN_DEVICE_KEY wingman-agent:slim host
 - Circuits do not depend on a device's connection to the relay, but they do run
   through the relay process: restarting it cuts them, and clients reconnect.
 - In a prototype, an unread 64 MiB response stopped after about 4 MiB.
-- Not measured yet: latency over a real network, and gateways that close idle
-  sockets. The relay pings each socket every 25 seconds against that.
+- Behind Caddy on a remote server, a new AHP connection takes about
+  120 ms, and a host stays reachable after 70 idle seconds. The relay pings each
+  socket every 25 seconds against gateways that close idle ones. Longer idle
+  times and large transfers are not measured yet.
 
 ## Considered and left out
 
