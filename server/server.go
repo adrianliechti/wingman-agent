@@ -267,6 +267,7 @@ func (s *Server) registerRoutes(r chi.Router) {
 		s.registerSessionRoutes(r)
 
 		r.Post("/settings/window.sidebar.position", s.handleWindowSidebarSettings)
+		r.Get("/usage", s.handleUsage)
 		r.Get("/workspace/skills", s.handleSkills)
 		r.Get("/workspace/mcp", s.handleMCPServers)
 		r.Get("/workspace/plugins", s.handlePlugins)

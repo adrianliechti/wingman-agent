@@ -1,3 +1,4 @@
+import { sampleSpinnerVerb } from "../spinnerVerbs";
 import { linePrompt } from "../state/lineRequest";
 import type {
 	MessageAttachment,
@@ -5,6 +6,7 @@ import type {
 } from "@microsoft/agent-host-protocol";
 import { VirtualTurns } from "./chat/VirtualTurns";
 import {
+	ArrowDown,
 	ArrowUp,
 	Headphones,
 	ListEnd,
@@ -17,7 +19,6 @@ import {
 } from "lucide-react";
 import {
 	useEffect,
-	useEffectEvent,
 	useLayoutEffect,
 	useMemo,
 	useRef,
@@ -31,6 +32,7 @@ import { workspaceClient } from "../state/workspaceClient.ts";
 import { useSessionSettings } from "../state/workspaceContext.ts";
 import { useToast } from "./ui/Feedback.tsx";
 import { atTextareaEdge } from "../utils/textareaNavigation";
+import { useChatSettings, chatStyle } from "../hooks/useChatSettings";
 import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { useCanCompact, useChatCommands } from "../hooks/useChatCommands";
 import { useVoiceAvailable, useVoiceInput } from "../hooks/useVoiceInput";
@@ -62,9 +64,9 @@ import type {
 import { type PendingImage, processImage } from "./chat/images";
 import { PromptBar } from "./chat/PromptBar";
 import { ScrollSnapshot } from "./chat/ScrollSnapshot";
-import { TurnView } from "./chat/TurnView";
+import { useChatScroll } from "./chat/useChatScroll";
 import { AttachmentChip } from "./chat/entries";
-import { buildTurns, findEntryElement, type Turn } from "./chat/turns";
+import { buildTurns } from "./chat/turns";
 import { FilePicker } from "./FilePicker";
 import { FileDropZone } from "./FileDropZone";
 import type { ChatHit } from "../state/fleet";
@@ -124,9 +126,6 @@ export interface ChatPanelProps {
 	} | null;
 	onSeedConsumed?: (nonce: number) => void;
 }
-
-const PIN_TOP_GAP = 16;
-const FOLLOW_SLACK = 32;
 
 // Match the terminal wordmark in pkg/tui/format.go.
 const sessionWordmark = [
@@ -252,101 +251,18 @@ export function ChatPanel({
 	}, [queueSettling]);
 	const showQueue =
 		pendingInputs.length > 0 && (!queueSettling || revealSettling);
-	const containerRef = useRef<HTMLDivElement>(null);
-	const contentRef = useRef<HTMLDivElement>(null);
-	const spacerRef = useRef<HTMLDivElement>(null);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
 	const imageInputRef = useRef<HTMLInputElement>(null);
 	const [composer, setComposer] = useState<HTMLDivElement | null>(null);
 	const [filePickerButton, setFilePickerButton] =
 		useState<HTMLButtonElement | null>(null);
-	const turns = buildTurns(entries);
+	const chatSettings = useChatSettings();
+	const turns = useMemo(() => buildTurns(entries), [entries]);
 
-	const submitPendingRef = useRef(false);
 	const historyIdxRef = useRef<number | null>(null);
 	const historyDraftRef = useRef("");
-	const pinRef = useRef<{ id: string; top: number } | null>(null);
-	const userScrolledRef = useRef(false);
-	// Keep the newest output in view until the user scrolls away from it.
-	const followRef = useRef(true);
-	const lastScrollTopRef = useRef(0);
-	const programmaticUntilRef = useRef(0);
-	const restoredRef = useRef(false);
-
-	const writeScrollTop = useCallback((el: HTMLElement, top: number) => {
-		programmaticUntilRef.current = performance.now() + 100;
-		el.scrollTop = top;
-		lastScrollTopRef.current = el.scrollTop;
-	}, []);
-
-	// The spacer only reserves room for pinning, so "latest" ends above it.
-	const latestScrollTop = (container: HTMLElement) =>
-		Math.max(
-			0,
-			container.scrollHeight -
-				(spacerRef.current?.offsetHeight ?? 0) -
-				container.clientHeight,
-		);
-
-	const pendingAnchorRef = useRef<{ id: string; viewportTop: number } | null>(
-		null,
-	);
-
-	const captureAnchorForTurns = (sourceTurns: Turn[]) => {
-		const c = containerRef.current;
-		const content = contentRef.current;
-		if (!c || !content) return;
-		const stable = new Set<string>();
-		for (const t of sourceTurns) {
-			if (t.user) stable.add(t.user.id);
-			for (const entry of t.reply) stable.add(entry.id);
-		}
-		const cRect = c.getBoundingClientRect();
-		let visible: { id: string; viewportTop: number } | null = null;
-		let below: { id: string; viewportTop: number } | null = null;
-		let above: { id: string; viewportTop: number } | null = null;
-		const els = content.querySelectorAll<HTMLElement>("[data-entry-id]");
-		for (const el of els) {
-			const id = el.dataset.entryId;
-			if (!id || !stable.has(id)) continue;
-			const rect = el.getBoundingClientRect();
-			const viewportTop = rect.top - cRect.top;
-			const viewportBottom = rect.bottom - cRect.top;
-			if (viewportBottom >= 0 && viewportTop <= cRect.height) {
-				visible = { id, viewportTop };
-				continue;
-			}
-			if (viewportTop > cRect.height) {
-				below = { id, viewportTop };
-				break;
-			}
-			above = { id, viewportTop };
-		}
-		pendingAnchorRef.current = visible ?? below ?? above;
-	};
-
-	const applyPendingAnchor = () => {
-		const c = containerRef.current;
-		const content = contentRef.current;
-		if (!c || !content) return;
-		const a = pendingAnchorRef.current;
-		if (!a) return;
-		pendingAnchorRef.current = null;
-		const el = findEntryElement(content, a.id);
-		if (!el) return;
-		const cRect = c.getBoundingClientRect();
-		const newTop = el.getBoundingClientRect().top - cRect.top;
-		const delta = newTop - a.viewportTop;
-		if (Math.abs(delta) > 0.5) {
-			writeScrollTop(c, c.scrollTop + delta);
-		}
-	};
 
 	const isActive = phase !== "idle";
-	const [awayFromLatest, setAwayFromLatest] = useState(false);
-	const latestOutput = entries.at(-1);
-	const [seenOutput, setSeenOutput] = useState(latestOutput);
-	const unreadOutput = seenOutput !== latestOutput;
 
 	useEffect(() => {
 		if (
@@ -571,139 +487,6 @@ export function ChatPanel({
 		return out;
 	}, [entries]);
 
-	const recallHistory = (text: string) => {
-		setDraft(text);
-		requestAnimationFrame(() => {
-			const ta = textareaRef.current;
-			if (ta) ta.setSelectionRange(ta.value.length, ta.value.length);
-		});
-	};
-
-	useLayoutEffect(() => {
-		if (restoredRef.current || entries.length === 0) return;
-		restoredRef.current = true;
-		if (submitPendingRef.current) return;
-		const el = containerRef.current;
-		if (el) writeScrollTop(el, el.scrollHeight);
-	}, [entries, writeScrollTop]);
-
-	useLayoutEffect(() => {
-		const container = containerRef.current;
-		const content = contentRef.current;
-		const spacer = spacerRef.current;
-		if (!container || !content || !spacer) return;
-
-		if (submitPendingRef.current) {
-			const last = entries[entries.length - 1];
-			if (last?.type !== "user") return;
-			const userEl = findEntryElement(content, last.id);
-			if (!userEl) return;
-
-			submitPendingRef.current = false;
-			userScrolledRef.current = false;
-			followRef.current = false;
-
-			spacer.style.height = `${container.clientHeight}px`;
-			const cRect = container.getBoundingClientRect();
-			const uRect = userEl.getBoundingClientRect();
-			const top = Math.max(
-				0,
-				uRect.top - cRect.top + container.scrollTop - PIN_TOP_GAP,
-			);
-			pinRef.current = { id: last.id, top };
-			writeScrollTop(container, top);
-			return;
-		}
-
-		const pin = pinRef.current;
-		if (!pin) return;
-
-		if (phase === "idle") {
-			pinRef.current = null;
-			const belowUser = container.scrollHeight - pin.top - spacer.offsetHeight;
-			const minForPin = Math.max(0, container.clientHeight - belowUser);
-			const minForUser = Math.max(
-				0,
-				container.scrollTop +
-					container.clientHeight -
-					(container.scrollHeight - spacer.offsetHeight),
-			);
-			spacer.style.height = `${Math.max(minForPin, minForUser)}px`;
-			return;
-		}
-
-		if (userScrolledRef.current) return;
-		if (Math.abs(container.scrollTop - pin.top) > 2) {
-			writeScrollTop(container, pin.top);
-		}
-	}, [entries, phase, writeScrollTop]);
-
-	useEffect(() => {
-		if (phase === "idle") return;
-		const container = containerRef.current;
-		const content = contentRef.current;
-		const spacer = spacerRef.current;
-		if (!container || !content || !spacer) return;
-
-		const onResize = () => {
-			const pin = pinRef.current;
-			if (!pin || userScrolledRef.current) return;
-			const userEl = findEntryElement(content, pin.id);
-			if (!userEl) return;
-
-			const cRect = container.getBoundingClientRect();
-			const uRect = userEl.getBoundingClientRect();
-			const top = Math.max(
-				0,
-				uRect.top - cRect.top + container.scrollTop - PIN_TOP_GAP,
-			);
-			pin.top = top;
-			spacer.style.height = `${container.clientHeight}px`;
-			writeScrollTop(container, top);
-		};
-
-		window.addEventListener("resize", onResize);
-		return () => window.removeEventListener("resize", onResize);
-	}, [phase, writeScrollTop]);
-
-	useEffect(() => {
-		const container = containerRef.current;
-		if (!container) return;
-		const onScroll = () => {
-			const distance = latestScrollTop(container) - container.scrollTop;
-			if (performance.now() >= programmaticUntilRef.current)
-				userScrolledRef.current = true;
-			if (Math.abs(container.scrollTop - lastScrollTopRef.current) > 1)
-				followRef.current = distance <= FOLLOW_SLACK;
-			lastScrollTopRef.current = container.scrollTop;
-			const away = distance > 160;
-			setAwayFromLatest(away);
-			if (!away) setSeenOutput(latestOutput);
-		};
-		container.addEventListener("scroll", onScroll, { passive: true });
-		return () => container.removeEventListener("scroll", onScroll);
-	}, [latestOutput]);
-
-	// Streaming output grows the transcript without firing scroll events.
-	const handleTranscriptResize = useEffectEvent(() => {
-		const container = containerRef.current;
-		if (!container) return;
-		// Resizes can land before the scroll event of a user who just moved away.
-		if (
-			Math.abs(container.scrollTop - lastScrollTopRef.current) > 1 &&
-			latestScrollTop(container) - container.scrollTop > FOLLOW_SLACK
-		)
-			followRef.current = false;
-		const pinned = pinRef.current && !userScrolledRef.current;
-		if (followRef.current && !pinned) {
-			const top = latestScrollTop(container);
-			if (Math.abs(container.scrollTop - top) > 1)
-				writeScrollTop(container, top);
-		}
-		const away = latestScrollTop(container) - container.scrollTop > 160;
-		setAwayFromLatest(away);
-		if (!away) setSeenOutput(latestOutput);
-	});
 	// A new agent can allocate its chat before the first message. Keep the
 	// composer centered through both creation and the first subscription.
 	const [startupSettings, setStartupSettings] = useState(() =>
@@ -725,14 +508,11 @@ export function ChatPanel({
 				: entries.length === 0 && phase === "idle"
 					? "empty"
 					: "entries";
-	useEffect(() => {
-		const content = contentRef.current;
-		if (transcriptView !== "entries" || !content) return;
-		const observer = new ResizeObserver(() => handleTranscriptResize());
-		observer.observe(content);
-		if (containerRef.current) observer.observe(containerRef.current);
-		return () => observer.disconnect();
-	}, [transcriptView]);
+	const scroll = useChatScroll(
+		transcriptView === "entries",
+		entries.at(-1),
+		chatSettings,
+	);
 
 	const handleSubmit = async (
 		intent?: TurnInputIntent,
@@ -765,8 +545,8 @@ export function ChatPanel({
 			}
 			return draft.submit(() => onCompact(focus));
 		}
-		submitPendingRef.current = true;
 		const focused = document.activeElement;
+		const readingAt = scroll.container.current?.scrollTop;
 		const sent = await draft.submit(
 			({ images, files, editingQueueId, attachments }) => {
 				const selected = sentAttachments(text, attachments);
@@ -792,10 +572,14 @@ export function ChatPanel({
 				}
 			},
 		);
-		if (!sent) {
-			submitPendingRef.current = false;
-			return false;
-		}
+		if (!sent) return false;
+		// A late send receipt must not override scrolling since the submit.
+		if (
+			!current.editingQueueId &&
+			chatSettings.scrollOnSend &&
+			scroll.container.current?.scrollTop === readingAt
+		)
+			scroll.jumpToLatest();
 		historyIdxRef.current = null;
 		historyDraftRef.current = "";
 		if (
@@ -899,7 +683,9 @@ export function ChatPanel({
 					: history.length - 1;
 				if (!navigating) historyDraftRef.current = input;
 				historyIdxRef.current = idx;
-				recallHistory(history[idx]);
+				// Replacing the textarea value places the caret at the end.
+				// A deferred selection would override the user's next edit.
+				setDraft(history[idx]);
 			}
 		}
 		if (e.key === "ArrowDown" && historyIdxRef.current !== null) {
@@ -911,10 +697,10 @@ export function ChatPanel({
 				const idx = (historyIdxRef.current as number) + 1;
 				if (idx >= history.length) {
 					historyIdxRef.current = null;
-					recallHistory(historyDraftRef.current);
+					setDraft(historyDraftRef.current);
 				} else {
 					historyIdxRef.current = idx;
-					recallHistory(history[idx]);
+					setDraft(history[idx]);
 				}
 			}
 		}
@@ -1039,71 +825,78 @@ export function ChatPanel({
 	return (
 		<div
 			data-session-start={starting || undefined}
+			style={chatStyle(chatSettings)}
 			className="chat-panel relative flex h-full flex-col overflow-hidden bg-bg"
 		>
-			<ScrollSnapshot
-				phase={phase}
-				capture={() => {
-					if (userScrolledRef.current) captureAnchorForTurns(turns);
-				}}
-				restore={applyPendingAnchor}
-			/>
+			<ScrollSnapshot phase={phase} settings={chatSettings} scroll={scroll} />
 			<FileDropZone
 				label="Drop to attach"
 				accepts={attachable}
 				onDrop={(data) => void handleDrop(data)}
 			/>
-			<div
-				data-chat-history
-				className={
-					starting
-						? "hidden"
-						: "min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
-				}
-				ref={containerRef}
-			>
-				{transcriptView === "loading" ? (
-					<div className="h-full flex items-center justify-center">
-						<Loader2 size={16} className="text-fg-dim animate-spin" />
-					</div>
-				) : transcriptView === "error" ? (
-					<div className="h-full flex items-center justify-center">
-						<div className="max-w-sm px-4 text-center text-[13px] text-danger break-words">
-							{loadError}
+			<div className={starting ? "hidden" : "relative min-h-0 flex-1"}>
+				<div
+					data-chat-history
+					role="region"
+					aria-label="Chat history"
+					tabIndex={transcriptView === "entries" ? 0 : -1}
+					onKeyDown={(event) => {
+						// A native animated jump can stop midway when virtual rows
+						// are measured. Leave nested tool and code controls alone.
+						if (event.target !== event.currentTarget || event.shiftKey) return;
+						if (event.key === "Home") {
+							event.preventDefault();
+							event.currentTarget.scrollTop = 0;
+						} else if (event.key === "End") {
+							event.preventDefault();
+							scroll.jumpToLatest();
+						}
+					}}
+					className="h-full overflow-y-auto overscroll-y-none [overflow-anchor:none]"
+					ref={scroll.container}
+				>
+					{transcriptView === "loading" ? (
+						<div className="h-full flex items-center justify-center">
+							<Loader2 size={16} className="text-fg-dim animate-spin" />
 						</div>
-					</div>
-				) : transcriptView === "empty" ? null : (
-					<div
-						className="chat-column chat-transcript mx-auto w-full"
-						ref={contentRef}
-					>
-						{turns.length > 80 ? (
+					) : transcriptView === "error" ? (
+						<div className="h-full flex items-center justify-center">
+							<div className="max-w-sm px-4 text-center text-[13px] text-danger break-words">
+								{loadError}
+							</div>
+						</div>
+					) : transcriptView === "empty" ? null : (
+						<div
+							className="chat-column chat-transcript mx-auto w-full"
+							ref={scroll.content}
+						>
 							<VirtualTurns
+								settings={chatSettings}
 								turns={turns}
 								phase={phase}
-								scroll={containerRef}
+								scroll={scroll}
 								onOpenFile={onOpenFile}
-								applyPendingAnchor={applyPendingAnchor}
 							/>
-						) : (
-							turns.map((turn, idx) => {
-								const isLastTurn = idx === turns.length - 1;
-								const isActive = isLastTurn && phase !== "idle";
-								return (
-									<TurnView
-										key={turn.key}
-										turn={turn}
-										isActive={isActive}
-										phase={phase}
-										applyPendingAnchor={applyPendingAnchor}
-										onOpenFile={onOpenFile}
-									/>
-								);
-							})
+							{isActive && <PhaseIndicator key={turns.at(-1)?.key} />}
+						</div>
+					)}
+				</div>
+				{scroll.showJump && (
+					<button
+						type="button"
+						className="absolute bottom-3 left-1/2 flex size-9 -translate-x-1/2 items-center justify-center rounded-full border border-border-strong bg-bg-surface text-fg shadow-md hover:bg-bg-hover"
+						title="Jump to latest"
+						onClick={scroll.jumpToLatest}
+					>
+						<ArrowDown size={18} />
+						{scroll.unread && (
+							<span className="absolute top-0 right-0 size-2 rounded-full bg-info" />
 						)}
-					</div>
+						<span className="sr-only">
+							{scroll.unread ? "New output · Jump to latest" : "Jump to latest"}
+						</span>
+					</button>
 				)}
-				<div ref={spacerRef} aria-hidden style={{ height: 0 }} />
 			</div>
 
 			<div className="chat-dock z-20 shrink-0 overflow-y-auto">
@@ -1127,28 +920,6 @@ export function ChatPanel({
 							title={activity}
 						>
 							{activity}
-						</div>
-					)}
-					{awayFromLatest && (
-						<div className="flex justify-center pb-2">
-							<button
-								type="button"
-								className="rounded-full border border-border bg-bg-surface px-3 py-2 text-[12px] text-fg-muted shadow"
-								onClick={() => {
-									const container = containerRef.current;
-									if (container)
-										writeScrollTop(container, latestScrollTop(container));
-									userScrolledRef.current = true;
-									followRef.current = true;
-									setAwayFromLatest(false);
-									setSeenOutput(latestOutput);
-								}}
-							>
-								{unreadOutput
-									? "New output · Jump to latest"
-									: "Jump to latest"}{" "}
-								↓
-							</button>
 						</div>
 					)}
 					{showQueue && (
@@ -1312,7 +1083,7 @@ export function ChatPanel({
 									<textarea
 										ref={textareaRef}
 										autoFocus
-										className="chat-composer-textarea field-sizing-content w-full min-w-0 appearance-none bg-transparent text-fg text-sm resize-none leading-[1.55] placeholder:text-fg-dim max-h-[40vh] overflow-y-auto"
+										className="chat-composer-textarea field-sizing-content w-full min-w-0 appearance-none bg-transparent text-fg resize-none leading-normal placeholder:text-fg-dim max-h-[40vh] overflow-y-auto"
 										value={input}
 										onChange={(e) => {
 											historyIdxRef.current = null;
@@ -1580,6 +1351,38 @@ export function ChatPanel({
 					}
 				</div>
 			</div>
+		</div>
+	);
+}
+
+// One indicator per turn, independent of the last response part or its disclosure.
+function PhaseIndicator() {
+	const [verb] = useState(sampleSpinnerVerb);
+
+	const [clock, setClock] = useState(() => {
+		const startedAt = Date.now();
+		return { startedAt, now: startedAt };
+	});
+	useEffect(() => {
+		const id = setInterval(() => {
+			setClock((prev) => ({ ...prev, now: Date.now() }));
+		}, 1000);
+		return () => clearInterval(id);
+	}, []);
+
+	const elapsed = Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000));
+
+	return (
+		<div
+			data-chat-working
+			role="status"
+			aria-label="Working"
+			className="mb-3 flex items-baseline gap-2 py-[3px] chat-detail"
+		>
+			<span className="text-shimmer">{verb}…</span>
+			<span aria-hidden="true" className="text-fg-dim tabular-nums">
+				{elapsed}s · esc to interrupt
+			</span>
 		</div>
 	);
 }

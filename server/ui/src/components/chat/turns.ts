@@ -34,13 +34,3 @@ export function buildTurns(entries: ChatEntry[]): Turn[] {
 
 	return turns;
 }
-
-export function findEntryElement(
-	root: HTMLElement,
-	id: string,
-): HTMLElement | null {
-	for (const el of root.querySelectorAll<HTMLElement>("[data-entry-id]")) {
-		if (el.dataset.entryId === id) return el;
-	}
-	return null;
-}

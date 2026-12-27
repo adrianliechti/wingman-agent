@@ -1,4 +1,6 @@
 import { lineCard, lineLocation } from "../../state/lineRequest";
+import { splitThought } from "./thought";
+import { useDisclosure } from "./disclosures";
 import { VirtualOutput } from "./VirtualOutput";
 import {
 	Brain,
@@ -44,7 +46,7 @@ export const EntryView = memo(function EntryView({
 			<div
 				data-entry-id={entry.id}
 				role="note"
-				className="mb-4 pl-3.5 text-[11px] leading-relaxed whitespace-pre-wrap break-words text-fg-dim font-mono select-text"
+				className="mb-4 pl-3.5 chat-code leading-relaxed whitespace-pre-wrap break-words text-fg-dim select-text"
 			>
 				{entry.content}
 			</div>
@@ -57,9 +59,9 @@ export const EntryView = memo(function EntryView({
 		return (
 			<div
 				data-entry-id={entry.id}
-				className="mb-7 flex justify-end select-text"
+				className="mb-9 flex justify-end select-text"
 			>
-				<div className="min-w-0 max-w-[min(80%,32rem)] rounded-[14px] bg-bg-surface px-4 py-3 text-[14px] leading-[1.55] break-words text-fg">
+				<div className="chat-user-message chat-prose min-w-0 rounded-[14px] px-4 py-3 break-words text-fg">
 					{entry.content && (
 						<div className="whitespace-pre-wrap">{entry.content}</div>
 					)}
@@ -93,7 +95,7 @@ export const EntryView = memo(function EntryView({
 	return (
 		<div
 			data-entry-id={entry.id}
-			className="mb-5 min-w-0 select-text text-[14px] leading-[1.6] break-words"
+			className="chat-prose mb-5 min-w-0 select-text break-words"
 		>
 			<MarkdownContent text={entry.content} streaming={isStreaming} />
 			<EntryImages entry={entry} spaced={!!entry.content} />
@@ -210,10 +212,46 @@ const ReasoningView = memo(function ReasoningView({
 }) {
 	// Thoughts stay open while their turn runs and fold when it settles, where
 	// the transcript keeps the reader's scroll position.
-	const [open, setOpen] = useState<boolean | null>(null);
-	const expanded = open ?? live;
-	const summary = entry.content || "";
-	if (!summary) return null;
+	const [expanded, setOpen] = useDisclosure(`detail:${entry.id}`, live);
+	const { title, body } = splitThought(entry.content, isStreaming);
+	if (!title && !body) return null;
+	const duration =
+		entry.reasoningDuration !== undefined
+			? formatReasoningDuration(entry.reasoningDuration)
+			: null;
+	const label = (
+		<>
+			<span
+				className={
+					isStreaming
+						? "text-shimmer"
+						: title
+							? "font-semibold text-fg-muted"
+							: undefined
+				}
+			>
+				{title ||
+					(isStreaming
+						? "Thinking"
+						: duration
+							? `Thought for ${duration}`
+							: "Thought")}
+			</span>
+			{title && duration && (
+				<span className="shrink-0 tabular-nums">· {duration}</span>
+			)}
+		</>
+	);
+	if (!body)
+		return (
+			<div
+				data-entry-id={entry.id}
+				className="chat-detail mb-3 flex items-center gap-2 py-[3px] break-words text-fg-dim select-text"
+			>
+				<Brain size={12} className="shrink-0" aria-hidden="true" />
+				{label}
+			</div>
+		);
 
 	return (
 		<div data-entry-id={entry.id} className="mb-3 select-text">
@@ -221,26 +259,17 @@ const ReasoningView = memo(function ReasoningView({
 				type="button"
 				onClick={() => setOpen(!expanded)}
 				aria-expanded={expanded}
-				className="group flex items-center gap-2 py-[3px] text-[12px] text-fg-dim transition-colors hover:text-fg-muted"
+				className="group flex max-w-full items-center gap-2 py-[3px] chat-detail text-left break-words text-fg-dim transition-colors hover:text-fg-muted"
 			>
 				<DisclosureIcon
 					icon={<Brain size={12} aria-hidden="true" />}
 					expanded={expanded}
 				/>
-				<span className={isStreaming ? "text-shimmer" : ""}>
-					{isStreaming
-						? "Thinking"
-						: entry.reasoningDuration !== undefined
-							? `Thought for ${formatReasoningDuration(entry.reasoningDuration)}`
-							: "Thought"}
-				</span>
+				{label}
 			</button>
 			{expanded && (
-				<div className="mt-1 mb-1 ml-[5px] border-l border-border-subtle pl-[15px] text-[12px] leading-relaxed whitespace-pre-wrap break-words text-fg-dim">
-					{summary}
-					{isStreaming && (
-						<span className="ml-0.5 inline-block h-[10px] w-[3px] animate-[pulse_1.4s_ease-in-out_infinite] bg-fg-dim/40 align-text-bottom" />
-					)}
+				<div className="chat-thinking mt-1 mb-1 ml-[5px] border-l border-border-subtle pl-[15px] chat-detail leading-relaxed break-words text-fg-dim">
+					<MarkdownContent text={body} streaming={isStreaming} />
 				</div>
 			)}
 		</div>
@@ -304,8 +333,8 @@ const ToolRow = memo(function ToolRow({
 	running: boolean;
 	onOpenFile?: (path: string, line?: number) => void;
 }) {
-	const [expanded, setExpanded] = useState(false);
-	const [showAll, setShowAll] = useState(false);
+	const [expanded, setExpanded] = useDisclosure(`detail:${entry.id}`);
+	const [showAll, setShowAll] = useDisclosure(`output:${entry.id}`);
 	const [hovered, setHovered] = useState(false);
 	const displayHint = entry.toolHint ? truncate(entry.toolHint, 80) : "";
 	const result = (entry.toolResult || "").replace(/\n+$/, "");
@@ -361,7 +390,7 @@ const ToolRow = memo(function ToolRow({
 					aria-expanded={canExpand ? expanded : undefined}
 					aria-disabled={!canExpand}
 					tabIndex={canExpand ? 0 : -1}
-					className={`group flex min-w-0 items-center gap-2 overflow-hidden text-left text-[12px] text-fg-muted transition-colors ${
+					className={`group flex min-w-0 items-center gap-2 overflow-hidden text-left chat-detail text-fg-muted transition-colors ${
 						canExpand ? "cursor-pointer hover:text-fg" : "cursor-default"
 					}`}
 					onClick={() => canExpand && setExpanded(!expanded)}
@@ -386,7 +415,7 @@ const ToolRow = memo(function ToolRow({
 					<span className="shrink-0">{toolLabel}</span>
 					{headerHint && (
 						<span
-							className="min-w-0 flex-1 truncate font-mono text-[11px] text-fg-dim"
+							className="min-w-0 flex-1 truncate chat-code text-fg-dim"
 							title={entry.toolHint}
 						>
 							{headerHint}
@@ -399,7 +428,7 @@ const ToolRow = memo(function ToolRow({
 							<button
 								key={`${location.path}:${location.line ?? ""}:${index}`}
 								type="button"
-								className="min-w-0 max-w-[260px] cursor-pointer truncate rounded px-1 py-px font-mono text-[11px] text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg"
+								className="min-w-0 max-w-[260px] cursor-pointer truncate rounded px-1 py-px chat-code text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg"
 								title={location.path}
 								onClick={() => onOpenFile(location.path, location.line)}
 							>
@@ -411,7 +440,7 @@ const ToolRow = memo(function ToolRow({
 			</div>
 			{expanded && canExpand && (
 				<div
-					className={`mt-1 mb-1.5 ml-5 rounded-md bg-bg-surface px-3 py-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-all text-fg-dim ${
+					className={`mt-1 mb-1.5 ml-5 rounded-md bg-bg-surface px-3 py-2 chat-code leading-relaxed whitespace-pre-wrap break-all text-fg-dim ${
 						showAll ? "max-h-[50vh] overflow-y-auto overscroll-contain" : ""
 					}`}
 				>
@@ -449,8 +478,9 @@ const ToolRow = memo(function ToolRow({
 					{overflows && (
 						<button
 							type="button"
-							className="text-[10px] text-fg-dim hover:text-fg transition-colors cursor-pointer"
-							onClick={() => setShowAll((s) => !s)}
+							className="text-xs text-fg-dim hover:text-fg transition-colors cursor-pointer"
+							aria-expanded={showAll}
+							onClick={() => setShowAll(!showAll)}
 						>
 							{showAll
 								? "Show less"

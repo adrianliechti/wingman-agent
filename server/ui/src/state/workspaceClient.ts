@@ -20,6 +20,7 @@ import {
 	ToolCallConfirmationReason,
 } from "./ahpValues.ts";
 import { RpcError } from "@microsoft/agent-host-protocol/client";
+import { chatUsageRows } from "../utils/usage.ts";
 import { errorText } from "../utils/errorText.ts";
 import { readStored, writeStored } from "../utils/storage.ts";
 import { AHPConnection } from "./ahpConnection.ts";
@@ -426,6 +427,10 @@ export class WorkspaceClient {
 	}
 	private chat(key: string) {
 		return this.ahp.read<ChatState>(this.redirects.get(key) ?? key);
+	}
+	// Use the already subscribed chat. No need to enumerate or load saved chats.
+	async usageRows(key: string) {
+		return chatUsageRows(await this.chat(key));
 	}
 	private message(
 		text: string,

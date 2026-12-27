@@ -526,7 +526,10 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	web := httptest.NewServer(app)
 	defer web.Close()
 
-	playwrightArgs := []string{"playwright", "test", "e2e/web.spec.ts", "--config", "playwright.config.ts"}
+	playwrightArgs := []string{"playwright", "test", "e2e/web.spec.ts", "e2e/chat.spec.ts", "--config", "playwright.config.ts"}
+	if browser := os.Getenv("E2E_BROWSER"); browser != "" {
+		playwrightArgs = append(playwrightArgs, "--browser", browser)
+	}
 	grepPattern := os.Getenv("E2E_GREP")
 	if grepPattern != "" {
 		playwrightArgs = append(playwrightArgs, "--grep", grepPattern)

@@ -1,6 +1,22 @@
 import { useSyncExternalStore } from "react";
+import { readStored, writeStored } from "../utils/storage";
 
 export type ColorScheme = "dark" | "light";
+
+type Theme = "system" | ColorScheme;
+const key = "wingman.theme";
+const saved = readStored("local", key);
+let preference: Theme =
+	saved === "light" || saved === "dark" ? saved : "system";
+
+export function useThemePreference() {
+	return useSyncExternalStore(subscribe, () => preference);
+}
+export function setTheme(theme: Theme) {
+	preference = theme;
+	writeStored("local", key, theme === "system" ? null : theme);
+	notify();
+}
 
 const QUERY = "(prefers-color-scheme: light)";
 const listeners = new Set<() => void>();
@@ -11,7 +27,8 @@ function query(): MediaQueryList {
 	return mediaQuery;
 }
 
-function systemScheme(): ColorScheme {
+function currentScheme(): ColorScheme {
+	if (preference !== "system") return preference;
 	if (typeof window === "undefined") return "dark";
 	return query().matches ? "light" : "dark";
 }
@@ -24,7 +41,7 @@ function applyScheme(scheme: ColorScheme) {
 }
 
 function notify() {
-	applyScheme(systemScheme());
+	applyScheme(currentScheme());
 	for (const listener of listeners) listener();
 }
 
@@ -42,5 +59,5 @@ function subscribe(listener: () => void) {
 }
 
 export function useColorScheme(): ColorScheme {
-	return useSyncExternalStore(subscribe, systemScheme, () => "dark");
+	return useSyncExternalStore(subscribe, currentScheme, () => "dark");
 }

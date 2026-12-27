@@ -16,7 +16,8 @@ import {
 import { invalidateGitIndexQueries } from "../../api/query";
 import { useToast } from "../ui/Feedback";
 import { FileIcon } from "../ui/FileIcon";
-import { TurnReviewsContext } from "./turnReviewContext";
+import { useDisclosure } from "./disclosures";
+import { TurnReviewsContext, visibleFiles } from "./turnReviewContext";
 
 const validations: Record<string, { label: string; icon: React.ReactNode }> = {
 	passed: {
@@ -38,24 +39,15 @@ const validations: Record<string, { label: string; icon: React.ReactNode }> = {
 	not_run: { label: "Validation not run", icon: <CircleDashed size={12} /> },
 };
 
-const visibleFiles = 3;
-
 export function TurnReviewCard({ inputId }: { inputId?: string }) {
 	const context = useContext(TurnReviewsContext);
 	const review = context.reviews.get(inputId ?? "");
-	const [expanded, setExpanded] = useState(false);
+	const [expanded, setExpanded] = useDisclosure("review");
 	const [undoing, setUndoing] = useState(false);
 	const client = useQueryClient();
 	const toast = useToast();
 
-	if (
-		!review ||
-		review.outcome === "running" ||
-		(!review.files.length &&
-			!review.checks.length &&
-			review.outcome !== "incomplete")
-	)
-		return null;
+	if (!review) return null;
 	const count = review.files.length;
 	const largest = Math.max(
 		...review.files.map((file) => file.added + file.removed),

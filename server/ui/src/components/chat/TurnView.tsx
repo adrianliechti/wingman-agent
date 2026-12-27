@@ -1,7 +1,11 @@
+import {
+	type DisclosureCache,
+	Disclosures,
+	useTurnDisclosures,
+} from "./disclosures";
 import { ChevronRight } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo } from "react";
 import type { ChatEntry } from "../../types/session";
-import { sampleSpinnerVerb } from "../../spinnerVerbs";
 import type { Phase } from "../../types/protocol";
 import { EntryView, ToolGroupView } from "./entries";
 import { summarizeSteps } from "./stepSummary";
@@ -9,18 +13,18 @@ import type { Turn } from "./turns";
 import { TurnReviewCard } from "./TurnReviews";
 
 interface TurnViewProps {
+	cache?: DisclosureCache;
 	turn: Turn;
 	isActive: boolean;
 	phase: Phase;
-	applyPendingAnchor: () => void;
 	onOpenFile?: (path: string, line?: number) => void;
 }
 
 export const TurnView = memo(function TurnView({
+	cache,
 	turn,
 	isActive,
 	phase,
-	applyPendingAnchor,
 	onOpenFile,
 }: TurnViewProps) {
 	// Only tool runs fold into a summary; thoughts fold themselves and progress
@@ -29,49 +33,27 @@ export const TurnView = memo(function TurnView({
 		!isActive &&
 		turn.reply.length > 0 &&
 		turn.working.some((entry) => entry.type === "tool");
-	const last = turn.working.at(-1);
-	const thinkingVisibly =
-		phase === "thinking" && last?.type === "reasoning" && !!last.content;
-	const [override, setOverride] = useState<boolean | null>(null);
-	const expanded = override ?? !canCollapse;
-	// Manual toggle keeps scrollTop unchanged: the disclosure header sits above
-	// the content that grows/shrinks, so it stays visually fixed and the steps
-	// reveal/hide below it — no scroll jump. (applyPendingAnchor still runs in
-	// the effect to preserve position on auto-collapse when a turn finishes.)
-	const setExpanded = (value: boolean) => {
-		setOverride(value);
-	};
-
-	const prevExpandedRef = useRef(expanded);
-	useLayoutEffect(() => {
-		if (prevExpandedRef.current === expanded) return;
-		prevExpandedRef.current = expanded;
-		applyPendingAnchor();
-	}, [expanded, applyPendingAnchor]);
+	const disclosures = useTurnDisclosures(turn.key, cache);
+	const expanded = !canCollapse || disclosures.choices.get("steps") === true;
 
 	return (
-		<>
+		<Disclosures value={disclosures}>
 			{turn.user && <EntryView entry={turn.user} isStreaming={false} />}
 			{turn.working.length > 0 &&
 				(expanded ? (
-					<>
-						<WorkingExpanded
-							entries={turn.working}
-							isActive={isActive}
-							phase={phase}
-							canCollapse={canCollapse}
-							onCollapse={() => setExpanded(false)}
-							onOpenFile={onOpenFile}
-						/>
-						{isActive &&
-							!(phase === "streaming" && turn.reply.length > 0) &&
-							!thinkingVisibly && <PhaseIndicator />}
-					</>
+					<WorkingExpanded
+						entries={turn.working}
+						isActive={isActive}
+						phase={phase}
+						canCollapse={canCollapse}
+						onCollapse={() => disclosures.set("steps", false)}
+						onOpenFile={onOpenFile}
+					/>
 				) : (
 					<WorkingHeader
 						entries={turn.working}
 						expanded={false}
-						onToggle={() => setExpanded(true)}
+						onToggle={() => disclosures.set("steps", true)}
 						className="mb-4"
 					/>
 				))}
@@ -84,15 +66,13 @@ export const TurnView = memo(function TurnView({
 					}
 				/>
 			))}
-			{isActive && turn.working.length === 0 && turn.reply.length === 0 && (
-				<PhaseIndicator />
-			)}
 			<TurnReviewCard inputId={turn.user?.inputId} />
-		</>
+		</Disclosures>
 	);
 }, areTurnPropsEqual);
 
 function areTurnPropsEqual(prev: TurnViewProps, next: TurnViewProps) {
+	if (prev.cache !== next.cache) return false;
 	if (!sameTurnEntries(prev.turn, next.turn)) return false;
 	if (prev.isActive !== next.isActive) return false;
 	if (prev.onOpenFile !== next.onOpenFile) return false;
@@ -200,7 +180,7 @@ const WorkingHeader = memo(function WorkingHeader({
 			type="button"
 			onClick={onToggle}
 			aria-expanded={expanded}
-			className={`flex cursor-pointer items-center gap-2 py-[3px] text-[12px] text-fg-dim transition-colors hover:text-fg-muted ${className}`}
+			className={`flex cursor-pointer items-center gap-2 py-[3px] chat-detail text-fg-dim transition-colors hover:text-fg-muted ${className}`}
 		>
 			<ChevronRight
 				size={12}
@@ -210,29 +190,3 @@ const WorkingHeader = memo(function WorkingHeader({
 		</button>
 	);
 });
-
-function PhaseIndicator() {
-	const [verb] = useState(sampleSpinnerVerb);
-
-	const [clock, setClock] = useState(() => {
-		const startedAt = Date.now();
-		return { startedAt, now: startedAt };
-	});
-	useEffect(() => {
-		const id = setInterval(() => {
-			setClock((prev) => ({ ...prev, now: Date.now() }));
-		}, 1000);
-		return () => clearInterval(id);
-	}, []);
-
-	const elapsed = Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000));
-
-	return (
-		<div className="mb-4 flex items-baseline gap-2 py-[3px] text-[12px]">
-			<span className="text-shimmer">{verb}…</span>
-			<span className="text-fg-dim/70 tabular-nums">
-				{elapsed}s · esc to interrupt
-			</span>
-		</div>
-	);
-}

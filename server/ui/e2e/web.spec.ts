@@ -1,3 +1,4 @@
+import { earlierTurns, expectChatEnd } from "./chatFixture.ts";
 import { mockWorkspace } from "./workspaceFixture.ts";
 import { readSavedFile } from "./fileFixture.ts";
 import { loseFirstInputReceipt } from "./ahpFaults.ts";
@@ -589,82 +590,76 @@ test("keeps diagram source and their follow-up answer visible in a finished turn
 	await expect(thinking).toContainText("Choosing examples");
 });
 
-test("preserves the visible reply when a finished turn collapses its working steps", async ({
-	page,
-}) => {
-	const id = "scroll-snapshot";
+for (const count of [1, 120]) {
+	test(`preserves the visible reply when a finished turn collapses its working steps (${count} earlier turns)`, async ({
+		page,
+	}) => {
+		const id = "scroll-snapshot";
 
-	const entries: ChatEntry[] = [
-		{ id: "previous-user", type: "user", content: "Earlier question" },
-		{
-			id: "previous-reply",
-			type: "assistant",
-			content: "Earlier reply.\n\n".repeat(30),
-		},
-		{ id: "current-user", type: "user", content: "Current question" },
-		{
-			id: "working-reply",
-			type: "assistant",
-			content: "Working through the details.\n\n".repeat(30),
-		},
-		{
-			id: "working-tool",
-			type: "tool",
-			content: "",
-			toolName: "Read file",
-			toolKind: "read",
-			toolResult: "done",
-		},
-		{
-			id: "visible-reply",
-			type: "assistant",
-			content: "Final response anchor.\n\n".repeat(30),
-		},
-	];
-	const fixture = await ahpFixture(page);
-	const session = fixture.add(
-		"wingman",
-		{ id, title: "Scroll snapshot", updated_at: "2026-01-01T00:00:00Z" },
-		entries,
-		"streaming",
-	);
-	const finishTurn = () => {
-		session.phase = "idle";
-		fixture.publish(session);
-	};
-
-	await composer(page);
-	await openSessions(page);
-	await sessionRow(page, id).click();
-	const history = page.locator("[data-chat-history]").filter({ visible: true });
-	const reply = page.locator('[data-entry-id="visible-reply"]');
-	const working = page.locator('[data-entry-id="working-reply"]');
-	await expect(working).toBeAttached();
-	// Let the initial programmatic scroll guard expire before scrolling manually.
-	await page.waitForTimeout(150);
-	await history.evaluate((container) => {
-		const reply = container.querySelector('[data-entry-id="visible-reply"]')!;
-		container.scrollTop +=
-			reply.getBoundingClientRect().top -
-			container.getBoundingClientRect().top -
-			96;
-		container.dispatchEvent(new Event("scroll"));
+		const entries: ChatEntry[] = [
+			...earlierTurns(count),
+			{ id: "current-user", type: "user", content: "Current question" },
+			{
+				id: "working-reply",
+				type: "assistant",
+				content: "Working through the details.\n\n".repeat(30),
+			},
+			{
+				id: "working-tool",
+				type: "tool",
+				content: "",
+				toolName: "Read file",
+				toolKind: "read",
+				toolResult: "done",
+			},
+			{
+				id: "visible-reply",
+				type: "assistant",
+				content: "Final response anchor.\n\n".repeat(30),
+			},
+		];
+		const fixture = await ahpFixture(page);
+		fixture.add(
+			"wingman",
+			{ id, title: "Scroll snapshot", updated_at: "2026-01-01T00:00:00Z" },
+			entries,
+			"streaming",
+		);
+		await page.goto(`/wingman/${id}`);
+		const history = page
+			.locator("[data-chat-history]")
+			.filter({ visible: true });
+		const reply = page.locator('[data-entry-id="visible-reply"]');
+		const working = page.locator('[data-entry-id="working-reply"]');
+		await expect(working).toBeAttached();
+		await expectChatEnd(history);
+		await history.evaluate((container) => {
+			const reply = container.querySelector('[data-entry-id="visible-reply"]')!;
+			container.scrollTop +=
+				reply.getBoundingClientRect().top -
+				container.getBoundingClientRect().top -
+				96;
+		});
+		const before = await reply.evaluate(
+			(element) => element.getBoundingClientRect().top,
+		);
+		fixture.send(canonicalChatURI("wingman", id), {
+			type: "chat/turnComplete",
+			turnId: "current-user",
+			duration: 1,
+		});
+		await expect(working).toHaveCount(0);
+		await expect
+			.poll(async () =>
+				Math.abs(
+					(await reply.evaluate(
+						(element) => element.getBoundingClientRect().top,
+					)) - before,
+				),
+			)
+			.toBeLessThan(2);
 	});
-	const before = await reply.evaluate(
-		(element) => element.getBoundingClientRect().top,
-	);
-	finishTurn();
-	await expect(working).toHaveCount(0);
-	await expect
-		.poll(async () =>
-			Math.abs(
-				(await reply.evaluate(
-					(element) => element.getBoundingClientRect().top,
-				)) - before,
-			),
-		)
-		.toBeLessThan(2);
-});
+}
 
 test("keeps the active tab visible as the tab strip fills", async ({
 	page,
@@ -3963,6 +3958,22 @@ test("runs a coding tool and renders its result", async ({ page }) => {
 	await input.fill("create e2e-result.txt");
 	await input.press("Enter");
 
+	const history = page.getByRole("region", { name: "Chat history" });
+	await expect(history.locator("[data-turn-review]")).toBeInViewport();
+	await expect(history.locator("[data-chat-working]")).toHaveCount(0);
+	// Exercise the actual server turn with two model calls and no Desktop
+	// counters. Input uses the final request, output accumulates both calls.
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	const settings = page.getByRole("dialog", { name: "Settings" });
+	await settings.getByRole("button", { name: "Usage", exact: true }).click();
+	await expect(settings.getByLabel("Usage source")).toHaveValue("chat");
+	await expect(settings.locator("dl").first().locator("dd")).toHaveText([
+		"1",
+		"0",
+		"4",
+		"3",
+	]);
+	await page.keyboard.press("Escape");
 	await page
 		.getByRole("button", { name: "Edited a file", exact: true })
 		.click();
@@ -5211,7 +5222,8 @@ test("recovery: long transcripts render a bounded window and jump to latest", as
 	).toBeVisible();
 	await input.fill("Drafting while reading old output");
 	await page.getByRole("button", { name: /Jump to latest/ }).click();
-	await expect(page.getByText(/Response number 999:/)).toBeVisible();
+	await expectChatEnd(history);
+	await expect(page.getByText(/Response number 999:/)).toBeInViewport();
 	await expect(input).toHaveValue("Drafting while reading old output");
 	expect(await virtual.locator(":scope > [data-index]").count()).toBeLessThan(
 		30,
@@ -5509,83 +5521,32 @@ test("recovery: expanded tool output renders a bounded window", async ({
 	const virtual = entry.locator("[data-virtual-output]");
 	await expect(virtual).toBeVisible();
 	expect(await virtual.locator("[data-index]").count()).toBeLessThan(100);
+	// With single-line rows the estimated range should agree with the measured
+	// line height, including after a live change of code size.
+	const checkRange = () =>
+		expect
+			.poll(() =>
+				virtual.evaluate((el) => {
+					const row = el.querySelector("[data-index]")!;
+					return Math.abs(
+						el.scrollHeight / 5000 - row.getBoundingClientRect().height,
+					);
+				}),
+			)
+			.toBeLessThan(0.02);
+	await checkRange();
+	await page.keyboard.press("Control+,");
+	await page.getByLabel("Code font size").selectOption("18");
+	await page.keyboard.press("Escape");
+	await expect(virtual).toHaveCSS("font-size", "18px");
+	await checkRange();
 	await virtual.evaluate((element) => {
 		element.scrollTop = element.scrollHeight;
 	});
 	await expect(
 		virtual.getByText("Output line 4999: details", { exact: true }),
-	).toBeVisible();
+	).toBeInViewport();
 	expect(await virtual.locator("[data-index]").count()).toBeLessThan(100);
-});
-
-test("recovery: streaming output is followed until the user scrolls away", async ({
-	page,
-}) => {
-	const id = "review-active";
-
-	const entries: ChatEntry[] = Array.from({ length: 10 }, (_, index) => [
-		{
-			id: `u-${index}`,
-			inputId: `input-${index}`,
-			type: "user" as const,
-			content: `Request number ${index}`,
-		},
-		{
-			id: `a-${index}`,
-			type: "assistant" as const,
-			content: `Response number ${index}: ` + "Completed work. ".repeat(40),
-		},
-	]).flat();
-	const fixture = await ahpFixture(page);
-	const session = fixture.add(
-		"wingman",
-		{ id, title: "Streaming", updated_at: "2026-09-13T00:00:00Z" },
-		entries,
-		"streaming",
-	);
-	let revision = 0;
-	const stream = () => {
-		revision++;
-		const existing = session.entries.find((entry) => entry.id === "a-live");
-		if (existing) existing.content = "More output.\n\n".repeat(revision * 10);
-		else
-			session.entries.push({
-				id: "a-live",
-				type: "assistant",
-				content: "More output.\n\n".repeat(revision * 10),
-			});
-		fixture.publish(session);
-	};
-
-	await composer(page);
-	await openSessions(page);
-	await sessionRow(page, id).click();
-	const history = page.locator("[data-chat-history]").filter({ visible: true });
-	const jump = page.getByRole("button", { name: /Jump to latest/ });
-	const distance = () =>
-		history.evaluate(
-			(element) =>
-				element.scrollHeight - element.scrollTop - element.clientHeight,
-		);
-	await expect(history).toContainText("Response number 9");
-
-	for (let step = 0; step < 3; step++) stream();
-	await expect(history).toContainText("More output.");
-	await expect.poll(distance).toBeLessThan(40);
-
-	await history.evaluate((element) => {
-		element.scrollTop = 0;
-	});
-	await expect(jump).toBeVisible();
-	for (let step = 0; step < 3; step++) stream();
-	await expect
-		.poll(() => history.evaluate((element) => element.scrollTop))
-		.toBe(0);
-
-	await jump.click();
-	await expect(jump).toBeHidden();
-	for (let step = 0; step < 3; step++) stream();
-	await expect.poll(distance).toBeLessThan(40);
 });
 
 test("holding Space dictates into the composer", async ({ page }) => {

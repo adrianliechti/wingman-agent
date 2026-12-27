@@ -1,5 +1,8 @@
 import { createContext } from "react";
 import type { TurnReview } from "../../api/turnReviews";
+
+export const visibleFiles = 3;
+
 export const TurnReviewsContext = createContext<{
 	session: string;
 	reviews: Map<string, TurnReview>;
