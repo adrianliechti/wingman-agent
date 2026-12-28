@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/internal/filelock"
 	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
@@ -29,10 +30,12 @@ import (
 const StateFile = "device.json"
 
 var (
-	ErrNoGroup = errors.New("this device has not joined a relay; run 'wingman relay join'")
-	ErrRemoved = errors.New("this device was removed, or its key has expired")
-	ErrServing = errors.New("another Wingman on this device already accepts the others")
-	errInGroup = errors.New("this device has already joined; take it out with 'wingman relay remove' first")
+	// ErrDisabled says that this device neither uses others nor lets them in.
+	ErrDisabled = errors.New("using other devices is turned off here (WINGMAN_RELAY=off)")
+	ErrNoGroup  = errors.New("this device has not joined a relay; run 'wingman relay join'")
+	ErrRemoved  = errors.New("this device was removed, or its key has expired")
+	ErrServing  = errors.New("another Wingman on this device already accepts the others")
+	errInGroup  = errors.New("this device has already joined; take it out with 'wingman relay remove' first")
 )
 
 type state struct {
@@ -62,6 +65,9 @@ func statePath() (string, error) { return layout.WingmanPath(StateFile) }
 
 // Open loads this machine's device.
 func Open() (*Device, error) {
+	if feature.Disabled(feature.Relay) {
+		return nil, ErrDisabled
+	}
 	path, err := statePath()
 	if err != nil {
 		return nil, err
@@ -359,6 +365,9 @@ func (d *Device) NewWorkerKey(password, name string, valid time.Duration) (strin
 
 // NewWorker makes a device that lasts as long as this process.
 func NewWorker(workerKey, name string) (*Device, error) {
+	if feature.Disabled(feature.Relay) {
+		return nil, ErrDisabled
+	}
 	var saved state
 	data, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(workerKey))
 	if err != nil || json.Unmarshal(data, &saved) != nil || len(saved.Key) != ed25519.SeedSize {

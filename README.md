@@ -215,10 +215,10 @@ Choose **Browser** in the workspace or **New Browser** in **Search** to open
 HTTP or HTTPS address, including a local development server such as
 `localhost:3000`. Scout runs in the desktop window or on the Wingman server
 when using the web UI. File URLs are disabled in both.
-The **Shared** button returns to the chat that can read and control this tab.
-The built-in agent gets the `browser` tool on its next turn and can inspect the
-page, take screenshots, navigate, scroll, click and fill forms. Hiding the workspace
-keeps the browser connected. Closing the tab or disconnecting ends access
+The chat that opened the tab can read and control it. The tab shows **No agent
+access** if its agent cannot. The built-in agent gets the `browser` tool on its
+next turn and can inspect the page, take screenshots, navigate, scroll, click
+and fill forms. Hiding the workspace keeps the browser connected. Closing the tab or disconnecting ends access
 and discards the browser session.
 
 The desktop app uses native file and folder pickers, a Save dialog for
@@ -233,7 +233,8 @@ their own tools but cannot drive this tab.
 
 Use the `browser` tool's `read` action to read the current tab as Markdown
 without reloading it. Use `find`, `offset` and `limit` for numbered excerpts.
-Set `WINGMAN_DISABLE_WEBFETCH=1` to disable agent access to the shared tab.
+Set `WINGMAN_BROWSER=view` to keep the browser to yourself, without agent
+access, or `WINGMAN_BROWSER=off` to remove it.
 
 The session list shows the sessions of every agent in the folder, with what
 needs you first. In the desktop app it holds the sessions of every project, and
@@ -387,7 +388,10 @@ The built-in Wingman agent reads provider settings from environment variables:
 | `WINGMAN_EFFORT` | Reasoning effort; also selectable with `/model` |
 | `WINGMAN_MODEL_TRANSCRIBE` | Optional model for microphone dictation |
 | `WINGMAN_MODEL_REALTIME` | Optional Realtime API model for voice conversations |
-| `WINGMAN_DISABLE_VOICE` | Disable dictation and voice conversations |
+| `WINGMAN_SHELL` | `off`: do not let the built-in agent run commands |
+| `WINGMAN_VOICE` | `off`: disable dictation and voice conversations |
+| `WINGMAN_BROWSER` | `view`: agents cannot read or control the browser tab; `off`: no browser tab at all |
+| `WINGMAN_RELAY` | `off`: do not let this device use [your other devices](docs/devices.md), or them use it |
 
 Provider priority is `WINGMAN_URL`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, then
 Ollama. With none set, Wingman uses `http://localhost:4242/v1`. A gateway must run

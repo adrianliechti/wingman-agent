@@ -30,16 +30,16 @@ func TestTranscriptionAPI(t *testing.T) {
 
 	for _, c := range []struct {
 		name      string
-		disable   string
+		voice     string
 		available bool
 	}{
 		{"detected", "", true},
 		// Disabling voice hides both dictation and voice conversation.
-		{"disabled", "1", false},
+		{"disabled", "off", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("WINGMAN_URL", gateway.URL)
-			t.Setenv("WINGMAN_DISABLE_VOICE", c.disable)
+			t.Setenv("WINGMAN_VOICE", c.voice)
 			app, err := New(t.Context(), t.TempDir(), &ServerOptions{NoBrowser: true})
 			if err != nil {
 				t.Fatal(err)

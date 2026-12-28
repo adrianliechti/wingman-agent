@@ -75,6 +75,14 @@ wingman relay connect home    # ws://localhost:9100/ahp
 Any program here can use it while it runs; `--token TOKEN` limits it to clients
 that know the token.
 
+## Turn it off
+
+With `WINGMAN_RELAY=off` a device cannot join, use the others or
+be used by them. One that joined before stays a member and works again without the
+setting. A Wingman that is running keeps the setting it started with, and on a
+device that joined, the desktop app's background process runs on when its windows
+close. `wingman relay` itself still runs, since it controls nothing.
+
 ## Containers and cloud machines
 
 Do not give a container your password, since an agent in it could then use your

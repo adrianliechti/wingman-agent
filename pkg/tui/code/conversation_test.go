@@ -366,7 +366,7 @@ func TestConversationEscapeRespectsApproval(t *testing.T) {
 	}
 }
 
-// /voice is listed only where a conversation can start, so WINGMAN_DISABLE_VOICE hides it.
+// /voice is listed only where a conversation can start, so WINGMAN_VOICE=off hides it.
 func TestVoiceCommandListedOnlyWhereAvailable(t *testing.T) {
 	t.Setenv("SSH_CONNECTION", "")
 	t.Setenv("SSH_TTY", "")

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/device"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 )
@@ -412,6 +413,8 @@ func (s *Server) serveDeviceWorkspace(w http.ResponseWriter, r *http.Request, id
 	}
 	workspace["device"] = map[string]string{"id": string(id), "name": link.device.NameOf(id)}
 	workspace["window.sidebar.position"] = s.windowSidebarPosition()
+	workspace["relay"] = true // of this computer, which has a link
+	workspace["browser"] = !feature.Disabled(feature.Browser)
 	writeJSON(w, workspace)
 }
 
