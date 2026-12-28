@@ -55,3 +55,24 @@ func TestWebUIE2EDevices(t *testing.T) {
 		t.Fatalf("playwright: %v\n%s", err, output)
 	}
 }
+
+func TestWebUIE2ESwitches(t *testing.T) {
+	if dir := os.Getenv("E2E_STATIC_DIR"); dir != "" {
+		previous := StaticFS
+		StaticFS = os.DirFS(dir)
+		t.Cleanup(func() { StaticFS = previous })
+	}
+	model := httptest.NewServer(http.HandlerFunc(new(webE2EModel).handler))
+	defer model.Close()
+	t.Setenv("WINGMAN_URL", model.URL)
+	t.Setenv("WINGMAN_MODEL", "gpt-5.4")
+	t.Setenv("WINGMAN_BROWSER", "off")
+	t.Setenv("WINGMAN_RELAY", "off")
+	site := newDeviceSite(t)
+	cmd := exec.CommandContext(t.Context(), "npx", "playwright", "test", "e2e/switches.spec.ts", "--config", "playwright.config.ts")
+	cmd.Dir = "ui"
+	cmd.Env = append(os.Environ(), "E2E_BASE_URL="+site.web.URL, "E2E_SESSION_FOLDER="+testSessionFolder(t))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("playwright: %v\n%s", err, output)
+	}
+}

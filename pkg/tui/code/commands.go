@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
@@ -61,7 +62,11 @@ func (a *App) builtinCommands() []slashCommand {
 		{Name: "/export", Desc: "Export conversation as Markdown (optional file path)", Busy: true, Run: (*App).showExportPicker, RunArgs: (*App).exportTranscript},
 	}...)
 	if a.agents != nil {
-		cmds = append(cmds, slashCommand{Name: "/harness", Desc: "Switch to another agent, here or on another device", Run: func(a *App) { a.showAgentPicker(false) }})
+		description := "Switch to another agent, here or on another device"
+		if feature.Disabled(feature.Relay) {
+			description = "Switch to another agent"
+		}
+		cmds = append(cmds, slashCommand{Name: "/harness", Desc: description, Run: func(a *App) { a.showAgentPicker(false) }})
 	}
 	modes, _ := a.agent.Modes(a.sessionID)
 	for _, mode := range modes {
