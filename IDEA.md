@@ -58,7 +58,7 @@ for the editor. Last refreshed 2026-12-26.
 ## Platform
 
 - **Remote** — SSH workspaces in the launcher: install the server over OpenSSH from `~/.ssh/config`, agents keep running after the window closes (AG); WSL and devcontainers.
-- **Notifications** — push "done / needs input" over the relay (AG, CC).
+- **Notifications** — push "done / needs input" (AG, CC).
 - **Marketplace UI** — install plugins and MCP servers from the web UI; plugin-provided side panels (AG UI Extensions); the agent suggests a plugin when one would help (AG).
 - **Triggers** — GitHub, Slack, webhook-started runs (CC, Codex); schedules page with next/last run and pause (AG Automations).
 - **Specs** — requirements/design/tasks as plain files, shown through the artifact comment view.

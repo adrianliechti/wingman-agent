@@ -2,6 +2,15 @@ package acp
 
 import "encoding/json"
 
+// UpdateNotice reports operational information without adding a chat message.
+func UpdateNotice(severity NoticeSeverity, title, description string) SessionUpdate {
+	notice := &Notice{Severity: severity, Title: title}
+	if description != "" {
+		notice.Description = &description
+	}
+	return SessionUpdate{Notice: notice}
+}
+
 func TextBlock(text string) ContentBlock {
 	return ContentBlock{Text: &ContentBlockText{Text: text}}
 }

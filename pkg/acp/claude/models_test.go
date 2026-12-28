@@ -2,11 +2,55 @@ package claude
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
+
+func TestSpeedOptionMergesLaunchSettingsAndTracksSelectedModel(t *testing.T) {
+	const original = `{"disableAllHooks":true,"env":{"DISABLE_TELEMETRY":"1"}}`
+	a := New(Options{Model: "plain", Args: []string{"--settings", original}})
+	a.modelsLoaded = true
+	a.models = []ModelEntry{
+		{ID: "plain", Name: "Plain"},
+		{ID: "supported", Name: "Supported", SupportsFastMode: true},
+	}
+	initial := []acp.InitialSessionConfigOption{
+		{ConfigId: modelConfigID, ValueId: new(acp.SessionConfigValueId("supported"))},
+		{ConfigId: "fast", Boolean: new(true)},
+	}
+	r, err := a.NewSession(t.Context(), acp.NewSessionRequest{Cwd: t.TempDir(), ConfigOptions: initial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fast := func(o acp.SessionConfigOption) bool { return o.ID() == "fast" }
+	i := slices.IndexFunc(r.ConfigOptions, fast)
+	if i == -1 || r.ConfigOptions[i].Boolean == nil || !r.ConfigOptions[i].Boolean.CurrentValue || *r.ConfigOptions[i].Boolean.Category != acp.SessionConfigOptionCategorySpeed {
+		t.Fatalf("speed option = %+v", r.ConfigOptions)
+	}
+	s := a.lookup(r.SessionId)
+	args := s.cliArgsLocked()
+	j := slices.Index(args, "--settings")
+	var settings struct {
+		FastMode        bool
+		DisableAllHooks bool
+		Env             map[string]string
+	}
+	if j < 0 || j+1 >= len(args) || slices.Contains(args[j+1:], "--settings") ||
+		json.Unmarshal([]byte(args[j+1]), &settings) != nil || !settings.FastMode || !settings.DisableAllHooks ||
+		settings.Env["DISABLE_TELEMETRY"] != "1" || a.args[1] != original {
+		t.Fatalf("unexpected merged settings: %v", args)
+	}
+	changed, err := s.setConfig(a.models, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{ConfigId: modelConfigID, Value: "plain"}})
+	if err != nil || s.fastMode != nil || slices.ContainsFunc(changed.ConfigOptions, fast) {
+		t.Fatalf("after changing models: %+v, %v", changed, err)
+	}
+	if canConfigureFastMode([]string{"--settings", "settings.json"}) {
+		t.Fatal("file settings would be overwritten")
+	}
+}
 
 func TestNormalizeSessionConfig(t *testing.T) {
 	models := []ModelEntry{{

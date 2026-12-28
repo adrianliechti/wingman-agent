@@ -10,6 +10,10 @@ import {
 	WorkspaceLauncher,
 	type WorkspaceAction,
 } from "./components/WorkspaceViews";
+import {
+	SettingsDialog,
+	type SettingsPage,
+} from "./components/settings/SettingsDialog";
 import { MobileNavigation } from "./components/MobileNavigation";
 import {
 	useWorkspace,
@@ -51,6 +55,8 @@ import {
 	PanelRightOpen,
 	Plus,
 	Search,
+	Settings,
+	ChartNoAxesColumn,
 	Terminal,
 	Wrench,
 } from "lucide-react";
@@ -91,6 +97,7 @@ import { readStored, writeStored } from "./utils/storage.ts";
 import { openNewWindow } from "./api/workspaces";
 import { TurnChanges } from "./components/chat/TurnChanges";
 import { SessionChatPanel } from "./components/SessionChatPanel";
+import { MarkdownWorkspace } from "./components/markdownWorkspace";
 import { TabStrip } from "./components/TabStrip";
 import {
 	tabSession,
@@ -108,6 +115,7 @@ import {
 	type SearchType,
 	type SearchSkill,
 } from "./components/SearchDialog";
+import { DeviceFolderDialog } from "./components/DeviceFolderDialog";
 import { DiffsPanel } from "./components/DiffsPanel";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -351,8 +359,12 @@ export default function App({
 		setWorkspaceMode(fullscreen ? "split" : "fullscreen");
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
 	const [worktrees, setWorktrees] = useState<string | null>(null);
+	const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
+	const openSettings = () => setSettingsPage("Appearance");
 	const [searchType, setSearchType] = useState<SearchType | null>(null);
-	const preview = useSessionsPreview(!mobile && !sessionsOpen && !searchType);
+	const preview = useSessionsPreview(
+		!mobile && !sessionsOpen && !searchType && !settingsPage,
+	);
 	const searchSessions = () => setSearchType("Sessions");
 	const searchCode = () => setSearchType("Code");
 	const gitState = useQuery({
@@ -383,6 +395,12 @@ export default function App({
 		switchProject,
 		switchChat,
 	} = useSessionNavigation(changeProject);
+
+	const [choosingFolder, setChoosingFolder] = useState(false);
+	const changeFolder = (folder?: string | null) => {
+		if (folder === undefined && client.scope.device) setChoosingFolder(true);
+		else requestFolderChange(folder);
+	};
 
 	const createTerminal = async () => {
 		if (terminalCreatingRef.current) return;
@@ -745,7 +763,7 @@ export default function App({
 		const command = (event as CustomEvent<unknown>).detail;
 		switch (command) {
 			case "open-folder":
-				requestFolderChange();
+				changeFolder();
 				break;
 			case "new-window":
 				openNewWindow().catch((error: unknown) =>
@@ -906,7 +924,12 @@ export default function App({
 		}
 		selectSession(draftSession(backend));
 	};
-	const handleBackendSelect = (backend: string) => {
+	const device = client.scope.device;
+	const handleBackendSelect = (backend: string, on = device?.id ?? "") => {
+		if (on !== (device?.id ?? "")) {
+			requestFolderChange(null, backend, on);
+			return;
+		}
 		if (backend === client.backendOf(sessionId)) return;
 		if (composerDrafts.get(session).getSnapshot().submitting) return;
 		const view = client.store.getSnapshot()[sessionId];
@@ -1125,6 +1148,7 @@ export default function App({
 		}
 	};
 
+	const browserOff = workspace?.browser === false;
 	const openLiveTab = async (type: "browser" | "computer") => {
 		const label = type === "browser" ? "Browser" : "Computer";
 		try {
@@ -1149,7 +1173,14 @@ export default function App({
 			});
 		}
 	};
-	const openBrowser = () => openLiveTab("browser");
+	const openBrowser = async () => {
+		if (browserOff) return;
+		if (device) {
+			toast({ title: "The browser works only with sessions on this device" });
+			return;
+		}
+		await openLiveTab("browser");
+	};
 	const openComputer = () => openLiveTab("computer");
 	const consumeComposerSeed = (nonce: number) => {
 		setComposerSeed((current) => (current?.nonce === nonce ? null : current));
@@ -1270,12 +1301,16 @@ export default function App({
 			shortcut: shortcut("D"),
 			run: () => showNavigator("changes"),
 		},
-		{
-			label: "Browser",
-			icon: Globe,
-			shortcut: shortcut("B"),
-			run: () => void openBrowser(),
-		},
+		...(browserOff
+			? []
+			: [
+					{
+						label: "Browser",
+						icon: Globe,
+						shortcut: shortcut("B"),
+						run: () => void openBrowser(),
+					},
+				]),
 		...(workspace?.computer
 			? [
 					{
@@ -1300,8 +1335,19 @@ export default function App({
 		{ label: "Background tasks", icon: Bot, run: showTasks },
 	];
 	const handleShortcutKey = useEffectEvent((e: KeyboardEvent) => {
+		if (settingsPage) return;
 		if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.isComposing) {
 			const key = e.key.toLowerCase();
+			if (
+				key === "," &&
+				!e.shiftKey &&
+				!document.querySelector('[aria-modal="true"]')
+			) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) openSettings();
+				return;
+			}
 			if (key === "f" && e.shiftKey) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -1393,6 +1439,21 @@ export default function App({
 				]
 			: []),
 		{
+			id: "settings",
+			label: "Open settings",
+			alias: "Preferences appearance chat font size theme scrolling",
+			hint: IS_MAC ? "⌘," : "Ctrl+,",
+			icon: <Settings size={12} className="shrink-0 text-fg-dim" />,
+			run: openSettings,
+		},
+		{
+			id: "usage",
+			label: "Show usage",
+			alias: "Usage tokens models",
+			icon: <ChartNoAxesColumn size={12} className="shrink-0 text-fg-dim" />,
+			run: () => setSettingsPage("Usage"),
+		},
+		{
 			id: "next-attention",
 			label: "Go to next session that needs you",
 			hint: IS_MAC ? "⌃⌥N" : "Ctrl+Alt+N",
@@ -1466,12 +1527,16 @@ export default function App({
 					},
 				]
 			: []),
-		{
-			id: "new-browser",
-			label: "New Browser",
-			icon: <Globe size={12} className="text-fg-dim shrink-0" />,
-			run: () => void openBrowser(),
-		},
+		...(browserOff
+			? []
+			: [
+					{
+						id: "new-browser",
+						label: "New Browser",
+						icon: <Globe size={12} className="text-fg-dim shrink-0" />,
+						run: () => void openBrowser(),
+					},
+				]),
 		...(workspace?.computer
 			? [
 					{
@@ -1566,7 +1631,7 @@ export default function App({
 				onSelectBackend={handleBackendSelect}
 				onConversationSession={createSessionForDraft}
 				onBrowseFiles={() => showNavigator("files")}
-				onChangeFolder={window.shell ? requestFolderChange : undefined}
+				onChangeFolder={window.shell ? changeFolder : undefined}
 				switchingFolder={workspaceSwitching}
 				onOpenChanges={(id, path) =>
 					showNavigator("changes", { sessionId, id, path })
@@ -1978,6 +2043,16 @@ export default function App({
 						/>
 					</button>
 				)}
+				<button
+					type="button"
+					className="toolbar-button"
+					title={IS_MAC ? "Settings (⌘,)" : "Settings (Ctrl+,)"}
+					aria-label="Settings"
+					aria-haspopup="dialog"
+					onClick={openSettings}
+				>
+					<Settings size={16} />
+				</button>
 				{showNewSession && (
 					<button
 						type="button"
@@ -2051,6 +2126,21 @@ export default function App({
 			aria-label="Session list"
 			className="flex h-full flex-col overflow-hidden border-r border-border bg-bg-surface"
 		>
+			{device && (
+				<div className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pr-1.5 pl-3 text-xs">
+					<span className="min-w-0 flex-1 truncate text-fg-muted">
+						Sessions on {device.name}
+					</span>
+					<button
+						type="button"
+						className="shrink-0 rounded px-2 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg"
+						disabled={workspaceSwitching}
+						onClick={() => requestFolderChange(null, "wingman", "")}
+					>
+						This device
+					</button>
+				</div>
+			)}
 			<div className="min-h-0 flex-1">
 				<SessionsPanel
 					preview={preview.visible}
@@ -2108,7 +2198,23 @@ export default function App({
 			data-layout-panel="center"
 			className="relative flex h-full min-w-0 flex-col overflow-hidden bg-bg"
 		>
-			{centerMain}
+			<MarkdownWorkspace
+				value={{
+					root: workspace?.path ?? "",
+					open: ({ path, line, column }) => {
+						// An HTML link in a reply is meant to be viewed. The file
+						// tree still opens HTML as source, as do links to a line.
+						if (!line && textPreviewKind(path) === "html")
+							setFileViews((views) => ({
+								...views,
+								["file:" + path]: "preview",
+							}));
+						openFile(path, line, column);
+					},
+				}}
+			>
+				{centerMain}
+			</MarkdownWorkspace>
 		</Panel>
 	);
 
@@ -2140,6 +2246,7 @@ export default function App({
 				<FleetWatch shown={shownChats} onOpen={(id) => openSession(id)} />
 				{mobile && (
 					<MobileNavigation
+						onSettings={openSettings}
 						onSearch={searchSessions}
 						opening={opening}
 						title={sessionTitle}
@@ -2231,6 +2338,25 @@ export default function App({
 						</div>
 						<div className="min-h-0 flex-1">{sessionsList}</div>
 					</div>
+				)}
+				{settingsPage !== null && (
+					<SettingsDialog
+						page={settingsPage}
+						onSelect={setSettingsPage}
+						onClose={() => setSettingsPage(null)}
+						sessionId={sessionId}
+						usage={usage}
+					/>
+				)}
+				{choosingFolder && device && (
+					<DeviceFolderDialog
+						device={device}
+						onClose={() => setChoosingFolder(false)}
+						onOpen={(path) => {
+							setChoosingFolder(false);
+							requestFolderChange(path);
+						}}
+					/>
 				)}
 				{worktrees !== null && (
 					<WorktreesDialog

@@ -6,7 +6,7 @@ run commands, and help you review changes.
 
 - Work in a terminal UI or a browser with file previews, Git diffs, and terminals.
 - Use an OpenAI-compatible API, OpenRouter, Ollama, or a Wingman gateway.
-- Connect the installed Claude, Codex, and Pi CLIs, or an external agent that speaks ACP v2.
+- Connect Claude Code, Codex, Pi, or an [external agent that speaks ACP v2](pkg/acp/README.md).
 - Let the agent look up symbols with your installed language servers.
 - Extend your workflow with skills, plugins, and MCP servers.
 
@@ -106,8 +106,9 @@ wingman --agent claude
 wingman --agent pi
 ```
 
-Sign in through that agent's own CLI first. These agents use their own provider
-settings, including inherited environment variables.
+Sign in through that agent's own CLI first. The `claude` command uses Claude Code.
+These agents use their own provider settings, including inherited environment
+variables.
 
 Sessions are saved automatically:
 
@@ -140,6 +141,34 @@ Use `--port 9001` to choose a port.
 between conversations in the list on the left. Hover over **Show sessions**
 to peek at the list, or click to keep it open. Drafts and attachments stay
 with their session.
+
+Chat follows new output until you scroll up or expand a tool or thought.
+Scroll back to the end or choose **Jump to latest** to resume. Sending a
+message also returns to the end by default.
+
+Consecutive tool calls share a summary that shows failures even when closed.
+Open it to inspect individual commands and results. When a thought consists
+of several headings, the latest one appears in the chat. Expand it to see
+the earlier headings. Messages you send during a reply appear with their
+attachments where they joined the conversation.
+
+Images from your workspace appear inline in replies. Click an image to enlarge
+it, or follow a file link to open it in the workspace. HTML links open an
+interactive preview. Links to a line of code open the source at that line.
+Web links open in your browser.
+
+Open **Settings** with the gear in the header or `Ctrl+,` (`⌘,` on macOS).
+On phones, open **Show sessions** first. In **Appearance**, adjust the theme
+and chat and code fonts, or turn off **Scroll to the bottom on send** to
+keep your place. Turn off **Virtualize long chats** to make the entire
+transcript available to browser search and screen readers. These preferences
+are saved in your browser.
+
+**Usage** shows daily activity and tokens by model. **Total** counts requests
+from all apps using the local Wingman gateway. It reads the daily counters in
+`$WINGMAN_HOME/usage.json` without changing them. When a conversation is open,
+you can switch to **Chat** for the turns and tokens reported by its agent.
+One turn can include several requests.
 
 Open **Search** with `Ctrl+K` (`⌘K` on macOS) to find sessions, files, code
 and actions. Use `Ctrl+P` (`⌘P`) to search filenames or `Ctrl+Shift+F`
@@ -186,10 +215,10 @@ Choose **Browser** in the workspace or **New Browser** in **Search** to open
 HTTP or HTTPS address, including a local development server such as
 `localhost:3000`. Scout runs in the desktop window or on the Wingman server
 when using the web UI. File URLs are disabled in both.
-The **Shared** button returns to the chat that can read and control this tab.
-The built-in agent gets the `browser` tool on its next turn and can inspect the
-page, take screenshots, navigate, scroll, click and fill forms. Hiding the workspace
-keeps the browser connected. Closing the tab or disconnecting ends access
+The chat that opened the tab can read and control it. The tab shows **No agent
+access** if its agent cannot. The built-in agent gets the `browser` tool on its
+next turn and can inspect the page, take screenshots, navigate, scroll, click
+and fill forms. Hiding the workspace keeps the browser connected. Closing the tab or disconnecting ends access
 and discards the browser session.
 
 The built-in agent receives a short update when Browser or Computer
@@ -209,14 +238,13 @@ their own tools but cannot drive this tab.
 
 Use the `browser` tool's `read` action to read the current tab as Markdown
 without reloading it. Use `find`, `offset` and `limit` for numbered excerpts.
-Set `WINGMAN_DISABLE_WEBFETCH=1` to disable agent access to the shared tab.
+Set `WINGMAN_BROWSER=view` to keep the browser to yourself, without agent
+access, or `WINGMAN_BROWSER=off` to remove it.
 
 The session list shows the sessions of every agent in the folder, with what
 needs you first. In the desktop app it holds the sessions of every project, and
 opening a session of another project moves the window there while all agents
 keep running; see [sessions and recovery](docs/sessions.md#resume-a-conversation).
-
-For access from a phone or another computer, see [remote web access](docs/remote-control.md).
 
 ### Computer Use
 
@@ -288,6 +316,9 @@ To use Wingman in VS Code's Agents window, connect to the server's
 [Agent Host Protocol endpoint](docs/ahp.md) at `ws://localhost:9000/ahp`, or run
 `wingman host` for a host without the web UI that opens any project in your home
 directory, at `ws://localhost:9100/ahp`.
+
+To run agents on another device, such as a computer or a container, from the app
+or the terminal, see [use Wingman on your other devices](docs/devices.md).
 
 ## Language servers
 
@@ -428,7 +459,10 @@ The built-in Wingman agent reads provider settings from environment variables:
 | `WINGMAN_EFFORT` | Reasoning effort; also selectable with `/model` |
 | `WINGMAN_MODEL_TRANSCRIBE` | Optional model for microphone dictation |
 | `WINGMAN_MODEL_REALTIME` | Optional Realtime API model for voice conversations |
-| `WINGMAN_DISABLE_VOICE` | Disable dictation and voice conversations |
+| `WINGMAN_SHELL` | `off`: do not let the built-in agent run commands |
+| `WINGMAN_VOICE` | `off`: disable dictation and voice conversations |
+| `WINGMAN_BROWSER` | `view`: agents cannot read or control the browser tab; `off`: no browser tab at all |
+| `WINGMAN_RELAY` | `off`: do not let this device use [your other devices](docs/devices.md), or them use it |
 
 Provider priority is `WINGMAN_URL`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, then
 Ollama. With none set, Wingman uses `http://localhost:4242/v1`. A gateway must run
@@ -462,7 +496,7 @@ Windows, or `pw-play`, `paplay`, or `aplay` on Linux. Microphone access is requi
 remote SSH terminals do not capture the remote machine's microphone.
 
 To route another coding CLI through your Wingman gateway, use
-`wingman run claude`, `wingman run codex`, or another supported target.
+`wingman run codex`, `wingman run pi`, or another target from `wingman run --help`.
 Run `wingman --help` for the full command list and `wingman <command> --help`
 for command options.
 
@@ -511,6 +545,12 @@ wingman mcp remove remote
 Add `--scope project` to save a server in the project's `mcp.json`. Personal
 servers are stored in `~/.wingman/mcp.json`. Servers that require OAuth open a
 browser for sign-in.
+
+In the web and desktop UI, **Settings → MCP** adds, edits, and removes servers,
+signs in to them, and switches them on or off for the current project. Changes
+apply right away, without a restart. After editing `mcp.json` yourself, select
+**Reload** there. These servers are for the Wingman agent; other agents use
+their own MCP settings.
 
 To see which servers are connected and the tools each one offers, run `/mcp`
 in the terminal UI. A server that failed to start is listed with its error.

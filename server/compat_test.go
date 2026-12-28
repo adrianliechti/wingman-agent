@@ -207,6 +207,49 @@ func TestAHPFreeformAnswerReachesItsCompanionField(test *testing.T) {
 	}
 }
 
+func TestAHPSteeringKeepsOriginalAttachmentsThroughHistoryReplacement(t *testing.T) {
+	a := &Chat{project: &Project{}}
+	c := &sessionController{
+		activeInput: "turn",
+		steered:     map[string]string{"steer": "turn"},
+		entries: []TranscriptEntry{
+			{ID: "input:turn", InputID: "turn", Type: "user", Content: "start"},
+			{ID: "input:steer", InputID: "steer", Type: "user", Images: []string{"data:image/png;base64,AQ=="}, Source: json.RawMessage(`{
+				"text":"","origin":{"kind":"user"},
+				"attachments":[{"type":"embeddedResource","label":"screen.png","contentType":"image/png","data":"AQ=="}]
+			}`)},
+		},
+	}
+	check := func() {
+		t.Helper()
+		_, active := a.transcript(c)
+		part := active.ResponseParts[0].Value.(*types.SystemNotificationResponsePart)
+		var meta struct {
+			ID          string
+			Attachments []types.MessageAttachment
+		}
+		if err := json.Unmarshal(part.Meta["wingman.steering"], &meta); err != nil {
+			t.Fatal(err)
+		}
+		if meta.ID != "input:steer" || len(meta.Attachments) != 1 {
+			t.Fatalf("steering metadata = %+v", meta)
+		}
+		image := meta.Attachments[0].Value.(*types.MessageEmbeddedResourceAttachment)
+		if image.Label != "screen.png" || image.Data != "AQ==" {
+			t.Fatalf("steered image = %+v", image)
+		}
+	}
+	check()
+	c.entries[1].Source = nil
+	c.entries = append(c.entries, TranscriptEntry{ID: "run", Type: "tool", ToolName: "shell"})
+	check()
+	c.entries = c.entries[:1]
+	a.transcript(c)
+	if len(a.steering) != 0 {
+		t.Fatal("truncated steering image still retained")
+	}
+}
+
 // The host's reduced state must match its own projection, or every sync would
 // truncate and replay the active turn.
 func TestAHPToolCallsReduceToTheirProjection(test *testing.T) {
@@ -238,12 +281,18 @@ func TestAHPToolCallsReduceToTheirProjection(test *testing.T) {
 	check("completed")
 	c.apply(Frame{Type: EvtToolCall, ID: "run", Name: "shell", Kind: "execute", Args: `{"command":"ls"}`})
 	check("terminal tool")
+	c.apply(Frame{Type: EvtToolResult, ID: "failed", Name: "shell", Kind: "execute", Content: "failure", ToolFailed: true})
+	check("failed tool")
 	h := a.project
 	h.host.mu.Lock()
 	defer h.host.mu.Unlock()
 	parts := a.chat.ActiveTurn.ResponseParts
 	edit := parts[0].Value.(*types.ToolCallResponsePart).ToolCall.Value.(*types.ToolCallCompletedState)
 	run := parts[1].Value.(*types.ToolCallResponsePart).ToolCall.Value.(*types.ToolCallRunningState)
+	failed := parts[2].Value.(*types.ToolCallResponsePart).ToolCall.Value.(*types.ToolCallCompletedState)
+	if !edit.Success || failed.Success {
+		test.Fatalf("tool outcomes: edit=%v failure=%v", edit.Success, failed.Success)
+	}
 	if *edit.Intention != "main.go" || string(edit.Meta["toolKind"]) != `"edit"` || len(edit.Content) != 2 || string(run.Meta["toolKind"]) != `"terminal"` {
 		test.Fatalf("tool presentation = %+v %+v", edit, run)
 	}

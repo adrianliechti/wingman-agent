@@ -4,6 +4,10 @@ import type { ServerMessage } from "../types/protocol";
 export const queryKeys = {
 	all: ["server"] as const,
 	workspace: ["server", "workspace"] as const,
+	usage: {
+		desktop: ["server", "usage", "desktop"] as const,
+		chat: (id: string) => ["server", "usage", "chat", id] as const,
+	},
 	skills: {
 		all: ["server", "skills"] as const,
 		list: ["server", "skills", "list"] as const,
@@ -13,6 +17,7 @@ export const queryKeys = {
 		list: (sessionId?: string, inline = false) =>
 			["server", "chat-commands", sessionId ?? "", inline] as const,
 	},
+	mcp: ["server", "mcp"] as const,
 	terminals: {
 		all: ["server", "terminals"] as const,
 		list: ["server", "terminals", "list"] as const,
@@ -109,6 +114,9 @@ export function invalidateForServerMessage(
 		case "skills_changed":
 			invalidate(queryKeys.skills.all);
 			invalidate(queryKeys.chatCommands.all);
+			break;
+		case "mcp_changed":
+			invalidate(queryKeys.mcp);
 			break;
 		case "terminals_changed":
 			invalidate(queryKeys.terminals.all);

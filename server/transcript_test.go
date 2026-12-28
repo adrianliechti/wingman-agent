@@ -44,3 +44,15 @@ func TestTranscriptPreservesLegacyHistoryIdentities(t *testing.T) {
 		t.Fatalf("history projection = %+v", entries)
 	}
 }
+
+func TestTranscriptPreservesFailedToolsWithAndWithoutCalls(t *testing.T) {
+	entries := transcriptEntries([]harness.Message{{Role: harness.RoleAssistant, Content: []harness.Content{
+		{ToolCall: &harness.ToolCall{ID: "a", Name: "read"}},
+		{ToolResult: &harness.ToolResult{ID: "a", Name: "read", IsError: true}},
+		{ToolResult: &harness.ToolResult{ID: "b", Name: "exec", IsError: true}},
+		{ToolResult: &harness.ToolResult{ID: "c", Name: "exec"}},
+	}}})
+	if len(entries) != 3 || !entries[0].ToolFailed || !entries[1].ToolFailed || entries[2].ToolFailed {
+		t.Fatalf("tool outcomes = %+v", entries)
+	}
+}

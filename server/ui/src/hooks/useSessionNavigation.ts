@@ -5,9 +5,11 @@ import {
 	openSessionFolder,
 	openWorkspace,
 } from "../api/workspaces";
+import { openDeviceFolder } from "../api/devices";
 import { useToast } from "../components/ui/Feedback";
 import { useWorkspace } from "../state/workspaceContext";
 import {
+	hostProject,
 	workspaceClient,
 	type ChangeProject,
 	type ProjectChat,
@@ -80,10 +82,18 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 		navigate(
 			{ id: chat?.id, name, error: `Could not open ${name}` },
 			(signal) =>
-				changeProject(project, chat, signal, () => confirmSwitch(signal)),
+				changeProject(hostProject(client.scope, project), chat, signal, () =>
+					confirmSwitch(signal),
+				),
 		);
 
-	const requestFolderChange = (folder?: string | null, agent = backend) => {
+	/** Moves the window to a folder: null is a new one for a session, none lets
+	 * the user choose. The device is the computer it is on, "" for this one. */
+	const requestFolderChange = (
+		folder?: string | null,
+		agent = backend,
+		device = client.scope.device?.id ?? "",
+	) => {
 		if (workspaceSwitching) return;
 		void navigate(
 			{
@@ -93,6 +103,13 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 						: "Could not open folder",
 			},
 			async (signal) => {
+				if (device) {
+					const project = await openDeviceFolder(device, folder ?? "", signal);
+					await changeProject(project, { backend: agent, id: "" }, signal, () =>
+						confirmSwitch(signal),
+					);
+					return;
+				}
 				const path =
 					folder === null
 						? await openSessionFolder(signal)

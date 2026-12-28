@@ -17,8 +17,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/remote"
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
@@ -35,9 +36,7 @@ var StaticFS, _ = fs.Sub(staticFiles, "static")
 const DefaultPort = 9000
 
 type ServerOptions struct {
-	NoBrowser   bool
-	RemoteURL   string
-	RemoteToken string
+	NoBrowser bool
 	// Projects makes the server show every project of the machine, as the
 	// desktop app does: its windows open any folder and its session list holds
 	// the sessions of every folder. Without it the server shows the folder it
@@ -66,7 +65,9 @@ type Server struct {
 	settingsMu      sync.Mutex
 	sidebarPosition atomic.Value
 
-	front *Server // the server whose host and preferences a window server shares
+	host    *Host    // of a front, which serves the windows of any project
+	front   *Server  // the server whose host and preferences a window server shares
+	devices *devices // the user's other computers, whose projects windows can show
 }
 
 // New starts a host with a web UI for the project at workDir.
@@ -92,28 +93,33 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 		return nil, err
 	}
 	h.show(p)
-	s := &Server{Project: p, noBrowser: opts.NoBrowser, computerPicker: opts.ComputerPicker, computerSources: opts.ComputerSources}
+	s := &Server{Project: p, noBrowser: opts.NoBrowser, host: h, computerPicker: opts.ComputerPicker, computerSources: opts.ComputerSources}
 	if err := s.startWeb(opts); err != nil {
 		s.Close()
 		return nil, err
+	}
+	if opts.Projects {
+		s.devices = newDevices(h.ctx, s.deviceHandler())
+		h.background.Go(s.devices.run)
 	}
 	return s, nil
 }
 
 // startWeb adds what only the web UI uses; a host's projects go without it.
 func (s *Server) startWeb(opts *ServerOptions) (err error) {
-	s.sidebarPosition.Store(settings.WindowSidebarPositionRight)
-	if userSettings, loadErr := settings.Load(); loadErr == nil {
-		s.sidebarPosition.Store(userSettings.WindowSidebarPosition)
-	}
+	s.loadPreferences()
 	if err := s.startWindow(); err != nil {
 		return err
 	}
 	s.handler = LocalHostOnly(http.NewCrossOriginProtection().Handler(http.HandlerFunc(s.routeWindow)))
-	if opts.RemoteURL != "" {
-		return s.startRemote(remote.ClientOptions{Relay: opts.RemoteURL, Token: opts.RemoteToken})
-	}
 	return nil
+}
+
+func (s *Server) loadPreferences() {
+	s.sidebarPosition.Store(settings.WindowSidebarPositionRight)
+	if userSettings, err := settings.Load(); err == nil {
+		s.sidebarPosition.Store(userSettings.WindowSidebarPosition)
+	}
 }
 
 // startWindow starts what a browser window of the server's project uses.
@@ -154,7 +160,7 @@ func (s *Server) window(p *Project) (*Server, error) {
 
 // windowOf finds the window server whose project has a browser's instance.
 func (s *Server) windowOf(instance string) *Server {
-	h := s.Project.host
+	h := s.host
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, p := range h.projects {
@@ -186,11 +192,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // desktop app, none but its own for a server of one folder. Later requests
 // stay bound to the instance they name.
 func (s *Server) routeWindow(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	instance := r.Header.Get(instanceHeader)
-	if instance == "" {
-		instance = query.Get("instance")
+	if s.devices != nil && s.routeDevice(w, r) {
+		return
 	}
+	s.routeProject(w, r)
+}
+
+func (s *Server) routeProject(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	instance := requestInstance(r)
 	window := s
 	if instance == "" && r.Method == http.MethodGet && r.URL.Path == "/api/workspace" && query.Has("project") {
 		var err error
@@ -199,10 +209,14 @@ func (s *Server) routeWindow(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), windowStatus(err))
 			return
 		}
-	} else if instance != "" && instance != s.InstanceID() {
+	} else if instance != "" {
 		if other := s.windowOf(instance); other != nil {
 			window = other
 		}
+	}
+	if window.Project == nil {
+		http.Error(w, "workspace instance changed; reload the workspace", http.StatusConflict)
+		return
 	}
 	window.mux.ServeHTTP(w, r)
 }
@@ -220,7 +234,7 @@ func (s *Server) openWindow(project string) (*Server, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, ahp.InvalidParams("project must be an absolute directory")
 	}
-	p, err := s.Project.host.projectAt(dir)
+	p, err := s.host.projectAt(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -281,8 +295,16 @@ func (s *Server) registerRoutes(r chi.Router) {
 		s.registerSessionRoutes(r)
 
 		r.Post("/settings/window.sidebar.position", s.handleWindowSidebarSettings)
+		r.Get("/usage", ServeDesktopUsage)
 		r.Get("/workspace/skills", s.handleSkills)
-		r.Get("/workspace/mcp", s.handleMCPServers)
+		r.Route("/workspace/mcp", func(r chi.Router) {
+			r.Get("/", s.handleMCPServers)
+			r.Post("/save", jsonAction(s.saveMCPServer))
+			r.Post("/remove", jsonAction(s.removeMCPServer))
+			r.Post("/enable", jsonAction(s.enableMCPServer))
+			r.Post("/reload", jsonAction(s.reloadMCPServers))
+			r.Post("/login", jsonActionWithin(10*time.Minute, s.loginMCPServer))
+		})
 		r.Get("/workspace/plugins", s.handlePlugins)
 		r.Get("/workspace/files", s.handleFileSearch)
 		r.Post("/workspace/search", s.handleWorkspaceSearch)
@@ -292,11 +314,11 @@ func (s *Server) registerRoutes(r chi.Router) {
 		r.Get("/workspace", s.handleWorkspace)
 		r.Route("/workspace/worktrees", func(r chi.Router) {
 			r.Get("/", s.handleWorktrees)
-			r.Post("/open", worktreeAction(s.openWorktree))
-			r.Post("/preview", worktreeAction(s.previewWorktree))
-			r.Post("/apply", worktreeAction(s.applyWorktree))
-			r.Post("/discard", worktreeAction(s.discardWorktree))
-			r.Post("/remove", worktreeAction(s.removeWorktree))
+			r.Post("/open", jsonAction(s.openWorktree))
+			r.Post("/preview", jsonAction(s.previewWorktree))
+			r.Post("/apply", jsonAction(s.applyWorktree))
+			r.Post("/discard", jsonAction(s.discardWorktree))
+			r.Post("/remove", jsonAction(s.removeWorktree))
 		})
 		r.Route("/workspace/git", func(r chi.Router) {
 			r.Get("/", s.handleWorkspaceGit)
@@ -313,15 +335,21 @@ func (s *Server) registerRoutes(r chi.Router) {
 		})
 	})
 
-	fileServer := http.FileServer(http.FS(StaticFS))
-	r.Handle("/*", http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if p := strings.Trim(path.Clean(req.URL.Path), "/"); p != "" {
+	r.Handle("/*", UIHandler())
+}
+
+// UIHandler serves this build's UI for both the web server and native windows.
+// Chat URLs load the entry page. Missing assets must return a real 404.
+func UIHandler() http.Handler {
+	fileServer := http.FileServerFS(StaticFS)
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if p := strings.Trim(path.Clean(req.URL.Path), "/"); p != "" && !strings.HasPrefix(p, "assets/") {
 			if _, err := fs.Stat(StaticFS, p); err != nil {
 				req.URL.Path = "/"
 			}
 		}
 		fileServer.ServeHTTP(w, req)
-	}))
+	})
 }
 
 type workspaceResponse struct {
@@ -338,6 +366,8 @@ type workspaceResponse struct {
 	Platform              string                         `json:"platform"`
 	SessionFolder         bool                           `json:"sessionFolder,omitempty"` // the working directory follows the session
 	Computer              bool                           `json:"computer,omitempty"`      // the host can share a window or display
+	Relay                 bool                           `json:"relay,omitempty"`         // this computer can join the user's other devices
+	Browser               bool                           `json:"browser"`                 // chats can open a browser tab
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -355,6 +385,8 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		Platform:              runtime.GOOS,
 		SessionFolder:         s.Project.sessionFolder != nil,
 		Computer:              s.sharesComputer(),
+		Relay:                 s.preferences().devices != nil && !feature.Disabled(feature.Relay),
+		Browser:               !feature.Disabled(feature.Browser),
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id

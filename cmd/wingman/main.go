@@ -20,7 +20,7 @@ func main() {
 		return ctx, nil
 	}
 	if err := app.Run(ctx, os.Args); err != nil {
-		fmt.Fprintln(os.Stderr, "Error:", err)
+		fmt.Fprintln(os.Stderr, "Error:", withoutControls(err.Error()))
 		os.Exit(1)
 	}
 }
@@ -66,4 +66,4 @@ func command() cli.Command {
 	}
 }
 
-const agentUsage = "Select an agent by `NAME`"
+const agentUsage = "Select an agent by `NAME`, or by NAME@DEVICE[:FOLDER] on another device"

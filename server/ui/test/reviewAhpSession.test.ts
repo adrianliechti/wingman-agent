@@ -343,7 +343,56 @@ test("ending a turn mid-call settles every tool and reports the outcome", () => 
 	assert.equal(recovered.phase, "thinking");
 });
 
-test("steering, queued and compaction turns project into the queue and notices", () => {
+test("old Codex image links are attachments only in replayed user messages", () => {
+	const png = "data:image/png;base64," + "ABCD".repeat(300_000);
+	const jpeg = "data:image/jpeg;base64,/9j/2Q==";
+	const links = `[@image](${png})[@image](${jpeg})`;
+	const ordinary =
+		"[@image](https://example.test/a.png) [@image](data:text/plain;base64,SGk=)";
+	const text = `before${links} after\n${ordinary}`;
+	const chat = reviewRun([
+		{
+			type: "chat/turnStarted",
+			turnId: "t1",
+			startedAt: "2026-01-01T00:00:00Z",
+			message: reviewUser(text),
+		},
+		{
+			type: "chat/responsePart",
+			turnId: "t1",
+			part: {
+				kind: "systemNotification",
+				content: links,
+				_meta: { "wingman.steering": { id: "input:s1" } },
+			},
+		},
+		{
+			type: "chat/responsePart",
+			turnId: "t1",
+			part: { kind: "markdown", id: "m1", content: links },
+		},
+		{ type: "chat/turnComplete", turnId: "t1", duration: 1 },
+	]);
+	const [user, steer, assistant] = new AHPSessionProjection().project(
+		reviewChatURI,
+		{ ...reviewSession, provider: "codex" },
+		chat,
+		1,
+	).entries;
+	assert.equal(user.content, `before after\n${ordinary}`);
+	assert.deepEqual(user.images, [png, jpeg]);
+	assert.equal(steer.content, "");
+	assert.deepEqual(steer.images, [png, jpeg]);
+	assert.equal(assistant.content, links);
+	assert.equal(
+		new AHPSessionProjection().project(reviewChatURI, reviewSession, chat, 1)
+			.entries[0].content,
+		text,
+	);
+	assert.equal(chat.turns[0].message.text, text);
+});
+
+test("steering projects into the queue then into user messages, leaving genuine notices alone", () => {
 	const projection = new AHPSessionProjection();
 	let chat = reviewRun([
 		{
@@ -385,6 +434,27 @@ test("steering, queued and compaction turns project into the queue and notices",
 			{
 				type: "chat/responsePart",
 				turnId: "t1",
+				part: {
+					kind: "systemNotification",
+					content: "hurry",
+					_meta: {
+						"wingman.steering": {
+							id: "input:s1",
+							attachments: [
+								{
+									type: "embeddedResource",
+									label: "check.png",
+									contentType: "image/png",
+									data: "AA==",
+								},
+							],
+						},
+					},
+				},
+			},
+			{
+				type: "chat/responsePart",
+				turnId: "t1",
 				part: { kind: "systemNotification", content: "hurry" },
 			},
 			{ type: "chat/turnComplete", turnId: "t1", duration: 1 },
@@ -406,10 +476,14 @@ test("steering, queued and compaction turns project into the queue and notices",
 		view.entries.map((entry) => [entry.type, entry.content]),
 		[
 			["user", "work"],
+			["user", "hurry"],
 			["notice", "hurry"],
 			["user", "/compact"],
 		],
 	);
+	assert.equal(view.entries[1].steering, true);
+	assert.equal(view.entries[1].id, "input:s1");
+	assert.deepEqual(view.entries[1].images, ["data:image/png;base64,AA=="]);
 	chat = reviewRun(
 		[
 			{ type: "chat/activityChanged", activity: undefined },

@@ -145,3 +145,12 @@ func TestBrowserSurfaceFallback(t *testing.T) {
 		t.Fatal("failed surface still open")
 	}
 }
+
+func TestBrowserTurnedOffIsRefused(t *testing.T) {
+	t.Setenv("WINGMAN_BROWSER", "off")
+	w := httptest.NewRecorder()
+	handleBrowser(nil, w, httptest.NewRequest(http.MethodGet, "/browser", nil))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("answered %d", w.Code)
+	}
+}

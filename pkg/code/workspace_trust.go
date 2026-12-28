@@ -20,18 +20,12 @@ import (
 // approveMCP runs under the MCP catalog gate. Approval is bound to the exact loaded
 // configuration and working directory, and stored outside the repository.
 func (w *Workspace) approveMCP(ctx context.Context, manager *mcp.Manager, ui UI, name string, server mcp.ServerConfig) error {
-	source := manager.TrustRequired[name]
-	config, err := json.Marshal(struct {
-		Workspace string
-		Name      string
-		Source    string
-		Directory string
-		Config    mcp.ServerConfig
-	}{w.RootPath, name, source, server.Dir, server})
+	_, trustRequired := manager.Configured()
+	source := trustRequired[name]
+	fingerprint, err := w.mcpFingerprint(name, source, server)
 	if err != nil {
 		return err
 	}
-	fingerprint := fmt.Sprintf("%x", sha256.Sum256(config))
 	if w.mcpTrustDecisions == nil {
 		w.mcpTrustDecisions = map[string]bool{}
 	}
@@ -39,10 +33,9 @@ func (w *Workspace) approveMCP(ctx context.Context, manager *mcp.Manager, ui UI,
 		if allowed {
 			return nil
 		}
-		return fmt.Errorf("MCP server %s was not approved; restart the workspace to reconsider", name)
+		return fmt.Errorf("MCP server %s was not approved; reload the MCP servers or restart to reconsider", name)
 	}
-	path := filepath.Join(ProjectStateDir(w.RootPath), "mcp-trust.json")
-	trusted, err := readTrustFile(path)
+	trusted, err := readTrustFile(w.mcpTrustPath())
 	if err != nil {
 		return fmt.Errorf("read MCP approvals: %w", err)
 	}
@@ -76,9 +69,39 @@ func (w *Workspace) approveMCP(ctx context.Context, manager *mcp.Manager, ui UI,
 		w.mcpTrustDecisions[fingerprint] = false
 		return fmt.Errorf("MCP server %s was not approved", name)
 	}
-	trusted[fingerprint] = true
-	if err := writeTrustFile(path, trusted); err != nil {
+	return w.trustMCP(fingerprint)
+}
+
+func (w *Workspace) mcpTrustPath() string {
+	return filepath.Join(ProjectStateDir(w.RootPath), "mcp-trust.json")
+}
+
+func (w *Workspace) mcpFingerprint(name, source string, server mcp.ServerConfig) (string, error) {
+	config, err := json.Marshal(struct {
+		Workspace string
+		Name      string
+		Source    string
+		Directory string
+		Config    mcp.ServerConfig
+	}{w.RootPath, name, source, server.Dir, server})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(config)), nil
+}
+
+// trustMCP remembers an approval. Caller holds the MCP catalog gate.
+func (w *Workspace) trustMCP(fingerprint string) error {
+	trusted, err := readTrustFile(w.mcpTrustPath())
+	if err != nil {
 		return err
+	}
+	trusted[fingerprint] = true
+	if err := writeTrustFile(w.mcpTrustPath(), trusted); err != nil {
+		return err
+	}
+	if w.mcpTrustDecisions == nil {
+		w.mcpTrustDecisions = map[string]bool{}
 	}
 	w.mcpTrustDecisions[fingerprint] = true
 	return nil

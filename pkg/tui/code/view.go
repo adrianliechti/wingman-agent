@@ -33,7 +33,7 @@ func (a *App) welcomeLines(width int) []string {
 
 	lines = append(lines, "")
 
-	cwd := a.agent.Workspace().RootPath
+	cwd := a.location()
 	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(cwd, home) {
 		cwd = "~" + strings.TrimPrefix(cwd, home)
 	}

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/google/uuid"
 
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
@@ -174,12 +174,11 @@ func (s *contractStore) rename(name string) {
 	}
 }
 
-// record stores a finished turn. The messages have no timestamp, so the
-// replay leaves it to the connection to give them an id.
-func (s *contractStore) record(prompt string) {
+// Pi's get_messages returns the same timestamps seen in message_start.
+func (s *contractStore) record(prompt string, timestamp int64) {
 	for _, message := range []any{
-		map[string]any{"role": "user", "content": prompt},
-		map[string]any{"role": "assistant", "content": []any{
+		map[string]any{"role": "user", "timestamp": timestamp, "content": prompt},
+		map[string]any{"role": "assistant", "timestamp": timestamp + 1, "content": []any{
 			map[string]any{"type": "text", "text": acptest.NormalText},
 			map[string]any{"type": "toolCall", "id": contractToolCallID, "name": "bash", "arguments": map[string]any{"command": "pwd"}},
 		}},
@@ -224,12 +223,17 @@ func runPiContractHelper() {
 		sessionID = store.id
 	}
 	scanner := bufio.NewScanner(os.Stdin)
-	cloned := false
+	thinking := "medium"
+	name := ""
+	if store != nil {
+		name = store.name
+	}
 	for scanner.Scan() {
 		var req struct {
 			Type    string `json:"type"`
 			ID      string `json:"id"`
 			Message string `json:"message"`
+			Level   string `json:"level"`
 			Name    string `json:"name"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &req) != nil || req.ID == "" {
@@ -240,28 +244,36 @@ func runPiContractHelper() {
 			writePiResponse(req.ID, map[string]any{"models": []any{map[string]any{"provider": "contract", "id": "model", "name": "Contract Model"}}})
 		case "get_state":
 			id := sessionID
-			if cloned {
-				id = contractForkID
-			}
 			writePiResponse(req.ID, map[string]any{
 				"sessionId":     id,
-				"thinkingLevel": "medium",
-				"model":         map[string]any{"provider": "contract", "id": "model"},
+				"thinkingLevel": thinking, "sessionName": name,
+				"model": map[string]any{"provider": "contract", "id": "model"},
 			})
 		case "get_available_thinking_levels":
 			writePiResponse(req.ID, map[string]any{"levels": []string{"off", "medium", "max"}})
+		case "get_commands":
+			writePiResponse(req.ID, map[string]any{"commands": []any{map[string]any{"name": "check", "description": "Check workspace"}}})
 		case "set_model", "set_thinking_level":
+			if req.Level != "" {
+				thinking = req.Level
+			}
 			writePiResponse(req.ID, map[string]any{})
 		case "abort":
 			writePiResponse(req.ID, map[string]any{})
 			writePiContract(map[string]any{"type": "agent_settled"})
 		case "clone":
-			cloned = true
+			sessionID = contractForkID
+			if os.Getenv("ACP_TCK_AGENT") == "1" {
+				sessionID = uuid.NewString()
+			}
 			if store != nil {
-				store.fork(contractForkID)
+				store.fork(sessionID)
 			}
 			writePiResponse(req.ID, map[string]any{"cancelled": false})
 		case "prompt":
+			timestamp := time.Now().UnixMilli()
+			writePiContract(map[string]any{"type": "message_start", "message": map[string]any{"role": "user", "timestamp": timestamp}})
+			writePiContract(map[string]any{"type": "message_start", "message": map[string]any{"role": "assistant", "timestamp": timestamp + 1}})
 			writePiDelta("")
 			if strings.Contains(req.Message, acptest.CancelPrompt) {
 				writePiDelta(acptest.CancelText)
@@ -277,8 +289,12 @@ func runPiContractHelper() {
 				"result": "contract output", "isError": false,
 			})
 			if store != nil {
-				store.record(req.Message)
+				store.record(req.Message, timestamp)
 			}
+			writePiContract(map[string]any{"type": "message_end", "message": map[string]any{
+				"role": "assistant", "provider": "contract", "model": "model", "stopReason": "stop",
+				"usage": map[string]any{"input": 2, "output": 5, "reasoning": 1, "cacheRead": 10, "cacheWrite": 3, "totalTokens": 20},
+			}})
 			writePiContract(map[string]any{"type": "agent_end"})
 			writePiContract(map[string]any{"type": "agent_settled"})
 			writePiResponse(req.ID, map[string]any{})
@@ -289,6 +305,7 @@ func runPiContractHelper() {
 			}
 			writePiResponse(req.ID, map[string]any{"messages": messages})
 		case "set_session_name":
+			name = req.Name
 			if store != nil {
 				store.rename(req.Name)
 			}
@@ -446,4 +463,4 @@ func writePiContract(value any) {
 
 func TestACPV2Contract(t *testing.T) { acptest.RunV2(t, newContractAgent) }
 
-func TestACPTCK(t *testing.T) { acptest.ServeTCK(t, newContractAgent) }
+func TestACPTCK(t *testing.T) { acptest.ServeTCK(t, newStoredContractAgent) }

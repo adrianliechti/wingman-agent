@@ -12,12 +12,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/code/remote"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/google/jsonschema-go/jsonschema"
+	"golang.org/x/term"
 )
 
 const maxScriptStdinBytes = 10 << 20
@@ -151,7 +154,10 @@ func runExec(ctx context.Context, cmd *cli.Command) (err error) {
 	}
 	defer leave("")
 	opts.WorkDir = wd
-	host, err := newAgentHost(ctx, wd, opts.Agent)
+	if _, ok := parseRemoteName(opts.Agent); ok && (cmd.String("cd") != "" || opts.Worktree != "") {
+		return errors.New("--cd and --worktree are for this device; use --agent NAME@DEVICE:FOLDER")
+	}
+	host, err := newAgentHost(ctx, wd, opts.Agent, opts.SessionID)
 	if err != nil {
 		return err
 	}
@@ -296,7 +302,8 @@ func executeScript(ctx context.Context, a code.Agent, opts scriptOptions, prompt
 	}
 
 	input := []harness.Content{{Text: prompt}}
-	if !code.IsAgentCommand(a, sessionID, opts.Prompt) {
+	// Another computer knows its own skills.
+	if _, ok := a.(*remote.Agent); !ok && !code.IsAgentCommand(a, sessionID, opts.Prompt) {
 		input, _, err = a.Workspace().ExpandSkills(opts.Prompt, input)
 		if err != nil {
 			return err
@@ -684,9 +691,22 @@ func finalAssistantText(messages []harness.Message) string {
 	return ""
 }
 
+// withoutControls keeps an answer, or an error, from controlling the terminal.
+func withoutControls(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, text)
+}
+
 func writeScriptText(w io.Writer, result string) error {
 	if result == "" {
 		return nil
+	}
+	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		result = withoutControls(result)
 	}
 	if _, err := io.WriteString(w, result); err != nil {
 		return err

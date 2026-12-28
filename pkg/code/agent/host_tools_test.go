@@ -43,11 +43,11 @@ func TestHostToolsJoinTheSessionNotItsSubagents(t *testing.T) {
 	}
 }
 
-func TestBrowserToolRespectsWebFetchSetting(t *testing.T) {
-	a := New(newOptionsTestWorkspace(t), Config{Options: Options{DisableWebFetch: true}}, nil)
+func TestBrowserToolRespectsAutomationSetting(t *testing.T) {
+	a := New(newOptionsTestWorkspace(t), Config{Options: Options{DisableBrowserAutomation: true}}, nil)
 	defer a.Close()
 	if _, ok := a.BrowserTool(nil); ok {
-		t.Fatal("disabled web fetch exposed browser control")
+		t.Fatal("disabled browser automation exposed browser control")
 	}
 }
 

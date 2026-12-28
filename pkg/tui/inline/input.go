@@ -2,7 +2,9 @@ package inline
 
 import (
 	"io"
+	"os"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -10,7 +12,7 @@ import (
 const escTimeout = 30 * time.Millisecond
 
 type inputReader struct {
-	chunks chan []byte
+	chunks <-chan []byte
 	events chan<- Event
 	done   <-chan struct{}
 
@@ -23,31 +25,39 @@ type inputReader struct {
 }
 
 func startInput(r io.Reader, events chan<- Event, done <-chan struct{}) {
-	in := &inputReader{
-		chunks: make(chan []byte, 8),
-		events: events,
-		done:   done,
+	in := &inputReader{events: events, done: done}
+	if r == os.Stdin {
+		in.chunks = stdinChunks()
+	} else {
+		in.chunks = readChunks(r, done)
 	}
+	go in.run(done)
+}
 
+// A read that waits for a key cannot be called off, so terminals that follow
+// one another share it.
+var stdinChunks = sync.OnceValue(func() <-chan []byte { return readChunks(os.Stdin, nil) })
+
+func readChunks(r io.Reader, done <-chan struct{}) <-chan []byte {
+	chunks := make(chan []byte, 8)
 	go func() {
 		for {
 			b := make([]byte, 4096)
 			n, err := r.Read(b)
 			if n > 0 {
 				select {
-				case in.chunks <- b[:n]:
+				case chunks <- b[:n]:
 				case <-done:
 					return
 				}
 			}
 			if err != nil {
-				close(in.chunks)
+				close(chunks)
 				return
 			}
 		}
 	}()
-
-	go in.run(done)
+	return chunks
 }
 
 func (in *inputReader) run(done <-chan struct{}) {

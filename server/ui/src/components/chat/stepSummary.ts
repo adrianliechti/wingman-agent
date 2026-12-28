@@ -23,6 +23,29 @@ export function toolBucket(entry: ChatEntry): ToolBucket | null {
 	return kind in phrases ? kind : null;
 }
 
+// Completed calls and the one still in flight can share the same group.
+// Don't count preceding commands as running while the last one finishes.
+export function summarizeTools(entries: ChatEntry[], active: boolean) {
+	const finished = active
+		? entries.filter((entry) => entry.toolResult !== undefined)
+		: entries;
+	const running = entries.length - finished.length;
+	const failed = finished.filter((entry) => entry.toolFailed).length;
+	let label: string;
+	if (finished.length) {
+		label = summarizeSteps(finished);
+		if (running) label += ` · ${running} running`;
+	} else if (entries.every((entry) => toolBucket(entry) === "execute")) {
+		label = running === 1 ? "Running a command" : `Running ${running} commands`;
+	} else {
+		label =
+			running === 1
+				? entries[0].toolName || "Running a tool"
+				: `Running ${running} tools`;
+	}
+	return { label, running, failed };
+}
+
 // Summarizes a run of tool calls, e.g. "Edited 2 files, ran a command, read 3 files".
 export function summarizeSteps(entries: ChatEntry[]): string {
 	const buckets = new Map<ToolBucket, { calls: number; items: Set<string> }>();

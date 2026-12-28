@@ -33,9 +33,10 @@ import (
 
 // Each launch of the desktop app is a process of its own. The first one that
 // opens a folder starts a host in the background, from the same executable,
-// and every window serves its page from that host. So all windows share one
+// and every window uses that host for workspace requests. All windows share one
 // session list, and closing a window stops no agent. The host stops once no
-// window used it for a while and no agent works.
+// window used it for a while and no agent works, unless the user's other
+// computers can use this one.
 
 const (
 	hostCommand     = "--background-host"
@@ -193,7 +194,7 @@ func serveHost(ctx context.Context, project string, ready func(hostInfo), timing
 		}
 		if !srv.Idle() {
 			handler.touch()
-		} else if handler.unused() >= timing.grace && handler.retire(timing.grace, info) {
+		} else if !srv.Reachable() && handler.unused() >= timing.grace && handler.retire(timing.grace, info) {
 			return nil
 		}
 	}
@@ -259,8 +260,8 @@ func (h *hostHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.srv.ServeHTTP(w, r)
 }
 
-// hostClient is a window's connection to the shared host: it forwards the
-// window's page, API and WebSocket requests and opens folders there.
+// hostClient forwards workspace API and WebSocket requests to the shared
+// host and opens folders there.
 type hostClient struct {
 	info  hostInfo
 	proxy *httputil.ReverseProxy

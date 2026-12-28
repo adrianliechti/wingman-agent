@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -50,6 +51,62 @@ func scriptedAgent(t *testing.T, handle func(s *contractAppServer, req rpcMessag
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), methods...)
+	}
+}
+
+func TestUnsubscribeWaitsForMatchingThreadClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, _ := scriptedAgent(t, func(s *contractAppServer, req rpcMessage) {
+			s.respond(req, map[string]string{"status": "unsubscribed"})
+			s.notify("thread/closed", map[string]string{"threadId": "other"})
+			time.Sleep(100 * time.Millisecond)
+			s.notify("thread/closed", map[string]string{"threadId": "source"})
+		})
+		start := time.Now()
+		if err := a.codex.threadUnsubscribe(t.Context(), threadUnsubscribeParams{ThreadID: "source"}); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(start); elapsed != 100*time.Millisecond {
+			t.Fatalf("unsubscribe waited %v", elapsed)
+		}
+	})
+}
+
+func TestSpeedIsAppliedAndExplicitlyClearedOnTurnStart(t *testing.T) {
+	tiers := make(chan string, 3)
+	a, _ := scriptedAgent(t, func(s *contractAppServer, req rpcMessage) {
+		if req.Method != "turn/start" {
+			s.respond(req, map[string]any{})
+			return
+		}
+		var params map[string]json.RawMessage
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			t.Error(err)
+		}
+		tiers <- string(params["serviceTier"])
+		s.respond(req, turnStartResponse{Turn: turn{ID: "turn", Status: "inProgress"}})
+		s.notify("turn/completed", map[string]any{"threadId": "s", "turn": map[string]any{"id": "turn", "status": "completed"}})
+	})
+	a.models = modelsFromCodex([]codexModel{{ID: "m", AdditionalSpeedTiers: []string{"fast"}}})
+	a.sessions["s"] = newSession("s", "m", "", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	for _, tc := range []struct{ choice, want string }{{"", ""}, {"fast", `"fast"`}, {"off", "null"}} {
+		if tc.choice != "" {
+			_, err := a.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+				ConfigId: speedConfigID, SessionId: "s", Value: acp.SessionConfigValueId(tc.choice),
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		result, err := a.Prompt(ctx, acp.PromptRequest{SessionId: "s", Prompt: []acp.ContentBlock{acp.TextBlock("test")}})
+		if err != nil || result.StopReason != acp.StopReasonEndTurn {
+			t.Fatalf("prompt: %+v, %v", result, err)
+		}
+		if got := <-tiers; got != tc.want {
+			t.Fatalf("speed %q set serviceTier to %q, want %q", tc.choice, got, tc.want)
+		}
 	}
 }
 
@@ -380,7 +437,7 @@ func TestUnmaterializedThreadCanBeResumedReplayedAndDeleted(t *testing.T) {
 }
 
 func TestMCPStartupAwaitTimeout(t *testing.T) {
-	servers := []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "docs", Command: "docs-mcp"}}, {Http: &acp.McpServerHttp{Name: "remote", Url: "https://example.com/mcp"}}}
+	servers := []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "docs", Command: filepath.Join(workCwd, "docs-mcp")}}, {Http: &acp.McpServerHttp{Name: "remote", Url: "https://example.com/mcp"}}}
 	status := func(s *contractAppServer, name, state string) {
 		s.notify("mcpServer/startupStatus/updated", map[string]any{"threadId": "thread-1", "name": name, "status": state, "error": nil})
 	}
@@ -434,7 +491,7 @@ func TestMCPStartupAwaitTimeout(t *testing.T) {
 }
 
 func TestMCPStartupWaitsForRequestedThread(t *testing.T) {
-	server := &acp.McpServerStdio{Name: "docs", Command: "docs-mcp"}
+	server := &acp.McpServerStdio{Name: "docs", Command: filepath.Join(workCwd, "docs-mcp")}
 	servers := []acp.McpServer{{Stdio: server}}
 	meta := map[string]any{"mcpStartupAwaitTimeoutMs": 5000}
 	for _, operation := range []string{"new", "resume", "fork"} {
@@ -805,4 +862,10 @@ func TestForkBeforeFirstPromptPreservesConfiguration(t *testing.T) {
 			}
 		})
 	}
+}
+
+func (a *Agent) registerSession(id acp.SessionId, cwd, model, effort, collaborationMode string, additionalDirectories []string) *session {
+	s := a.prepareSession(id, cwd, model, effort, collaborationMode, additionalDirectories)
+	a.storeSession(context.Background(), s, 0)
+	return s
 }

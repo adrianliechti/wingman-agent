@@ -12,7 +12,9 @@ import { useColorScheme } from "../hooks/useColorScheme";
 import { textPreviewKind, type FileView } from "../utils/filePreview";
 import { DataPreview } from "./DataPreview";
 import { MarkdownContent } from "./MarkdownContent";
+import { MarkdownDocumentPath } from "./markdownWorkspace";
 import { SourceView, type SourceLocation } from "./SourceView";
+import { PanelEmptyState } from "./ui/EmptyState";
 import { beginFileDrag } from "../utils/fileDrag";
 
 export function FileTab({
@@ -74,12 +76,19 @@ export function FileTab({
 			? previewKind
 			: null;
 	const previewSrc = workspaceFilePreviewURL(file.path);
+	const remote = !!workspaceClient().scope.device;
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			{toolbar &&
 				createPortal(<CopyFileButton text={file.content ?? ""} />, toolbar)}
 			<div className="min-h-0 flex-1">
-				{previewKind === "html" && view === "preview" ? (
+				{previewKind === "html" && view === "preview" && remote ? (
+					<PanelEmptyState
+						icon={FileDigit}
+						title="No preview"
+						hint="HTML previews work only for files on this device."
+					/>
+				) : previewKind === "html" && view === "preview" ? (
 					<iframe
 						key={file.revision}
 						src={previewSrc}
@@ -98,7 +107,9 @@ export function FileTab({
 							aria-label={`Preview of ${file.path}`}
 							className="mx-auto max-w-4xl px-8 py-7 text-[13px] leading-relaxed select-text"
 						>
-							<MarkdownContent text={file.content ?? ""} />
+							<MarkdownDocumentPath value={file.path}>
+								<MarkdownContent text={file.content ?? ""} />
+							</MarkdownDocumentPath>
 						</article>
 					</div>
 				) : dataFormat && view === "preview" ? (
@@ -172,11 +183,11 @@ function PreviewBody({
 				className="h-full w-full"
 				aria-label="PDF preview"
 			>
-				<UnknownBinary />
+				<UnknownBinary src={src} />
 			</object>
 		);
 	}
-	return <UnknownBinary />;
+	return <UnknownBinary src={src} />;
 }
 
 function ImagePreview({ src, name }: { src: string; name: string }) {
@@ -199,13 +210,20 @@ function ImagePreview({ src, name }: { src: string; name: string }) {
 	);
 }
 
-function UnknownBinary() {
+function UnknownBinary({ src }: { src: string }) {
 	return (
 		<div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
 			<FileDigit size={36} className="text-fg-dim/60" strokeWidth={1.25} />
 			<div className="font-mono text-[12px] text-fg-dim">
 				Binary file — no inline preview
 			</div>
+			<a
+				href={src}
+				download
+				className="text-[13px] text-accent underline underline-offset-2"
+			>
+				Download file
+			</a>
 		</div>
 	);
 }

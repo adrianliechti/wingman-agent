@@ -360,5 +360,4 @@ Switching to PSEC does not undo ACLs or labels applied by earlier Wingman
 versions. Those versions did not retain original descriptors, so exact automatic
 restoration is unavailable.
 
-See [reviewing changes](reviewing-changes.md) to inspect or undo a turn, and
-[remote web access](remote-control.md) to connect through a relay.
+See [reviewing changes](reviewing-changes.md) to inspect or undo a turn.

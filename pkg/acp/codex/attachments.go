@@ -1,9 +1,13 @@
 package codex
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"io"
+	"mime"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
@@ -16,6 +20,26 @@ var (
 	desktopAttachmentLine   = regexp.MustCompile(`^## ("(?:\\.|[^"\\])*"|[^"].*?): ((?:/|\\\\|[A-Za-z]:[\\/]|file://).+)$`)
 	windowsAttachmentPath   = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 )
+
+// Reverse promptToInput for pasted images. Never replay a data URL as text,
+// even when the recorded image is incomplete.
+func historyImage(dataURL string) acp.ContentBlock {
+	const unavailable = "Image attachment (preview unavailable)"
+	prefix, data, encoded := strings.Cut(dataURL, ";base64,")
+	if !encoded || data == "" {
+		return acp.TextBlock(unavailable)
+	}
+	mediaType, _, err := mime.ParseMediaType(strings.TrimPrefix(prefix, "data:"))
+	if err != nil || !strings.HasPrefix(mediaType, "image/") {
+		return acp.TextBlock(unavailable)
+	}
+	// Validate without allocating a decoded copy of the screenshot.
+	decoder := base64.NewDecoder(base64.StdEncoding, strings.NewReader(data))
+	if n, err := io.Copy(io.Discard, decoder); err != nil || n == 0 {
+		return acp.TextBlock(unavailable)
+	}
+	return acp.ImageBlock(data, mediaType)
+}
 
 func attachmentFileURI(value string) (string, bool) {
 	if strings.HasPrefix(value, "file://") {
@@ -107,6 +131,11 @@ func historyUserInputs(inputs []json.RawMessage) []acp.ContentBlock {
 				groups[i] = []acp.ContentBlock{block}
 			}
 		}
+	}
+	// Only desktop envelopes can duplicate a separate file reference.
+	// Avoid decoding all the image URLs a second time when there are none.
+	if len(attachments) == 0 {
+		return slices.Concat(groups...)
 	}
 	for i, input := range inputs {
 		var ref struct {

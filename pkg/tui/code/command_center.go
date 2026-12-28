@@ -14,7 +14,7 @@ func builtinGroup(name string) string {
 		return "Workspace"
 	case "/resume", "/fork", "/chat", "/recap", "/btw", "/clear", "/copy", "/export", "/queue", "/discard", "/voice":
 		return "Session"
-	case "/model", "/agent", "/plan", "/unattended", "/agents":
+	case "/model", "/harness", "/agent", "/plan", "/unattended", "/agents":
 		return "Agent"
 	default:
 		return "Application"
@@ -90,6 +90,8 @@ func (a *App) showCommandCenter() {
 			run = func() { a.showModelPickerLevel(true) }
 		case "/resume":
 			run = func() { a.showSessionPicker(true) }
+		case "/harness":
+			run = func() { a.showAgentPicker(true) }
 		}
 		add(item, run)
 	}

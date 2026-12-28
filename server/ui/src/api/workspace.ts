@@ -12,6 +12,10 @@ export interface WorkspaceInfo extends Bootstrap {
 	sessionFolder?: boolean;
 	/** The host can share a window or display with a chat. */
 	computer?: boolean;
+	/** This computer can join the user's other devices. */
+	relay?: boolean;
+	/** Chats can open a browser tab. */
+	browser?: boolean;
 }
 
 export const workspaceQuery = queryOptions({

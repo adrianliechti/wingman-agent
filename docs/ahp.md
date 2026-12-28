@@ -540,10 +540,34 @@ and never starts an agent; `/api/skills` has been removed.
 
 `GET /api/workspace/mcp` lists the workspace's MCP servers with their
 transport, scope (`global`, `project` or `plugin`), target, connection `state`
-(`pending`, `connecting`, `connected`, `failed`, `unapproved`, `login_required`
-or `disconnected`), last `error` and `tools`. Targets and errors omit the
-credentials a URL can carry; headers and environment values are never
-included. `mcp_changed` follows every change to this list.
+(`pending`, `connecting`, `connected`, `failed`, `unapproved`, `login_required`,
+`disconnected`, `disabled` or `stopped`), last `error` and `tools`. Targets and errors
+omit the credentials a URL can carry; headers and environment values are never
+included. Servers from a global or project `mcp.json` carry a `config` to edit,
+which names their headers and environment variables without the values.
+`mcp_changed` follows every change to this list.
+
+`POST /api/workspace/mcp/save` writes one server to the `global` or `project`
+`mcp.json`; a `null` header or environment value keeps the stored one, and
+`create` refuses to replace a server. `/remove` deletes one, `/enable` turns
+one on or off for the workspace, `/reload` rereads the files and retries servers
+that failed, were stopped or were declined, and `/login` runs the host's browser sign-in of a server in state
+`login_required`. Changes apply to the running workspace:
+only servers that were added, changed or removed connect or disconnect. A
+global change reaches every open project. Saving a project server approves
+that exact configuration.
+
+AHP clients follow the same servers without these endpoints. Sessions of the
+Wingman agent list them in `customizations` as top-level `mcpServer` entries,
+with their state and enablement. Clients may dispatch
+`session/mcpServerStartRequested`, `session/mcpServerStopRequested` and
+`session/customizationToggled`, and answer an `authRequired` state with
+`authenticate`; a token given that way is kept in memory only. The servers
+belong to the workspace, so an action in one session applies to all of them,
+and enablement for a single session is rejected. AHP leaves a server's
+configuration to the host and only describes it within a session, which is why
+the endpoints above remain for the settings screen. Other agents' own servers,
+`mcp://` channels and MCP Apps are not published.
 
 `GET /api/workspace/plugins` lists the plugins loaded for the workspace with
 their `version`, `description`, `scope` (`personal` or `project`) and what

@@ -16,6 +16,7 @@ import (
 
 	"github.com/adrianliechti/scout/agent"
 	"github.com/adrianliechti/scout/browser"
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	web "github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
@@ -47,6 +48,10 @@ type browserLocation struct {
 }
 
 func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request) {
+	if feature.Disabled(feature.Browser) {
+		http.Error(w, "the browser is turned off (WINGMAN_BROWSER=off)", http.StatusForbidden)
+		return
+	}
 	if !ahp.OriginAllowed(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return

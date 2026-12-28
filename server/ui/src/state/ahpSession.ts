@@ -288,7 +288,7 @@ export class AHPSessionProjection {
 		return { text: text.filter(Boolean).join("\n"), images, locations };
 	}
 	/** Files are the workspace paths this client sends; other attachments stay as sent. */
-	private attachments(message: Message) {
+	private attachments(message: Pick<Message, "attachments">) {
 		const files: string[] = [],
 			images: string[] = [],
 			attachments: MessageAttachment[] = [];
@@ -308,22 +308,44 @@ export class AHPSessionProjection {
 		}
 		return { files, images, ...(attachments.length ? { attachments } : {}) };
 	}
+	private userContent(
+		message: Pick<Message, "text" | "attachments">,
+		provider: string,
+	) {
+		const attachments = this.attachments(message);
+		let content = message.text;
+		// Older Codex bridges flattened pasted images into this exact link.
+		// Recover them at projection time without rewriting the saved prompt.
+		if (provider === "codex" && !attachments.images.length) {
+			content = content.replace(
+				/\[@image\]\((data:image\/[a-zA-Z0-9.+-]+;base64,[a-zA-Z0-9+/]+={0,2})\)/g,
+				(_match, image: string) => {
+					attachments.images.push(image);
+					return "";
+				},
+			);
+		}
+		return { content, ...attachments };
+	}
 	/** The active turn changes with every token; its message does not. */
-	private user(turn: Turn | ActiveTurn): ChatEntry {
+	private user(turn: Turn | ActiveTurn, provider: string): ChatEntry {
 		let entry = this.users.get(turn.message);
 		if (!entry) {
 			entry = {
 				id: `user:${turn.id}`,
 				inputId: turn.id,
 				type: "user",
-				content: turn.message.text,
-				...this.attachments(turn.message),
+				...this.userContent(turn.message, provider),
 			};
 			this.users.set(turn.message, entry);
 		}
 		return entry;
 	}
-	private part(part: ResponsePart, id: string): ChatEntry | null {
+	private part(
+		part: ResponsePart,
+		id: string,
+		provider: string,
+	): ChatEntry | null {
 		if (this.parts.has(part)) return this.parts.get(part)!;
 		let entry: ChatEntry | null = null;
 		if (part.kind === "markdown" || part.kind === "reasoning") {
@@ -349,7 +371,29 @@ export class AHPSessionProjection {
 			};
 		} else if (part.kind === "systemNotification") {
 			const content = display(part.content);
-			if (content) entry = { id, type: "notice", content };
+			const steering = part._meta?.["wingman.steering"];
+			if (
+				steering &&
+				typeof steering === "object" &&
+				"id" in steering &&
+				typeof steering.id === "string"
+			) {
+				entry = {
+					id: steering.id,
+					type: "user",
+					steering: true,
+					...this.userContent(
+						{
+							text: content,
+							attachments:
+								"attachments" in steering && Array.isArray(steering.attachments)
+									? steering.attachments
+									: undefined,
+						},
+						provider,
+					),
+				};
+			} else if (content) entry = { id, type: "notice", content };
 		} else if (
 			part.kind === "toolCall" &&
 			!part.toolCall.toolCallId.startsWith("approval:")
@@ -374,6 +418,9 @@ export class AHPSessionProjection {
 							? tool.toolInput
 							: "",
 				toolPartial: tool.status === "streaming",
+				...(tool.status === "completed" && !tool.success
+					? { toolFailed: true }
+					: {}),
 				...(result?.locations.length
 					? { toolLocations: result.locations }
 					: {}),
@@ -389,13 +436,14 @@ export class AHPSessionProjection {
 		this.parts.set(part, entry);
 		return entry;
 	}
-	private turn(turn: Turn | ActiveTurn): ChatEntry[] {
+	private turn(turn: Turn | ActiveTurn, provider: string): ChatEntry[] {
 		let result = this.turns.get(turn);
 		if (!result) {
 			// Turns the host starts itself, such as a background task's result, have no user message.
-			result = turn.message.origin.kind === "user" ? [this.user(turn)] : [];
+			result =
+				turn.message.origin.kind === "user" ? [this.user(turn, provider)] : [];
 			turn.responseParts.forEach((part, index) => {
-				const entry = this.part(part, `${turn.id}:${index}`);
+				const entry = this.part(part, `${turn.id}:${index}`, provider);
 				if (entry) result!.push(entry);
 			});
 			this.turns.set(turn, result);
@@ -435,7 +483,9 @@ export class AHPSessionProjection {
 	): SessionView {
 		if (this.completed !== chat.turns) {
 			this.completed = chat.turns;
-			this.completedEntries = chat.turns.flatMap((turn) => this.turn(turn));
+			this.completedEntries = chat.turns.flatMap((turn) =>
+				this.turn(turn, session.provider),
+			);
 		}
 		const settings = this.cached(
 			"settings",
@@ -491,7 +541,10 @@ export class AHPSessionProjection {
 			),
 			settings,
 			entries: chat.activeTurn
-				? [...this.completedEntries, ...this.turn(chat.activeTurn)]
+				? [
+						...this.completedEntries,
+						...this.turn(chat.activeTurn, session.provider),
+					]
 				: this.completedEntries,
 			prompts,
 			pendingInputs,

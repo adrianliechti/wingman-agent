@@ -26,7 +26,7 @@ import {
 import { WebSocketTransport } from "@microsoft/agent-host-protocol/ws";
 import type { ServerMessage } from "../types/protocol.ts";
 import { boundTerminalState } from "./terminalState.ts";
-import type { WorkspaceScope } from "./sessionStore.ts";
+import { scopeInstance, type WorkspaceScope } from "./sessionStore.ts";
 
 export type ChannelState =
 	| ChatState
@@ -91,11 +91,11 @@ export class AHPConnection {
 		scope: WorkspaceScope,
 		dial: () => Promise<AhpTransport> = () =>
 			WebSocketTransport.connect(
-				`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ahp?instance=${encodeURIComponent(scope.instanceId)}`,
+				`${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ahp?instance=${encodeURIComponent(scopeInstance(scope))}`,
 			),
 		verify: () => Promise<boolean> = async () => {
 			const response = await fetch("/api/workspace", {
-				headers: { "X-Wingman-Instance": scope.instanceId },
+				headers: { "X-Wingman-Instance": scopeInstance(scope) },
 			});
 			// A project that closed while the window was away opens with a new instance.
 			if (response.status === 409) return false;

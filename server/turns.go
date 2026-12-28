@@ -150,14 +150,15 @@ func (s *backendRuntime) handleTurnEvent(ev code.TurnEvent) {
 					c.ToolResult.Presentation,
 				)
 				s.sendSession(ev.SessionID, Frame{
-					Type:      EvtToolResult,
-					ID:        c.ToolResult.ID,
-					Name:      display.name,
-					Kind:      display.kind,
-					Args:      display.args,
-					Locations: display.locations,
-					Hint:      display.hint,
-					Content:   c.ToolResult.Content.Text(),
+					Type:       EvtToolResult,
+					ID:         c.ToolResult.ID,
+					Name:       display.name,
+					Kind:       display.kind,
+					Args:       display.args,
+					Locations:  display.locations,
+					Hint:       display.hint,
+					Content:    c.ToolResult.Content.Text(),
+					ToolFailed: c.ToolResult.IsError,
 				})
 
 				for _, url := range c.ToolResult.Content.ImageURLs() {

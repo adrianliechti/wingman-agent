@@ -3,9 +3,25 @@ package acp
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestMCPServerRejectsMissingValuesAndNullLists(t *testing.T) {
+	for _, raw := range []string{
+		`{"type":"stdio","name":"s","command":"/bin/tool","args":[null]}`,
+		`{"type":"stdio","name":"s","command":"/bin/tool","env":null}`,
+		`{"type":"stdio","name":"s","command":"/bin/tool","env":[{"name":"API_KEY"}]}`,
+		`{"type":"http","name":"s","url":"https://example.org","headers":null}`,
+		`{"type":"http","name":"s","url":"https://example.org","headers":[{"name":"X","value":null}]}`,
+	} {
+		var m McpServer
+		if err := json.Unmarshal([]byte(raw), &m); err == nil {
+			t.Errorf("invalid MCP server decoded: %s", raw)
+		}
+	}
+}
 
 func TestValidateMCPServers(t *testing.T) {
 	stdio := func(name, command string, env ...EnvVariable) McpServer {
@@ -23,7 +39,8 @@ func TestValidateMCPServers(t *testing.T) {
 		}
 		return server
 	}
-	local := stdio("local", "server", EnvVariable{Name: "TOKEN", Value: "secret"})
+	command := filepath.Join(t.TempDir(), "server")
+	local := stdio("local", command, EnvVariable{Name: "TOKEN", Value: "secret"})
 	withHTTP := McpCapabilities{Http: &Capability{}}
 
 	valid := []struct {
@@ -33,7 +50,7 @@ func TestValidateMCPServers(t *testing.T) {
 	}{
 		{name: "empty"},
 		{name: "stdio", servers: []McpServer{local}},
-		{name: "stdio without args and env", servers: []McpServer{stdio("bare", "server")}},
+		{name: "stdio without args and env", servers: []McpServer{stdio("bare", command)}},
 		{name: "http", servers: []McpServer{http("remote", "https://example.test", HttpHeader{Name: "Authorization", Value: "secret"})}, caps: withHTTP},
 		{name: "stdio and http", servers: []McpServer{local, http("remote", "https://example.test")}, caps: withHTTP},
 	}
@@ -53,12 +70,17 @@ func TestValidateMCPServers(t *testing.T) {
 	}{
 		{name: "no transport", servers: []McpServer{{}}, want: "exactly one transport"},
 		{name: "two transports", servers: []McpServer{{Stdio: local.Stdio, Http: &McpServerHttp{}}}, want: "exactly one transport"},
-		{name: "blank name", servers: []McpServer{stdio(" ", "server")}, want: "has no name"},
+		{name: "blank name", servers: []McpServer{stdio(" ", command)}, want: "has no name"},
 		{name: "duplicate name", servers: []McpServer{local, local}, want: "duplicate MCP server name"},
 		{name: "duplicate name across transports", servers: []McpServer{local, http("local", "https://example.test")}, caps: withHTTP, want: "duplicate MCP server name"},
 		{name: "blank command", servers: []McpServer{stdio("local", " ")}, want: "stdio command is required"},
-		{name: "blank env name", servers: []McpServer{stdio("local", "server", EnvVariable{Name: " "})}, want: "environment variable name is required"},
-		{name: "duplicate env", servers: []McpServer{stdio("local", "server", EnvVariable{Name: "TOKEN"}, EnvVariable{Name: "TOKEN"})}, want: "duplicate environment variable"},
+		{name: "relative command", servers: []McpServer{stdio("local", "server")}, want: "absolute path"},
+		{name: "NUL in command", servers: []McpServer{stdio("local", command+"\x00")}, want: "absolute path"},
+		{name: "invalid env", servers: []McpServer{stdio("local", command, EnvVariable{Name: "a=b"})}, want: "invalid environment"},
+		{name: "invalid http URL", servers: []McpServer{http("remote", "file:///abc")}, caps: withHTTP, want: "HTTP or HTTPS URL"},
+		{name: "invalid header", servers: []McpServer{http("remote", "https://example.test", HttpHeader{Name: "K", Value: "a\r\nb"})}, caps: withHTTP, want: "invalid HTTP header"},
+		{name: "blank env name", servers: []McpServer{stdio("local", command, EnvVariable{Name: " "})}, want: "environment variable name is required"},
+		{name: "duplicate env", servers: []McpServer{stdio("local", command, EnvVariable{Name: "TOKEN"}, EnvVariable{Name: "TOKEN"})}, want: "duplicate environment variable"},
 		{name: "http unsupported", servers: []McpServer{http("remote", "https://example.test")}, want: "HTTP transport is not supported"},
 		{name: "blank http URL", servers: []McpServer{http("remote", " ")}, caps: withHTTP, want: "HTTP URL is required"},
 		{name: "blank header", servers: []McpServer{http("remote", "https://example.test", HttpHeader{Name: " "})}, caps: withHTTP, want: "HTTP header name is required"},

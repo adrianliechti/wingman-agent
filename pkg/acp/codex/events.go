@@ -37,6 +37,7 @@ type eventDispatcher struct {
 	failure       error
 	lastError     *turnError
 	usage         *acp.Usage
+	usageModel    string
 	completedPlan *completedPlan
 
 	// tokens accumulates usage across every backend turn of one prompt.
@@ -347,6 +348,7 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 			Reason    string `json:"reason"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.ToModel != "" {
+			d.usageModel = p.ToModel
 			d.update(acp.UpdateAgentThoughtText(fmt.Sprintf("Model rerouted from %s to %s (%s).\n\n", p.FromModel, p.ToModel, p.Reason)))
 		}
 
@@ -786,7 +788,14 @@ func (d *eventDispatcher) handleTokenUsage(params json.RawMessage) {
 	}
 	last := p.TokenUsage.Last
 	if d.tokens != nil && p.TokenUsage.Total != nil {
-		d.tokens.observe(*p.TokenUsage.Total, last)
+		delta := d.tokens.observe(*p.TokenUsage.Total, last)
+		if delta != nil && d.conn != nil && delta.TotalTokens > 0 {
+			event := &acp.TokenUsage{Usage: delta.TokenCounts()}
+			if d.usageModel != "" && d.usageModel != "default" {
+				event.Model = new(d.usageModel)
+			}
+			d.update(acp.SessionUpdate{TokenUsage: event})
+		}
 	} else {
 		d.setUsage(last.acpUsage())
 	}

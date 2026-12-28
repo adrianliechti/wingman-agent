@@ -8,12 +8,9 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/external"
 	"github.com/adrianliechti/wingman-agent/pkg/external/antigravity"
 	"github.com/adrianliechti/wingman-agent/pkg/external/claude"
-	"github.com/adrianliechti/wingman-agent/pkg/external/claude-desktop"
 	"github.com/adrianliechti/wingman-agent/pkg/external/codex"
 	"github.com/adrianliechti/wingman-agent/pkg/external/copilot"
 	"github.com/adrianliechti/wingman-agent/pkg/external/gemini"
-	"github.com/adrianliechti/wingman-agent/pkg/external/goose"
-	"github.com/adrianliechti/wingman-agent/pkg/external/junie"
 	"github.com/adrianliechti/wingman-agent/pkg/external/opencode"
 	"github.com/adrianliechti/wingman-agent/pkg/external/pi"
 )
@@ -27,12 +24,9 @@ func runCommand() *cli.Command {
 		Commands: []*cli.Command{
 			runTarget("antigravity", antigravity.Run),
 			runTarget("claude", claude.Run),
-			runTarget("claude-desktop", claudedesktop.Run),
 			runTarget("codex", codex.Run),
 			runTarget("copilot", copilot.Run),
 			runTarget("gemini", gemini.Run),
-			runTarget("goose", goose.Run),
-			runTarget("junie", junie.Run),
 			runTarget("opencode", opencode.Run),
 			runTarget("pi", pi.Run),
 		},

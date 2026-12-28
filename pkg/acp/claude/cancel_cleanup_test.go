@@ -64,10 +64,10 @@ func TestCancelClosesBackgroundCallsWhenResultAndEOFReady(t *testing.T) {
 				}
 				return len(b), nil
 			})}
-			stop, _, err := s.runTurn(ctx, []acp.ContentBlock{acp.TextBlock("hello")})
+			result, err := s.runTurn(ctx, []acp.ContentBlock{acp.TextBlock("hello")})
 			cancel()
-			if err != nil || stop != acp.StopReasonCancelled {
-				t.Fatalf("iteration %d: stop = %q, error = %v", i, stop, err)
+			if err != nil || result.StopReason != acp.StopReasonCancelled {
+				t.Fatalf("iteration %d: stop = %q, error = %v", i, result.StopReason, err)
 			}
 			synctest.Wait()
 			updates := rec.snapshot()

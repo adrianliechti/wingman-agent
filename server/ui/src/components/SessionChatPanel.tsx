@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { isDraft } from "../state/sessionStore";
 import type { WorkspaceClient } from "../state/workspaceClient";
@@ -49,12 +49,20 @@ export function SessionChatPanel({
 		if (view?.phase === "idle")
 			void client.invalidateQueries({ queryKey: turnReviewKey(session) });
 	}, [client, session, view?.phase, view?.revision]);
+	const reviews = useMemo(() => {
+		const cards = (query.data ?? []).filter(
+			(review) =>
+				review.outcome !== "running" &&
+				(review.files.length ||
+					review.checks.length ||
+					review.outcome === "incomplete"),
+		);
+		return new Map(cards.map((review) => [review.inputId, review]));
+	}, [query.data]);
 	const context = {
 		onOpenChanges,
 		session,
-		reviews: new Map(
-			(query.data ?? []).map((review) => [review.inputId, review]),
-		),
+		reviews,
 		available: props.available ?? false,
 		active: (view?.phase ?? "idle") !== "idle",
 	};

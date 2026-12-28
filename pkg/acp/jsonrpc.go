@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // MethodHandler answers one request from the peer, or handles one of its
@@ -56,7 +57,7 @@ type Connection struct {
 
 	mu       sync.Mutex
 	pending  map[string]chan response
-	inflight map[string]context.CancelCauseFunc
+	inflight map[string]*delivery
 
 	// orderMu guards the notification bookkeeping. enqueued and completed
 	// count notifications; waiting counts, per running notification, the calls
@@ -98,11 +99,17 @@ type delivery struct {
 	arrival      uint64
 	notification uint64 // place among notifications; zero for a request
 	sent         chan struct{}
+	cancel       context.CancelCauseFunc
 }
 
 type deliveryKey struct{}
 
+// Session interactions must withdraw the request before their owner sends
+// the final idle or close frame. Independent callers can return immediately.
+type orderedCancellationKey struct{}
+
 const (
+	maxRequestID              = 1<<53 - 1 // largest exactly interoperable JSON integer
 	maxFrameSize              = 10 * 1024 * 1024
 	maxQueuedNotifications    = 1024
 	notificationStallTimeout  = 30 * time.Second
@@ -137,7 +144,7 @@ func newConnection(out io.Writer, in io.Reader) *Connection {
 		ctx: ctx, cancel: cancel,
 		inbound: inbound, inboundCancel: inboundCancel,
 		pending:  map[string]chan response{},
-		inflight: map[string]context.CancelCauseFunc{},
+		inflight: map[string]*delivery{},
 		waiting:  map[uint64]int{},
 		reading:  true,
 		stall:    notificationStallTimeout,
@@ -195,12 +202,12 @@ func ResponseSent(ctx context.Context) <-chan struct{} {
 func (c *Connection) receive() {
 	scanner := bufio.NewScanner(c.in)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxFrameSize)
-	for scanner.Scan() {
+	for c.ctx.Err() == nil && scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
 			continue
 		}
-		if !json.Valid(line) {
+		if !utf8.Valid(line) || !json.Valid(line) {
 			if err := c.write(parseErrorFrame, nil); err != nil {
 				c.close(err)
 				return
@@ -248,7 +255,7 @@ func parseMessage(line []byte) (*message, bool) {
 	}
 	msg := &message{ID: fields["id"], Params: fields["params"], Result: fields["result"]}
 	if raw, ok := fields["method"]; ok {
-		if json.Unmarshal(raw, &msg.Method) != nil || msg.Method == "" || !validRequestID(msg.ID) {
+		if msg.Result != nil || fields["error"] != nil || json.Unmarshal(raw, &msg.Method) != nil || msg.Method == "" || !validRequestID(msg.ID) {
 			return nil, false
 		}
 		// A notification named initialize cannot be answered.
@@ -257,14 +264,24 @@ func parseMessage(line []byte) (*message, bool) {
 		}
 		return msg, true
 	}
-	if raw, ok := fields["error"]; ok && string(raw) != "null" {
-		msg.Error = &RequestError{}
-		if json.Unmarshal(raw, msg.Error) != nil {
-			msg.Error = &RequestError{Code: CodeInternalError, Message: "malformed error response"}
-		}
+	if msg.Result == nil && fields["error"] == nil {
+		return nil, false
 	}
-	if string(msg.ID) == "null" {
-		msg.ID = nil
+	// A malformed reply must never be answered with another reply.
+	if msg.ID == nil || !validRequestID(msg.ID) {
+		return &message{}, true
+	}
+	if raw := fields["error"]; present(raw) || msg.Result == nil {
+		var failure struct {
+			Code    *int            `json:"code"`
+			Message *string         `json:"message"`
+			Data    json.RawMessage `json:"data"`
+		}
+		if msg.Result != nil || json.Unmarshal(raw, &failure) != nil || failure.Code == nil || failure.Message == nil {
+			msg.Error = NewInternalError("malformed JSON-RPC response")
+		} else {
+			msg.Error = &RequestError{Code: *failure.Code, Message: *failure.Message, Data: failure.Data}
+		}
 	}
 	return msg, true
 }
@@ -273,13 +290,16 @@ func validRequestID(id json.RawMessage) bool {
 	if id == nil || (len(id) > 0 && id[0] == '"') {
 		return true
 	}
-	digits := bytes.TrimPrefix(id, []byte("-"))
-	return len(digits) > 0 && len(bytes.Trim(digits, "0123456789")) == 0
+	n, err := strconv.ParseInt(string(id), 10, 64)
+	return err == nil && n >= -maxRequestID && n <= maxRequestID
 }
 
 // idKey compares IDs by value: a string may be spelled with different escapes.
 func idKey(id json.RawMessage) string {
 	id = bytes.TrimSpace(id)
+	if string(id) == "-0" {
+		return "0"
+	}
 	if len(id) > 0 && id[0] == '"' {
 		var value string
 		if json.Unmarshal(id, &value) == nil {
@@ -303,13 +323,17 @@ func (c *Connection) dispatchRequest(msg *message) {
 	}
 	key := idKey(msg.ID)
 	c.mu.Lock()
-	c.inflight[key] = cancel
+	msg.delivery.cancel = cancel
+	c.inflight[key] = msg.delivery
 	c.mu.Unlock()
 
 	go func() {
 		defer func() {
 			c.mu.Lock()
-			delete(c.inflight, key)
+			// The peer can reuse this ID as soon as it reads our response.
+			if c.inflight[key] == msg.delivery {
+				delete(c.inflight, key)
+			}
 			c.mu.Unlock()
 			cancel(nil)
 		}()
@@ -451,16 +475,20 @@ func (c *Connection) cancelInbound(params json.RawMessage) {
 		return
 	}
 	c.mu.Lock()
-	cancel := c.inflight[idKey(p.RequestID)]
+	request := c.inflight[idKey(p.RequestID)]
 	c.mu.Unlock()
-	if cancel != nil {
-		cancel(context.Canceled)
+	if request != nil {
+		request.cancel(context.Canceled)
 	}
 }
 
 func (c *Connection) close(cause error) {
 	c.cancel(cause)
 	c.orderMu.Lock()
+	if !c.reading {
+		c.orderMu.Unlock()
+		return
+	}
 	c.reading = false
 	final := c.enqueued
 	c.order.Broadcast()
@@ -559,7 +587,16 @@ func (c *Connection) write(frame []byte, written func()) error {
 	if err == nil && n != len(line) {
 		err = io.ErrShortWrite
 	}
-	if err == nil && written != nil {
+	if err != nil {
+		// A partial frame corrupts the stream. A failed reply also leaves
+		// handlers waiting on ResponseSent. A rejected notification that
+		// wrote no bytes can be handled by the caller.
+		if n != 0 || written != nil || errors.Is(err, io.ErrShortWrite) {
+			c.close(err)
+		}
+		return err
+	}
+	if written != nil {
 		written()
 	}
 	return err
@@ -608,7 +645,11 @@ func (c *Connection) call(ctx context.Context, method string, params any) (json.
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	id := strconv.FormatUint(c.nextID.Add(1), 10)
+	next := c.nextID.Add(1)
+	id := strconv.FormatUint(next, 10)
+	if next > maxRequestID {
+		id = strconv.Quote(id)
+	}
 	msg := message{JSONRPC: "2.0", ID: json.RawMessage(id), Method: method}
 	if params != nil {
 		raw, err := json.Marshal(params)
@@ -642,7 +683,11 @@ func (c *Connection) call(ctx context.Context, method string, params any) (json.
 		if c.ctx.Err() != nil {
 			return nil, io.ErrUnexpectedEOF
 		}
-		go c.cancelOutbound(id)
+		if ordered, _ := ctx.Value(orderedCancellationKey{}).(bool); ordered {
+			c.cancelOutbound(id)
+		} else {
+			go c.cancelOutbound(id)
+		}
 		return nil, context.Cause(ctx)
 	case <-c.ctx.Done():
 		unblock()

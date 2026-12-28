@@ -20,6 +20,7 @@ import {
 	ToolCallConfirmationReason,
 } from "./ahpValues.ts";
 import { RpcError } from "@microsoft/agent-host-protocol/client";
+import { chatUsageRows } from "../utils/usage.ts";
 import { errorText } from "../utils/errorText.ts";
 import { readStored, writeStored } from "../utils/storage.ts";
 import { AHPConnection } from "./ahpConnection.ts";
@@ -43,6 +44,7 @@ import {
 	draftBackend,
 	emptySession,
 	isDraft,
+	scopeInstance,
 	sessionToChat,
 	type SettingsPatch,
 	type WorkspaceScope,
@@ -53,6 +55,16 @@ export type Bootstrap = WorkspaceScope & {
 	protocol: number;
 	namespace: string;
 };
+/** What the browser keeps of a project, so that no computer reads another's. */
+export function scopeStorage({ device, workspaceId }: Bootstrap): string {
+	return device ? `${device.id}:${workspaceId}` : workspaceId;
+}
+/** A project that the window's host names, as a window anywhere finds it. */
+export function hostProject({ device }: Bootstrap, project: string): string {
+	return device && !project.startsWith("device:")
+		? `device:${device.id}:${project}`
+		: project;
+}
 /** The project a window shows, which its address names; none is the host's start folder. */
 export function windowProject(): string | null {
 	return new URLSearchParams(location.search).get("project");
@@ -104,7 +116,11 @@ export async function fetchWorkspace(
 		!scope.workspaceId ||
 		!scope.namespace
 	)
-		throw new Error("Unsupported workspace protocol. Reload the application.");
+		throw new Error(
+			scope.device
+				? `${scope.device.name} runs another version of Wingman. Update both.`
+				: "Unsupported workspace protocol. Reload the application.",
+		);
 	return scope;
 }
 
@@ -172,7 +188,7 @@ export class WorkspaceClient {
 			},
 			scope.project,
 		);
-		this.http = createWorkspaceHTTP(scope.instanceId);
+		this.http = createWorkspaceHTTP(scopeInstance(scope));
 		ahp.subscribeConnection(() => {
 			if (ahp.getConnected()) return;
 			this.store.disconnect();
@@ -426,6 +442,10 @@ export class WorkspaceClient {
 	}
 	private chat(key: string) {
 		return this.ahp.read<ChatState>(this.redirects.get(key) ?? key);
+	}
+	// Use the already subscribed chat. No need to enumerate or load saved chats.
+	async usageRows(key: string) {
+		return chatUsageRows(await this.chat(key));
 	}
 	private message(
 		text: string,

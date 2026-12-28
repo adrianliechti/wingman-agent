@@ -19,6 +19,7 @@
 		"@floating-ui/react": "^0.27.20",
 		"@microsoft/agent-host-protocol": "1.1.0",
 		"@tailwindcss/vite": "^4.3.5",
+		"@tanstack/charts": "^1.5.1",
 		"@tanstack/highlight": "^1.2.12",
 		"@tanstack/markdown": "^1.2.4",
 		"@tanstack/react-query": "^5.108.10",
