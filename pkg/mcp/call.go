@@ -64,7 +64,7 @@ func (m *Manager) liveSession(ctx context.Context, name string) (*mcp.ClientSess
 	if session != nil {
 		return session, false, nil
 	}
-	server, ok := m.Servers[name]
+	server, ok := m.server(name)
 	if !lost || !ok {
 		return nil, false, fmt.Errorf("MCP server %q is not connected", name)
 	}

@@ -1,4 +1,5 @@
 import {
+	Blocks,
 	ChartNoAxesColumn,
 	CodeXml,
 	MonitorSmartphone,
@@ -23,6 +24,7 @@ import {
 import type { SessionFields } from "../../state/sessionStore";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { Dialog } from "../ui/Feedback";
+import { MCPPanel } from "./MCPPanel";
 
 const UsagePanel = lazy(() => import("./UsagePanel"));
 const DevicesPanel = lazy(() => import("./DevicesPanel"));
@@ -30,6 +32,7 @@ const sections = {
 	Appearance: Palette,
 	Usage: ChartNoAxesColumn,
 	Code: CodeXml,
+	MCP: Blocks,
 	Devices: MonitorSmartphone,
 };
 export type SettingsPage = keyof typeof sections;
@@ -97,6 +100,7 @@ export function SettingsDialog({
 				>
 					{page === "Appearance" && <Appearance />}
 					{page === "Code" && <Code />}
+					{page === "MCP" && <MCPPanel />}
 					{page === "Devices" && (
 						<ErrorBoundary
 							fallback={() => (

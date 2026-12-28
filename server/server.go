@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
@@ -287,7 +288,14 @@ func (s *Server) registerRoutes(r chi.Router) {
 		r.Post("/settings/window.sidebar.position", s.handleWindowSidebarSettings)
 		r.Get("/usage", ServeDesktopUsage)
 		r.Get("/workspace/skills", s.handleSkills)
-		r.Get("/workspace/mcp", s.handleMCPServers)
+		r.Route("/workspace/mcp", func(r chi.Router) {
+			r.Get("/", s.handleMCPServers)
+			r.Post("/save", jsonAction(s.saveMCPServer))
+			r.Post("/remove", jsonAction(s.removeMCPServer))
+			r.Post("/enable", jsonAction(s.enableMCPServer))
+			r.Post("/reload", jsonAction(s.reloadMCPServers))
+			r.Post("/login", jsonActionWithin(10*time.Minute, s.loginMCPServer))
+		})
 		r.Get("/workspace/plugins", s.handlePlugins)
 		r.Get("/workspace/files", s.handleFileSearch)
 		r.Post("/workspace/search", s.handleWorkspaceSearch)
@@ -297,11 +305,11 @@ func (s *Server) registerRoutes(r chi.Router) {
 		r.Get("/workspace", s.handleWorkspace)
 		r.Route("/workspace/worktrees", func(r chi.Router) {
 			r.Get("/", s.handleWorktrees)
-			r.Post("/open", worktreeAction(s.openWorktree))
-			r.Post("/preview", worktreeAction(s.previewWorktree))
-			r.Post("/apply", worktreeAction(s.applyWorktree))
-			r.Post("/discard", worktreeAction(s.discardWorktree))
-			r.Post("/remove", worktreeAction(s.removeWorktree))
+			r.Post("/open", jsonAction(s.openWorktree))
+			r.Post("/preview", jsonAction(s.previewWorktree))
+			r.Post("/apply", jsonAction(s.applyWorktree))
+			r.Post("/discard", jsonAction(s.discardWorktree))
+			r.Post("/remove", jsonAction(s.removeWorktree))
 		})
 		r.Route("/workspace/git", func(r chi.Router) {
 			r.Get("/", s.handleWorkspaceGit)

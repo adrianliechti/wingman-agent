@@ -15,6 +15,8 @@ const (
 	StateUnapproved    State = "unapproved"
 	StateLoginRequired State = "login_required"
 	StateDisconnected  State = "disconnected"
+	StateDisabled      State = "disabled"
+	StateStopped       State = "stopped"
 )
 
 type Status struct {
@@ -29,6 +31,9 @@ func (m *Manager) Status(name string) Status {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
+	if state, ok := m.held[name]; ok {
+		return Status{State: state}
+	}
 	if status, ok := m.status[name]; ok {
 		return status
 	}
@@ -54,9 +59,12 @@ func (m *Manager) setStatus(name string, state State, err error, took time.Durat
 	m.status[name] = status
 	m.mu.Unlock()
 
-	if !changed {
-		return
+	if changed {
+		m.notifyStatus()
 	}
+}
+
+func (m *Manager) notifyStatus() {
 	if handler := m.statusChanged.Load(); handler != nil {
 		(*handler)()
 	}

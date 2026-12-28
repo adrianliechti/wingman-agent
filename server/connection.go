@@ -594,6 +594,8 @@ func (c *connection) request(req ahp.Request) (any, error) {
 		return p.createResourceWatch(req.Params)
 	case "disposeTerminal":
 		return c.disposeTerminal(base.Channel)
+	case "authenticate":
+		return h.authenticate(req.Params)
 	case "listSessions":
 		if base.Channel != types.RootResourceURI {
 			return nil, ahp.InvalidParams("root channel required")
