@@ -44,7 +44,7 @@ export function WorkspaceBody({
 	changes: ReactNode;
 	children: ReactNode;
 	documentActions?: ReactNode;
-	onSearch: () => void;
+	onSearch?: () => void;
 	onMove: () => void;
 	onBrowse: (view: NavigatorView) => void;
 	onCollapseFolders: () => void;
@@ -186,9 +186,10 @@ function DocumentName({ tab }: { tab?: WorkspaceTab }) {
 				<span
 					className="max-w-full shrink-0 truncate"
 					dir="auto"
-					draggable={tab?.type === "file"}
+					draggable={tab?.type === "file" && !tab.sessionId}
 					onDragStart={(event) => {
-						if (path) beginFileDrag(event.dataTransfer, path);
+						if (path && !tab?.sessionId)
+							beginFileDrag(event.dataTransfer, path);
 					}}
 				>
 					{path?.slice(slash + 1) ?? tab?.label}

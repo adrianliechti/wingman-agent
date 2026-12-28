@@ -1,5 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { Search, X, Loader2 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { LockKeyhole, RefreshCw, Search, X, Loader2 } from "lucide-react";
+import { queryKeys } from "../api/query";
 import { useState, useMemo, useRef, type Ref } from "react";
 import { fileQueries } from "../api/files";
 import { useDebouncedValue } from "../hooks/useDebouncedValue";
@@ -35,6 +36,45 @@ interface Props {
 	onFileSelect: (path: string, disposition?: TabDisposition) => void;
 	onFileMove: (from: string, to: string) => void;
 	platform?: string;
+}
+
+// A private session root only supports AHP reads. The project search, Git
+// and mutation endpoints belong to the desktop's ordinary workspace.
+export function SessionFilesPanel({
+	directory,
+	treeRef,
+	currentPath,
+	onFileSelect,
+}: Pick<Props, "treeRef" | "currentPath" | "onFileSelect"> & {
+	directory: string;
+}) {
+	const client = useQueryClient();
+	return (
+		<div className="flex h-full min-h-0 flex-col overflow-hidden">
+			<div className="flex items-center gap-1.5 py-1 pr-1.5 pl-3 text-xs text-fg-dim">
+				<LockKeyhole size={13} />
+				Read only
+				<button
+					type="button"
+					className="toolbar-button ml-auto"
+					title="Refresh files"
+					aria-label="Refresh files"
+					onClick={() =>
+						void client.invalidateQueries({ queryKey: queryKeys.files.all })
+					}
+				>
+					<RefreshCw size={14} />
+				</button>
+			</div>
+			<FileTree
+				key={directory}
+				ref={treeRef}
+				sessionDirectory={directory}
+				currentPath={currentPath}
+				onFileSelect={onFileSelect}
+			/>
+		</div>
+	);
 }
 
 export function WorkspaceFilesPanel({

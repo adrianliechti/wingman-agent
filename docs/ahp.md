@@ -496,6 +496,13 @@ added through it. The file tree derives
 paths and directory flags, applies its UI filtering locally, and no longer
 transfers unused entry sizes. Language and text sizes are derived locally.
 
+Swarm uses a virtual project to select sessions. When a session advertises
+`_meta["wingman.sessionFiles"]`, the desktop reads its own `workingDirectories`
+URI with `resourceList`, `resourceResolve` and `resourceRead`. File tabs and
+cached results are scoped to that session. The tree is read-only and refreshes
+on demand. Binary replies are decoded into temporary blobs. HTML previews
+render local styles and images in a sandbox with scripting disabled.
+
 The browser displays read-only source and diff views. Inline requests use
 the ordinary chat path with the file name, line range and a snapshot of the
 selected text. Removed lines use the original file's numbering.

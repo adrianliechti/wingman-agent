@@ -13,7 +13,7 @@ interface Props {
 	showList: boolean;
 	onToggle?: () => void;
 	onMove: () => void;
-	onSearch: () => void;
+	onSearch?: () => void;
 	onCollapse: () => void;
 }
 
@@ -81,18 +81,22 @@ function Options({
 	}
 	return (
 		<div className="w-[228px]" {...submenu.area}>
-			<button
-				type="button"
-				className={row}
-				role="menuitem"
-				onClick={run(onSearch)}
-			>
-				<span className="flex-1">Go to file or search</span>
-				<span className="text-fg-dim">
-					{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘P" : "Ctrl+P"}
-				</span>
-			</button>
-			<MenuSeparator />
+			{onSearch && (
+				<>
+					<button
+						type="button"
+						className={row}
+						role="menuitem"
+						onClick={run(onSearch)}
+					>
+						<span className="flex-1">Go to file or search</span>
+						<span className="text-fg-dim">
+							{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘P" : "Ctrl+P"}
+						</span>
+					</button>
+					<MenuSeparator />
+				</>
+			)}
 			<Toggle
 				label="Show file tree"
 				checked={showList}

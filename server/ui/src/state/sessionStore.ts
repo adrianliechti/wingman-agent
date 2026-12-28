@@ -59,6 +59,8 @@ export type SessionView = SessionFields & {
 	id: string;
 	/** The URI of the session the chat belongs to. */
 	session: string;
+	/** A private, read-only session root advertised by the host. */
+	fileDirectory?: string;
 	provider: string;
 	entries: ChatEntry[];
 	revision: number;

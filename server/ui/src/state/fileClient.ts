@@ -41,18 +41,18 @@ export class FileClient {
 	constructor(ahp: AHPConnection) {
 		this.ahp = ahp;
 	}
-	async uri(path: string) {
+	async uri(path: string, directory?: string) {
 		await this.ahp.ready();
-		return this.resolve(path);
+		return this.resolve(path, directory);
 	}
-	private resolve(path: string) {
+	private resolve(path: string, directory = this.ahp.directory) {
 		if (
 			path.startsWith("/") ||
 			path.split(/[\\/]/).includes("..") ||
 			path.includes("\\")
 		)
 			throw new Error("Invalid workspace path");
-		const root = this.ahp.directory.replace(/\/$/, "");
+		const root = directory.replace(/\/$/, "");
 		return path && path !== "."
 			? `${root}/${path.split("/").map(encodeURIComponent).join("/")}`
 			: root;
@@ -67,11 +67,15 @@ export class FileClient {
 		const decoded = decodeURIComponent(url.pathname);
 		return /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded;
 	}
-	async list(path: string, signal?: AbortSignal): Promise<FileEntry[]> {
+	async list(
+		path: string,
+		signal?: AbortSignal,
+		directory?: string,
+	): Promise<FileEntry[]> {
 		signal?.throwIfAborted();
 		const result = await this.ahp.request("resourceList", {
 			channel: rootChannel,
-			uri: await this.uri(path),
+			uri: await this.uri(path, directory),
 		});
 		signal?.throwIfAborted();
 		return result.entries
@@ -90,15 +94,18 @@ export class FileClient {
 		path: string,
 		signal?: AbortSignal,
 		previous?: FileContent,
+		directory?: string,
 	): Promise<FileContent> {
 		signal?.throwIfAborted();
-		const uri = await this.uri(path);
+		const uri = await this.uri(path, directory);
 		const metadata = await this.ahp.request("resourceResolve", {
 			channel: rootChannel,
 			uri,
 		});
 		signal?.throwIfAborted();
 		if (metadata.type !== "file") throw new Error("Resource is not a file");
+		if (directory && (metadata.size ?? 0) > 8 * 1024 * 1024)
+			throw new Error("Session previews are limited to 8 MB.");
 		if (
 			metadata.etag &&
 			previous?.path === path &&
@@ -107,10 +114,11 @@ export class FileClient {
 			return previous;
 		const mime = metadata.contentType ?? "application/octet-stream";
 		if (
-			(metadata.size ?? 0) > 16 * 1024 * 1024 ||
-			/^(image\/(?!svg)|audio\/|video\/|application\/(pdf|octet-stream))/.test(
-				mime,
-			)
+			!directory &&
+			((metadata.size ?? 0) > 16 * 1024 * 1024 ||
+				/^(image\/(?!svg)|audio\/|video\/|application\/(pdf|octet-stream))/.test(
+					mime,
+				))
 		)
 			return {
 				path,
@@ -125,13 +133,19 @@ export class FileClient {
 		});
 		signal?.throwIfAborted();
 		if (result.encoding === "base64") {
+			const size =
+				Math.floor((result.data.length * 3) / 4) -
+				(result.data.endsWith("==") ? 2 : result.data.endsWith("=") ? 1 : 0);
+			if (directory && size > 8 * 1024 * 1024)
+				throw new Error("Session previews are limited to 8 MB.");
 			return {
 				path,
 				binary: true,
 				mime: result.contentType,
-				size:
-					Math.floor((result.data.length * 3) / 4) -
-					(result.data.endsWith("==") ? 2 : result.data.endsWith("=") ? 1 : 0),
+				...(directory
+					? { blob: decodeBinary(result.data, result.contentType) }
+					: {}),
+				size,
 				revision: metadata.etag ?? "",
 			};
 		}
@@ -219,6 +233,20 @@ export class FileClient {
 			signal,
 		});
 	}
+}
+
+function decodeBinary(base64: string, type?: string) {
+	const binary = atob(base64);
+	const bytes = new Uint8Array(binary.length);
+	for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+	// A blob URL has the app's origin. Never let a host create an executable
+	// document there. In particular SVG is always previewed as image data.
+	const safe =
+		type &&
+		/^(application\/pdf|image\/(?:png|jpeg|gif|webp|avif|bmp|x-icon)|(?:audio|video)\/[\w.+-]+)$/.test(
+			type,
+		);
+	return new Blob([bytes], { type: safe ? type : "application/octet-stream" });
 }
 async function textFile(path: string, content: string): Promise<FileContent> {
 	return {

@@ -127,7 +127,10 @@ import { BrowserView } from "./components/BrowserView";
 import { ComputerUseView } from "./components/ComputerUseView";
 import type { FileTreeHandle } from "./components/FileTree";
 
-import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
+import {
+	SessionFilesPanel,
+	WorkspaceFilesPanel,
+} from "./components/WorkspaceFilesPanel";
 import { FileDropZone } from "./components/FileDropZone";
 import { useAddFiles } from "./hooks/useAddFiles";
 import { bringsFiles, droppedItems } from "./utils/fileDrag";
@@ -463,6 +466,45 @@ export default function App({
 	}, [terminalsQuery.data, setTabs]);
 
 	const sessionId = session.sessionId || draftKey(session.backendId ?? agentId);
+	const activeSession = sessionId ? sessions[sessionId] : undefined;
+	// Swarm's project is a session picker. Never send file requests against
+	// its placeholder while a subscription is loading or reconnecting.
+	const sessionFiles =
+		client.scope.namespace === "swarm" || !!activeSession?.fileDirectory;
+	const sessionDirectory =
+		connected && activeSession?.synchronized && activeSession.status === "ready"
+			? activeSession.fileDirectory
+			: undefined;
+	const filesUnavailable = isDraft(sessionId)
+		? "Choose a session to see files"
+		: !connected
+			? "Reconnecting…"
+			: activeSession?.status === "error"
+				? "Session unavailable"
+				: !activeSession?.synchronized
+					? "Opening session…"
+					: "This session doesn’t share files";
+
+	// File tabs from another session must never resolve against the new root,
+	// even when both workspaces have a file with the same name.
+	if (
+		tabs.some(
+			(tab) =>
+				tab.type === "file" && tab.sessionId && tab.sessionId !== sessionId,
+		)
+	) {
+		const remaining = tabs.filter(
+			(tab) =>
+				tab.type !== "file" || !tab.sessionId || tab.sessionId === sessionId,
+		);
+		if (activeTab?.type === "file" && activeTab.sessionId !== sessionId) {
+			if (!remaining.some((tab) => tab.type === "files"))
+				remaining.push({ id: "files", type: "files", label: "Files" });
+			setSelectedId("files");
+		}
+		setTabs(remaining);
+		setFileViews({});
+	}
 	const activeTaskSessionId = session.sessionId ?? "";
 	const activeTaskPhase = activeTaskSessionId
 		? sessions[activeTaskSessionId]?.phase
@@ -520,8 +562,6 @@ export default function App({
 						: activePreviewKind === "csv" || activePreviewKind === "tsv"
 							? "Show table preview"
 							: "Show data preview";
-	const activeSession = sessionId ? sessions[sessionId] : undefined;
-
 	const phase = activeSession?.phase ?? "idle";
 	const usage = activeSession?.usage ?? EMPTY_USAGE;
 
@@ -575,6 +615,13 @@ export default function App({
 		find?: WorkspaceTab["find"],
 	) => {
 		// Tool locations and links carry absolute paths even inside the workspace.
+		if (sessionFiles) {
+			if (!sessionDirectory) {
+				toast({ title: filesUnavailable });
+				return;
+			}
+			path = path.replace(/^\/data\/workspace\//, "/workspace/");
+		}
 		if (workspace?.path && isAbsolutePath(path)) {
 			const target = workspaceFileTarget(path, workspace.path);
 			if (target.external) {
@@ -612,6 +659,7 @@ export default function App({
 		const tab: WorkspaceTab = {
 			id: `file:${path}`,
 			type: "file",
+			sessionId: sessionFiles ? sessionId : undefined,
 			label,
 			path,
 			line,
@@ -1605,9 +1653,10 @@ export default function App({
 		: undefined;
 	const deletesFiles =
 		sessionDelete &&
-		(deleteEntry
-			? deleteEntry.id === sessionDelete.id && deleteEntry.sessionFolder
-			: sessionDelete.id === sessionId && workspace?.sessionFolder);
+		(client.scope.namespace === "swarm" ||
+			(deleteEntry
+				? deleteEntry.id === sessionDelete.id && deleteEntry.sessionFolder
+				: sessionDelete.id === sessionId && workspace?.sessionFolder));
 	const showNewSession =
 		hasDraft || activeSession?.hasConversation || phase !== "idle";
 	const draftError = !session.sessionId
@@ -1672,7 +1721,11 @@ export default function App({
 				<PanelEmptyState
 					icon={Folder}
 					title="Open files appear here"
-					hint="Pick a file in the tree, click a file path in the conversation, or drop a file here to add it."
+					hint={
+						sessionFiles
+							? "Choose a file in this session to preview it."
+							: "Pick a file in the tree, click a file path in the conversation, or drop a file here to add it."
+					}
 				/>
 			);
 		}
@@ -1751,10 +1804,13 @@ export default function App({
 			);
 		}
 		if (tab.type === "file" && tab.path) {
+			if (sessionFiles && (!sessionDirectory || tab.sessionId !== sessionId))
+				return <PanelEmptyState icon={Folder} title={filesUnavailable} />;
 			return (
 				<FileTab
 					toolbar={fileTools}
-					key={tab.path}
+					key={JSON.stringify([sessionDirectory, tab.path])}
+					sessionDirectory={sessionDirectory}
 					path={tab.path}
 					line={tab.line}
 					column={tab.column}
@@ -1800,13 +1856,14 @@ export default function App({
 				if (activeTab?.preview) keepTab(activeTab.id);
 			}}
 		>
-			{(activeTab?.type === "file" || activeTab?.type === "files") && (
-				<FileDropZone
-					label="Drop to add to the project"
-					accepts={bringsFiles}
-					onDrop={(data) => void dropFiles(data)}
-				/>
-			)}
+			{!sessionFiles &&
+				(activeTab?.type === "file" || activeTab?.type === "files") && (
+					<FileDropZone
+						label="Drop to add to the project"
+						accepts={bringsFiles}
+						onDrop={(data) => void dropFiles(data)}
+					/>
+				)}
 			{!activeTab && <WorkspaceLauncher actions={workspaceActions} />}
 			{activeTab && !staysConnected(activeTab) && renderTabBoundary(activeTab)}
 			{/* Keep live sessions connected when switching views or hiding the workspace. */}
@@ -1850,23 +1907,36 @@ export default function App({
 			<span className="toolbar-divider" />
 		</>
 	);
-	const filesPanel = tabs.some(
-		(tab) => tab.type === "file" || tab.type === "files",
-	) && (
-		<WorkspaceFilesPanel
-			treeRef={fileTree}
-			currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
-			subscribe={subscribe}
-			onSearchResult={(path, line, column, find, disposition) =>
-				openFile(path, line, column, disposition, find)
-			}
-			onFileSelect={(path, disposition) =>
-				openFile(path, undefined, undefined, disposition)
-			}
-			onFileMove={handleFileMove}
-			platform={workspace?.platform}
-		/>
-	);
+	const filesPanel =
+		tabs.some((tab) => tab.type === "file" || tab.type === "files") &&
+		(sessionFiles ? (
+			sessionDirectory ? (
+				<SessionFilesPanel
+					directory={sessionDirectory}
+					treeRef={fileTree}
+					currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
+					onFileSelect={(path, disposition) =>
+						openFile(path, undefined, undefined, disposition)
+					}
+				/>
+			) : (
+				<PanelEmptyState icon={Folder} title={filesUnavailable} />
+			)
+		) : (
+			<WorkspaceFilesPanel
+				treeRef={fileTree}
+				currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
+				subscribe={subscribe}
+				onSearchResult={(path, line, column, find, disposition) =>
+					openFile(path, line, column, disposition, find)
+				}
+				onFileSelect={(path, disposition) =>
+					openFile(path, undefined, undefined, disposition)
+				}
+				onFileMove={handleFileMove}
+				platform={workspace?.platform}
+			/>
+		));
 	const changesPanel = tabs.some(
 		(tab) =>
 			tab.type === "changes" || tab.type === "diff" || tab.type === "compare",
@@ -1935,7 +2005,7 @@ export default function App({
 							files={filesPanel}
 							changes={changesPanel}
 							documentActions={documentActions}
-							onSearch={() => setSearchType("Files")}
+							onSearch={sessionFiles ? undefined : () => setSearchType("Files")}
 							onMove={toggleSidebarPlacement}
 							onBrowse={showNavigator}
 							onCollapseFolders={() => fileTree.current?.collapseAll()}
@@ -2206,6 +2276,7 @@ export default function App({
 			<MarkdownWorkspace
 				value={{
 					root: workspace?.path ?? "",
+					sessionDirectory,
 					open: ({ path, line, column }) => {
 						// An HTML link in a reply is meant to be viewed. The file
 						// tree still opens HTML as source, as do links to a line.

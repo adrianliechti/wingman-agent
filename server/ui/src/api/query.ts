@@ -38,8 +38,10 @@ export const queryKeys = {
 	},
 	files: {
 		all: ["server", "files"] as const,
-		content: (path: string) => ["server", "files", "content", path] as const,
-		tree: (path: string) => ["server", "files", "tree", path] as const,
+		content: (path: string, directory?: string) =>
+			["server", "files", "content", path, directory] as const,
+		tree: (path: string, directory?: string) =>
+			["server", "files", "tree", path, directory] as const,
 		search: (query: string) => ["server", "files", "search", query] as const,
 	},
 	computer: (sessionId: string) => ["server", "computer", sessionId] as const,

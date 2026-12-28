@@ -31,6 +31,11 @@ import {
 import { textPreviewKind } from "../utils/filePreview";
 import { markdownUrl } from "../utils/markdownFiles";
 import { useMarkdownFile } from "./markdownWorkspace";
+import { useQuery } from "@tanstack/react-query";
+import { workspaceClient } from "../state/workspaceClient";
+import { queryKeys } from "../api/query";
+import { assetType, svgURL } from "../utils/sessionFiles";
+import { useBlobURL } from "../hooks/useBlobURL";
 import { ImageViewer } from "./ui/ImageViewer";
 import {
 	autolinkExtension,
@@ -203,15 +208,18 @@ function MarkdownLink({
 	children,
 	...props
 }: MarkdownComponentProps<"a">) {
-	const { file, open } = useMarkdownFile(href ?? "");
+	const { file, open, sessionDirectory } = useMarkdownFile(href ?? "");
 	if (file === null)
 		return <span title="File unavailable in this workspace">{children}</span>;
 	const internal = href?.startsWith("#");
-	const url = file
-		? textPreviewKind(file.path) === "html"
-			? workspaceFilePreviewURL(file.path)
-			: workspaceFileDownloadURL(file.path)
-		: href;
+	const url =
+		file && sessionDirectory
+			? "#"
+			: file
+				? textPreviewKind(file.path) === "html"
+					? workspaceFilePreviewURL(file.path)
+					: workspaceFileDownloadURL(file.path)
+				: href;
 	return (
 		<a
 			{...props}
@@ -235,13 +243,62 @@ function MarkdownLink({
 }
 
 function MarkdownImage({ src, alt, ...props }: MarkdownComponentProps<"img">) {
+	const url = typeof src === "string" ? src : "";
+	const { file, sessionDirectory } = useMarkdownFile(url);
+	if (file && sessionDirectory)
+		return (
+			<SessionImage
+				{...props}
+				alt={alt}
+				path={file.path}
+				directory={sessionDirectory}
+			/>
+		);
+	return (
+		<ImageBody
+			{...props}
+			alt={alt}
+			source={
+				file === null ? "" : file ? workspaceFileDownloadURL(file.path) : url
+			}
+		/>
+	);
+}
+
+function SessionImage({
+	directory,
+	path,
+	alt,
+	...props
+}: MarkdownComponentProps<"img"> & { directory: string; path: string }) {
+	const query = useQuery({
+		queryKey: queryKeys.files.content(path, directory),
+		queryFn: ({ signal }) =>
+			workspaceClient().files.read(path, signal, undefined, directory),
+		enabled: assetType(path)?.startsWith("image/") === true,
+		gcTime: 0,
+	});
+	const url = useBlobURL(query.data?.blob);
+	if (query.isLoading || (query.data?.blob && !url))
+		return <span>{alt || "Loading image…"}</span>;
+	return (
+		<ImageBody
+			{...props}
+			alt={alt}
+			source={url ?? (query.data ? svgURL(query.data) : "")}
+		/>
+	);
+}
+
+function ImageBody({
+	source,
+	alt,
+	...props
+}: MarkdownComponentProps<"img"> & { source: string }) {
 	const linked = useContext(InsideLink);
 	const [failed, setFailed] = useState<string>();
 	const [viewing, setViewing] = useState(false);
-	const url = typeof src === "string" ? src : "";
-	const { file } = useMarkdownFile(url);
-	const source = file ? workspaceFileDownloadURL(file.path) : url;
-	if (!source || file === null || failed === source)
+	if (!source || failed === source)
 		return <span className="text-fg-dim">{alt || "Image"} (unavailable)</span>;
 	const image = (
 		<img

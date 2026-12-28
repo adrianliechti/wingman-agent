@@ -529,6 +529,10 @@ export class AHPSessionProjection {
 			...emptySession(key),
 			id: key,
 			session: uri,
+			fileDirectory:
+				session._meta?.["wingman.sessionFiles"] === true
+					? (chat.workingDirectories ?? session.workingDirectories)?.[0]
+					: undefined,
 			provider: session.provider,
 			status: session.creationError ? "error" : "ready",
 			phase: chatPhase(chat),

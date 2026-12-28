@@ -65,10 +65,12 @@ export async function revealWorkspaceFile(path: string): Promise<void> {
 	await workspaceClient().files.reveal(path);
 }
 export const fileQueries = {
-	tree: (path: string) =>
+	tree: (path: string, directory?: string) =>
 		queryOptions({
-			queryKey: queryKeys.files.tree(path),
-			queryFn: ({ signal }) => workspaceClient().files.list(path, signal),
+			queryKey: queryKeys.files.tree(path, directory),
+			queryFn: ({ signal }) =>
+				workspaceClient().files.list(path, signal, directory),
+			...(directory ? { staleTime: 0, gcTime: 0, retry: false } : {}),
 		}),
 	search: (query: string) =>
 		queryOptions({
