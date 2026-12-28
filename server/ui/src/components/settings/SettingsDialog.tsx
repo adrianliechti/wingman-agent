@@ -21,6 +21,7 @@ import {
 	tabSizes,
 	useFileSettings,
 } from "../../hooks/useFileSettings";
+import { useWorkspaceInfo } from "../../hooks/useWorkspaceInfo";
 import type { SessionFields } from "../../state/sessionStore";
 import { ErrorBoundary } from "../ErrorBoundary";
 import { Dialog } from "../ui/Feedback";
@@ -50,6 +51,7 @@ export function SettingsDialog({
 	sessionId: string;
 	usage: SessionFields["usage"];
 }) {
+	const relay = useWorkspaceInfo()?.relay;
 	return (
 		<Dialog
 			open
@@ -77,7 +79,7 @@ export function SettingsDialog({
 					className="flex shrink-0 gap-1 border-b border-border bg-bg p-2 sm:w-48 sm:flex-col sm:border-r sm:border-b-0 sm:p-3"
 				>
 					{(Object.keys(sections) as SettingsPage[]).map((name) => {
-						if (name === "Devices" && !window.shell) return null;
+						if (name === "Devices" && !(window.shell && relay)) return null;
 						const Icon = sections[name];
 						return (
 							<button

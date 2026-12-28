@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -126,5 +127,48 @@ func TestWorkerKeyLeavesTheEnvironment(t *testing.T) {
 	}
 	if d, _, err := remoteDevice(); d != nil || err != nil {
 		t.Fatal("a computer that never joined lets others in", err)
+	}
+}
+
+func TestRelayCanBeTurnedOff(t *testing.T) {
+	url, password := relayTestServer(t)
+	testenv.WingmanHome(t)
+	const setting = "WINGMAN_RELAY"
+	t.Setenv(setting, "off")
+	if _, err := runRelay(t, password, "join", url); !errors.Is(err, device.ErrDisabled) {
+		t.Fatalf("join: %v", err)
+	}
+	t.Setenv(setting, "")
+	if _, err := runRelay(t, password, "join", url); err != nil {
+		t.Fatal(err)
+	}
+	key, err := runRelay(t, password, "worker", "ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(setting, "off")
+	for _, args := range [][]string{{"list"}, {"connect", "home"}, {"worker", "ci"}} {
+		if _, err := runRelay(t, password, args...); !errors.Is(err, device.ErrDisabled) {
+			t.Errorf("%q: %v", args, err)
+		}
+	}
+	if d, _, err := remoteDevice(); d != nil || err != nil {
+		t.Fatalf("the host lets others in, or does not start: %v", err)
+	}
+	if choices, err := listAgents(t.Context()); len(choices) == 0 || err != nil {
+		t.Fatalf("local agents: %v, %v", choices, err)
+	}
+	t.Setenv(deviceKeyEnv, key)
+	if _, _, err := remoteDevice(); !errors.Is(err, device.ErrDisabled) {
+		t.Fatalf("worker: %v", err)
+	}
+	if _, ok := os.LookupEnv(deviceKeyEnv); ok {
+		t.Fatal("agents would inherit the key")
+	}
+
+	t.Setenv(setting, "")
+	if _, err := device.Open(); err != nil {
+		t.Fatalf("the device did not stay a member: %v", err)
 	}
 }

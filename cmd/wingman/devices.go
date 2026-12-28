@@ -262,7 +262,7 @@ func remoteDevice() (d *device.Device, worker bool, err error) {
 		return d, true, err
 	}
 	d, err = device.Open()
-	if errors.Is(err, device.ErrNoGroup) {
+	if errors.Is(err, device.ErrNoGroup) || errors.Is(err, device.ErrDisabled) {
 		return nil, false, nil
 	}
 	if err != nil {

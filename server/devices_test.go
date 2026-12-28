@@ -364,3 +364,24 @@ func TestHostWithoutAWindowServesDevices(t *testing.T) {
 		t.Fatalf("an unknown window: %v", err)
 	}
 }
+
+func TestRelayTurnedOffIsNotOffered(t *testing.T) {
+	protocolTestGateway(t)
+	site := newDeviceSite(t)
+	offered := func() bool {
+		var workspace workspaceResponse
+		site.json(t, http.MethodGet, "/api/workspace", "", "", &workspace)
+		return workspace.Relay
+	}
+	if !offered() {
+		t.Fatal("not offered by default")
+	}
+	t.Setenv("WINGMAN_RELAY", "off")
+	if offered() {
+		t.Fatal("offered although it is disabled")
+	}
+	body, _ := json.Marshal(map[string]string{"relay": deviceTestRelay(t), "password": device.NewPassword(), "name": "home"})
+	if response, _ := site.request(t, http.MethodPost, "/api/devices/join", "", string(body)); response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("join answered %d", response.StatusCode)
+	}
+}

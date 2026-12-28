@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
@@ -26,9 +27,9 @@ type Options struct {
 	SandboxCredentials bool
 	// Deprecated: The agent no longer offers built-in web search.
 	DisableWebSearch bool
-	// DisableWebFetch prevents a host from sharing a browser tab with the agent.
-	DisableWebFetch bool
-	DisableVoice    bool
+	// DisableBrowserAutomation prevents a host from sharing a browser tab with the agent.
+	DisableBrowserAutomation bool
+	DisableVoice             bool
 
 	// Empty role models are selected automatically from available models.
 	ComplexModel    string
@@ -40,27 +41,18 @@ type Options struct {
 // optionsFromEnvironment reads startup settings for DefaultConfig.
 func optionsFromEnvironment() Options {
 	return Options{
-		DisableShell:           environmentEnabled("WINGMAN_DISABLE_SHELL"),
-		DisableSandbox:         sandboxDisabledFromEnv(),
-		SandboxNetwork:         environmentEnabled("WINGMAN_SANDBOX_NETWORK"),
-		SandboxTemp:            environmentSwitch("WINGMAN_SANDBOX_TEMP") != "off",
-		DisableSandboxLoopback: environmentSwitch("WINGMAN_SANDBOX_LOOPBACK") == "off",
-		SandboxCredentials:     environmentSwitch("WINGMAN_SANDBOX_CREDENTIALS") != "off",
-		DisableWebFetch:        environmentEnabled("WINGMAN_DISABLE_WEBFETCH"),
-		DisableVoice:           environmentEnabled("WINGMAN_DISABLE_VOICE"),
-		ComplexModel:           harness.DefaultComplexModel(),
-		UtilityModel:           harness.DefaultUtilityModel(),
-		TranscribeModel:        harness.DefaultTranscribeModel(),
-		RealtimeModel:          harness.DefaultRealtimeModel(),
-	}
-}
-
-func sandboxDisabledFromEnv() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("WINGMAN_SANDBOX"))) {
-	case "off", "false", "0", "no", "disabled":
-		return true
-	default:
-		return false
+		DisableShell:             feature.Disabled(feature.Shell),
+		DisableSandbox:           environmentSwitch("WINGMAN_SANDBOX") == "off",
+		SandboxNetwork:           environmentEnabled("WINGMAN_SANDBOX_NETWORK"),
+		SandboxTemp:              environmentSwitch("WINGMAN_SANDBOX_TEMP") != "off",
+		DisableSandboxLoopback:   environmentSwitch("WINGMAN_SANDBOX_LOOPBACK") == "off",
+		SandboxCredentials:       environmentSwitch("WINGMAN_SANDBOX_CREDENTIALS") != "off",
+		DisableBrowserAutomation: !feature.BrowserUse(),
+		DisableVoice:             feature.Disabled(feature.Voice),
+		ComplexModel:             harness.DefaultComplexModel(),
+		UtilityModel:             harness.DefaultUtilityModel(),
+		TranscribeModel:          harness.DefaultTranscribeModel(),
+		RealtimeModel:            harness.DefaultRealtimeModel(),
 	}
 }
 

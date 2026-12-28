@@ -1148,7 +1148,9 @@ export default function App({
 		}
 	};
 
+	const browserOff = workspace?.browser === false;
 	const openBrowser = async () => {
+		if (browserOff) return;
 		if (device) {
 			toast({ title: "The browser works only with sessions on this device" });
 			return;
@@ -1294,12 +1296,16 @@ export default function App({
 			shortcut: shortcut("D"),
 			run: () => showNavigator("changes"),
 		},
-		{
-			label: "Browser",
-			icon: Globe,
-			shortcut: shortcut("B"),
-			run: () => void openBrowser(),
-		},
+		...(browserOff
+			? []
+			: [
+					{
+						label: "Browser",
+						icon: Globe,
+						shortcut: shortcut("B"),
+						run: () => void openBrowser(),
+					},
+				]),
 		{
 			label: "Files",
 			icon: Folder,
@@ -1507,12 +1513,16 @@ export default function App({
 					},
 				]
 			: []),
-		{
-			id: "new-browser",
-			label: "New Browser",
-			icon: <Globe size={12} className="text-fg-dim shrink-0" />,
-			run: () => void openBrowser(),
-		},
+		...(browserOff
+			? []
+			: [
+					{
+						id: "new-browser",
+						label: "New Browser",
+						icon: <Globe size={12} className="text-fg-dim shrink-0" />,
+						run: () => void openBrowser(),
+					},
+				]),
 		{
 			id: "new-terminal",
 			label: "New Terminal",

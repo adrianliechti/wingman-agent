@@ -92,7 +92,7 @@ func listAgents(ctx context.Context) ([]codetui.AgentChoice, error) {
 		choices = append(choices, codetui.AgentChoice{ID: agent.ID, Name: agent.Name})
 	}
 	devices, err := openDevices(ctx)
-	if errors.Is(err, device.ErrNoGroup) {
+	if errors.Is(err, device.ErrNoGroup) || errors.Is(err, device.ErrDisabled) {
 		return choices, failed
 	}
 	if err != nil {

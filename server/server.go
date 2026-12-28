@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
@@ -356,6 +357,8 @@ type workspaceResponse struct {
 	WindowSidebarPosition settings.WindowSidebarPosition `json:"window.sidebar.position"`
 	Platform              string                         `json:"platform"`
 	SessionFolder         bool                           `json:"sessionFolder,omitempty"` // the working directory follows the session
+	Relay                 bool                           `json:"relay,omitempty"`         // this computer can join the user's other devices
+	Browser               bool                           `json:"browser"`                 // chats can open a browser tab
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -372,6 +375,8 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		WindowSidebarPosition: s.windowSidebarPosition(),
 		Platform:              runtime.GOOS,
 		SessionFolder:         s.Project.sessionFolder != nil,
+		Relay:                 s.preferences().devices != nil && !feature.Disabled(feature.Relay),
+		Browser:               !feature.Disabled(feature.Browser),
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id
