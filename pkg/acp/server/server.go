@@ -549,6 +549,7 @@ func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServ
 		maps.Copy(ws.MCP.Servers, requested)
 		for name := range requested {
 			delete(ws.MCP.TrustRequired, name)
+			ws.MCP.Release(name) // the client asks for it, whatever the user disabled here
 		}
 	}
 	wa := agent.New(ws, s.config, s)

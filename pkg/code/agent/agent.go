@@ -823,7 +823,11 @@ func (s *sessionState) prepareTurn(ctx context.Context, input []harness.Content)
 	a := s.parent
 	// Startup cannot ask a web client without session correlation. The harness
 	// reserves the session and owns cancellation before entering preparation.
-	if a.workspace.MCP != nil && len(a.workspace.MCP.TrustRequired) > 0 {
+	var trustRequired map[string]string
+	if a.workspace.MCP != nil {
+		_, trustRequired = a.workspace.MCP.Configured()
+	}
+	if len(trustRequired) > 0 {
 		if err := a.workspace.InitMCP(ctx, a.currentUI()); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

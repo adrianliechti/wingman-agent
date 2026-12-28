@@ -5,9 +5,11 @@ export type ColorScheme = "dark" | "light";
 
 type Theme = "system" | ColorScheme;
 const key = "wingman.theme";
-const saved = readStored("local", key);
-let preference: Theme =
-	saved === "light" || saved === "dark" ? saved : "system";
+function readTheme(): Theme {
+	const saved = readStored("local", key);
+	return saved === "light" || saved === "dark" ? saved : "system";
+}
+let preference = readTheme();
 
 export function useThemePreference() {
 	return useSyncExternalStore(subscribe, () => preference);
@@ -39,6 +41,14 @@ function applyScheme(scheme: ColorScheme) {
 	root.style.colorScheme = scheme;
 	root.classList.toggle("dark", scheme === "dark");
 }
+
+// Another window changed the theme.
+if (typeof window !== "undefined")
+	window.addEventListener("storage", (event) => {
+		if (event.key !== key && event.key !== null) return;
+		preference = readTheme();
+		notify();
+	});
 
 function notify() {
 	applyScheme(currentScheme());

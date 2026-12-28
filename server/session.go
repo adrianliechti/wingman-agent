@@ -32,7 +32,7 @@ func newSession(p *Project, resource, provider, title string, created, modified 
 		title = "New session"
 	}
 	return &Session{project: p, resource: resource, created: created.UTC().Format(time.RFC3339Nano), modified: modified.UTC().Format(time.RFC3339Nano), pending: map[string]*pendingAction{}, acks: map[types.ActionOrigin]ack{},
-		state: types.SessionState{Changesets: p.changesetCatalogue(), Provider: provider, Title: title, Status: types.SessionStatusIdle | own&^activityBits, Lifecycle: types.SessionLifecycleReady, ActiveClients: []types.SessionActiveClient{}, Chats: []types.ChatSummary{}, Project: p.info(), WorkingDirectories: []string{p.directoryURI()}},
+		state: types.SessionState{Changesets: p.changesetCatalogue(), Customizations: p.mcpCustomizations(provider), Provider: provider, Title: title, Status: types.SessionStatusIdle | own&^activityBits, Lifecycle: types.SessionLifecycleReady, ActiveClients: []types.SessionActiveClient{}, Chats: []types.ChatSummary{}, Project: p.info(), WorkingDirectories: []string{p.directoryURI()}},
 	}
 }
 

@@ -36,6 +36,15 @@ test("skills events invalidate the workspace catalogue and session command picke
 	);
 });
 
+test("MCP events invalidate the server list", () => {
+	const client = new QueryClient();
+	client.setQueryData(queryKeys.mcp, []);
+
+	invalidateForServerMessage(client, { type: "mcp_changed" });
+
+	assert.equal(client.getQueryState(queryKeys.mcp)?.isInvalidated, true);
+});
+
 test("diff events invalidate diff and Git query families", () => {
 	const client = new QueryClient();
 	const diff = queryKeys.diffs.list();

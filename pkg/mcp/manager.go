@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -38,6 +39,7 @@ type Manager struct {
 	statusChanged   atomic.Pointer[func()]
 	telemetry       atomic.Pointer[telemetry.Telemetry]
 
+	// mu also guards Servers and TrustRequired once the manager is shared.
 	mu                  sync.RWMutex
 	closed              bool
 	status              map[string]Status
@@ -45,6 +47,14 @@ type Manager struct {
 	sessionObservations map[*mcp.ClientSession]*telemetry.MCPSession
 	lost                map[string]bool
 	gates               map[string]chan struct{}
+
+	// held servers stay disconnected until released: disabled or stopped.
+	held map[string]State
+	// closing holds the end of each detached session: a server's next session
+	// waits for its last one, which may own a port or a lock.
+	closing map[string]chan struct{}
+	tokens  map[string]*oauth2.Token
+	logins  map[string]LoginRequirement
 }
 
 type ToolListChangedFunc func(serverName string)
@@ -62,6 +72,11 @@ func NewManager(cfg *Config) *Manager {
 		sessionObservations: make(map[*mcp.ClientSession]*telemetry.MCPSession),
 		lost:                make(map[string]bool),
 		gates:               make(map[string]chan struct{}),
+
+		held:    make(map[string]State),
+		closing: make(map[string]chan struct{}),
+		tokens:  make(map[string]*oauth2.Token),
+		logins:  make(map[string]LoginRequirement),
 	}
 }
 
@@ -70,18 +85,19 @@ func (m *Manager) Connect(ctx context.Context, authorize ...func(context.Context
 	var errs []error
 	var names []string
 
-	for _, name := range slices.Sorted(maps.Keys(m.Servers)) {
-		if m.Session(name) != nil {
+	servers, trustRequired := m.Configured()
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		if m.Session(name) != nil || m.isHeld(name) {
 			continue
 		}
-		if m.TrustRequired[name] != "" {
+		if trustRequired[name] != "" {
 			if len(authorize) == 0 || authorize[0] == nil {
-				err := fmt.Errorf("MCP server %s requires approval of %s", name, m.TrustRequired[name])
+				err := fmt.Errorf("MCP server %s requires approval of %s", name, trustRequired[name])
 				m.setStatus(name, StateUnapproved, err, 0)
 				errs = append(errs, err)
 				continue
 			}
-			if err := authorize[0](ctx, name, m.Servers[name]); err != nil {
+			if err := authorize[0](ctx, name, servers[name]); err != nil {
 				m.setStatus(name, StateUnapproved, err, 0)
 				errs = append(errs, err)
 				continue
@@ -93,7 +109,7 @@ func (m *Manager) Connect(ctx context.Context, authorize ...func(context.Context
 	results := make([]error, len(names))
 	var wg sync.WaitGroup
 	for i, name := range names {
-		server := m.Servers[name]
+		server := servers[name]
 		wg.Go(func() { results[i] = m.connect(ctx, name, server) })
 	}
 	wg.Wait()
@@ -101,17 +117,113 @@ func (m *Manager) Connect(ctx context.Context, authorize ...func(context.Context
 	return errors.Join(append(errs, results...)...)
 }
 
+// Configured returns a snapshot of the servers and the sources they need approval of.
+func (m *Manager) Configured() (servers map[string]ServerConfig, trustRequired map[string]string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return maps.Clone(m.Servers), maps.Clone(m.TrustRequired)
+}
+
+func (m *Manager) server(name string) (ServerConfig, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	server, ok := m.Servers[name]
+	return server, ok
+}
+
+// Update replaces the configuration and disconnects the servers that were
+// removed or changed, returning their names. Unchanged servers keep their
+// sessions. New and changed servers connect with the next Connect.
+func (m *Manager) Update(servers map[string]ServerConfig, trustRequired map[string]string) []string {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	var stale []string
+	for name, server := range m.Servers {
+		next, ok := servers[name]
+		if ok && reflect.DeepEqual(server, next) && m.TrustRequired[name] == trustRequired[name] {
+			continue
+		}
+		stale = append(stale, name)
+		m.detach(name)
+		delete(m.held, name)
+		delete(m.tokens, name)
+	}
+	m.Servers, m.TrustRequired = maps.Clone(servers), maps.Clone(trustRequired)
+	m.mu.Unlock()
+	return stale
+}
+
+// detach forgets a server's session and status. The session closes in the
+// background, as a server may take long to answer. Caller holds m.mu.
+func (m *Manager) detach(name string) {
+	if session := m.sessions[name]; session != nil {
+		delete(m.sessions, name)
+		delete(m.sessionObservations, session)
+		previous, done := m.closing[name], make(chan struct{})
+		m.closing[name] = done
+		go func() {
+			_ = session.Close()
+			if previous != nil {
+				<-previous
+			}
+			close(done)
+		}()
+	}
+	delete(m.status, name)
+	delete(m.lost, name)
+	delete(m.logins, name)
+}
+
+func (m *Manager) isHeld(name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.held[name] != ""
+}
+
+// Offers reports whether a server's tools may be used: it is configured or
+// connected, and not held.
+func (m *Manager) Offers(name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	_, configured := m.Servers[name]
+	return m.held[name] == "" && (configured || m.sessions[name] != nil)
+}
+
+// Hold disconnects a server and keeps it so, in the given state, until Release.
+func (m *Manager) Hold(name string, state State) {
+	m.mu.Lock()
+	m.held[name] = state
+	m.detach(name)
+	m.mu.Unlock()
+	m.notifyStatus()
+}
+
+// Release lets a held server connect again, and disconnects one that runs, so
+// that the next Connect starts it afresh.
+func (m *Manager) Release(name string) {
+	m.mu.Lock()
+	delete(m.held, name)
+	m.detach(name)
+	m.mu.Unlock()
+	m.notifyStatus()
+}
+
 func (m *Manager) AddServer(ctx context.Context, name string, server ServerConfig) error {
+	m.mu.Lock()
 	if m.Servers == nil {
 		m.Servers = make(map[string]ServerConfig)
 	}
-
 	m.Servers[name] = server
+	m.mu.Unlock()
 	return m.connect(ctx, name, server)
 }
 
 func (m *Manager) AddSession(name string, session *mcp.ClientSession) {
-	if session != nil && !m.addSession(context.Background(), name, session, m.Servers[name], 0) {
+	server, _ := m.server(name)
+	if session != nil && !m.addSession(context.Background(), name, session, server, 0) {
 		_ = session.Close()
 	}
 }
@@ -122,7 +234,8 @@ func (m *Manager) addSession(ctx context.Context, name string, session *mcp.Clie
 		observation = tel.StartMCPSession(ctx, mcpSessionRequest(session, server))
 	}
 	m.mu.Lock()
-	if m.closed {
+	// The server may have been removed, changed or stopped while its session was dialed.
+	if m.closed || m.held[name] != "" || !reflect.DeepEqual(m.Servers[name], server) {
 		m.mu.Unlock()
 		if observation != nil {
 			observation.End(telemetry.Outcome{Err: errClosed})
@@ -187,6 +300,7 @@ func (m *Manager) Close() {
 		sessions = append(sessions, session)
 		observations = append(observations, m.sessionObservations[session])
 	}
+	closing := slices.Collect(maps.Values(m.closing))
 	m.mu.Unlock()
 
 	var wg sync.WaitGroup
@@ -199,6 +313,24 @@ func (m *Manager) Close() {
 		})
 	}
 	wg.Wait()
+	for _, done := range closing {
+		waitClosed(context.Background(), done)
+	}
+}
+
+// closeTimeout covers the shutdown of a stdio server; a remote one that does
+// not answer is not waited for any longer.
+const closeTimeout = 5 * time.Second
+
+func waitClosed(ctx context.Context, done <-chan struct{}) {
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-time.After(closeTimeout):
+	}
 }
 
 func (m *Manager) Sessions() map[string]*mcp.ClientSession {
@@ -231,7 +363,7 @@ func (m *Manager) connect(ctx context.Context, name string, server ServerConfig)
 	defer func() { <-gate }()
 
 	m.mu.RLock()
-	closed, connected, lost := m.closed, m.sessions[name] != nil, m.lost[name]
+	closed, connected, lost, held, closing := m.closed, m.sessions[name] != nil, m.lost[name], m.held[name], m.closing[name]
 	m.mu.RUnlock()
 	if closed {
 		return fmt.Errorf("MCP server %s: %w", name, errClosed)
@@ -239,8 +371,12 @@ func (m *Manager) connect(ctx context.Context, name string, server ServerConfig)
 	if connected {
 		return nil
 	}
+	if held != "" {
+		return fmt.Errorf("MCP server %s is %s", name, held)
+	}
 
 	m.setStatus(name, StateConnecting, nil, 0)
+	waitClosed(ctx, closing)
 	start := time.Now()
 
 	parent := ctx
@@ -260,7 +396,13 @@ func (m *Manager) connect(ctx context.Context, name string, server ServerConfig)
 
 	if !m.addSession(ctx, name, session, server, took) {
 		_ = session.Close()
-		return fmt.Errorf("MCP server %s: %w", name, errClosed)
+		m.mu.RLock()
+		closed = m.closed
+		m.mu.RUnlock()
+		if closed {
+			return fmt.Errorf("MCP server %s: %w", name, errClosed)
+		}
+		return fmt.Errorf("MCP server %s: stopped or changed while connecting", name)
 	}
 	// A new session may offer other tools than the one it replaces.
 	if handler := m.toolListChanged.Load(); lost && handler != nil {
@@ -363,13 +505,22 @@ func (m *Manager) oauthHandler(name string, server ServerConfig) (auth.OAuthHand
 		store = DefaultCredentialStore()
 	}
 
-	return newOAuthHandler(oauthOptions{
+	m.mu.RLock()
+	token := m.tokens[name]
+	m.mu.RUnlock()
+
+	handler, err := newOAuthHandler(oauthOptions{
 		store:  store,
 		server: server,
+		token:  token,
 		fetcher: func(context.Context, *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
 			return nil, fmt.Errorf("%w: run 'wingman mcp login %s'", ErrLoginRequired, name)
 		},
 	})
+	if err != nil {
+		return nil, err
+	}
+	return &loginRecorder{OAuthHandler: handler, manager: m, name: name, server: server, token: token}, nil
 }
 
 func createTransport(server ServerConfig, dir string, handler auth.OAuthHandler) (mcp.Transport, error) {

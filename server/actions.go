@@ -317,6 +317,11 @@ func (c *connection) applyAction(a *Session, ch *Chat, p types.DispatchActionPar
 		}
 		call.complete(action.Result, action.Meta)
 		ch.chatAction(p.Action)
+	case *types.SessionMcpServerStartRequestedAction, *types.SessionMcpServerStopRequestedAction, *types.SessionCustomizationToggledAction:
+		if !session {
+			return nil, ahp.InvalidParams("session channel required")
+		}
+		return a.mcpAction(p.Action)
 	case *types.SessionTitleChangedAction:
 		if !session || strings.TrimSpace(action.Title) == "" {
 			return nil, ahp.InvalidParams("nonempty session title required")

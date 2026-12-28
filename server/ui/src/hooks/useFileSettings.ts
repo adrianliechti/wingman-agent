@@ -1,5 +1,4 @@
-import { useSyncExternalStore } from "react";
-import { readStored, writeStored } from "../utils/storage";
+import { createStoredSettings, savedFields } from "../utils/storedSettings.ts";
 
 const key = "wingman.fileView";
 const defaults = {
@@ -13,34 +12,19 @@ const defaults = {
 type Settings = typeof defaults;
 export const tabSizes = [2, 4, 8];
 
-function readSettings(): Settings {
+const store = createStoredSettings(key, (value): Settings => {
 	const settings = { ...defaults };
-	try {
-		const saved = JSON.parse(readStored("local", key) ?? "{}");
-		for (const name of Object.keys(defaults) as (keyof Settings)[]) {
-			if (name === "tabSize") {
-				if (tabSizes.includes(saved[name])) settings[name] = saved[name];
-			} else if (typeof saved[name] === "boolean") settings[name] = saved[name];
-		}
-	} catch {
-		return defaults;
+	const saved = savedFields(value);
+	for (const name of Object.keys(defaults) as (keyof Settings)[]) {
+		const field = saved[name];
+		if (name === "tabSize") {
+			if (tabSizes.includes(field as number))
+				settings.tabSize = field as number;
+		} else if (typeof field === "boolean") settings[name] = field;
 	}
 	return settings;
-}
-
-let settings = readSettings();
-const listeners = new Set<() => void>();
-function subscribe(listener: () => void) {
-	listeners.add(listener);
-	return () => {
-		listeners.delete(listener);
-	};
-}
-export function useFileSettings() {
-	return useSyncExternalStore(subscribe, () => settings);
-}
+});
+export const useFileSettings = store.use;
 export function changeFileSettings(patch: Partial<Settings>) {
-	settings = { ...settings, ...patch };
-	writeStored("local", key, JSON.stringify(settings));
-	for (const notify of listeners) notify();
+	store.set({ ...store.get(), ...patch });
 }
