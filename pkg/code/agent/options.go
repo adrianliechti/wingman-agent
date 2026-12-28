@@ -29,7 +29,15 @@ type Options struct {
 	DisableWebSearch bool
 	// DisableBrowserAutomation prevents a host from sharing a browser tab with the agent.
 	DisableBrowserAutomation bool
-	DisableVoice             bool
+	// BrowserViewOnly lets the agent read a shared browser tab but not navigate, click or type.
+	BrowserViewOnly bool
+	// DisableComputerUse prevents a host from sharing a window or display with the agent.
+	DisableComputerUse bool
+	// ComputerViewOnly lets the agent see a shared window or display but not click or type.
+	ComputerViewOnly bool
+	// ComputerFunction is set by WINGMAN_COMPUTER_USE=function.
+	ComputerFunction bool
+	DisableVoice     bool
 
 	// Empty role models are selected automatically from available models.
 	ComplexModel    string
@@ -47,7 +55,11 @@ func optionsFromEnvironment() Options {
 		SandboxTemp:              environmentSwitch("WINGMAN_SANDBOX_TEMP") != "off",
 		DisableSandboxLoopback:   environmentSwitch("WINGMAN_SANDBOX_LOOPBACK") == "off",
 		SandboxCredentials:       environmentSwitch("WINGMAN_SANDBOX_CREDENTIALS") != "off",
-		DisableBrowserAutomation: !feature.BrowserUse(),
+		DisableBrowserAutomation: feature.Disabled(feature.Browser),
+		BrowserViewOnly:          !feature.BrowserInput(),
+		DisableComputerUse:       feature.Disabled(feature.Computer),
+		ComputerViewOnly:         !feature.ComputerInput(),
+		ComputerFunction:         strings.EqualFold(strings.TrimSpace(os.Getenv("WINGMAN_COMPUTER_USE")), "function"),
 		DisableVoice:             feature.Disabled(feature.Voice),
 		ComplexModel:             harness.DefaultComplexModel(),
 		UtilityModel:             harness.DefaultUtilityModel(),

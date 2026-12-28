@@ -24,6 +24,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/computer"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
@@ -77,6 +78,7 @@ type sessionState struct {
 	// childExecTools replace the command tools for agents the session launches.
 	childExecTools []tool.Tool
 	hostTools      atomic.Pointer[func() []tool.Tool]
+	hostContext    atomic.Pointer[func() string]
 
 	schedules     schedule.ObservableStore
 	scriptOptions *schedule.Options
@@ -696,7 +698,27 @@ func (a *Agent) BrowserTool(tab browser.Controller) (tool.Tool, bool) {
 	if a.cfg.DisableBrowserAutomation {
 		return tool.Tool{}, false
 	}
-	return tab.Tool(a.prompts), true
+	control := tab.Tool(a.prompts)
+	if a.cfg.BrowserViewOnly {
+		control = browser.ViewOnly(control)
+	}
+	return control, true
+}
+
+// The sharing tab owns the grant. Chat approval and unattended mode cannot
+// authorize input on someone else's window.
+func (a *Agent) ComputerUse() (computer.Options, bool) {
+	return computer.Options{Function: a.cfg.ComputerFunction, ViewOnly: a.cfg.ComputerViewOnly}, !a.cfg.DisableComputerUse
+}
+
+// ComputerCalls returns the results of the session's computer calls, which
+// record what each call did and the screenshot it ended with.
+func (a *Agent) ComputerCalls(sessionID string) []harness.ToolResult {
+	s := a.session(sessionID)
+	if s == nil {
+		return nil
+	}
+	return s.harness.ToolResults("computer")
 }
 
 func (a *Agent) SetHostTools(sessionID string, tools func() []tool.Tool) error {
@@ -705,6 +727,15 @@ func (a *Agent) SetHostTools(sessionID string, tools func() []tool.Tool) error {
 		return fmt.Errorf("session %s not found", sessionID)
 	}
 	s.hostTools.Store(&tools)
+	return nil
+}
+
+func (a *Agent) SetHostContext(sessionID string, current func() string) error {
+	s := a.session(sessionID)
+	if s == nil {
+		return fmt.Errorf("session %s not found", sessionID)
+	}
+	s.hostContext.Store(&current)
 	return nil
 }
 
@@ -1101,6 +1132,11 @@ func (s *sessionState) contextSections() []harness.ContextSection {
 	out := make([]harness.ContextSection, len(sections))
 	for i, sec := range sections {
 		out[i] = harness.ContextSection{Title: sec.Title, Content: sec.Content}
+	}
+	if host := s.hostContext.Load(); host != nil && *host != nil {
+		if current := (*host)(); current != "" {
+			out = append(out, harness.ContextSection{Title: "Chat tabs", Content: current})
+		}
 	}
 	return out
 }

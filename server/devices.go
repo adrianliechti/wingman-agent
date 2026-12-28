@@ -415,6 +415,7 @@ func (s *Server) serveDeviceWorkspace(w http.ResponseWriter, r *http.Request, id
 	workspace["window.sidebar.position"] = s.windowSidebarPosition()
 	workspace["relay"] = true // of this computer, which has a link
 	workspace["browser"] = !feature.Disabled(feature.Browser)
+	delete(workspace, "computer") // only the screen in front of the user can be shared
 	writeJSON(w, workspace)
 }
 

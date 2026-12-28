@@ -48,6 +48,7 @@ import {
 	Maximize2,
 	Minimize2,
 	MessageSquarePlus,
+	Monitor,
 	Menu as MenuIcon,
 	PanelLeftClose,
 	PanelLeftOpen,
@@ -123,6 +124,7 @@ import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
 import { WorktreesDialog } from "./components/WorktreesDialog";
 import { BrowserView } from "./components/BrowserView";
+import { ComputerUseView } from "./components/ComputerUseView";
 import type { FileTreeHandle } from "./components/FileTree";
 
 import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
@@ -171,6 +173,7 @@ import {
 	formatTokens,
 	shouldShowContextIndicator,
 } from "./utils/usage";
+import { IS_MAC } from "./utils/platform";
 const TerminalView = lazy(async () => ({
 	default: (await import("./components/TerminalView")).TerminalView,
 }));
@@ -217,9 +220,6 @@ const EMPTY_USAGE = {
 	contextWindow: 0,
 };
 
-const IS_MAC =
-	window.shell?.platform === "macos" ||
-	(!window.shell && /Mac|iPhone|iPad/.test(navigator.platform));
 const TERMINAL_SHORTCUT = IS_MAC ? "⌃⌥T" : "Ctrl+Alt+T";
 
 function moveWorkspacePath(path: string, from: string, to: string): string {
@@ -1149,18 +1149,14 @@ export default function App({
 	};
 
 	const browserOff = workspace?.browser === false;
-	const openBrowser = async () => {
-		if (browserOff) return;
-		if (device) {
-			toast({ title: "The browser works only with sessions on this device" });
-			return;
-		}
+	const openLiveTab = async (type: "browser" | "computer") => {
+		const label = type === "browser" ? "Browser" : "Computer";
 		try {
 			const id = await createSessionForDraft();
 			const tab: WorkspaceTab = {
-				id: `browser:${id}`,
-				type: "browser",
-				label: "Browser",
+				id: `${type}:${id}`,
+				type,
+				label,
 				sessionId: id,
 			};
 			setTabs((current) =>
@@ -1171,12 +1167,21 @@ export default function App({
 			activateTab(tab);
 		} catch (error) {
 			toast({
-				title: "Could not open browser",
+				title: `Could not open ${label}`,
 				description: errorText(error),
 				tone: "error",
 			});
 		}
 	};
+	const openBrowser = async () => {
+		if (browserOff) return;
+		if (device) {
+			toast({ title: "The browser works only with sessions on this device" });
+			return;
+		}
+		await openLiveTab("browser");
+	};
+	const openComputer = () => openLiveTab("computer");
 	const consumeComposerSeed = (nonce: number) => {
 		setComposerSeed((current) => (current?.nonce === nonce ? null : current));
 	};
@@ -1306,6 +1311,15 @@ export default function App({
 						run: () => void openBrowser(),
 					},
 				]),
+		...(workspace?.computer
+			? [
+					{
+						label: "Computer",
+						icon: Monitor,
+						run: () => void openComputer(),
+					},
+				]
+			: []),
 		{
 			label: "Files",
 			icon: Folder,
@@ -1523,6 +1537,18 @@ export default function App({
 						run: () => void openBrowser(),
 					},
 				]),
+		...(workspace?.computer
+			? [
+					{
+						id: "computer",
+						label: "Computer",
+						alias: "Computer Use",
+						hint: "Share a window or display with the agent",
+						icon: <Monitor size={12} className="text-fg-dim shrink-0" />,
+						run: () => void openComputer(),
+					},
+				]
+			: []),
 		{
 			id: "new-terminal",
 			label: "New Terminal",
@@ -1683,7 +1709,27 @@ export default function App({
 			);
 		}
 		if (tab.type === "browser" && tab.sessionId) {
-			return <BrowserView sessionId={tab.sessionId} />;
+			return (
+				<BrowserView
+					sessionId={tab.sessionId}
+					viewOnly={workspace?.browserViewOnly}
+				/>
+			);
+		}
+		if (tab.type === "computer" && tab.sessionId) {
+			return (
+				<ComputerUseView
+					sessionId={tab.sessionId}
+					onChat={() => openSession(tab.sessionId!)}
+					onSharing={(sharing) =>
+						setTabs((current) =>
+							current.map((item) =>
+								item.id === tab.id ? { ...item, sharing } : item,
+							),
+						)
+					}
+				/>
+			);
 		}
 		if (tab.type === "task" && tab.taskId) {
 			return (
@@ -1741,7 +1787,9 @@ export default function App({
 	);
 
 	const staysConnected = (tab: WorkspaceTab) =>
-		tab.type === "browser" || tab.type === "terminal";
+		tab.type === "browser" ||
+		tab.type === "computer" ||
+		tab.type === "terminal";
 	const workspaceContent = (
 		<div
 			className="relative h-full min-h-0 min-w-0 overflow-hidden bg-bg"

@@ -42,6 +42,7 @@ export const queryKeys = {
 		tree: (path: string) => ["server", "files", "tree", path] as const,
 		search: (query: string) => ["server", "files", "search", query] as const,
 	},
+	computer: (sessionId: string) => ["server", "computer", sessionId] as const,
 	tasks: {
 		all: ["server", "tasks"] as const,
 		session: (sessionId: string) => ["server", "tasks", sessionId] as const,
@@ -52,7 +53,10 @@ export const queryKeys = {
 		detail: (sessionId: string, taskId: string) =>
 			["server", "tasks", sessionId, "detail", taskId] as const,
 	},
-} satisfies Record<string, QueryKey | Record<string, unknown>>;
+} satisfies Record<
+	string,
+	QueryKey | Record<string, unknown> | ((...args: never[]) => QueryKey)
+>;
 
 export const createServerQueryClient = () =>
 	new QueryClient({

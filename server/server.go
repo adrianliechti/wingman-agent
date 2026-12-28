@@ -42,6 +42,12 @@ type ServerOptions struct {
 	// the sessions of every folder. Without it the server shows the folder it
 	// started in and no other.
 	Projects bool
+	// Only the authenticated desktop host supplies the native picker.
+	ComputerPicker func(context.Context) (DesktopSurface, error)
+	// ComputerSources fills the picker in the Computer tab. With prompt it may
+	// ask for access to the screen. Without that access it returns a
+	// ScreenAccessError, and ComputerPicker is the way around it.
+	ComputerSources func(ctx context.Context, prompt bool) ([]DesktopSource, error)
 }
 
 // Server serves the web UI and HTTP adapters for one project of its host. The
@@ -51,6 +57,8 @@ type Server struct {
 	Project         *Project
 	searches        atomic.Int32
 	noBrowser       bool
+	computerPicker  func(context.Context) (DesktopSurface, error)
+	computerSources func(context.Context, bool) ([]DesktopSource, error)
 	mux             chi.Router
 	handler         http.Handler
 	preview         *filePreviewServer
@@ -85,7 +93,7 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 		return nil, err
 	}
 	h.show(p)
-	s := &Server{Project: p, noBrowser: opts.NoBrowser, host: h}
+	s := &Server{Project: p, noBrowser: opts.NoBrowser, host: h, computerPicker: opts.ComputerPicker, computerSources: opts.ComputerSources}
 	if err := s.startWeb(opts); err != nil {
 		s.Close()
 		return nil, err
@@ -143,7 +151,7 @@ func (s *Server) window(p *Project) (*Server, error) {
 	if p.window != nil {
 		return p.window, nil
 	}
-	w := &Server{Project: p, noBrowser: true, front: s}
+	w := &Server{Project: p, noBrowser: true, front: s, computerPicker: s.computerPicker, computerSources: s.computerSources}
 	if err := w.startWindow(); err != nil {
 		return nil, err
 	}
@@ -356,9 +364,11 @@ type workspaceResponse struct {
 	Shells                []terminal.Shell               `json:"shells"`
 	WindowSidebarPosition settings.WindowSidebarPosition `json:"window.sidebar.position"`
 	Platform              string                         `json:"platform"`
-	SessionFolder         bool                           `json:"sessionFolder,omitempty"` // the working directory follows the session
-	Relay                 bool                           `json:"relay,omitempty"`         // this computer can join the user's other devices
-	Browser               bool                           `json:"browser"`                 // chats can open a browser tab
+	SessionFolder         bool                           `json:"sessionFolder,omitempty"`   // the working directory follows the session
+	Computer              bool                           `json:"computer,omitempty"`        // the host can share a window or display
+	Relay                 bool                           `json:"relay,omitempty"`           // this computer can join the user's other devices
+	Browser               bool                           `json:"browser"`                   // chats can open a browser tab
+	BrowserViewOnly       bool                           `json:"browserViewOnly,omitempty"` // agents read the tab but do not control it
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -375,8 +385,10 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		WindowSidebarPosition: s.windowSidebarPosition(),
 		Platform:              runtime.GOOS,
 		SessionFolder:         s.Project.sessionFolder != nil,
+		Computer:              s.sharesComputer(),
 		Relay:                 s.preferences().devices != nil && !feature.Disabled(feature.Relay),
 		Browser:               !feature.Disabled(feature.Browser),
+		BrowserViewOnly:       !feature.BrowserInput(),
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id

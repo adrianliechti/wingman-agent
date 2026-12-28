@@ -64,6 +64,23 @@ func (a *Agent) requestMessages() []Message {
 	return append([]Message(nil), a.contextMessages...)
 }
 
+// ToolResults returns every recorded result of a tool. The content is shared
+// and must not be changed.
+func (a *Agent) ToolResults(name string) []ToolResult {
+	a.stateMu.Lock()
+	defer a.stateMu.Unlock()
+	a.ensureStateLocked()
+	var results []ToolResult
+	for _, message := range a.Messages {
+		for _, part := range message.Content {
+			if part.ToolResult != nil && part.ToolResult.Name == name {
+				results = append(results, *part.ToolResult)
+			}
+		}
+	}
+	return results
+}
+
 func (a *Agent) contextSnapshot() []Message {
 	a.stateMu.Lock()
 	defer a.stateMu.Unlock()

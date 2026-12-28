@@ -54,7 +54,7 @@ export function ImageViewer({
 				type="button"
 				onClick={onClose}
 				aria-label="Close image"
-				className="absolute top-3 right-3 flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+				className="absolute top-[calc(var(--shell-titlebar-height,0px)+0.75rem)] right-3 flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 			>
 				<X size={14} />
 			</button>

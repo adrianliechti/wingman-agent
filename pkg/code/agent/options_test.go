@@ -52,7 +52,7 @@ func TestOptionsFromEnvironment(t *testing.T) {
 	t.Setenv("WINGMAN_SHELL", "")
 	t.Setenv("WINGMAN_SANDBOX", "off")
 	t.Setenv("WINGMAN_SANDBOX_NETWORK", "on")
-	t.Setenv("WINGMAN_BROWSER", "view")
+	t.Setenv("WINGMAN_BROWSER", "off")
 	resolved := optionsFromEnvironment()
 	if !resolved.DisableBrowserAutomation || !resolved.DisableSandbox || !resolved.SandboxNetwork {
 		t.Fatalf("resolved options = %+v", resolved)
@@ -126,7 +126,7 @@ func TestLocalCodingToolsAfterWorkspaceWarmup(t *testing.T) {
 func TestEnvironmentOptionsAreResolvedAtAgentStartup(t *testing.T) {
 	workspace := newOptionsTestWorkspace(t)
 	t.Setenv("WINGMAN_SHELL", "off")
-	t.Setenv("WINGMAN_BROWSER", "view")
+	t.Setenv("WINGMAN_BROWSER", "off")
 
 	options := optionsFromEnvironment()
 
@@ -152,7 +152,7 @@ func TestEnvironmentOptionsAreResolvedAtAgentStartup(t *testing.T) {
 func TestNewUsesExplicitSettingsWithoutEnvironmentMerge(t *testing.T) {
 	workspace := newOptionsTestWorkspace(t)
 	t.Setenv("WINGMAN_SHELL", "off")
-	t.Setenv("WINGMAN_BROWSER", "view")
+	t.Setenv("WINGMAN_BROWSER", "off")
 	t.Setenv("WINGMAN_SANDBOX_NETWORK", "1")
 	t.Setenv("WINGMAN_MODEL", "environment-model")
 	t.Setenv("WINGMAN_EFFORT", "low")
@@ -261,6 +261,7 @@ func newOptionsTestWorkspace(t *testing.T) *code.Workspace {
 		"WINGMAN_SANDBOX_LOOPBACK",
 		"WINGMAN_SANDBOX_CREDENTIALS",
 		"WINGMAN_BROWSER",
+		"WINGMAN_COMPUTER",
 	} {
 		t.Setenv(name, "")
 	}

@@ -3851,6 +3851,7 @@ test("a session opens a resizable workspace, enters fullscreen, and restores its
 	await expect(choices.getByRole("button")).toHaveText([
 		/^Changes/,
 		/^Browser/,
+		/^Computer/,
 		/^Files/,
 		/^Terminal/,
 		/^Background tasks/,
@@ -4648,6 +4649,314 @@ test("chat scroll: wheel input over the workspace terminal and browser leaves ch
 	await next("closing");
 	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
 	await expectChatEnd(history);
+});
+
+test("Computer shares a macOS selection once input is allowed", async ({
+	page,
+}) => {
+	const requests: unknown[] = [];
+	let cancelled = false;
+	let checks = 0;
+	let send: (message: unknown) => void = () => {};
+	let screenshot = () => {};
+	const target = "Notes — Draft";
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) => {
+		send = (msg) => socket.send(JSON.stringify(msg));
+		screenshot = () =>
+			socket.send(
+				Buffer.from(
+					"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+					"base64",
+				),
+			);
+		socket.onMessage((data) => {
+			const msg = JSON.parse(String(data));
+			requests.push(msg);
+			if (msg.type === "pick" && !cancelled) {
+				cancelled = true;
+				send({ status: "cancelled" });
+				return;
+			}
+			// The first check after a grant still fails, as when the user
+			// returns before enabling the app.
+			if (msg.type === "pick" || ++checks < 2) {
+				send({
+					status: "blocked",
+					target,
+					kind: "window",
+					access: { panel: "Accessibility", app: "Notes", control: false },
+				});
+				return;
+			}
+			send({ status: "shared", target, kind: "window", time: at(0) });
+			screenshot();
+		});
+		send({ status: "ready" });
+	});
+	const at = (second: number) =>
+		new Date(Date.UTC(2026, 0, 2, 10, 0, second)).toISOString();
+	await composer(page);
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const button = (name: string) =>
+		panel.getByRole("button", { name, exact: true });
+	const sharing = page.getByRole("tab", { name: /Computer, Sharing/ });
+	const choose = button("Choose window or display");
+	await expect(choose).toBeEnabled();
+	await expect(
+		panel.getByRole("note", { name: "Before you share" }),
+	).toContainText("Wingman gets full control of what you share");
+	expect(requests).toHaveLength(0);
+	// Cancelling in macOS returns to the same choice.
+	await choose.click();
+	await expect(choose).toBeEnabled();
+	expect(requests).toEqual([{ type: "pick" }]);
+	await choose.click();
+	await expect(panel.getByText(target)).toBeVisible();
+	await expect(panel.getByText("Accessibility")).toBeVisible();
+	await expect(sharing).toHaveCount(0);
+	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+	await expect.poll(() => checks).toBe(1);
+	await button("Check again").click();
+	await expect(sharing).toBeVisible();
+
+	const history = panel.getByRole("region", { name: "History" });
+	const marks = panel.locator("[data-computer-mark]");
+	const look = {
+		id: "look",
+		time: at(1),
+		target,
+		steps: [{ type: "screenshot", label: "Take screenshot" }],
+	};
+	send({ status: "running", ...look });
+	await expect(panel.getByText("Looking at the screen")).toBeVisible();
+	send({ status: "done", ...look, index: 1 });
+	screenshot();
+	await expect(history.getByText("On screen now")).toBeVisible();
+	const act = {
+		id: "act",
+		time: at(2),
+		target,
+		steps: [
+			{ type: "click", label: "Click", points: [[0.25, 0.5]] },
+			{
+				type: "drag",
+				label: "Drag",
+				points: [
+					[0.25, 0.5],
+					[0.75, 0.5],
+				],
+			},
+			{ type: "keypress", label: "Press", keys: ["cmd", "a"] },
+			{ type: "type", label: "Type 3 characters" },
+		],
+	};
+	send({ status: "running", ...act, index: 1 });
+	await expect(marks).toHaveCount(2);
+	await expect(panel.locator('li[aria-current="step"]').first()).toHaveText(
+		/Drag/,
+	);
+	const pointer = panel.locator("[data-computer-pointer]");
+	await expect(pointer).toHaveAttribute("style", /left: 75%; top: 50%/);
+	send({ status: "done", ...act, index: 4 });
+	screenshot();
+	await expect(marks).toHaveCount(0);
+	await expect(pointer).toHaveAttribute("style", /left: 75%; top: 50%/);
+	await expect(history.getByText("⌘")).toBeVisible();
+	await expect(history.getByText("Type 3 characters")).toBeVisible();
+
+	// An earlier step shows the screenshot it was aimed at.
+	await button("Previous screenshot").click();
+	await expect(marks).toHaveCount(2);
+	await expect(pointer).toHaveCount(0);
+	send({
+		status: "failed",
+		id: "lost",
+		time: at(3),
+		target,
+		steps: [act.steps[0]],
+		error: "target changed after 0 actions",
+	});
+	await expect(
+		history.getByText("target changed after 0 actions"),
+	).toBeVisible();
+	await expect(marks).toHaveCount(2);
+	await button("Back to live").click();
+	await expect(marks).toHaveCount(1);
+
+	// Stopping ends control and keeps the history.
+	await button("Stop").click();
+	await expect(choose).toBeEnabled();
+	await expect(sharing).toHaveCount(0);
+	await history
+		.getByRole("button", { name: /^Show screenshot from/ })
+		.last()
+		.click();
+	await expect(marks).toHaveCount(2);
+	await button("Close").click();
+	await expect(choose).toBeEnabled();
+});
+
+test("Computer view only promises no control", async ({ page }) => {
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) =>
+		socket.send(JSON.stringify({ status: "ready", viewOnly: true })),
+	);
+	await composer(page);
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	await expect(panel.getByText("View only", { exact: true })).toBeVisible();
+	await expect(panel.getByText("Wingman sees what you share")).toBeVisible();
+	await expect(panel.getByText("Takes screenshots")).toBeVisible();
+	await expect(panel.getByText("Types and uses shortcuts")).toHaveCount(0);
+});
+
+test("Computer offers displays and windows with previews once the screen is visible", async ({
+	page,
+}) => {
+	const requests: unknown[] = [];
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) => {
+		const send = (msg: unknown) => socket.send(JSON.stringify(msg));
+		socket.onMessage((data) => {
+			const msg = JSON.parse(String(data));
+			requests.push(msg);
+			if (msg.type === "pick")
+				send({
+					status: "blocked",
+					access: { panel: "Screen Recording", control: false, screen: true },
+				});
+			if (msg.type === "check")
+				send({
+					status: "choose",
+					sources: [
+						{
+							kind: "display",
+							title: "Display 1 (main)",
+							detail: "1920 × 1080",
+						},
+						{
+							kind: "window",
+							title: "Budget 2027.xlsx",
+							detail: "Microsoft Excel",
+							image: previewImage,
+						},
+						{ kind: "window", title: "Notes", detail: "Notepad" },
+					],
+				});
+		});
+		send({ status: "ready" });
+	});
+	await composer(page);
+	const previewImage = await page.evaluate(() => {
+		const canvas = document.createElement("canvas");
+		canvas.width = 480;
+		canvas.height = 270;
+		const context = canvas.getContext("2d")!;
+		context.fillStyle = "#1d6f42";
+		context.fillRect(0, 0, 480, 270);
+		return canvas.toDataURL("image/jpeg").split(",")[1];
+	});
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const choose = panel.getByRole("button", {
+		name: "Choose window or display",
+	});
+	const check = panel.getByRole("button", { name: "Check again" });
+	await choose.click();
+	await expect(panel.getByText(/see your screen yet/)).toBeVisible();
+	await panel.getByRole("button", { name: "Use the macOS picker" }).click();
+	await expect(panel.getByText("Choose in the picker…")).toBeVisible();
+	await panel.getByRole("button", { name: "Cancel" }).click();
+	await choose.click();
+	await check.click();
+	const windows = panel.getByRole("region", { name: "Windows" });
+	await expect(windows.getByRole("button")).toHaveCount(2);
+	await expect(
+		panel.getByRole("region", { name: "Displays" }).getByRole("button"),
+	).toHaveText(/Display 1 \(main\)\s*1920 × 1080/);
+	const preview = windows.locator("img");
+	await expect
+		.poll(() => preview.evaluate((img: HTMLImageElement) => img.naturalWidth))
+		.toBe(480);
+	await windows.getByRole("button", { name: /Budget 2027/ }).click();
+	await expect(windows.getByRole("button", { name: /Notes/ })).toBeDisabled();
+	expect(requests).toEqual([
+		{ type: "pick" },
+		{ type: "system" },
+		{ type: "pick" },
+		{ type: "check" },
+		{ type: "choose", source: 1 },
+	]);
+});
+
+test("Computer controls a picked display until stopped and keeps its history", async ({
+	page,
+}) => {
+	const chat = await composer(page);
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const history = panel.getByRole("region", { name: "History" });
+	const choose = panel.getByRole("button", {
+		name: "Choose window or display",
+	});
+	const sharing = page.getByRole("tab", { name: /Computer, Sharing/ });
+	const loaded = (image: Locator) =>
+		expect
+			.poll(() =>
+				image.evaluate((img) => (img as HTMLImageElement).naturalWidth),
+			)
+			.toBeGreaterThan(0);
+	await expect(history).toHaveCount(0);
+	// The fixture display already allows input, so the pick starts sharing.
+	await choose.click();
+	const frame = panel.getByRole("img", { name: "Latest computer screenshot" });
+	await loaded(frame);
+	await expect(sharing).toBeVisible();
+	await chat.fill("computer use fixture");
+	await chat.press("Enter");
+	await expect(
+		page.getByText("Saw the updated form.", { exact: true }),
+	).toBeVisible();
+	await expect(history.getByText("Type 3 characters")).toBeVisible();
+	await expect(panel).not.toContainText("abc");
+	await panel.getByRole("button", { name: "Enlarge screenshot" }).click();
+	const zoom = page.getByRole("dialog", { name: "Latest computer screenshot" });
+	await expect(zoom).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(zoom).toHaveCount(0);
+	// Hiding the workspace keeps control, so its tab still says so.
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await openWorkspace(page);
+	await expect(sharing).toBeVisible();
+
+	await panel.getByRole("button", { name: "Stop" }).click();
+	await expect(frame).toHaveCount(0);
+	await expect(choose).toBeEnabled();
+	await expect(sharing).toHaveCount(0);
+	await chat.fill("check computer use fixture again");
+	await chat.press("Enter");
+	await expect(
+		page.getByText("No computer shared.", { exact: true }),
+	).toBeVisible();
+
+	// The session keeps the steps and their screenshots.
+	await page.reload();
+	await expect(
+		page.getByText("No computer shared.", { exact: true }),
+	).toBeVisible();
+	await openView(page, "Computer");
+	await expect(choose).toBeEnabled();
+	await expect(history.getByText("Type 3 characters")).toBeVisible();
+	await history
+		.getByRole("button", { name: /^Show screenshot from/ })
+		.last()
+		.click();
+	await loaded(panel.getByRole("img", { name: /^Computer screenshot from/ }));
+	await expect(panel.locator("[data-computer-mark]")).toHaveCount(1);
+	await expect(panel).not.toContainText("abc");
+	const results = await new AxeBuilder({ page })
+		.include('[role="tabpanel"][aria-label="Computer"]')
+		.analyze();
+	expect(results.violations).toEqual([]);
 });
 
 test("Scout browser shares the rendered tab only while open", async ({

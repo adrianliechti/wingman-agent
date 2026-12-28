@@ -19,6 +19,7 @@ export interface WorkspaceTab {
 		| "compare"
 		| "terminal"
 		| "browser"
+		| "computer"
 		| "task";
 	label: string;
 	path?: string;
@@ -36,6 +37,8 @@ export interface WorkspaceTab {
 	taskId?: string;
 	changes?: TurnReference;
 	preview?: boolean;
+	/** The agent controls a window or display through this tab. */
+	sharing?: boolean;
 }
 
 export function tabSession(tab: WorkspaceTab) {

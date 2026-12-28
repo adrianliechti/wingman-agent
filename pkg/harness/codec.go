@@ -1,9 +1,11 @@
 package harness
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/packages/param"
 	"github.com/openai/openai-go/v4/responses"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
@@ -14,6 +16,10 @@ func toTools(tools []tool.Tool) []responses.ToolUnionParam {
 
 	for _, t := range tools {
 		if t.Name == "" {
+			continue
+		}
+		if t.NativeComputer && t.Name == "computer" {
+			result = append(result, responses.ToolUnionParam{OfComputer: &responses.ComputerToolParam{}})
 			continue
 		}
 
@@ -37,6 +43,7 @@ func toTools(tools []tool.Tool) []responses.ToolUnionParam {
 
 func toInput(messages []Message) []responses.ResponseInputItemUnionParam {
 	var items []responses.ResponseInputItemUnionParam
+	var computers map[string]string
 
 	// A tool result carries its own attachments (see toolOutput). Journals
 	// written before that stored an image as a File entry next to the result;
@@ -56,6 +63,14 @@ func toInput(messages []Message) []responses.ResponseInputItemUnionParam {
 	}
 
 	for _, m := range messages {
+		for _, c := range m.Content {
+			if tc := c.ToolCall; tc != nil && tc.Name == "computer" && tc.Kind == "computer" {
+				if computers == nil {
+					computers = make(map[string]string)
+				}
+				computers[tc.ID] = tc.Args
+			}
+		}
 		switch m.Role {
 		case RoleAssistant:
 			if !hasToolResult(m) {
@@ -70,8 +85,45 @@ func toInput(messages []Message) []responses.ResponseInputItemUnionParam {
 		}
 	}
 	flushImages()
-
+	if len(computers) > 0 {
+		replayComputer(items, computers)
+	}
 	return items
+}
+
+// Native outputs can only contain a screenshot. Keep a failed, declined or
+// interrupted pair in function form so the model sees the error and we never
+// fabricate a screenshot or acknowledge a safety check.
+func replayComputer(items []responses.ResponseInputItemUnionParam, calls map[string]string) {
+	positions := make(map[string]int)
+	for i, item := range items {
+		if call := item.OfFunctionCall; call != nil && calls[call.CallID] != "" {
+			positions[call.CallID] = i
+		}
+		output := item.OfFunctionCallOutput
+		if output == nil {
+			continue
+		}
+		id := output.CallID.Value
+		pos, ok := positions[id]
+		parts := output.Output.OfResponseFunctionCallOutputItemArray
+		if !ok || len(parts) != 1 || parts[0].OfInputImage == nil {
+			continue
+		}
+		var stored struct {
+			Type   string `json:"type"`
+			CallID string `json:"call_id"`
+		}
+		if json.Unmarshal([]byte(calls[id]), &stored) != nil || stored.Type != "computer_call" || stored.CallID != id {
+			continue
+		}
+		call := param.Override[responses.ResponseComputerToolCallParam](json.RawMessage(calls[id]))
+		call.CallID = id
+		shot := responses.ResponseComputerToolCallOutputScreenshotParam{ImageURL: parts[0].OfInputImage.ImageURL}
+		shot.SetExtraFields(map[string]any{"detail": "original"})
+		items[pos] = responses.ResponseInputItemUnionParam{OfComputerCall: &call}
+		items[i] = responses.ResponseInputItemUnionParam{OfComputerCallOutput: &responses.ResponseInputItemComputerCallOutputParam{CallID: id, Output: shot}}
+	}
 }
 
 func hasToolResult(m Message) bool {
@@ -110,7 +162,7 @@ func userToInput(m Message) []responses.ResponseInputItemUnionParam {
 			items = append(items, responses.ResponseInputItemUnionParam{
 				OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
 					CallID: openai.String(c.ToolResult.ID),
-					Output: toolOutput(c.ToolResult.Content),
+					Output: toolOutput(c.ToolResult),
 				},
 			})
 		}
@@ -169,7 +221,7 @@ func assistantToInput(m Message) ([]responses.ResponseInputItemUnionParam, []res
 			items = append(items, responses.ResponseInputItemUnionParam{
 				OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
 					CallID: openai.String(c.ToolResult.ID),
-					Output: toolOutput(c.ToolResult.Content),
+					Output: toolOutput(c.ToolResult),
 				},
 			})
 		}
@@ -256,6 +308,23 @@ func toMessages(items []responses.ResponseInputItemUnionParam) []Message {
 				Role:    RoleAssistant,
 				Content: []Content{{ToolCall: &tc}},
 			})
+
+		case item.OfComputerCall != nil:
+			raw, err := json.Marshal(item.OfComputerCall)
+			if err != nil {
+				continue
+			}
+			tc := ToolCall{ID: item.OfComputerCall.CallID, Name: "computer", Kind: "computer", Args: string(raw)}
+			toolCallsByID[tc.ID] = tc
+			messages = append(messages, Message{Role: RoleAssistant, Content: []Content{{ToolCall: &tc}}})
+
+		case item.OfComputerCallOutput != nil:
+			output := item.OfComputerCallOutput
+			if img, ok := tool.ParseImageDataURL(output.Output.ImageURL.Value); ok {
+				tc := toolCallsByID[output.CallID]
+				tr := ToolResult{ID: output.CallID, Name: "computer", Kind: "computer", Args: tc.Args, Content: tool.Content{{Image: img}}}
+				messages = append(messages, Message{Role: RoleAssistant, Content: []Content{{ToolResult: &tr}}})
+			}
 
 		case item.OfFunctionCallOutput != nil:
 			tc := toolCallsByID[item.OfFunctionCallOutput.CallID.Value]
@@ -400,7 +469,13 @@ func fromReasoning(r *responses.ResponseReasoningItemParam) (Message, bool) {
 // toolOutput encodes a tool result for the wire. Plain text stays a string. A
 // result with attachments becomes an ordered list of parts, so every image
 // stays inside the call that produced it and keeps its place among the text.
-func toolOutput(content tool.Content) responses.ResponseInputItemFunctionCallOutputOutputUnionParam {
+func toolOutput(result *ToolResult) responses.ResponseInputItemFunctionCallOutputOutputUnionParam {
+	content := result.Content
+	detail := responses.ResponseInputImageContentDetailAuto
+	if result.Name == "computer" {
+		// Function compatibility mode uses the same screenshot coordinates.
+		detail = responses.ResponseInputImageContentDetailOriginal
+	}
 	var parts responses.ResponseFunctionCallOutputItemListParam
 	attached := false
 	for _, block := range content {
@@ -410,7 +485,7 @@ func toolOutput(content tool.Content) responses.ResponseInputItemFunctionCallOut
 			parts = append(parts, responses.ResponseFunctionCallOutputItemUnionParam{
 				OfInputImage: &responses.ResponseInputImageContentParam{
 					ImageURL: openai.String(block.Image.DataURL()),
-					Detail:   responses.ResponseInputImageContentDetailAuto,
+					Detail:   detail,
 				},
 			})
 		case block.Text != nil && *block.Text != "":

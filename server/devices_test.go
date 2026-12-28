@@ -202,6 +202,7 @@ func TestWindowShowsAProjectOfAnotherComputer(t *testing.T) {
 	}{
 		"reveal in its file manager": {http.MethodPost, "/api/workspace/reveal", instance, "", http.StatusNotFound},
 		"a browser on its screen":    {http.MethodGet, "/api/v2/chats/" + url.PathEscape(chat.Resource) + "/browser", instance, "", http.StatusNotFound},
+		"its windows and displays":   {http.MethodGet, "/api/v2/chats/" + url.PathEscape(chat.Resource) + "/computer", instance, "", http.StatusNotFound},
 		"its preview server":         {http.MethodGet, "/preview?path=page.html", instance, "", http.StatusNotFound},
 		"another website":            {http.MethodGet, "/ahp?instance=" + url.QueryEscape(instance), "", "https://evil.example.com", http.StatusForbidden},
 		"an unknown computer":        {http.MethodGet, "/content?path=page.html", devicePrefix + "someone:" + window.InstanceID, "", http.StatusNotFound},

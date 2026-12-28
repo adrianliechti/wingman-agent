@@ -36,6 +36,10 @@ type Tool struct {
 	// by a read-only role. The caller still enforces Effect for every call.
 	ReadOnlySchema func() (description string, parameters map[string]any)
 
+	// NativeComputer declares the Responses computer tool. A function called
+	// "computer" alone must never opt a client into native desktop actions.
+	NativeComputer bool
+
 	// OutputSchema is the JSON Schema of the tool's result, for tools whose
 	// text output is JSON of a declared shape.
 	OutputSchema map[string]any

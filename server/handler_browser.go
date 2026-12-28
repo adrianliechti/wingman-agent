@@ -24,20 +24,6 @@ import (
 	"github.com/coder/websocket/wsjson"
 )
 
-// A live browser belongs to the WebSocket that opened it. The chat's pointer
-// is protected by host.mu, like the other tools offered at the start of a turn.
-type liveBrowser struct {
-	control tool.Tool
-	cancel  context.CancelFunc
-}
-
-func (a *Chat) closeBrowser() {
-	if a.browser != nil {
-		a.browser.cancel()
-		a.browser = nil
-	}
-}
-
 type browserInput struct {
 	Type             string
 	URL              string
@@ -80,7 +66,7 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = conn.CloseNow() })
 	defer stop()
-	live := &liveBrowser{cancel: cancel}
+	live := &liveTool{cancel: cancel}
 	var controller web.Controller
 	var tab *web.Session
 	var remote *browserControl
@@ -113,7 +99,8 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 	defer func() {
 		h.mu.Lock()
 		if ch.browser == live {
-			ch.closeBrowser()
+			live.cancel()
+			ch.browser = nil
 		}
 		h.mu.Unlock()
 	}()
