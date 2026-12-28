@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("features that are turned off are not offered", async ({ page }) => {
+test("browser off: it and the devices are not offered", async ({ page }) => {
 	await page.addInitScript(() => {
 		Object.defineProperty(window, "shell", { value: { platform: "macos" } });
 	});
@@ -30,4 +30,19 @@ test("features that are turned off are not offered", async ({ page }) => {
 	// Its shortcut opens nothing either.
 	await page.keyboard.press("Control+Alt+b");
 	await expect(page.getByRole("tab", { name: "Browser" })).toHaveCount(0);
+});
+
+test("browser view: the tab says that agents have no access", async ({
+	page,
+}) => {
+	await page.goto("/");
+	await expect(
+		page.getByRole("button", { name: "Harness: Wingman" }),
+	).toBeVisible();
+	await page.keyboard.press("Control+Alt+b");
+	const panel = page.getByRole("tabpanel", { name: "Browser" });
+	await expect(panel.getByText("Type a URL to open a site.")).toBeVisible();
+	await expect(panel.getByText("No agent access")).toBeVisible();
+	if (process.env.E2E_SHOTS)
+		await page.screenshot({ path: `${process.env.E2E_SHOTS}/view.png` });
 });

@@ -1,4 +1,11 @@
-import { ArrowLeft, ArrowRight, Globe, Loader2, RotateCw } from "lucide-react";
+import {
+	ArrowLeft,
+	ArrowRight,
+	EyeOff,
+	Globe,
+	Loader2,
+	RotateCw,
+} from "lucide-react";
 import {
 	useEffect,
 	useRef,
@@ -17,6 +24,8 @@ interface LocationInfo {
 	back: boolean;
 	forward: boolean;
 	loading: boolean;
+	/** The chat's agent can read and control the tab. */
+	shared: boolean;
 	native?: boolean;
 	error?: string;
 	failedUrl?: string;
@@ -310,6 +319,15 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 						}
 					}}
 				/>
+				{page?.shared === false && (
+					<span
+						className="mx-2 flex shrink-0 items-center gap-1 text-xs text-fg-dim"
+						title="Agents cannot read or control this tab"
+					>
+						<EyeOff size={13} aria-hidden />
+						No agent access
+					</span>
+				)}
 			</form>
 			{message && !disconnected && (
 				<div

@@ -4663,6 +4663,7 @@ test("Scout browser shares the rendered tab only while open", async ({
 	await address.press("Enter");
 	const frame = panel.getByRole("img");
 	await expect(frame).toHaveAttribute("alt", "Scout fixture");
+	await expect(panel.getByText("No agent access")).toHaveCount(0);
 	await expect
 		.poll(() => frame.evaluate((img) => (img as HTMLImageElement).naturalWidth))
 		.toBeGreaterThan(0);

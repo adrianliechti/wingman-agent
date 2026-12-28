@@ -215,10 +215,10 @@ Choose **Browser** in the workspace or **New Browser** in **Search** to open
 HTTP or HTTPS address, including a local development server such as
 `localhost:3000`. Scout runs in the desktop window or on the Wingman server
 when using the web UI. File URLs are disabled in both.
-The **Shared** button returns to the chat that can read and control this tab.
-The built-in agent gets the `browser` tool on its next turn and can inspect the
-page, take screenshots, navigate, scroll, click and fill forms. Hiding the workspace
-keeps the browser connected. Closing the tab or disconnecting ends access
+The chat that opened the tab can read and control it. The tab shows **No agent
+access** if its agent cannot. The built-in agent gets the `browser` tool on its
+next turn and can inspect the page, take screenshots, navigate, scroll, click
+and fill forms. Hiding the workspace keeps the browser connected. Closing the tab or disconnecting ends access
 and discards the browser session.
 
 The desktop app uses native file and folder pickers, a Save dialog for
