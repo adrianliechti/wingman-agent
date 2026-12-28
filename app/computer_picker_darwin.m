@@ -4,23 +4,6 @@
 #import <CoreImage/CoreImage.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
-void wmRunPickerLoop(void) {
-    @autoreleasepool {
-        [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-        [NSApp run];
-    }
-}
-
-void wmStopPickerLoop(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [NSApp stop:nil];
-        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
-            location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0
-            context:nil subtype:0 data1:0 data2:0] atStart:NO];
-    });
-}
-
 // The filter of the system picker carries its own grant. Everything else here
 // needs Screen Recording access. Retain only the latest local frame.
 @interface WMPickedCapture : NSObject <SCContentSharingPickerObserver, SCStreamOutput, SCStreamDelegate>

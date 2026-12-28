@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,23 +20,24 @@ import (
 	"github.com/adrianliechti/wingman-agent/server"
 )
 
-func buildInputTest(t *testing.T, source string) string {
+func buildMacTest(t *testing.T, name string, sources ...string) string {
 	t.Helper()
-	bundle := filepath.Join(t.TempDir(), "InputTest.app")
-	exe := filepath.Join(bundle, "Contents", "MacOS", "InputTest")
+	bundle := filepath.Join(t.TempDir(), name+"Test.app")
+	exe := filepath.Join(bundle, "Contents", "MacOS", name+"Test")
 	if err := os.MkdirAll(filepath.Dir(exe), 0755); err != nil {
 		t.Fatal(err)
 	}
-	plist := `<plist version="1.0"><dict>
-	<key>CFBundleExecutable</key><string>InputTest</string>
-	<key>CFBundleIdentifier</key><string>com.adrianliechti.wingman-input-test</string>
+	plist := fmt.Sprintf(`<plist version="1.0"><dict>
+	<key>CFBundleExecutable</key><string>%sTest</string>
+	<key>CFBundleIdentifier</key><string>com.adrianliechti.wingman-%s-test</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	</dict></plist>`
+	</dict></plist>`, name, strings.ToLower(name))
 	if err := os.WriteFile(filepath.Join(bundle, "Contents", "Info.plist"), []byte(plist), 0644); err != nil {
 		t.Fatal(err)
 	}
+	args := append([]string{"-fobjc-arc", "-framework", "Cocoa", "-o", exe}, sources...)
 	for _, cmd := range []*exec.Cmd{
-		exec.Command("clang", "-fobjc-arc", "-framework", "Cocoa", source, "-o", exe),
+		exec.Command("clang", args...),
 		exec.Command("codesign", "--force", "--sign", "-", bundle),
 	} {
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -45,13 +47,26 @@ func buildInputTest(t *testing.T, source string) string {
 	return exe
 }
 
+// Use a disposable bundle so Launch Services can never reopen the installed app.
+func TestMacHostReopen(t *testing.T) {
+	if os.Getenv("WINGMAN_TEST_MAC_REOPEN") != "1" {
+		t.Skip("set WINGMAN_TEST_MAC_REOPEN=1 in a graphical session to test Dock reopening")
+	}
+	exe := buildMacTest(t, fmt.Sprintf("Reopen%d", os.Getpid()), "testdata/reopen.m", "host_darwin.m")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, exe, hostCommand).CombinedOutput(); err != nil {
+		t.Fatalf("reopening the host did not launch a window process: %v %s", err, out)
+	}
+}
+
 // Opt in from a graphical session with permission to control the test app.
 // Never send input to a window outside the child process or prompt for access.
 func TestMacComputerInput(t *testing.T) {
 	if os.Getenv("WINGMAN_TEST_MAC_INPUT") != "1" {
 		t.Skip("set WINGMAN_TEST_MAC_INPUT=1 to exercise an AppKit text field")
 	}
-	exe := buildInputTest(t, "testdata/input.m")
+	exe := buildMacTest(t, "Input", "testdata/input.m")
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	child := exec.CommandContext(ctx, exe)
@@ -166,7 +181,7 @@ func TestMacComputerInputFileDialog(t *testing.T) {
 	if os.Getenv("WINGMAN_TEST_MAC_INPUT") != "1" {
 		t.Skip("set WINGMAN_TEST_MAC_INPUT=1 to exercise Open and Save dialogs")
 	}
-	exe := buildInputTest(t, "testdata/dialog.m")
+	exe := buildMacTest(t, "Input", "testdata/dialog.m")
 	folder := t.TempDir()
 	for i := range 80 {
 		if err := os.WriteFile(filepath.Join(folder, fmt.Sprintf("file-%02d.txt", i)), nil, 0644); err != nil {

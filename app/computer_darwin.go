@@ -9,8 +9,8 @@ package main
 #include <stdlib.h>
 
 char *wmTargets(void);
-void wmRunPickerLoop(void);
-void wmStopPickerLoop(void);
+void wmRunHostLoop(void);
+void wmStopHostLoop(void);
 void *wmPick(void);
 void *wmShare(uint32_t target, pid_t pid, bool display);
 char *wmPreviews(bool prompt);
@@ -58,15 +58,15 @@ type macSurface struct {
 	launch      *macLaunch
 }
 
-// The host shares the app's executable but normally serves HTTP without a
-// run loop. ScreenCaptureKit delivers picker callbacks on the main queue.
+// The host serves HTTP on a worker goroutine while AppKit handles the
+// screen sharing picker and any Dock reopens on the main thread.
 func runDesktopHost(args []string) error {
 	done := make(chan error, 1)
 	go func() {
 		done <- runHost(args)
-		C.wmStopPickerLoop()
+		C.wmStopHostLoop()
 	}()
-	C.wmRunPickerLoop()
+	C.wmRunHostLoop()
 	return <-done
 }
 
