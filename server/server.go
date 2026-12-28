@@ -364,10 +364,11 @@ type workspaceResponse struct {
 	Shells                []terminal.Shell               `json:"shells"`
 	WindowSidebarPosition settings.WindowSidebarPosition `json:"window.sidebar.position"`
 	Platform              string                         `json:"platform"`
-	SessionFolder         bool                           `json:"sessionFolder,omitempty"` // the working directory follows the session
-	Computer              bool                           `json:"computer,omitempty"`      // the host can share a window or display
-	Relay                 bool                           `json:"relay,omitempty"`         // this computer can join the user's other devices
-	Browser               bool                           `json:"browser"`                 // chats can open a browser tab
+	SessionFolder         bool                           `json:"sessionFolder,omitempty"`   // the working directory follows the session
+	Computer              bool                           `json:"computer,omitempty"`        // the host can share a window or display
+	Relay                 bool                           `json:"relay,omitempty"`           // this computer can join the user's other devices
+	Browser               bool                           `json:"browser"`                   // chats can open a browser tab
+	BrowserViewOnly       bool                           `json:"browserViewOnly,omitempty"` // agents read the tab but do not control it
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -387,6 +388,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		Computer:              s.sharesComputer(),
 		Relay:                 s.preferences().devices != nil && !feature.Disabled(feature.Relay),
 		Browser:               !feature.Disabled(feature.Browser),
+		BrowserViewOnly:       !feature.BrowserInput(),
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id

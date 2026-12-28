@@ -257,3 +257,30 @@ func TestCloseCancelsComputerApprovalAndRevokesPinnedTool(t *testing.T) {
 		}
 	})
 }
+
+func TestComputerViewOnlyRefusesInput(t *testing.T) {
+	f := newSurface()
+	s := New(t.Context(), f, nil)
+	defer s.Close()
+	control := s.Tool(Options{ViewOnly: true, Approve: func(context.Context, Update) (bool, error) { return true, nil }})
+	schema, err := json.Marshal(control.Parameters)
+	if err != nil || strings.Contains(string(schema), "click") {
+		t.Fatalf("view only declares input: %s", schema)
+	}
+	look := func() {
+		t.Helper()
+		if result, err := control.Execute(t.Context(), batch(screenshot)); err != nil || len(result.Content) != 1 {
+			t.Fatalf("screenshot: %v", err)
+		}
+	}
+	look()
+	for _, actions := range []string{click, screenshot + "," + click, `{"type":"keypress","keys":["A"]}`} {
+		if _, err := control.Execute(t.Context(), batch(actions)); err == nil || !strings.Contains(err.Error(), "turned off") {
+			t.Fatalf("%s: %v", actions, err)
+		}
+	}
+	look()
+	if len(f.inputs) != 0 {
+		t.Fatalf("input reached the surface: %+v", f.inputs)
+	}
+}

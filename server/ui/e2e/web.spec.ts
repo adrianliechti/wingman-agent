@@ -4797,6 +4797,19 @@ test("Computer shares a macOS selection once input is allowed", async ({
 	await expect(choose).toBeEnabled();
 });
 
+test("Computer view only promises no control", async ({ page }) => {
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) =>
+		socket.send(JSON.stringify({ status: "ready", viewOnly: true })),
+	);
+	await composer(page);
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	await expect(panel.getByText("View only", { exact: true })).toBeVisible();
+	await expect(panel.getByText("Wingman sees what you share")).toBeVisible();
+	await expect(panel.getByText("Takes screenshots")).toBeVisible();
+	await expect(panel.getByText("Types and uses shortcuts")).toHaveCount(0);
+});
+
 test("Computer offers displays and windows with previews once the screen is visible", async ({
 	page,
 }) => {

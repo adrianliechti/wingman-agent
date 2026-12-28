@@ -37,6 +37,8 @@ type liveTool struct {
 	control tool.Tool
 	cancel  context.CancelFunc
 	kind    string
+	// viewOnly computer tools take screenshots but no input.
+	viewOnly bool
 }
 
 // Keep this to host-owned state. Page URLs, titles, local previews and OS
@@ -47,7 +49,7 @@ func (a *Chat) tabContext() string {
 	var lines []string
 	if b := a.browser; b != nil {
 		if b.control.Name == "browser" {
-			lines = append(lines, "The Scout Browser tab is shared with this chat. Use browser with action state to inspect the current page before navigating.")
+			lines = append(lines, "The Scout Browser tab is shared with this chat. Use browser with action state to inspect the current page first.")
 		} else {
 			lines = append(lines, "The Browser tab is open without agent access.")
 		}
@@ -59,7 +61,11 @@ func (a *Chat) tabContext() string {
 		case "display":
 			lines = append(lines, "The Computer tab shares an entire display with this chat.")
 		}
-		lines = append(lines, "Use computer for that target. Start with a fresh screenshot.")
+		if c.viewOnly {
+			lines = append(lines, "Use computer to take screenshots of that target. You cannot click or type there, so ask the user to do it.")
+		} else {
+			lines = append(lines, "Use computer for that target. Start with a fresh screenshot.")
+		}
 	} else if a.computerTabs > 0 {
 		lines = append(lines, "The Computer tab is open but no computer target is shared. The user must choose a window or display before you can inspect it.")
 	}

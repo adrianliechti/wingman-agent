@@ -32,7 +32,7 @@ test("browser off: it and the devices are not offered", async ({ page }) => {
 	await expect(page.getByRole("tab", { name: "Browser" })).toHaveCount(0);
 });
 
-test("browser view: the tab says that agents have no access", async ({
+test("browser view: the tab says that agents only read it", async ({
 	page,
 }) => {
 	await page.goto("/");
@@ -42,7 +42,7 @@ test("browser view: the tab says that agents have no access", async ({
 	await page.keyboard.press("Control+Alt+b");
 	const panel = page.getByRole("tabpanel", { name: "Browser" });
 	await expect(panel.getByText("Type a URL to open a site.")).toBeVisible();
-	await expect(panel.getByText("No agent access")).toBeVisible();
+	await expect(panel.getByText("View only")).toBeVisible();
 	if (process.env.E2E_SHOTS)
 		await page.screenshot({ path: `${process.env.E2E_SHOTS}/view.png` });
 });

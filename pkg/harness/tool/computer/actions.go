@@ -18,7 +18,7 @@ const maxActions = 16
 
 // The function form uses the same action objects on endpoints that don't
 // implement the native Responses computer declaration.
-func parameters() map[string]any {
+func parameters(viewOnly bool) map[string]any {
 	type schema = map[string]any
 	number := schema{"type": "integer"}
 	point := schema{"type": "object", "additionalProperties": false,
@@ -30,6 +30,9 @@ func parameters() map[string]any {
 		"keys":   schema{"type": "array", "items": schema{"type": "string"}, "description": "Modifiers and key for keypress, e.g. [CTRL, A]. Only modifiers for pointer actions."},
 		"text":   schema{"type": "string", "description": "Text to insert for type."},
 		"path":   schema{"type": "array", "items": point, "minItems": 2, "maxItems": 256},
+	}
+	if viewOnly {
+		properties = schema{"type": schema{"type": "string", "enum": []string{"screenshot", "wait"}}}
 	}
 	return schema{"type": "object", "additionalProperties": false, "required": []string{"actions"},
 		"properties": schema{"actions": schema{"type": "array", "minItems": 1, "maxItems": maxActions,

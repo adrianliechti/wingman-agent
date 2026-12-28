@@ -1709,7 +1709,12 @@ export default function App({
 			);
 		}
 		if (tab.type === "browser" && tab.sessionId) {
-			return <BrowserView sessionId={tab.sessionId} />;
+			return (
+				<BrowserView
+					sessionId={tab.sessionId}
+					viewOnly={workspace?.browserViewOnly}
+				/>
+			);
 		}
 		if (tab.type === "computer" && tab.sessionId) {
 			return (

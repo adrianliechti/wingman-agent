@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AppWindow,
 	Camera,
+	Eye,
 	ChevronLeft,
 	ChevronRight,
 	CircleAlert,
@@ -60,7 +61,7 @@ export function ComputerUseView({
 	const queries = useQueryClient();
 	const saved = computerHistoryQuery(sessionId);
 	const history = useQuery(saved);
-	const { share, calls, pick, pickWithSystem, choose, check, reset } =
+	const { share, viewOnly, calls, pick, pickWithSystem, choose, check, reset } =
 		useComputerShare(
 			sessionId,
 			() => void queries.invalidateQueries({ queryKey: saved.queryKey }),
@@ -93,7 +94,12 @@ export function ComputerUseView({
 			aria-label="Computer"
 			className="flex h-full min-h-0 flex-col bg-bg text-[13px] text-fg"
 		>
-			<Toolbar share={share} onChat={onChat} onStop={reset} />
+			<Toolbar
+				share={share}
+				viewOnly={viewOnly}
+				onChat={onChat}
+				onStop={reset}
+			/>
 			<div
 				ref={body}
 				className={`flex min-h-0 flex-1 ${narrow ? "flex-col" : ""}`}
@@ -163,6 +169,7 @@ export function ComputerUseView({
 					) : (
 						<Setup
 							share={share}
+							viewOnly={viewOnly}
 							onPick={pick}
 							onPickWithSystem={pickWithSystem}
 							onChoose={choose}
@@ -189,10 +196,12 @@ export function ComputerUseView({
 
 function Toolbar({
 	share,
+	viewOnly,
 	onChat,
 	onStop,
 }: {
 	share: ComputerShare;
+	viewOnly: boolean;
 	onChat: () => void;
 	onStop: () => void;
 }) {
@@ -223,6 +232,15 @@ function Toolbar({
 			>
 				{status}
 			</span>
+			{viewOnly && (
+				<span
+					className="mx-2 flex shrink-0 items-center gap-1 text-xs text-fg-dim"
+					title="The agent can take screenshots but cannot click or type"
+				>
+					<Eye size={13} aria-hidden />
+					View only
+				</span>
+			)}
 			<button
 				type="button"
 				className="toolbar-button"
@@ -248,6 +266,7 @@ function Toolbar({
 
 function Setup({
 	share,
+	viewOnly,
 	onPick,
 	onPickWithSystem,
 	onChoose,
@@ -255,6 +274,7 @@ function Setup({
 	onReset,
 }: {
 	share: ComputerShare;
+	viewOnly: boolean;
 	onPick: () => void;
 	onPickWithSystem: () => void;
 	onChoose: (source: number) => void;
@@ -295,24 +315,35 @@ function Setup({
 					Share a screen with this chat
 				</h2>
 				<p className="mt-1 text-fg-muted">
-					Pick a window or a whole display. The agent works in it, and every
-					step shows up here.
+					Pick a window or a whole display.{" "}
+					{viewOnly
+						? "The agent can look at it but not click or type."
+						: "The agent works in it, and every step shows up here."}
 				</p>
 				<div role="note" aria-label="Before you share" className="mt-6">
 					<p className="flex items-center gap-2 font-medium text-warning">
 						<ShieldAlert size={15} className="shrink-0" />
-						Wingman gets full control of what you share
+						{viewOnly
+							? "Wingman sees what you share"
+							: "Wingman gets full control of what you share"}
 					</p>
 					<ul className="mt-3 space-y-3">
 						<Ability icon={Camera} title="Takes screenshots">
 							They go to the chat&rsquo;s model and stay in its history.
 						</Ability>
-						<Ability icon={MousePointerClick} title="Clicks, drags and scrolls">
-							Without asking. That can delete files or change settings.
-						</Ability>
-						<Ability icon={Keyboard} title="Types and uses shortcuts">
-							Also without asking. That can send messages.
-						</Ability>
+						{!viewOnly && (
+							<>
+								<Ability
+									icon={MousePointerClick}
+									title="Clicks, drags and scrolls"
+								>
+									Without asking. That can delete files or change settings.
+								</Ability>
+								<Ability icon={Keyboard} title="Types and uses shortcuts">
+									Also without asking. That can send messages.
+								</Ability>
+							</>
+						)}
 						<Ability icon={Monitor} title="Sees everything on a display">
 							Including other apps, notifications and Wingman itself.
 						</Ability>
@@ -329,7 +360,7 @@ function Setup({
 						Choose window or display
 					</button>
 					<span className="text-[12px] text-fg-dim">
-						Stop or close this tab to end control.
+						Stop or close this tab to end {viewOnly ? "sharing" : "control"}.
 					</span>
 				</div>
 			</div>

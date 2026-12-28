@@ -517,3 +517,59 @@ func TestComputerHistory(t *testing.T) {
 		t.Fatalf("agent without computer use: %s", empty.Body)
 	}
 }
+
+func TestComputerTurnedOffIsRefused(t *testing.T) {
+	t.Setenv("WINGMAN_COMPUTER", "off")
+	s := &Server{computerPicker: func(context.Context) (DesktopSurface, error) { return nil, nil }}
+	w := httptest.NewRecorder()
+	s.handleComputer(nil, w, httptest.NewRequest(http.MethodGet, "/computer", nil))
+	if w.Code != http.StatusForbidden || s.sharesComputer() {
+		t.Fatalf("answered %d, offered %t", w.Code, s.sharesComputer())
+	}
+}
+
+func TestComputerViewOnlyNeedsNoControlAccess(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	h := &Host{chats: make(map[string]*Chat)}
+	p := &Project{host: h}
+	ch := &Chat{project: p, session: &Session{}}
+	h.chats[ch.chat.Resource] = ch
+	workspace, err := code.NewWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workspace.Close()
+	a := agent.New(workspace, agent.Config{Options: agent.Options{ComputerViewOnly: true}}, nil)
+	defer a.Close()
+	controller := &sessionController{chat: ch, backend: &backendRuntime{Project: p, agent: a}}
+	picked := newTestPicked("Notes") // macOS does not allow input
+	s := &Server{Project: p, computerPicker: func(context.Context) (DesktopSurface, error) { return picked, nil }}
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.handleComputer(controller, w, r)
+	}))
+	defer web.Close()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(web.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	var msg computerPrompt
+	if err := wsjson.Read(ctx, conn, &msg); err != nil || msg.Status != "ready" || !msg.ViewOnly {
+		t.Fatalf("ready %+v: %v", msg, err)
+	}
+	if err := wsjson.Write(ctx, conn, map[string]any{"type": "pick"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wsjson.Read(ctx, conn, &msg); err != nil || msg.Status != "shared" {
+		t.Fatalf("shared %+v: %v", msg, err)
+	}
+	tools := ch.offerTools()
+	if len(tools) != 1 || picked.prompts.Load() != 0 || !strings.Contains(ch.tabContext(), "cannot click or type") {
+		t.Fatalf("%d tools, %d permission prompts, context %q", len(tools), picked.prompts.Load(), ch.tabContext())
+	}
+	click := map[string]any{"actions": []any{map[string]any{"type": "click", "x": 4, "y": 5, "button": "left"}}}
+	if _, err := tools[0].Execute(ctx, click); err == nil || picked.inputs.Load() != 0 {
+		t.Fatalf("view only accepted input: %v", err)
+	}
+}

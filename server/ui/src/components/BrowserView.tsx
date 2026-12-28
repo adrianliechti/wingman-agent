@@ -1,6 +1,7 @@
 import {
 	ArrowLeft,
 	ArrowRight,
+	Eye,
 	EyeOff,
 	Globe,
 	Loader2,
@@ -24,7 +25,7 @@ interface LocationInfo {
 	back: boolean;
 	forward: boolean;
 	loading: boolean;
-	/** The chat's agent can read and control the tab. */
+	/** The chat's agent can read the tab, and control it unless it is view only. */
 	shared: boolean;
 	native?: boolean;
 	error?: string;
@@ -47,7 +48,13 @@ function modifiers(e: MouseEvent | KeyboardEvent) {
 	);
 }
 
-export function BrowserView({ sessionId }: { sessionId: string }) {
+export function BrowserView({
+	sessionId,
+	viewOnly,
+}: {
+	sessionId: string;
+	viewOnly?: boolean;
+}) {
 	const socket = useRef<WebSocket | null>(null);
 	const viewport = useRef<HTMLDivElement>(null);
 	const image = useRef<HTMLImageElement>(null);
@@ -326,6 +333,15 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 					>
 						<EyeOff size={13} aria-hidden />
 						No agent access
+					</span>
+				)}
+				{page?.shared && viewOnly && (
+					<span
+						className="mx-2 flex shrink-0 items-center gap-1 text-xs text-fg-dim"
+						title="The agent can read this tab but cannot open pages, click or type"
+					>
+						<Eye size={13} aria-hidden />
+						View only
 					</span>
 				)}
 			</form>

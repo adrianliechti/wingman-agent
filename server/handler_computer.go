@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/computer"
@@ -57,9 +58,15 @@ type computerPrompt struct {
 	Kind    string          `json:"kind,omitempty"`
 	Access  *ComputerAccess `json:"access,omitempty"`
 	Sources []DesktopSource `json:"sources,omitempty"`
+	// ViewOnly tells the tab that the agent will see the target but not control it.
+	ViewOnly bool `json:"viewOnly,omitempty"`
 }
 
 func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *http.Request) {
+	if feature.Disabled(feature.Computer) {
+		http.Error(w, "Computer Use is turned off (WINGMAN_COMPUTER=off)", http.StatusForbidden)
+		return
+	}
 	if !ahp.OriginAllowed(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
@@ -108,7 +115,7 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 	}
 	ch.computerTabs++
 	h.mu.Unlock()
-	live := &liveTool{cancel: cancel}
+	live := &liveTool{cancel: cancel, viewOnly: opts.ViewOnly}
 	defer func() {
 		h.mu.Lock()
 		ch.computerTabs--
@@ -117,7 +124,7 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 		}
 		h.mu.Unlock()
 	}()
-	write(computer.Update{Status: "ready"}, nil)
+	write(computerPrompt{Update: computer.Update{Status: "ready"}, ViewOnly: opts.ViewOnly}, nil)
 	var start computerMessage
 	if err := wsjson.Read(ctx, conn, &start); err != nil {
 		return
@@ -195,13 +202,14 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 		}()
 	}
 	// The chat gets no tool until macOS allows input. The first check may
-	// show the system prompt; later checks come from the client.
+	// show the system prompt; later checks come from the client. Only looking
+	// needs no such permission.
 	view, err := picked.View()
 	if err != nil {
 		fail(err.Error())
 		return
 	}
-	for prompt := true; ; prompt = false {
+	for prompt := true; !opts.ViewOnly; prompt = false {
 		a := picked.ControlAccess(prompt)
 		if a.Control {
 			break
@@ -268,7 +276,7 @@ func (s *Server) pickComputer(ctx context.Context, messages <-chan computerMessa
 }
 
 func (s *Server) sharesComputer() bool {
-	return s.computerPicker != nil || s.computerSources != nil
+	return !feature.Disabled(feature.Computer) && (s.computerPicker != nil || s.computerSources != nil)
 }
 
 type savedComputerCall struct {

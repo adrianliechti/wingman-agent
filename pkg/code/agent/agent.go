@@ -698,13 +698,17 @@ func (a *Agent) BrowserTool(tab browser.Controller) (tool.Tool, bool) {
 	if a.cfg.DisableBrowserAutomation {
 		return tool.Tool{}, false
 	}
-	return tab.Tool(a.prompts), true
+	control := tab.Tool(a.prompts)
+	if a.cfg.BrowserViewOnly {
+		control = browser.ViewOnly(control)
+	}
+	return control, true
 }
 
 // The sharing tab owns the grant. Chat approval and unattended mode cannot
 // authorize input on someone else's window.
 func (a *Agent) ComputerUse() (computer.Options, bool) {
-	return computer.Options{Function: a.cfg.ComputerFunction}, !a.cfg.DisableComputerUse
+	return computer.Options{Function: a.cfg.ComputerFunction, ViewOnly: a.cfg.ComputerViewOnly}, !a.cfg.DisableComputerUse
 }
 
 // ComputerCalls returns the results of the session's computer calls, which

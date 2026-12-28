@@ -71,6 +71,7 @@ func (s *Server) deviceHandler() http.Handler {
 	// These act on the screen in front of this computer.
 	mux.Handle("/api/workspace/reveal", http.NotFoundHandler())
 	mux.Handle("/api/v2/chats/{chat}/browser", http.NotFoundHandler())
+	mux.Handle("/api/v2/chats/{chat}/computer", http.NotFoundHandler())
 	return mux
 }
 

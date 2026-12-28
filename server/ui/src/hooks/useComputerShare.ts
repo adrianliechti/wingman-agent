@@ -31,6 +31,7 @@ interface Update extends ComputerCall {
 	kind?: "window" | "display";
 	access?: ComputerAccess;
 	sources?: ComputerSource[];
+	viewOnly?: boolean;
 }
 
 export interface ComputerShare {
@@ -60,6 +61,8 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 	const screenshots = useRef<string[]>([]);
 	const [attempt, setAttempt] = useState(0);
 	const [share, setShare] = useState<ComputerShare>({ phase: "connecting" });
+	/** The agent sees what is shared but cannot click or type. */
+	const [viewOnly, setViewOnly] = useState(false);
 	const [calls, setCalls] = useState<ComputerCall[]>([]);
 	const ready = useEffectEvent(onReady);
 
@@ -122,6 +125,7 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 			const update: Update = JSON.parse(data);
 			switch (update.status) {
 				case "ready":
+					setViewOnly(!!update.viewOnly);
 					setShare({ phase: "ready" });
 					ready();
 					break;
@@ -183,6 +187,7 @@ export function useComputerShare(sessionId: string, onReady: () => void) {
 	};
 	return {
 		share,
+		viewOnly,
 		calls,
 		pick: () => {
 			setShare({ phase: "picking" });

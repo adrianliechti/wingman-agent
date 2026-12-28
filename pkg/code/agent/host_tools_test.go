@@ -2,9 +2,11 @@ package agent
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
 )
 
 func TestHostToolsJoinTheSessionNotItsSubagents(t *testing.T) {
@@ -51,19 +53,41 @@ func TestBrowserToolRespectsAutomationSetting(t *testing.T) {
 	}
 }
 
+func TestBrowserViewLetsTheAgentOnlyRead(t *testing.T) {
+	workspace := newOptionsTestWorkspace(t)
+	t.Setenv("WINGMAN_BROWSER", "view")
+	a := New(workspace, Config{Options: optionsFromEnvironment()}, nil)
+	defer a.Close()
+	tab := browser.New(t.Context())
+	defer tab.Close()
+	control, ok := a.BrowserTool(tab)
+	if !ok {
+		t.Fatal("view removed the browser tool")
+	}
+	if _, err := control.Execute(t.Context(), map[string]any{"action": "navigate", "url": "https://example.com"}); err == nil || !strings.Contains(err.Error(), "turned off") {
+		t.Fatalf("navigate: %v", err)
+	}
+}
+
 func TestComputerUseRequiresExplicitApprovalEvenWhenUnattended(t *testing.T) {
+	t.Setenv("WINGMAN_COMPUTER", "")
 	t.Setenv("WINGMAN_COMPUTER_USE", "function")
 	state := &sessionState{}
 	state.unattended.Store(true)
 	a := &Agent{cfg: Config{Options: optionsFromEnvironment()}, sessions: map[string]*sessionState{"owner": state}}
 	opts, enabled := a.ComputerUse()
-	if !enabled || !opts.Function {
+	if !enabled || !opts.Function || opts.ViewOnly {
 		t.Fatalf("computer options: %+v, enabled %t", opts, enabled)
 	}
 	if opts.Approve != nil {
 		t.Fatal("unattended agent supplied its own computer approval")
 	}
-	t.Setenv("WINGMAN_COMPUTER_USE", "off")
+	t.Setenv("WINGMAN_COMPUTER", "view")
+	a.cfg.Options = optionsFromEnvironment()
+	if opts, enabled := a.ComputerUse(); !enabled || !opts.ViewOnly {
+		t.Fatalf("view: computer options %+v, enabled %t", opts, enabled)
+	}
+	t.Setenv("WINGMAN_COMPUTER", "off")
 	a.cfg.Options = optionsFromEnvironment()
 	if _, enabled := a.ComputerUse(); enabled {
 		t.Fatal("disabled computer use was offered")

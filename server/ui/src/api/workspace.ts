@@ -16,6 +16,8 @@ export interface WorkspaceInfo extends Bootstrap {
 	relay?: boolean;
 	/** Chats can open a browser tab. */
 	browser?: boolean;
+	/** Agents read the browser tab but do not control it. */
+	browserViewOnly?: boolean;
 }
 
 export const workspaceQuery = queryOptions({
