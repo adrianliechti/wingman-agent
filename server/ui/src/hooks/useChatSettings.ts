@@ -1,5 +1,5 @@
-import { useSyncExternalStore, type CSSProperties } from "react";
-import { readStored, writeStored } from "../utils/storage";
+import type { CSSProperties } from "react";
+import { createStoredSettings, savedFields } from "../utils/storedSettings.ts";
 
 const key = "wingman.chat";
 export const chatFontSizes = [13, 14, 15, 16, 17, 18, 20];
@@ -13,40 +13,23 @@ export const chatDefaults = {
 };
 export type ChatSettings = typeof chatDefaults;
 
-function readSettings(): ChatSettings {
+const store = createStoredSettings(key, (value): ChatSettings => {
 	const settings = { ...chatDefaults };
-	try {
-		const saved = JSON.parse(readStored("local", key) ?? "{}");
-		if (chatFontSizes.includes(saved.chatFontSize))
-			settings.chatFontSize = saved.chatFontSize;
-		if (codeFontSizes.includes(saved.codeFontSize))
-			settings.codeFontSize = saved.codeFontSize;
-		if (typeof saved.codeFont === "string") settings.codeFont = saved.codeFont;
-		if (typeof saved.scrollOnSend === "boolean")
-			settings.scrollOnSend = saved.scrollOnSend;
-		if (typeof saved.virtualize === "boolean")
-			settings.virtualize = saved.virtualize;
-	} catch {
-		return chatDefaults;
-	}
+	const saved = savedFields(value);
+	if (chatFontSizes.includes(saved.chatFontSize as number))
+		settings.chatFontSize = saved.chatFontSize as number;
+	if (codeFontSizes.includes(saved.codeFontSize as number))
+		settings.codeFontSize = saved.codeFontSize as number;
+	if (typeof saved.codeFont === "string") settings.codeFont = saved.codeFont;
+	if (typeof saved.scrollOnSend === "boolean")
+		settings.scrollOnSend = saved.scrollOnSend;
+	if (typeof saved.virtualize === "boolean")
+		settings.virtualize = saved.virtualize;
 	return settings;
-}
-
-let settings = readSettings();
-const listeners = new Set<() => void>();
-function subscribe(listener: () => void) {
-	listeners.add(listener);
-	return () => {
-		listeners.delete(listener);
-	};
-}
-export function useChatSettings() {
-	return useSyncExternalStore(subscribe, () => settings);
-}
+});
+export const useChatSettings = store.use;
 export function changeChatSettings(patch: Partial<ChatSettings>) {
-	settings = { ...settings, ...patch };
-	writeStored("local", key, JSON.stringify(settings));
-	for (const notify of listeners) notify();
+	store.set({ ...store.get(), ...patch });
 }
 
 export function chatStyle({

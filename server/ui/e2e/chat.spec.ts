@@ -1212,6 +1212,60 @@ test("chat settings: a failed Usage module leaves the draft and live chat intact
 	await append("Still streaming");
 });
 
+test("chat settings: add, edit and remove an MCP server without a restart", async ({
+	page,
+}) => {
+	await scrollingChat(page, 0);
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	const dialog = page.getByRole("dialog", { name: "Settings" });
+	await dialog.getByRole("button", { name: "MCP", exact: true }).click();
+	await dialog.getByRole("button", { name: "Add server" }).click();
+	await dialog.getByLabel("Name", { exact: true }).fill("e2e-local");
+	await dialog.getByLabel("Type").selectOption("stdio");
+	await dialog
+		.getByRole("textbox", { name: "Command" })
+		.fill("wingman-missing-command");
+	await dialog.getByLabel("Arguments, one per line").fill("--root\nmy files");
+	await dialog
+		.getByRole("button", { name: "Add environment variable" })
+		.click();
+	await dialog.getByLabel("Environment variable name").fill("TOKEN");
+	await dialog.getByLabel("Environment variable value").fill("hidden-value");
+	await dialog.getByRole("button", { name: "Add server" }).click();
+
+	const row = dialog.getByRole("listitem", { name: "e2e-local" });
+	await expect(row).toContainText("Failed");
+	await expect(row).toContainText("wingman-missing-command --root my files");
+	const listed = await page.evaluate(async () => document.body.innerHTML);
+	expect(listed).not.toContain("hidden-value");
+
+	await row.getByRole("button", { name: "Edit e2e-local" }).click();
+	await expect(dialog.getByLabel("Environment variable value")).toHaveAttribute(
+		"placeholder",
+		/Saved/,
+	);
+	await page.keyboard.press("Escape");
+	await expect(
+		row.getByRole("button", { name: "Edit e2e-local" }),
+	).toBeFocused();
+	await row.getByRole("button", { name: "Edit e2e-local" }).click();
+	await dialog
+		.getByRole("textbox", { name: "Command" })
+		.fill("wingman-other-command");
+	await dialog.getByRole("button", { name: "Save" }).click();
+	await expect(row).toContainText("wingman-other-command");
+
+	await row.getByRole("switch").click();
+	await expect(row).toContainText("Off");
+	await expect(row.getByRole("switch")).not.toBeChecked();
+	await row.getByRole("switch").click();
+	await expect(row).toContainText("Failed");
+
+	await row.getByRole("button", { name: "Remove e2e-local" }).click();
+	await row.getByRole("button", { name: "Remove server" }).click();
+	await expect(row).toHaveCount(0);
+});
+
 test("chat settings: separate Desktop requests from dated chat usage, including cached tokens", async ({
 	page,
 }) => {

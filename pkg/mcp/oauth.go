@@ -55,6 +55,9 @@ type oauthOptions struct {
 
 	redirectURL string
 
+	// token, when set, is used instead of a stored one.
+	token *oauth2.Token
+
 	// skipToken ignores a stored token so the flow always prompts.
 	skipToken bool
 }
@@ -126,7 +129,9 @@ func newOAuthHandler(opts oauthOptions) (*auth.AuthorizationCodeHandler, error) 
 		}
 	}
 
-	if !opts.skipToken && cred != nil && cred.TokenURL != "" && cred.usableToken() {
+	if opts.token != nil {
+		cfg.InitialTokenSource = oauth2.StaticTokenSource(opts.token)
+	} else if !opts.skipToken && cred != nil && cred.TokenURL != "" && cred.usableToken() {
 		ctx := context.WithValue(context.Background(), oauth2.HTTPClient, http.DefaultClient)
 		cfg.InitialTokenSource = newPersistingTokenSource(cred.config().TokenSource(ctx, cred.Token), opts.store, url, cred)
 	}

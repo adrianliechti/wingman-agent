@@ -464,6 +464,12 @@ Add `--scope project` to save a server in the project's `mcp.json`. Personal
 servers are stored in `~/.wingman/mcp.json`. Servers that require OAuth open a
 browser for sign-in.
 
+In the web and desktop UI, **Settings → MCP** adds, edits, and removes servers,
+signs in to them, and switches them on or off for the current project. Changes
+apply right away, without a restart. After editing `mcp.json` yourself, select
+**Reload** there. These servers are for the Wingman agent; other agents use
+their own MCP settings.
+
 To see which servers are connected and the tools each one offers, run `/mcp`
 in the terminal UI. A server that failed to start is listed with its error.
 Use `/plugins` and `/skills` to see installed plugins and available skills.

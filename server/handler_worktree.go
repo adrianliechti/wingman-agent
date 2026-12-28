@@ -76,11 +76,15 @@ func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, result)
 }
 
-func worktreeAction[T any](run func(context.Context, T) (any, error)) http.HandlerFunc {
+func jsonAction[T any](run func(context.Context, T) (any, error)) http.HandlerFunc {
+	return jsonActionWithin(2*time.Minute, run)
+}
+
+func jsonActionWithin[T any](limit time.Duration, run func(context.Context, T) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, gitRequestLimit))
 		if err != nil {
-			http.Error(w, "invalid worktree request body", http.StatusBadRequest)
+			http.Error(w, "invalid request body", http.StatusBadRequest)
 			return
 		}
 		var params T
@@ -88,7 +92,7 @@ func worktreeAction[T any](run func(context.Context, T) (any, error)) http.Handl
 			writeGitResult(w, nil, err)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(r.Context(), limit)
 		defer cancel()
 		result, err := run(ctx, params)
 		writeGitResult(w, result, err)
