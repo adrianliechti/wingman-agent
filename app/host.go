@@ -35,7 +35,8 @@ import (
 // opens a folder starts a host in the background, from the same executable,
 // and every window uses that host for workspace requests. All windows share one
 // session list, and closing a window stops no agent. The host stops once no
-// window used it for a while and no agent works.
+// window used it for a while and no agent works, unless the user's other
+// computers can use this one.
 
 const (
 	hostCommand     = "--background-host"
@@ -191,7 +192,7 @@ func serveHost(ctx context.Context, project string, ready func(hostInfo), timing
 		}
 		if !srv.Idle() {
 			handler.touch()
-		} else if handler.unused() >= timing.grace && handler.retire(timing.grace, info) {
+		} else if !srv.Reachable() && handler.unused() >= timing.grace && handler.retire(timing.grace, info) {
 			return nil
 		}
 	}

@@ -432,6 +432,19 @@ func (h *Host) pruneVersionsLocked() {
 	}
 }
 
+// AvailableAgents names the agents of this computer.
+func AvailableAgents() ([]AgentEntry, error) {
+	external, err := agents.Available()
+	if err != nil {
+		return nil, err
+	}
+	available := []AgentEntry{{ID: code.BuiltinAgentName, Name: "Wingman"}}
+	for _, a := range external {
+		available = append(available, AgentEntry{ID: a.ID, Name: a.Name})
+	}
+	return available, nil
+}
+
 // Models are known only for agents that a project has started.
 func (h *Host) root() (types.RootState, error) {
 	h.mu.Lock()
@@ -443,13 +456,9 @@ func (h *Host) root() (types.RootState, error) {
 	// A project without a workspace (tests) offers only the agents it runs.
 	var available []AgentEntry
 	if web == nil || web.workspace != nil {
-		available = append(available, AgentEntry{ID: code.BuiltinAgentName, Name: "Wingman"})
-		external, err := agents.Available()
-		if err != nil {
+		var err error
+		if available, err = AvailableAgents(); err != nil {
 			return types.RootState{}, err
-		}
-		for _, a := range external {
-			available = append(available, AgentEntry{ID: a.ID, Name: a.Name})
 		}
 	}
 	// Running backends are listed even when no registration names them.

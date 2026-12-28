@@ -350,6 +350,8 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 			}
 			<-r.Context().Done()
 			m.cancelOnce.Do(func() { close(m.cancelObserved) })
+		case strings.Contains(string(body), "work on the other computer"):
+			emitE2ETextResponse(w, "msg_remote", "Working at home")
 		case strings.Contains(string(body), "initial request"):
 			m.handleSteer(w, r)
 		case strings.Contains(string(body), "pick a color"):

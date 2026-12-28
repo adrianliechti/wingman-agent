@@ -1,4 +1,11 @@
-import { Blocks, ChartNoAxesColumn, CodeXml, Palette, X } from "lucide-react";
+import {
+	Blocks,
+	ChartNoAxesColumn,
+	CodeXml,
+	MonitorSmartphone,
+	Palette,
+	X,
+} from "lucide-react";
 import { lazy, Suspense, type ReactNode } from "react";
 import {
 	chatDefaults,
@@ -20,11 +27,13 @@ import { Dialog } from "../ui/Feedback";
 import { MCPPanel } from "./MCPPanel";
 
 const UsagePanel = lazy(() => import("./UsagePanel"));
+const DevicesPanel = lazy(() => import("./DevicesPanel"));
 const sections = {
 	Appearance: Palette,
 	Usage: ChartNoAxesColumn,
 	Code: CodeXml,
 	MCP: Blocks,
+	Devices: MonitorSmartphone,
 };
 export type SettingsPage = keyof typeof sections;
 
@@ -68,6 +77,7 @@ export function SettingsDialog({
 					className="flex shrink-0 gap-1 border-b border-border bg-bg p-2 sm:w-48 sm:flex-col sm:border-r sm:border-b-0 sm:p-3"
 				>
 					{(Object.keys(sections) as SettingsPage[]).map((name) => {
+						if (name === "Devices" && !window.shell) return null;
 						const Icon = sections[name];
 						return (
 							<button
@@ -91,6 +101,19 @@ export function SettingsDialog({
 					{page === "Appearance" && <Appearance />}
 					{page === "Code" && <Code />}
 					{page === "MCP" && <MCPPanel />}
+					{page === "Devices" && (
+						<ErrorBoundary
+							fallback={() => (
+								<p role="alert">
+									Couldn’t open Devices. Reload the window to try again.
+								</p>
+							)}
+						>
+							<Suspense fallback={<p role="status">Loading devices…</p>}>
+								<DevicesPanel />
+							</Suspense>
+						</ErrorBoundary>
+					)}
 					{page === "Usage" && (
 						<ErrorBoundary
 							fallback={() => (

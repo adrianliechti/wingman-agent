@@ -33,6 +33,9 @@ type fileMatch struct {
 
 func (a *App) collectFiles() []fileMatch {
 	var files []fileMatch
+	if a.agent.Workspace().Root == nil {
+		return nil // they are on another computer
+	}
 	fsys := a.agent.Workspace().Root.FS()
 
 	gitignore := toolfs.NewGitignore(context.Background(), fsys)

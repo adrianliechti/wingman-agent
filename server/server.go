@@ -56,7 +56,9 @@ type Server struct {
 	settingsMu      sync.Mutex
 	sidebarPosition atomic.Value
 
-	front *Server // the server whose host and preferences a window server shares
+	host    *Host    // of a front, which serves the windows of any project
+	front   *Server  // the server whose host and preferences a window server shares
+	devices *devices // the user's other computers, whose projects windows can show
 }
 
 // New starts a host with a web UI for the project at workDir.
@@ -82,25 +84,33 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 		return nil, err
 	}
 	h.show(p)
-	s := &Server{Project: p, noBrowser: opts.NoBrowser}
+	s := &Server{Project: p, noBrowser: opts.NoBrowser, host: h}
 	if err := s.startWeb(opts); err != nil {
 		s.Close()
 		return nil, err
+	}
+	if opts.Projects {
+		s.devices = newDevices(h.ctx, s.deviceHandler())
+		h.background.Go(s.devices.run)
 	}
 	return s, nil
 }
 
 // startWeb adds what only the web UI uses; a host's projects go without it.
 func (s *Server) startWeb(opts *ServerOptions) (err error) {
-	s.sidebarPosition.Store(settings.WindowSidebarPositionRight)
-	if userSettings, loadErr := settings.Load(); loadErr == nil {
-		s.sidebarPosition.Store(userSettings.WindowSidebarPosition)
-	}
+	s.loadPreferences()
 	if err := s.startWindow(); err != nil {
 		return err
 	}
 	s.handler = LocalHostOnly(http.NewCrossOriginProtection().Handler(http.HandlerFunc(s.routeWindow)))
 	return nil
+}
+
+func (s *Server) loadPreferences() {
+	s.sidebarPosition.Store(settings.WindowSidebarPositionRight)
+	if userSettings, err := settings.Load(); err == nil {
+		s.sidebarPosition.Store(userSettings.WindowSidebarPosition)
+	}
 }
 
 // startWindow starts what a browser window of the server's project uses.
@@ -141,7 +151,7 @@ func (s *Server) window(p *Project) (*Server, error) {
 
 // windowOf finds the window server whose project has a browser's instance.
 func (s *Server) windowOf(instance string) *Server {
-	h := s.Project.host
+	h := s.host
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, p := range h.projects {
@@ -173,11 +183,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // desktop app, none but its own for a server of one folder. Later requests
 // stay bound to the instance they name.
 func (s *Server) routeWindow(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	instance := r.Header.Get(instanceHeader)
-	if instance == "" {
-		instance = query.Get("instance")
+	if s.devices != nil && s.routeDevice(w, r) {
+		return
 	}
+	s.routeProject(w, r)
+}
+
+func (s *Server) routeProject(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	instance := requestInstance(r)
 	window := s
 	if instance == "" && r.Method == http.MethodGet && r.URL.Path == "/api/workspace" && query.Has("project") {
 		var err error
@@ -186,10 +200,14 @@ func (s *Server) routeWindow(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), windowStatus(err))
 			return
 		}
-	} else if instance != "" && instance != s.InstanceID() {
+	} else if instance != "" {
 		if other := s.windowOf(instance); other != nil {
 			window = other
 		}
+	}
+	if window.Project == nil {
+		http.Error(w, "workspace instance changed; reload the workspace", http.StatusConflict)
+		return
 	}
 	window.mux.ServeHTTP(w, r)
 }
@@ -207,7 +225,7 @@ func (s *Server) openWindow(project string) (*Server, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, ahp.InvalidParams("project must be an absolute directory")
 	}
-	p, err := s.Project.host.projectAt(dir)
+	p, err := s.host.projectAt(dir)
 	if err != nil {
 		return nil, err
 	}

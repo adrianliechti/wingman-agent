@@ -114,7 +114,7 @@ func (a *App) refreshBranch(now time.Time) {
 		return
 	}
 	workspace := a.agent.Workspace()
-	if workspace == nil {
+	if _, remote := a.remote(); remote || workspace == nil {
 		return
 	}
 	a.branchAt = now
@@ -230,16 +230,18 @@ func (a *App) footerLine(width int) string {
 	hint := func(key, label string, event inline.KeyEvent) footerCommand {
 		return footerCommand{text: dim(key) + " " + colored(t.Foreground, label), key: event}
 	}
-	hints := []footerCommand{
-		hint("ctrl+p", "commands", inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'p'}),
-		hint("@", "files", inline.KeyEvent{Key: inline.KeyRune, Rune: '@'}),
-		hint("tab", "plan", inline.KeyEvent{Key: inline.KeyTab}),
+	hints := []footerCommand{hint("ctrl+p", "commands", inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'p'})}
+	if _, remote := a.remote(); !remote {
+		hints = append(hints, hint("@", "files", inline.KeyEvent{Key: inline.KeyRune, Rune: '@'}))
+	}
+	other := "plan"
+	if _, current := a.agent.Modes(a.sessionID); current == code.PlanModeID {
+		other = "agent"
+	}
+	hints = append(hints,
+		hint("tab", other, inline.KeyEvent{Key: inline.KeyTab}),
 		hint("ctrl+o", "transcript", inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'o'}),
-	}
-	_, current := a.agent.Modes(a.sessionID)
-	if current == code.PlanModeID {
-		hints[2] = hint("tab", "agent", inline.KeyEvent{Key: inline.KeyTab})
-	}
+	)
 	if a.editor != nil && len(a.editor.pastes) > 0 {
 		hints = append([]footerCommand{hint("alt+e", "expand paste", inline.KeyEvent{Key: inline.KeyRune, Rune: 'e', Alt: true})}, hints...)
 	}
@@ -247,9 +249,15 @@ func (a *App) footerLine(width int) string {
 	sep := dim("  ")
 	rightWidth := ansi.Width(rightText)
 
-	// The branch is worth showing only beside every hint.
-	if a.branch != "" {
-		text := dim("⎇ " + ansi.Truncate(a.branch, 32, "…"))
+	// The branch, or the agent of another computer, is worth showing only beside every hint.
+	place := ""
+	if _, remote := a.remote(); remote {
+		place = a.agent.Name()
+	} else if a.branch != "" {
+		place = "⎇ " + a.branch
+	}
+	if place != "" {
+		text := dim(ansi.Truncate(place, 34, "…"))
 		if rightText != "" {
 			text = rightText + dim(" · ") + text
 		}

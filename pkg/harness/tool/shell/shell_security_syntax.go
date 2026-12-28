@@ -1021,6 +1021,11 @@ func isSensitiveCredentialPath(value string) bool {
 			return true
 		}
 	}
+	for _, name := range sandboxpolicy.CredentialStateFiles {
+		if strings.Contains(path, "/.wingman/"+name) {
+			return true
+		}
+	}
 	for _, marker := range []string{
 		"/.aws/credentials", "/.aws/config",
 		"/.config/gcloud/application_default_credentials.json",

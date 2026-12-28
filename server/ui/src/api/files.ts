@@ -11,7 +11,9 @@ export interface FileHit {
 }
 
 export function workspaceFilePreviewURL(path: string): string {
-	return workspaceURL(`/preview?path=${encodeURIComponent(path)}`);
+	// The preview server of another computer listens only there.
+	const kind = workspaceClient().scope.device ? "content" : "preview";
+	return workspaceURL(`/${kind}?path=${encodeURIComponent(path)}`);
 }
 
 export function workspaceFileDownloadURL(path: string): string {
