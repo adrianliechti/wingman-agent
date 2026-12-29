@@ -4,6 +4,7 @@ import type { ServerMessage } from "../types/protocol";
 export const queryKeys = {
 	all: ["server"] as const,
 	workspace: ["server", "workspace"] as const,
+	settings: ["server", "settings"] as const,
 	usage: {
 		desktop: ["server", "usage", "desktop"] as const,
 		chat: (id: string) => ["server", "usage", "chat", id] as const,
@@ -110,6 +111,9 @@ export function invalidateForServerMessage(
 	};
 
 	switch (message.type) {
+		case "settings_changed":
+			invalidate(queryKeys.settings);
+			break;
 		case "workspace_changed":
 			invalidate(queryKeys.workspace);
 			break;

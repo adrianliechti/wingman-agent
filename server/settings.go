@@ -2,42 +2,49 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
+	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 )
 
-func (s *Server) handleWindowSidebarSettings(w http.ResponseWriter, r *http.Request) {
-	var request struct {
-		Position *settings.WindowSidebarPosition `json:"window.sidebar.position"`
-	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&request); err != nil {
-		http.Error(w, "invalid body", http.StatusBadRequest)
+// The UI owns the shape and defaults of its settings. Keep other config
+// such as recent folders and review policy out of both reads and writes.
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	var value settings.Settings
+	var err error
+	switch r.Method {
+	case http.MethodGet:
+		value, err = settings.Load()
+	case http.MethodPatch:
+		var patch map[string]any
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+		if decoder.Decode(&patch) != nil || patch == nil || decoder.Decode(new(any)) != io.EOF {
+			http.Error(w, "expected a settings object", http.StatusBadRequest)
+			return
+		}
+		value, err = settings.Update(func(value *settings.Settings) {
+			value.PatchUI(patch)
+		})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if request.Position == nil || !request.Position.Valid() {
-		http.Error(w, "window.sidebar.position must be left or right", http.StatusBadRequest)
-		return
-	}
-
-	prefs := s.preferences()
-	prefs.settingsMu.Lock()
-	updated, err := settings.Update(func(value *settings.Settings) {
-		value.WindowSidebarPosition = *request.Position
-	})
-	if err == nil {
-		prefs.sidebarPosition.Store(updated.WindowSidebarPosition)
-	}
-	prefs.settingsMu.Unlock()
 	if err != nil {
-		http.Error(w, "could not save window.sidebar.position", http.StatusInternalServerError)
+		http.Error(w, "could not access settings", http.StatusInternalServerError)
 		return
 	}
-
-	s.Project.workspaceChanged(Frame{Type: EvtWorkspaceChanged})
-	writeJSON(w, map[string]settings.WindowSidebarPosition{
-		"window.sidebar.position": updated.WindowSidebarPosition,
-	})
+	if h := s.frontServer().host; r.Method == http.MethodPatch && h != nil {
+		// No workspace ID: every local window shares these settings.
+		h.mu.Lock()
+		h.notifyRoot("x-wingman/workspaceChanged", map[string]any{
+			"channel": types.RootResourceURI, "event": Frame{Type: EvtSettingsChanged},
+		})
+		h.mu.Unlock()
+	}
+	if value.UI == nil {
+		value.UI = map[string]any{}
+	}
+	writeJSON(w, value.UI)
 }

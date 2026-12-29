@@ -8,7 +8,6 @@ import {
 	ArchiveRestore,
 	Bell,
 	BellOff,
-	Check,
 	ChevronDown,
 	ChevronRight,
 	CircleAlert,
@@ -17,7 +16,6 @@ import {
 	EyeOff,
 	FolderOpen,
 	GitFork,
-	ListFilter,
 	Loader2,
 	MessageSquare,
 	MoreHorizontal,
@@ -46,6 +44,8 @@ import {
 	useHere,
 	useNotificationSetting,
 	useNow,
+	useFleetSettings,
+	type SessionListSettings,
 	useSessionInputNeeded,
 } from "../hooks/useFleet.ts";
 import { useSessionAction } from "../hooks/useSessions.ts";
@@ -55,7 +55,6 @@ import {
 	activityStart,
 	type FleetChanges,
 	type FleetChat,
-	type FleetFilter,
 	type FleetGroup,
 	type FleetSession,
 	type FleetState,
@@ -66,7 +65,6 @@ import {
 	sectionSessions,
 	shownGroups,
 	shownSessions,
-	updateSection,
 } from "../state/fleet.ts";
 import { useWorkspace } from "../state/workspaceContext.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
@@ -95,13 +93,6 @@ interface Props {
 	onOpenFolder?: () => void;
 }
 
-const FILTERS: { id: FleetFilter; label: string; empty: string }[] = [
-	{ id: "all", label: "All sessions", empty: "No sessions yet" },
-	{ id: "needs-input", label: "Needs you", empty: "Nothing needs you" },
-	{ id: "running", label: "Running", empty: "Nothing is running" },
-	{ id: "archived", label: "Archived", empty: "No archived sessions" },
-];
-
 /** How many sessions a group shows before it asks, and how many more each time. */
 const GROUP_ROWS = 8;
 const MORE_ROWS = 25;
@@ -125,7 +116,7 @@ function useAgentName(agents: ReturnType<typeof useAgents>) {
 	}, [agents]);
 }
 
-/** The list's filter and notifications. On phones, search lives here too. */
+/** Listing progress and notifications. On phones, search lives here too. */
 export function SessionsToolbar({
 	touch = false,
 	onSearch,
@@ -136,14 +127,8 @@ export function SessionsToolbar({
 	const toast = useToast();
 	const agents = useAgents();
 	const agentName = useAgentName(agents);
-	const { loaded, starting, counts } = useFleet();
+	const { loaded, starting } = useFleet();
 	const notifications = useNotificationSetting();
-	const [view, setView] = useFleetView();
-	const { filter, provider } = view;
-	const [filterButton, setFilterButton] = useState<HTMLButtonElement | null>(
-		null,
-	);
-	const [filterOpen, setFilterOpen] = useState(false);
 	const iconButton = `flex shrink-0 items-center justify-center rounded text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg ${touch ? "size-11" : "size-7"}`;
 
 	return (
@@ -168,18 +153,6 @@ export function SessionsToolbar({
 					<Search size={18} />
 				</button>
 			)}
-			<button
-				ref={setFilterButton}
-				type="button"
-				className={`${iconButton} ${filter !== "all" || provider ? "text-fg" : ""}`}
-				onClick={() => setFilterOpen((value) => !value)}
-				title="Filter sessions"
-				aria-label="Filter sessions"
-				aria-haspopup="menu"
-				aria-expanded={filterOpen}
-			>
-				<ListFilter size={touch ? 18 : 14} />
-			</button>
 			{notifications.supported && (
 				<button
 					type="button"
@@ -214,57 +187,6 @@ export function SessionsToolbar({
 					)}
 				</button>
 			)}
-			<FloatingMenu
-				open={filterOpen}
-				onOpenChange={setFilterOpen}
-				reference={filterButton}
-				placement="bottom-end"
-				label="Filter sessions"
-				className={`${touch ? "z-[160]" : "z-[100]"} min-w-[180px] rounded-md border border-border bg-bg-elevated py-1 shadow-xl`}
-			>
-				{FILTERS.map((item) => (
-					<MenuRadio
-						key={item.id}
-						checked={filter === item.id}
-						label={item.label}
-						count={
-							item.id === "needs-input"
-								? counts.needsInput
-								: item.id === "running"
-									? counts.working
-									: undefined
-						}
-						onSelect={() => {
-							setView({ filter: item.id });
-							setFilterOpen(false);
-						}}
-					/>
-				))}
-				{agents.length > 1 && (
-					<>
-						<div className="my-1 border-t border-border-subtle" />
-						<MenuRadio
-							checked={!provider}
-							label="All agents"
-							onSelect={() => {
-								setView({ provider: "" });
-								setFilterOpen(false);
-							}}
-						/>
-						{agents.map((agent) => (
-							<MenuRadio
-								key={agent.id}
-								checked={provider === agent.id}
-								label={agentName(agent.id)}
-								onSelect={() => {
-									setView({ provider: agent.id });
-									setFilterOpen(false);
-								}}
-							/>
-						))}
-					</>
-				)}
-			</FloatingMenu>
 		</>
 	);
 }
@@ -318,14 +240,15 @@ export function SessionsPanel({
 	const act = useSessionAction();
 	const { backend, composerDrafts: drafts } = useWorkspace();
 	const agents = useAgents();
-	const { sessions, loaded, error } = useFleet();
+	const { sessions, loaded: listed, error } = useFleet();
 	const ownName = useWorkspaceInfo()?.name;
+	const settings = useFleetSettings();
+	const loaded = listed && !settings.isPending;
+	const { groupBy, sections: sectionViews } = settings;
 	const now = useNow();
 	const here = useHere();
 	const [view, setView] = useFleetView();
-	const { filter, provider, groupBy } = view;
-	const setFilter = (next: FleetFilter) => setView({ filter: next });
-	const setProvider = (next: string) => setView({ provider: next });
+	const { archived } = view;
 	const [menu, setMenu] = useState<Menu | null>(null);
 	const { fleetView } = client;
 	const list = useRef<HTMLDivElement>(null);
@@ -340,19 +263,18 @@ export function SessionsPanel({
 	// before the new one is painted. Long groups stay expanded throughout.
 	useLayoutEffect(() => {
 		const node = list.current;
-		if (!node) return;
+		if (!node || !loaded) return;
 		node.scrollTop = fleetView.position.top;
 		return () => {
 			fleetView.rememberPosition({ top: node.scrollTop });
 		};
-	}, [fleetView]);
+	}, [fleetView, loaded]);
 	const agentName = useAgentName(agents);
-	useListAgents(backend, agents, provider, preview);
+	useListAgents(backend, agents, undefined, preview);
 	const groups = useMemo(
 		() =>
 			groupFleet(sessions, {
-				filter,
-				provider,
+				archived,
 				groupBy,
 				agentName,
 				here,
@@ -360,17 +282,7 @@ export function SessionsPanel({
 				ownName,
 				now,
 			}),
-		[
-			sessions,
-			filter,
-			provider,
-			groupBy,
-			agentName,
-			here,
-			client,
-			ownName,
-			now,
-		],
+		[sessions, archived, groupBy, agentName, here, client, ownName, now],
 	);
 	const otherProject = (session: FleetSession) =>
 		here(session) || session.sessionFolder
@@ -399,12 +311,11 @@ export function SessionsPanel({
 		const listed = shownGroups(groups, allProjects ? Infinity : PROJECT_GROUPS);
 		return {
 			listedGroups: listed.groups.map((group) =>
-				sectionSessions(group, view.sections[group.id], now),
+				sectionSessions(group, sectionViews[group.id], now),
 			),
 			hiddenProjects: listed.hidden,
 		};
-	}, [groups, allProjects, view.sections, now]);
-	const filtered = filter !== "all" || !!provider;
+	}, [groups, allProjects, sectionViews, now]);
 	const inactive = useSyncExternalStore(
 		drafts.subscribe,
 		drafts.inactiveDrafts,
@@ -417,8 +328,8 @@ export function SessionsPanel({
 			({ tab }) => !tab.sessionId || !listed.has(tab.sessionId),
 		);
 	}, [inactive, sessions]);
-	const showDrafts = !filtered && pending.length > 0;
-	const draftView = view.sections.drafts;
+	const showDrafts = !archived && pending.length > 0;
+	const draftView = sectionViews.drafts;
 	const draftRows = useMemo(() => {
 		if (!draftView) return pending;
 		const since = activityStart(draftView.activity, now);
@@ -437,7 +348,6 @@ export function SessionsPanel({
 		);
 		sections.splice(lastLive + 1, 0, "drafts");
 	}
-	const emptyText = FILTERS.find((item) => item.id === filter)?.empty ?? "";
 	const noMatches = (id: string) => (
 		<div className="px-4.5 py-1.5 text-xs text-fg-dim">
 			No matches.{" "}
@@ -445,9 +355,7 @@ export function SessionsPanel({
 				type="button"
 				className="text-fg-muted underline underline-offset-2 hover:text-fg"
 				onClick={() =>
-					setView({
-						sections: updateSection(view, id, { activity: "all", show: "all" }),
-					})
+					settings.setSection(id, { activity: "all", show: "all" })
 				}
 			>
 				Clear filters
@@ -474,20 +382,16 @@ export function SessionsPanel({
 					</SessionShortcut>
 				</div>
 			)}
-			{(filter !== "all" || provider) && (
-				<div className="flex shrink-0 flex-wrap items-center gap-1 px-2 pb-1.5">
-					{filter !== "all" && (
-						<FilterChip
-							label={FILTERS.find((item) => item.id === filter)?.label ?? ""}
-							onClear={() => setFilter("all")}
-						/>
-					)}
-					{provider && (
-						<FilterChip
-							label={agentName(provider)}
-							onClear={() => setProvider("")}
-						/>
-					)}
+			{archived && groups.length > 0 && (
+				<div className="flex shrink-0 px-2 pb-1.5">
+					<button
+						type="button"
+						className="flex items-center gap-1 rounded-full bg-bg-active px-2 py-1 text-xs text-fg-muted hover:text-fg"
+						onClick={() => setView({ archived: false })}
+						aria-label="Show all sessions"
+					>
+						Archived <X size={12} />
+					</button>
 				</div>
 			)}
 			<div ref={list} className="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -512,15 +416,19 @@ export function SessionsPanel({
 					</div>
 				)}
 				{loaded && !showDrafts && groups.length === 0 && (
-					<div className="px-3 py-8 text-center text-[11px] text-fg-dim">
-						{emptyText}
-						{filtered && (
+					<div className="flex flex-col items-center gap-1.5 px-3 py-3 text-center text-[13px] text-fg-dim">
+						{archived
+							? "No archived sessions"
+							: sessions.length
+								? "No active sessions"
+								: "No sessions yet"}
+						{(archived || sessions.length > 0) && (
 							<button
 								type="button"
-								className="mt-2 block w-full text-fg-muted underline-offset-2 hover:underline"
-								onClick={() => setView({ filter: "all", provider: "" })}
+								className={`rounded-lg bg-bg-active px-2.5 text-sm text-fg hover:bg-bg-hover ${touch ? "min-h-11" : "min-h-7"}`}
+								onClick={() => setView({ archived: !archived })}
 							>
-								Show all sessions
+								{archived ? "Show all sessions" : "View archived"}
 							</button>
 						)}
 					</div>
@@ -529,7 +437,7 @@ export function SessionsPanel({
 					if (group === "drafts")
 						return (
 							<section key="drafts" aria-label="Drafts" className="mb-4">
-								<SectionHeading touch={touch} />
+								<SectionHeading touch={touch} settings={settings} />
 								{draftRows.length === 0 && noMatches("drafts")}
 								<div className="px-2">
 									{draftRows.map(({ tab, preview }) => (
@@ -568,6 +476,7 @@ export function SessionsPanel({
 						>
 							<SectionHeading
 								group={group}
+								settings={settings}
 								expanded={open}
 								touch={touch}
 								onToggle={() =>
@@ -720,6 +629,7 @@ export function SessionsPanel({
 /** The heading stays reachable when a section is collapsed or filtered empty. */
 function SectionHeading({
 	group,
+	settings,
 	expanded = true,
 	touch,
 	onToggle,
@@ -727,6 +637,7 @@ function SectionHeading({
 	onOpen,
 }: {
 	group?: FleetGroup;
+	settings: SessionListSettings;
 	expanded?: boolean;
 	touch: boolean;
 	onToggle?: () => void;
@@ -783,6 +694,7 @@ function SectionHeading({
 				)}
 				<SessionSectionMenu
 					id={id}
+					settings={settings}
 					label={label}
 					touch={touch}
 					projectAction={!!action}
@@ -800,54 +712,6 @@ function SectionHeading({
 				)}
 			</div>
 		</div>
-	);
-}
-
-function FilterChip({
-	label,
-	onClear,
-}: {
-	label: string;
-	onClear: () => void;
-}) {
-	return (
-		<span className="flex items-center gap-1 rounded-full bg-bg-active py-0.5 pr-1 pl-2 text-[11px] text-fg-muted">
-			{label}
-			<button
-				type="button"
-				className="flex size-4 items-center justify-center rounded-full hover:bg-bg-hover hover:text-fg"
-				onClick={onClear}
-				aria-label={`Clear filter ${label}`}
-			>
-				<X size={10} />
-			</button>
-		</span>
-	);
-}
-
-function MenuRadio({
-	checked,
-	label,
-	count,
-	onSelect,
-}: {
-	checked: boolean;
-	label: string;
-	count?: number;
-	onSelect: () => void;
-}) {
-	return (
-		<button
-			type="button"
-			role="menuitemradio"
-			aria-checked={checked}
-			onClick={onSelect}
-			className={`flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-[12px] transition-colors ${checked ? "bg-bg-active text-fg" : "text-fg-muted hover:bg-bg-hover hover:text-fg"}`}
-		>
-			<span className="flex-1 truncate">{label}</span>
-			{!!count && <span className="text-fg-dim tabular-nums">{count}</span>}
-			{checked && <Check size={12} className="shrink-0" />}
-		</button>
 	);
 }
 

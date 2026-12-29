@@ -9,24 +9,42 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { useSettings } from "./useSettings.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
 import { isDraft } from "../state/sessionStore.ts";
 import {
-	fleetCounts,
+	needsInputCount,
 	fleetEvents,
 	fleetSessions,
+	fleetSettings,
+	sectionPatch,
+	type FleetSettings,
+	type SectionView,
 	type FleetEvent,
 	type FleetSession,
 	type FleetState,
 } from "../state/fleet.ts";
 import { readStored, writeStored } from "../utils/storage.ts";
 
-/** The session list's filters, shared by every place that shows the list. */
+/** The window's archive view and expanded sections. */
 export function useFleetView() {
 	const store = workspaceClient().fleetView;
 	const view = useSyncExternalStore(store.subscribe, store.getSnapshot);
 	return [view, store.set] as const;
 }
+
+export function useFleetSettings() {
+	const { value, save, isPending } = useSettings("sessions", fleetSettings);
+	return {
+		...value,
+		isPending,
+		setGroupBy: (groupBy: FleetSettings["groupBy"]) =>
+			save({ groupBy: groupBy === "auto" ? null : groupBy }),
+		setSection: (id: string, changes: Partial<SectionView> | null) =>
+			save(sectionPatch(id, changes)),
+	};
+}
+export type SessionListSettings = ReturnType<typeof useFleetSettings>;
 
 /** CLI agents expose their sessions once the host starts them. */
 export function useListAgents(
@@ -61,7 +79,6 @@ export function useFleet() {
 		loaded: state.loaded,
 		error: state.error,
 		starting: state.starting,
-		counts: fleetCounts(sessions),
 	};
 }
 
@@ -87,9 +104,8 @@ export function useSessionTitle(id?: string) {
  * number changes, not with every session that does. */
 export function useNeedsInputCount(): number {
 	const catalog = workspaceClient().catalog;
-	return useSyncExternalStore(
-		catalog.subscribe,
-		() => fleetCounts(fleetSessions(catalog.getSnapshot().sessions)).needsInput,
+	return useSyncExternalStore(catalog.subscribe, () =>
+		needsInputCount(fleetSessions(catalog.getSnapshot().sessions)),
 	);
 }
 

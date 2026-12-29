@@ -18,6 +18,17 @@ test("server defaults keep fresh data quiet and stale data recoverable", () => {
 	assert.equal(defaults.mutations, undefined);
 });
 
+test("settings changed in another window refresh only the settings query", () => {
+	const client = new QueryClient();
+	client.setQueryData(queryKeys.settings, {});
+	client.setQueryData(queryKeys.workspace, {});
+
+	invalidateForServerMessage(client, { type: "settings_changed" });
+
+	assert.equal(client.getQueryState(queryKeys.settings)?.isInvalidated, true);
+	assert.equal(client.getQueryState(queryKeys.workspace)?.isInvalidated, false);
+});
+
 test("skills events invalidate the workspace catalogue and session command pickers", () => {
 	const client = new QueryClient();
 	const first = queryKeys.chatCommands.list("one");

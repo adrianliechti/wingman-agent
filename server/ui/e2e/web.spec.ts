@@ -10,7 +10,12 @@ import type {
 	PendingPrompt,
 	PendingTurnInput,
 } from "../src/types/session.ts";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+	expect,
+	test as base,
+	type Locator,
+	type Page,
+} from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import {
 	mkdir,
@@ -24,6 +29,18 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+// These tests share one Go host, even in separate browser contexts.
+const test = base.extend<{ settingsPage: Page }>({
+	settingsPage: async ({ page }, run) => {
+		await run(page);
+		const reset = await page.request.patch("/api/settings", {
+			headers: { "X-Wingman-Instance": process.env.E2E_INSTANCE! },
+			data: { sessions: null },
+		});
+		expect(reset.ok()).toBe(true);
+	},
+});
 
 test.use({
 	extraHTTPHeaders: { "X-Wingman-Instance": process.env.E2E_INSTANCE ?? "" },
@@ -5484,9 +5501,7 @@ test("uses accessible desktop panels and command navigation", async ({
 	await expect(
 		palette.getByText("Open workspace", { exact: true }),
 	).toBeVisible();
-	await expect(
-		palette.getByText("Move file and change lists left", { exact: true }),
-	).toBeVisible();
+	await expect(palette.getByText(/Move file and change lists/)).toHaveCount(0);
 	await expect(
 		palette.getByText(/^New Terminal(?: \(.+\))?$/).first(),
 	).toBeVisible();
@@ -5627,7 +5642,7 @@ test.describe("phone navigation", () => {
 	});
 
 	test("section options open above the sessions dialog and use phone pickers", async ({
-		page,
+		settingsPage: page,
 	}) => {
 		await mockSavedSessions(page, [
 			{
@@ -5640,7 +5655,10 @@ test.describe("phone navigation", () => {
 		await page
 			.getByRole("button", { name: "Show sessions", exact: true })
 			.tap();
-		const dialog = page.getByRole("dialog", { name: "Sessions", exact: true });
+		const dialog = page.getByRole("dialog", {
+			name: "Sessions",
+			exact: true,
+		});
 		const button = dialog.getByRole("button", {
 			name: "Filter and sort Today",
 		});
@@ -5657,8 +5675,13 @@ test.describe("phone navigation", () => {
 			dialog.getByRole("button", { name: "Filter and sort Sessions" }),
 		).toBeVisible();
 		await expect(dialog.getByText("Phone session")).toBeVisible();
-		await dialog.getByRole("button", { name: "Filter sessions" }).tap();
-		await page.getByRole("menuitemradio", { name: "Archived" }).tap();
+		await expect(
+			dialog.getByRole("button", { name: "Filter sessions" }),
+		).toHaveCount(0);
+		await dialog
+			.getByRole("button", { name: "Filter and sort Sessions" })
+			.tap();
+		await page.getByRole("menuitem", { name: "View archived" }).tap();
 		await expect(dialog.getByText("No archived sessions")).toBeVisible();
 		await dialog.getByRole("button", { name: "Show all sessions" }).tap();
 		await expect(dialog.getByText("Phone session")).toBeVisible();
@@ -6847,12 +6870,103 @@ test.describe("session list", () => {
 			.toMatchObject({ action: "accept", promptId: "push" });
 	});
 
+	test("session list settings follow the user to a fresh browser and survive a failed save", async ({
+		settingsPage: page,
+		browser,
+		baseURL,
+	}) => {
+		const openList = async (window: Page) => {
+			const fixture = await ahpFixture(window);
+			for (const [title, minutes, status] of [
+				["Zebra", 1, IDLE],
+				["Alpha", 2, IDLE],
+				["Beta", 3, IDLE | READ],
+				["Older chat", 14 * 24 * 60, IDLE],
+			] as const) {
+				fixture.add("wingman", {
+					id: title.toLowerCase().replace(" ", "-"),
+					title,
+					updated_at: ago(minutes),
+				}).listed = { status };
+			}
+			await composer(window);
+			await openSessions(window);
+			return sessionsPanel(window).locator("[data-session-row]");
+		};
+		const choose = async (window: Page, option: string, value: string) => {
+			await sessionsPanel(window)
+				.getByRole("button", { name: /^Filter and sort / })
+				.first()
+				.click();
+			await window
+				.getByRole("menuitem", { name: new RegExp("^" + option) })
+				.click();
+			await window
+				.getByRole("menuitemradio", { name: value, exact: true })
+				.click();
+		};
+		const rows = await openList(page);
+		await choose(page, "Group by", "None");
+		await expect(sessionsPanel(page).getByRole("heading")).toHaveText([
+			"Sessions",
+		]);
+		await choose(page, "Sort by", "Title");
+		await expect(rows).toHaveText([/^Alpha/, /^Beta/, /^Older chat/, /^Zebra/]);
+		await choose(page, "Last activity", "Last 7 days");
+		await expect(rows).toHaveText([/^Alpha/, /^Beta/, /^Zebra/]);
+		await choose(page, "Show", "Unread");
+		await expect(rows).toHaveText([/^Alpha/, /^Zebra/]);
+		const stored = await page.evaluate(() =>
+			sessionStorage.getItem("wingman.fleetView"),
+		);
+		expect(stored ?? "").not.toMatch(/groupBy|sections|sortBy/);
+
+		const fresh = await browser.newPage({ baseURL });
+		try {
+			const restored = await openList(fresh);
+			await expect(sessionsPanel(fresh).getByRole("heading")).toHaveText([
+				"Sessions",
+			]);
+			await expect(restored).toHaveText([/^Alpha/, /^Zebra/]);
+			await fresh.route("**/api/settings", (route) =>
+				route.request().method() === "PATCH"
+					? route.fulfill({ status: 500, body: "Could not write config" })
+					: route.continue(),
+			);
+			await choose(fresh, "Sort by", "Last updated");
+			await expect(fresh.getByText("Could not save settings")).toBeVisible();
+			await expect(restored).toHaveText([/^Alpha/, /^Zebra/]);
+			await fresh.unroute("**/api/settings");
+			await sessionsPanel(fresh)
+				.getByRole("button", { name: "Filter and sort Sessions" })
+				.click();
+			await fresh.getByRole("menuitem", { name: "Reset to defaults" }).click();
+			await expect(restored).toHaveText([
+				/^Zebra/,
+				/^Alpha/,
+				/^Beta/,
+				/^Older chat/,
+			]);
+			await page.reload();
+			await expect(rows).toHaveText([
+				/^Zebra/,
+				/^Alpha/,
+				/^Beta/,
+				/^Older chat/,
+			]);
+		} finally {
+			await fresh.close();
+		}
+	});
+
 	test("section menus regroup history from the keyboard without moving live work", async ({
-		page,
+		settingsPage: page,
 	}) => {
 		await fleet(page);
 		const panel = sessionsPanel(page);
-		const button = panel.getByRole("button", { name: "Filter and sort Older" });
+		const button = panel.getByRole("button", {
+			name: "Filter and sort Older",
+		});
 		await button.focus();
 		await expect(button).toHaveCSS("opacity", "1");
 		await button.press("Enter");
@@ -6861,7 +6975,9 @@ test.describe("session list", () => {
 		await branch.press("ArrowRight");
 		const choices = page.getByRole("menu", { name: "Group by", exact: true });
 		await expectFloatingInViewport(page, choices);
-		const automatic = choices.getByRole("menuitemradio", { name: "Automatic" });
+		const automatic = choices.getByRole("menuitemradio", {
+			name: "Automatic",
+		});
 		await expect(automatic).toBeFocused();
 		await expect(automatic).toBeChecked();
 		await page.keyboard.press("Escape");
@@ -7004,6 +7120,38 @@ test.describe("session list", () => {
 		expect(started).toBe(true);
 	});
 
+	test("a new list has no archive action until there are archived sessions", async ({
+		page,
+	}) => {
+		await ahpFixture(page);
+		await composer(page);
+		await openSessions(page);
+		const panel = sessionsPanel(page);
+		await expect(panel.getByText("No sessions yet")).toBeVisible();
+		await expect(
+			panel.getByRole("button", { name: "View archived" }),
+		).toHaveCount(0);
+	});
+
+	test("the archive remains reachable when there are no other sessions", async ({
+		page,
+	}) => {
+		const fixture = await ahpFixture(page);
+		fixture.add("wingman", {
+			id: "archived-only",
+			title: "Archived session",
+			updated_at: ago(2),
+		}).listed = { status: IDLE | READ | ARCHIVED };
+		await composer(page);
+		await openSessions(page);
+		const panel = sessionsPanel(page);
+		await expect(panel.getByText("No active sessions")).toBeVisible();
+		await panel.getByRole("button", { name: "View archived" }).click();
+		await expect(sessionRow(page, "archived-only")).toBeVisible();
+		await panel.getByRole("button", { name: "Show all sessions" }).click();
+		await expect(panel.getByText("No active sessions")).toBeVisible();
+	});
+
 	test("archives a session out of the list and filters it back in", async ({
 		page,
 	}) => {
@@ -7027,16 +7175,21 @@ test.describe("session list", () => {
 			changes: { status: IDLE | READ | ARCHIVED },
 		});
 		await expect(sessionRow(page, "fleet-old")).toHaveCount(0);
-		await page.getByRole("button", { name: "Filter sessions" }).click();
-		await page.getByRole("menuitemradio", { name: "Archived" }).click();
+		await expect(
+			page.getByRole("button", { name: "Filter sessions" }),
+		).toHaveCount(0);
+		await sessionsPanel(page)
+			.getByRole("button", { name: "Filter and sort Working" })
+			.click();
+		await page.getByRole("menuitem", { name: "View archived" }).click();
 		await expect(sessionRow(page, "fleet-old")).toBeVisible();
 		await expect(sessionRow(page, "fleet-finished")).toHaveCount(0);
-		// The list follows the chat it opens, with its filter.
+		// Opening a session keeps the archive view.
 		await sessionRow(page, "fleet-old").click();
 		await expectSession(page, "fleet-old");
 		await expect(
 			sessionsPanel(page).getByRole("button", {
-				name: "Clear filter Archived",
+				name: "Show all sessions",
 			}),
 		).toBeVisible();
 	});
@@ -7052,7 +7205,7 @@ test.describe("session list across projects", () => {
 		new Date(Date.now() - minutes * 60_000).toISOString();
 
 	test("section menus filter and sort one folder independently across project switches", async ({
-		page,
+		settingsPage: page,
 	}) => {
 		const fixture = await ahpFixture(page);
 		const main = {
@@ -7817,7 +7970,7 @@ test("shows Mermaid source without fetching a diagram renderer", async ({
 });
 
 test("hovering Sessions previews the list and clicking pins it", async ({
-	page,
+	settingsPage: page,
 }) => {
 	await mockSavedSessions(
 		page,
@@ -8039,6 +8192,9 @@ test("file view settings apply to code, preserve copied text and survive reloads
 	const button = page.getByRole("button", { name: "File view settings" });
 	await button.click();
 	const menu = page.getByRole("menu", { name: "File view settings" });
+	await expect(
+		menu.getByRole("menuitem", { name: /File tree position/ }),
+	).toHaveCount(0);
 	const wrap = menu.getByRole("menuitemcheckbox", { name: "Word wrap" });
 	await wrap.click();
 	await expect(wrap).toHaveAttribute("aria-checked", "false");

@@ -56,8 +56,13 @@ filter button. On phones the button is always visible.
   in another. **Reset to defaults** restores the section's original order
   and clears its filters.
 - **View archived** switches the list to archived sessions. **View all**
-  returns to the regular list. The filter in the title bar applies to the
-  whole list and can narrow it to one agent or to sessions that need you.
+  returns to the regular list. If every session is archived, **View archived**
+  appears in the empty list.
+
+Wingman saves grouping, sorting and section filters on this computer.
+They follow you across windows and restarts, including when you open a
+project on another computer. The archive view and expanded sections stay
+with each window.
 
 Each history section shows its first eight matches and the open session
 if it matches. **Show more** lists the rest. Headings stay in view while
@@ -111,9 +116,9 @@ Deleting the session removes its private folder when no other session uses it.
 Wingman leaves folders you opened yourself untouched.
 
 Right-click a session to mark it read or unread, archive it, fork it or delete
-it. Archived sessions leave the list until they need you again; the filter
-button shows them, or only one agent's sessions. Opening a session marks it
-read for every browser and for VS Code.
+it. Archived sessions leave the regular list until they need you again.
+To find them, choose **View archived** from a section menu. Opening a session
+marks it read for every browser and for VS Code.
 
 The list's button and the page title count the sessions that need you. Press
 `Ctrl+Alt+N` (`⌃⌥N` on macOS), or search for **Go to next session that needs

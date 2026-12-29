@@ -151,8 +151,8 @@ window compares with the root's `_meta["wingman.host"]` when it reconnects;
 resolves session configuration (`workingDirectory`) and opens terminals
 (`cwd`); and `project`, the same directory with its links resolved, as saved
 sessions name it. `GET /api/workspace/terminals` lists the terminals of the
-window's project, since the root lists those of every project. Browser
-preferences belong to the server and apply to all windows. In the desktop app,
+window's project, since the root lists those of every project. Shared UI
+settings belong to the local server and apply to all windows. In the desktop app,
 **Open Folder** opens the folder on the running host and moves the window
 there.
 
@@ -180,7 +180,7 @@ marks managed folders with `sessionFolder`, and AHP lists their sessions with
 In the server package, `Host` owns connections, ordered publication, saved
 session identities, and the project registry. `Project` owns the workspace,
 agents, controllers, terminals, watches, and changesets. `Server` is the web
-adapter: HTTP routing, browser preferences, preview hosting, and the embedded
+adapter: HTTP routing, UI settings, preview hosting, and the embedded
 UI. Language servers remain workspace resources.
 The standalone host opens projects without constructing a web server.
 
@@ -264,10 +264,22 @@ All of these URLs retain the workspace instance check.
 
 `GET /api/workspace` replaces `/api/v2/bootstrap`, `/api/capabilities`, and
 `/api/terminals/shells`. It supplies `workspaceId`, `instanceId`, `protocol`,
-`name`, the native host `path`, `platform`, `shells`, and the two
-`window.*.position` preferences. The first request needs no instance; subsequent requests
-with an instance reject a replacement host. The browser seeds its workspace query
+`name`, the native host `path`, `platform`, and `shells`. The first request
+needs no instance. Subsequent requests with an instance reject a replacement
+host. The browser seeds its workspace query
 cache from that startup response and refreshes on `workspace_changed` events.
+
+`GET /api/settings` returns the `ui` object in Wingman's `config.json`.
+`PATCH /api/settings` merges the supplied fields into the latest saved settings
+and returns the result. Objects merge recursively, arrays and scalar values
+replace the previous value, and `null` removes a field. Empty groups are
+pruned. A request such as `{"sessions":{"sections":{"today":{"sortBy":"title"}}}}`
+changes only the order of today's sessions. The server sends `settings_changed`
+to all local windows after writing the file. A window connected to a project
+on another computer reads and writes settings on the computer displaying it.
+Each UI feature can use `useSettings(key, parse)` to choose a key and supply
+its own defaults without adding a route or changing the Go config schema.
+
 Task and terminal support are always present on supported builds, so their
 flags are removed. Git status is fetched separately from `/api/workspace/git`,
 which returns `null` when repository initialization is available; `git_init` is

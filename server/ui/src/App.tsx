@@ -84,7 +84,6 @@ import {
 import { LineRequests } from "./components/LineForm";
 import { queryKeys } from "./api/query";
 import { deleteSession, forkSession } from "./api/sessions";
-import { setWindowSidebarPosition } from "./api/settings";
 import { listSchedules, listTasks } from "./api/tasks";
 import {
 	deleteTerminal,
@@ -316,8 +315,6 @@ export default function App({
 	const fileTree = useRef<FileTreeHandle>(null);
 	const addFiles = useAddFiles();
 	const [fileTools, setFileTools] = useState<HTMLDivElement | null>(null);
-	const sidebarPosition = workspace?.["window.sidebar.position"] ?? "right";
-	const sidebarOnRight = sidebarPosition === "right";
 	const [splitRef, narrowCenter] = useNarrowPanel(660);
 	const [initialWidth] = useState(readWorkspaceWidth);
 	const compact = mobile || narrowCenter;
@@ -1295,21 +1292,6 @@ export default function App({
 		// A resize has reported the width the panel took.
 		saveSessionsLayout({ open, width: sessionsLayoutRef.current.width });
 	};
-	const toggleSidebarPlacement = async () => {
-		const position = sidebarOnRight ? "left" : "right";
-		try {
-			await setWindowSidebarPosition(position);
-			void queryClient.invalidateQueries({
-				queryKey: queryKeys.workspace,
-			});
-		} catch (error) {
-			toast({
-				title: "Could not move the file or change list",
-				description: String(error),
-				tone: "error",
-			});
-		}
-	};
 	// One Changes tab holds the working tree or a turn's recorded edits.
 	const showNavigator = (
 		type: NavigatorView,
@@ -1538,18 +1520,6 @@ export default function App({
 			label: "Show background tasks",
 			icon: <Bot size={12} />,
 			run: showTasks,
-		},
-		{
-			id: "window.sidebar.position",
-			label: sidebarOnRight
-				? "Move file and change lists left"
-				: "Move file and change lists right",
-			icon: sidebarOnRight ? (
-				<PanelLeftOpen size={12} className="text-fg-dim shrink-0" />
-			) : (
-				<PanelRightOpen size={12} className="text-fg-dim shrink-0" />
-			),
-			run: () => void toggleSidebarPlacement(),
 		},
 		{
 			id: "show-changes",
@@ -2003,12 +1973,10 @@ export default function App({
 					>
 						<WorkspaceBody
 							tab={activeTab}
-							position={sidebarPosition}
 							files={filesPanel}
 							changes={changesPanel}
 							documentActions={documentActions}
 							onSearch={sessionFiles ? undefined : () => setSearchType("Files")}
-							onMove={toggleSidebarPlacement}
 							onBrowse={showNavigator}
 							onCollapseFolders={() => fileTree.current?.collapseAll()}
 						>

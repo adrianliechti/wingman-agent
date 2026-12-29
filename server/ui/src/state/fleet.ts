@@ -1,6 +1,7 @@
 import type { SessionSummary } from "@microsoft/agent-host-protocol";
 import { SessionStatus } from "./ahpValues.ts";
 import { sessionToChat } from "./sessionStore.ts";
+import { savedFields } from "../utils/storedSettings.ts";
 
 // InputNeeded also sets InProgress: the bit of its own tells the two apart.
 const INPUT_NEEDED = SessionStatus.InputNeeded & ~SessionStatus.InProgress;
@@ -163,13 +164,6 @@ export const newestSessions = once(
 		[...sessions].sort((a, b) => b.modified - a.modified),
 );
 
-export type FleetFilter = "all" | "needs-input" | "running" | "archived";
-const FLEET_FILTERS: readonly FleetFilter[] = [
-	"all",
-	"needs-input",
-	"running",
-	"archived",
-];
 export const GROUP_BY = {
 	auto: "Automatic",
 	folder: "Folder",
@@ -207,32 +201,19 @@ export const DEFAULT_SECTION: SectionView = {
 
 /** Grouping applies to the whole list. Each section keeps its own sort
  * and filters even when another grouping temporarily replaces it. */
-export type FleetView = {
-	filter: FleetFilter;
-	provider: string;
+export type FleetSettings = {
 	groupBy: keyof typeof GROUP_BY;
 	sections: Readonly<Record<string, SectionView>>;
-	expanded: Readonly<Record<string, boolean>>;
-};
-export const DEFAULT_FLEET_VIEW: FleetView = {
-	filter: "all",
-	provider: "",
-	groupBy: "auto",
-	sections: {},
-	expanded: {},
 };
 
-/** Keep only overrides. Clearing the last filter restores the default view. */
-export function updateSection(
-	view: FleetView,
-	id: string,
-	patch: Partial<SectionView>,
-): FleetView["sections"] {
-	const sections = { ...view.sections };
-	const next = { ...(sections[id] ?? DEFAULT_SECTION), ...patch };
-	if (isDefaultSection(next)) delete sections[id];
-	else sections[id] = next;
-	return sections;
+function choice<T extends string>(
+	options: Record<T, string>,
+	value: unknown,
+	fallback: T,
+): T {
+	return typeof value === "string" && Object.hasOwn(options, value)
+		? (value as T)
+		: fallback;
 }
 
 function isDefaultSection(section: SectionView) {
@@ -243,6 +224,48 @@ function isDefaultSection(section: SectionView) {
 	);
 }
 
+export function fleetSettings(value: unknown): FleetSettings {
+	const saved = savedFields(value);
+	const sections: Record<string, SectionView> = {};
+	if (saved.sections && typeof saved.sections === "object") {
+		for (const [id, section] of Object.entries(saved.sections)) {
+			if (!section || typeof section !== "object" || id === "__proto__")
+				continue;
+			const settings: SectionView = {
+				sortBy: choice(SORT_BY, section.sortBy, "updated"),
+				activity: choice(LAST_ACTIVITY, section.activity, "all"),
+				show: choice(SHOW, section.show, "all"),
+			};
+			if (!isDefaultSection(settings)) sections[id] = settings;
+		}
+	}
+	return { groupBy: choice(GROUP_BY, saved.groupBy, "auto"), sections };
+}
+
+/** Reset only the fields that were changed, even if another window changed
+ * a different filter in the same section. */
+export function sectionPatch(id: string, changes: Partial<SectionView> | null) {
+	const fields =
+		changes &&
+		Object.fromEntries(
+			Object.entries(changes).map(([key, value]) => [
+				key,
+				value === DEFAULT_SECTION[key as keyof SectionView] ? null : value,
+			]),
+		);
+	return { sections: { [id]: fields } };
+}
+
+/** Only these transient choices follow the current browser window. */
+export type FleetView = {
+	archived: boolean;
+	expanded: Readonly<Record<string, boolean>>;
+};
+export const DEFAULT_FLEET_VIEW: FleetView = {
+	archived: false,
+	expanded: {},
+};
+
 /** A project's group is named by the project's URI, in every window alike. */
 const projectGroup = (uri: string) => `project:${uri}`;
 
@@ -250,22 +273,13 @@ const projectGroup = (uri: string) => `project:${uri}`;
  * project is recorded open, as its group is until the user closes it: the
  * list of a project the window moves to would start it closed. */
 export function storeFleetView(view: FleetView, project?: string): string {
-	if (!project) return JSON.stringify(view);
+	const { archived, expanded } = view;
+	if (!project) return JSON.stringify({ archived, expanded });
 	const own = projectGroup(project);
 	return JSON.stringify({
-		...view,
-		expanded: { ...view.expanded, [own]: view.expanded[own] ?? true },
+		archived,
+		expanded: { ...expanded, [own]: expanded[own] ?? true },
 	});
-}
-
-function choice<T extends string>(
-	options: Record<T, string>,
-	value: unknown,
-	fallback: T,
-): T {
-	return typeof value === "string" && Object.hasOwn(options, value)
-		? (value as T)
-		: fallback;
 }
 
 /** Reads a stored view; one that is missing or damaged starts afresh. */
@@ -281,24 +295,8 @@ export function restoreFleetView(stored: string | null): FleetView {
 	if (saved.expanded && typeof saved.expanded === "object")
 		for (const [group, open] of Object.entries(saved.expanded))
 			if (typeof open === "boolean") expanded[group] = open;
-	const sections: Record<string, SectionView> = {};
-	if (saved.sections && typeof saved.sections === "object") {
-		for (const [id, section] of Object.entries(saved.sections)) {
-			if (!section || typeof section !== "object" || id === "__proto__")
-				continue;
-			const settings: SectionView = {
-				sortBy: choice(SORT_BY, section.sortBy, "updated"),
-				activity: choice(LAST_ACTIVITY, section.activity, "all"),
-				show: choice(SHOW, section.show, "all"),
-			};
-			if (!isDefaultSection(settings)) sections[id] = settings;
-		}
-	}
 	return {
-		filter: FLEET_FILTERS.find((filter) => filter === saved.filter) ?? "all",
-		provider: typeof saved.provider === "string" ? saved.provider : "",
-		groupBy: choice(GROUP_BY, saved.groupBy, "auto"),
-		sections,
+		archived: saved.archived === true,
 		expanded,
 	};
 }
@@ -312,7 +310,7 @@ export interface FleetViewStorage {
 /** The session list's view travels with the window across projects. */
 export class FleetViewStore {
 	// A position is useful only in this live window. A full reload starts at
-	// the top, even when the window remembers its filters.
+	// the top, even when the window remembers its expanded sections.
 	position = {
 		top: 0,
 		more: {} as Readonly<Record<string, number>>,
@@ -366,9 +364,8 @@ export interface FleetGroup {
 	project?: { uri: string; here: boolean };
 }
 export type FleetQuery = {
-	filter: FleetFilter;
-	provider?: string;
-	groupBy?: FleetView["groupBy"];
+	archived?: boolean;
+	groupBy?: FleetSettings["groupBy"];
 	agentName?: (provider: string) => string;
 	/** Whether a session belongs to the window's project. */
 	here?: (session: FleetSession) => boolean;
@@ -429,7 +426,6 @@ export function groupFleet(
 	const projects = new Set<string>();
 	// One pass over the list newest first, so each part of it is too.
 	for (const session of newestSessions(sessions)) {
-		if (query.provider && session.provider !== query.provider) continue;
 		projects.add(projectKey(session, here, own));
 		if (session.archived) archived.push(session);
 		// Archived sessions that need input also stay visible in the main list.
@@ -459,20 +455,12 @@ export function groupFleet(
 				return byProject(items, here, own, query.ownName);
 		}
 	};
-	switch (query.filter) {
-		case "needs-input":
-			return section("needs-input", "Needs you", waiting);
-		case "running":
-			return section("working", "Working", working);
-		case "archived":
-			return settled(archived);
-		default:
-			return [
-				...section("needs-input", "Needs you", waiting),
-				...section("working", "Working", working),
-				...settled(rest),
-			];
-	}
+	if (query.archived) return settled(archived);
+	return [
+		...section("needs-input", "Needs you", waiting),
+		...section("working", "Working", working),
+		...settled(rest),
+	];
 }
 
 /** The sessions that wait or work are never paginated. */
@@ -507,7 +495,7 @@ export function hasUnread(session: FleetSession) {
 	return session.unread || session.forks.some((fork) => fork.unread);
 }
 
-/** Apply section preferences after grouping, before pagination. Keep a
+/** Apply section settings after grouping, before pagination. Keep a
  * heading even when no rows match so its filters are still reachable. */
 export function sectionSessions(
 	group: FleetGroup,
@@ -669,14 +657,11 @@ function byDay(sessions: FleetSession[], now: Date): FleetGroup[] {
 	}));
 }
 
-export const fleetCounts = once((sessions: readonly FleetSession[]) => {
-	let needsInput = 0;
-	let working = 0;
-	for (const session of sessions) {
-		if (session.sessionState === "needs-input") needsInput++;
-		else if (session.sessionState === "working" && !session.archived) working++;
-	}
-	return { needsInput, working };
+export const needsInputCount = once((sessions: readonly FleetSession[]) => {
+	let count = 0;
+	for (const session of sessions)
+		if (session.sessionState === "needs-input") count++;
+	return count;
 });
 
 /** The chats that want the user, in the order a "next" command visits them:

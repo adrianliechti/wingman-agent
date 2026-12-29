@@ -1,6 +1,6 @@
 import { Check, ChevronRight, ListFilter } from "lucide-react";
 import { useState } from "react";
-import { useFleetView } from "../hooks/useFleet";
+import { useFleetView, type SessionListSettings } from "../hooks/useFleet";
 import { useSubmenu } from "../hooks/useSubmenu";
 import {
 	DEFAULT_SECTION,
@@ -9,13 +9,13 @@ import {
 	LIVE_GROUPS,
 	SHOW,
 	SORT_BY,
-	updateSection,
 	type SectionView,
 } from "../state/fleet";
 import { FloatingMenu, menuClass, MenuSeparator } from "./ui/Floating";
 
 type Props = {
 	id: string;
+	settings: SessionListSettings;
 	label: string;
 	touch: boolean;
 	/** Leave room for a project action between the button and the menu. */
@@ -27,16 +27,17 @@ const row =
 
 function Options({
 	id,
+	settings,
 	touch,
 	close,
-}: Pick<Props, "id" | "touch"> & { close: () => void }) {
+}: Pick<Props, "id" | "settings" | "touch"> & { close: () => void }) {
 	const [view, setView] = useFleetView();
-	const section = view.sections[id] ?? DEFAULT_SECTION;
+	const section = settings.sections[id] ?? DEFAULT_SECTION;
 	// The row ends 7px inside its menu. Leave 4px between the two surfaces.
 	const submenu = useSubmenu<string>("right-start", 11);
-	const archived = view.filter === "archived";
+	const { archived } = view;
 	const change = (patch: Partial<SectionView>) =>
-		setView({ sections: updateSection(view, id, patch) });
+		settings.setSection(id, patch);
 
 	function branch<T extends string>(
 		label: string,
@@ -106,9 +107,7 @@ function Options({
 	const button = `${row} ${touch ? "h-11" : "h-8"}`;
 	return (
 		<div {...submenu.area}>
-			{branch("Group by", GROUP_BY, view.groupBy, (groupBy) =>
-				setView({ groupBy }),
-			)}
+			{branch("Group by", GROUP_BY, settings.groupBy, settings.setGroupBy)}
 			{branch(
 				"Sort by",
 				SORT_BY,
@@ -132,10 +131,10 @@ function Options({
 				type="button"
 				role="menuitem"
 				className={button}
-				disabled={!view.sections[id]}
+				disabled={!settings.sections[id]}
 				onClick={() => {
 					close();
-					change(DEFAULT_SECTION);
+					settings.setSection(id, null);
 				}}
 			>
 				Reset to defaults
@@ -146,7 +145,7 @@ function Options({
 				className={button}
 				onClick={() => {
 					close();
-					setView({ filter: archived ? "all" : "archived", provider: "" });
+					setView({ archived: !archived });
 				}}
 			>
 				{archived ? "View all" : "View archived"}
@@ -155,21 +154,26 @@ function Options({
 	);
 }
 
-export function SessionSectionMenu({ id, label, touch, projectAction }: Props) {
-	const [view] = useFleetView();
+export function SessionSectionMenu({
+	id,
+	label,
+	settings,
+	touch,
+	projectAction,
+}: Props) {
 	const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
-	const settings = view.sections[id];
+	const override = settings.sections[id];
 	const name = `Filter and sort ${label}`;
 	return (
 		<>
 			<button
 				type="button"
 				title={
-					settings
+					override
 						? [
-								SORT_BY[settings.sortBy],
-								settings.activity !== "all" && LAST_ACTIVITY[settings.activity],
-								settings.show !== "all" && SHOW[settings.show],
+								SORT_BY[override.sortBy],
+								override.activity !== "all" && LAST_ACTIVITY[override.activity],
+								override.show !== "all" && SHOW[override.show],
 							]
 								.filter(Boolean)
 								.join(" · ")
@@ -178,7 +182,7 @@ export function SessionSectionMenu({ id, label, touch, projectAction }: Props) {
 				aria-label={name}
 				aria-haspopup="menu"
 				aria-expanded={!!anchor}
-				className={`flex shrink-0 items-center justify-center rounded-md hover:bg-bg-active hover:text-fg aria-expanded:bg-bg-active ${settings ? "text-info" : "text-fg-muted"} ${touch ? "size-11" : "size-6"} ${touch || settings || anchor ? "" : "opacity-0 group-focus-within/heading:opacity-100 group-hover/heading:opacity-100"}`}
+				className={`flex shrink-0 items-center justify-center rounded-md hover:bg-bg-active hover:text-fg aria-expanded:bg-bg-active ${override ? "text-info" : "text-fg-muted"} ${touch ? "size-11" : "size-6"} ${touch || override || anchor ? "" : "opacity-0 group-focus-within/heading:opacity-100 group-hover/heading:opacity-100"}`}
 				onClick={(event) => {
 					event.currentTarget.focus();
 					setAnchor(anchor ? null : event.currentTarget);
@@ -196,7 +200,12 @@ export function SessionSectionMenu({ id, label, touch, projectAction }: Props) {
 					onOpenChange={(open) => !open && setAnchor(null)}
 					className={`${menuClass} w-[224px] ${touch ? "z-[160]" : ""}`}
 				>
-					<Options id={id} touch={touch} close={() => setAnchor(null)} />
+					<Options
+						id={id}
+						settings={settings}
+						touch={touch}
+						close={() => setAnchor(null)}
+					/>
 				</FloatingMenu>
 			)}
 		</>

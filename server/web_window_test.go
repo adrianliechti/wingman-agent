@@ -13,7 +13,6 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
-	"github.com/adrianliechti/wingman-agent/pkg/settings"
 )
 
 type windowResponse struct {
@@ -84,16 +83,31 @@ func TestServerShowsOtherProjectsInWindowsOfOneHost(t *testing.T) {
 		t.Fatalf("an unknown instance: %d", recorder.Code)
 	}
 
-	// Browser preferences are the host's, whichever window changes them.
-	if recorder := windowRequest(t, s, http.MethodPost, "/api/settings/window.sidebar.position", window.InstanceID, `{"window.sidebar.position":"left"}`); recorder.Code != http.StatusOK {
-		t.Fatalf("a window's preference: %d %s", recorder.Code, recorder.Body.String())
+	// Browser settings are the host's, whichever window changes them.
+	observer := reviewSessionsObserver(t, s.Project, "1.1.0", "ahp-root://")
+	const choice = `{"sessions":{"groupBy":"folder"}}`
+	if recorder := windowRequest(t, s, http.MethodPatch, "/api/settings", window.InstanceID, choice); recorder.Code != http.StatusOK {
+		t.Fatalf("a window's setting: %d %s", recorder.Code, recorder.Body.String())
 	}
-	if s.windowSidebarPosition() != settings.WindowSidebarPositionLeft {
-		t.Fatal("the start folder's window kept the old preference")
+	if recorder := windowRequest(t, s, http.MethodGet, "/api/settings", start.InstanceID, ""); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != choice {
+		t.Fatalf("the start window saw %d %s", recorder.Code, recorder.Body.String())
+	}
+	select {
+	case data := <-observer.writer.outbox:
+		var frame struct {
+			Params struct {
+				Workspace string `json:"workspace"`
+				Event     Frame  `json:"event"`
+			} `json:"params"`
+		}
+		if json.Unmarshal(data, &frame) != nil || frame.Params.Workspace != "" || frame.Params.Event.Type != EvtSettingsChanged {
+			t.Fatalf("expected an event for all windows: %s", data)
+		}
+	default:
+		t.Fatal("the other project did not announce its settings change")
 	}
 
 	// Its project's events name the workspace, so that windows find their own.
-	observer := reviewSessionsObserver(t, s.Project, "1.1.0", "ahp-root://")
 	s.windowOf(window.InstanceID).Project.workspaceChanged(Frame{Type: EvtFilesChanged})
 	select {
 	case data := <-observer.writer.outbox:

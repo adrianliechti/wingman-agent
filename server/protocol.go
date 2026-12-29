@@ -19,6 +19,7 @@ const (
 	EvtFilesChanged     = "files_changed"
 	EvtDiffsChanged     = "diffs_changed"
 	EvtWorkspaceChanged = "workspace_changed"
+	EvtSettingsChanged  = "settings_changed"
 	EvtTurnInput        = "turn_input"
 	EvtTasksChanged     = "tasks_changed"
 	EvtSkillsChanged    = "skills_changed"

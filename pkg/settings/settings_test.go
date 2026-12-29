@@ -20,12 +20,12 @@ func TestSettingsDefaultAndUpdate(t *testing.T) {
 	if len(initial.Workspaces) != 0 {
 		t.Fatalf("initial workspaces = %q, want none", initial.Workspaces)
 	}
-	if initial.WindowSidebarPosition != WindowSidebarPositionRight {
-		t.Fatalf("window.sidebar.position = %q, want right", initial.WindowSidebarPosition)
+	if len(initial.UI) != 0 {
+		t.Fatalf("unexpected settings: %v", initial.UI)
 	}
 
 	updated, err := Update(func(value *Settings) {
-		value.WindowSidebarPosition = WindowSidebarPositionLeft
+		value.PatchUI(map[string]any{"sample": true})
 		value.AddWorkspace("first")
 	})
 	if err != nil {
@@ -38,8 +38,8 @@ func TestSettingsDefaultAndUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.WindowSidebarPosition != WindowSidebarPositionLeft {
-		t.Fatalf("window.sidebar.position = %q, want left", loaded.WindowSidebarPosition)
+	if loaded.UI["sample"] != true {
+		t.Fatalf("settings = %v", loaded.UI)
 	}
 
 	path := filepath.Join(home, "config.json")
@@ -55,50 +55,12 @@ func TestSettingsDefaultAndUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"window.sidebar.position": "left"`) {
-		t.Fatalf("window.sidebar.position was omitted from %s", data)
+	if !strings.Contains(string(data), `"sample": true`) {
+		t.Fatalf("setting was omitted from %s", data)
 	}
 }
 
-func TestSettingsMissingWindowPreferencesUseDefaults(t *testing.T) {
-	home := testenv.WingmanHome(t)
-	if err := os.WriteFile(
-		filepath.Join(home, "config.json"),
-		[]byte(`{"workspaces":["first"]}`),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	loaded, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.WindowSidebarPosition != WindowSidebarPositionRight {
-		t.Fatal("missing window.sidebar.position did not default to right")
-	}
-}
-
-func TestSettingsInvalidSidebarPositionDefaultsToRight(t *testing.T) {
-	home := testenv.WingmanHome(t)
-	if err := os.WriteFile(
-		filepath.Join(home, "config.json"),
-		[]byte(`{"window.sidebar.position":"bottom"}`),
-		0o600,
-	); err != nil {
-		t.Fatal(err)
-	}
-
-	loaded, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if loaded.WindowSidebarPosition != WindowSidebarPositionRight {
-		t.Fatalf("invalid position defaulted to %q, want right", loaded.WindowSidebarPosition)
-	}
-}
-
-func TestSettingsIgnoreRetiredTerminalPosition(t *testing.T) {
+func TestSettingsIgnoreRetiredPositions(t *testing.T) {
 	home := testenv.WingmanHome(t)
 	path := filepath.Join(home, "config.json")
 	if err := os.WriteFile(path, []byte(`{"window.terminal.position":"bottom","workspaces":["first"],"window.sidebar.position":"left"}`), 0o600); err != nil {
@@ -110,11 +72,11 @@ func TestSettingsIgnoreRetiredTerminalPosition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.WindowSidebarPosition != WindowSidebarPositionLeft || len(updated.Workspaces) != 2 || updated.Workspaces[1] != "first" {
-		t.Fatalf("lost existing preferences: %+v", updated)
+	if len(updated.UI) != 0 || len(updated.Workspaces) != 2 || updated.Workspaces[1] != "first" {
+		t.Fatalf("lost existing settings: %+v", updated)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || strings.Contains(string(data), "window.terminal.position") {
+	if err != nil || strings.Contains(string(data), "window.terminal.position") || strings.Contains(string(data), "window.sidebar.position") {
 		t.Fatalf("retired position was retained: %s, %v", data, err)
 	}
 }

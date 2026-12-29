@@ -9,10 +9,8 @@ import { useSubmenu } from "../hooks/useSubmenu";
 import { menuClass, MenuSeparator, MoreMenu } from "./ui/Floating";
 
 interface Props {
-	position: "left" | "right";
 	showList: boolean;
 	onToggle?: () => void;
-	onMove: () => void;
 	onSearch?: () => void;
 	onCollapse: () => void;
 }
@@ -47,7 +45,7 @@ function Toggle({
 	);
 }
 
-type Submenu = "File tree position" | "Tab size" | "More settings";
+type Submenu = "Tab size" | "More settings";
 const more = [
 	["previewTabs", "Preview tabs"],
 	["indentGuides", "Indent guides"],
@@ -56,10 +54,8 @@ const more = [
 ] as const;
 
 function Options({
-	position,
 	showList,
 	onToggle,
-	onMove,
 	onSearch,
 	onCollapse,
 	close,
@@ -103,7 +99,6 @@ function Options({
 				disabled={!onToggle}
 				onClick={run(() => onToggle?.())}
 			/>
-			{branch("File tree position", position === "left" ? "Left" : "Right")}
 			<button
 				type="button"
 				className={row}
@@ -125,41 +120,27 @@ function Options({
 				submenu.menu(
 					submenu.id,
 					menuClass,
-					submenu.id === "File tree position"
-						? (["left", "right"] as const).map((side) => (
+					submenu.id === "Tab size"
+						? tabSizes.map((tabSize) => (
 								<Toggle
-									key={side}
-									label={side === "left" ? "Left" : "Right"}
-									checked={position === side}
+									key={tabSize}
+									label={String(tabSize)}
+									checked={tabSize === settings.tabSize}
 									radio
-									onClick={run(() => {
-										if (side !== position) onMove();
-									})}
+									onClick={() => {
+										changeFileSettings({ tabSize });
+										submenu.back();
+									}}
 								/>
 							))
-						: submenu.id === "Tab size"
-							? tabSizes.map((tabSize) => (
-									<Toggle
-										key={tabSize}
-										label={String(tabSize)}
-										checked={tabSize === settings.tabSize}
-										radio
-										onClick={() => {
-											changeFileSettings({ tabSize });
-											submenu.back();
-										}}
-									/>
-								))
-							: more.map(([key, label]) => (
-									<Toggle
-										key={key}
-										label={label}
-										checked={settings[key]}
-										onClick={() =>
-											changeFileSettings({ [key]: !settings[key] })
-										}
-									/>
-								)),
+						: more.map(([key, label]) => (
+								<Toggle
+									key={key}
+									label={label}
+									checked={settings[key]}
+									onClick={() => changeFileSettings({ [key]: !settings[key] })}
+								/>
+							)),
 				)}
 		</div>
 	);

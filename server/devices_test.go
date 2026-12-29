@@ -188,12 +188,20 @@ func TestWindowShowsAProjectOfAnotherComputer(t *testing.T) {
 		t.Fatal("the session is not the other computer's")
 	}
 
-	// A preference of the window stays on this computer.
-	if response, data := office.request(t, http.MethodPost, "/api/settings/window.sidebar.position", instance, `{"window.sidebar.position":"left"}`); response.StatusCode != http.StatusOK {
-		t.Fatalf("preference: %d %s", response.StatusCode, data)
+	// A setting of the window stays on this computer.
+	t.Setenv("WINGMAN_HOME", office.home)
+	const choice = `{"sessions":{"groupBy":"folder"}}`
+	if response, data := office.request(t, http.MethodPatch, "/api/settings", instance, choice); response.StatusCode != http.StatusOK {
+		t.Fatalf("setting: %d %s", response.StatusCode, data)
 	}
-	if office.server.windowSidebarPosition() != "left" || home.server.windowSidebarPosition() != "right" {
-		t.Fatal("the preference went to the other computer")
+	for _, id := range []string{instance, office.server.InstanceID()} {
+		if response, data := office.request(t, http.MethodGet, "/api/settings", id, ""); response.StatusCode != http.StatusOK || strings.TrimSpace(data) != choice {
+			t.Fatalf("window %s: setting %d %s", id, response.StatusCode, data)
+		}
+	}
+	t.Setenv("WINGMAN_HOME", home.home)
+	if response, data := home.request(t, http.MethodGet, "/api/settings", home.server.InstanceID(), ""); response.StatusCode != http.StatusOK || strings.TrimSpace(data) != "{}" {
+		t.Fatalf("the other computer's settings: %d %s", response.StatusCode, data)
 	}
 
 	for name, attempt := range map[string]struct {
@@ -233,7 +241,7 @@ func TestDeviceReachesOnlyTheWorkspace(t *testing.T) {
 	link := office.server.devices.current()
 	id := home.server.devices.current().device.ID
 	for _, target := range []string{
-		"/", "/api/devices", "/api/usage", "/api/settings/window.sidebar.position", "/preview?path=a", "/api/workspace/reveal", "/__wingman/host",
+		"/", "/api/devices", "/api/usage", "/api/settings", "/preview?path=a", "/api/workspace/reveal", "/__wingman/host",
 	} {
 		var answer any
 		if err := CallDevice(t.Context(), link.client, id, http.MethodGet, target, nil, &answer); err == nil || !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "not found") {

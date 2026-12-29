@@ -22,7 +22,6 @@ import {
 import type { TurnFileChange } from "../api/turnReviews";
 import type { DiffLayer, DiffSummary, GitFileStatus } from "../types/protocol";
 import { useNarrowPanel } from "../hooks/useNarrowPanel";
-import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { workspaceClient } from "../state/workspaceClient";
 import { ChangeDiff } from "./ChangeDiff";
 import { ChangeList, ChangeCounts, FileName } from "./ChangeList";
@@ -69,7 +68,6 @@ export function ChangeReview({
 }: Props) {
 	"use no memo";
 	const [panel, narrow] = useNarrowPanel(520);
-	const left = useWorkspaceInfo()?.["window.sidebar.position"] === "left";
 	const [hidden, setHidden] = useState(false);
 	const [overlay, setOverlay] = useState(false);
 	const visible = listOnly || (narrow ? overlay : !hidden);
@@ -235,9 +233,7 @@ export function ChangeReview({
 					</MoreMenu>
 				)}
 			</div>
-			<div
-				className={`relative flex min-h-0 flex-1 ${left ? "flex-row-reverse" : ""}`}
-			>
+			<div className="relative flex min-h-0 flex-1">
 				{!listOnly && (
 					<div
 						ref={scroll}
@@ -381,8 +377,8 @@ export function ChangeReview({
 				)}
 				<aside
 					aria-label="Changed files"
-					data-panel-side={left ? "left" : "right"}
-					className={`min-h-0 shrink-0 flex-col overflow-hidden bg-bg ${visible ? "flex" : "hidden"} ${listOnly ? "w-full" : narrow ? `absolute inset-y-0 z-30 w-[min(85%,280px)] shadow-xl ${left ? "left-0" : "right-0"}` : "w-[clamp(192px,33%,300px)]"} ${listOnly ? "" : left ? "border-r border-border-subtle" : "border-l border-border-subtle"}`}
+					data-panel-side="right"
+					className={`min-h-0 shrink-0 flex-col overflow-hidden bg-bg ${visible ? "flex" : "hidden"} ${listOnly ? "w-full" : narrow ? "absolute inset-y-0 right-0 z-30 w-[min(85%,280px)] shadow-xl" : "w-[clamp(192px,33%,300px)]"} ${listOnly ? "" : "border-l border-border-subtle"}`}
 				>
 					{wrapList ? wrapList(list) : list}
 				</aside>

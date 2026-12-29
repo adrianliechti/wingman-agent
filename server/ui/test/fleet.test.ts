@@ -7,10 +7,11 @@ import {
 	attentionQueue,
 	contextChats,
 	DEFAULT_SECTION,
-	fleetCounts,
+	needsInputCount,
 	fleetEvents,
 	fleetSession,
 	fleetSessions,
+	fleetSettings,
 	fleetState,
 	FleetViewStore,
 	groupFleet,
@@ -19,11 +20,11 @@ import {
 	nextAttention,
 	relativeTime,
 	restoreFleetView,
+	sectionPatch,
 	sectionSessions,
 	shownGroups,
 	shownSessions,
 	storeFleetView,
-	updateSection,
 	DEFAULT_FLEET_VIEW,
 	type FleetState,
 } from "../src/state/fleet.ts";
@@ -111,7 +112,7 @@ test("a running fork keeps its session working until it finishes", () => {
 	const running = forkRunning(IN_PROGRESS);
 	assert.equal(running.state, "idle");
 	assert.equal(running.sessionState, "working");
-	assert.deepEqual(fleetCounts([running]), { needsInput: 0, working: 1 });
+	assert.equal(needsInputCount([running]), 0);
 	assert.deepEqual(attentionQueue([running]), []);
 
 	const finished = forkRunning(IDLE);
@@ -139,23 +140,19 @@ test("the list shows what needs the user, then what works, then the rest by day"
 		summary("today", IDLE, "2026-11-17T10:00:00Z"),
 		summary("yesterday", ERROR, "2026-11-16T10:00:00Z"),
 	].map(fleetSession);
-	const view = (filter: Parameters<typeof groupFleet>[1]["filter"]) =>
-		groupFleet(sessions, { filter, now }).map((group) => [
+	const view = (archived = false) =>
+		groupFleet(sessions, { archived, now }).map((group) => [
 			group.label,
 			group.sessions.map((session) => session.title),
 		]);
-	assert.deepEqual(view("all"), [
+	assert.deepEqual(view(), [
 		["Needs you", ["waiting", "archived-waiting"]],
 		["Working", ["working"]],
 		["Today", ["today"]],
 		["Yesterday", ["yesterday"]],
 		["Older", ["old"]],
 	]);
-	assert.deepEqual(view("needs-input"), [
-		["Needs you", ["waiting", "archived-waiting"]],
-	]);
-	assert.deepEqual(view("running"), [["Working", ["working"]]]);
-	assert.deepEqual(view("archived"), [
+	assert.deepEqual(view(true), [
 		["Today", ["archived-working", "archived"]],
 		["This week", ["archived-waiting"]],
 	]);
@@ -165,18 +162,7 @@ test("the list shows what needs the user, then what works, then the rest by day"
 		),
 		["yesterday"],
 	);
-	assert.deepEqual(fleetCounts(sessions), { needsInput: 2, working: 1 });
-	assert.deepEqual(
-		groupFleet(
-			[
-				fleetSession(
-					summary("codex", IDLE | READ, undefined, { provider: "codex" }),
-				),
-			],
-			{ filter: "all", provider: "wingman", now },
-		),
-		[],
-	);
+	assert.equal(needsInputCount(sessions), 2);
 	const provider = fleetSession(
 		summary("x", IDLE | READ, undefined, { provider: "codex" }),
 	);
@@ -213,7 +199,7 @@ test("the sessions of several projects group by project, the window's first", ()
 		["file:///work/here", "file:///link/here"].includes(
 			session.project?.uri ?? "",
 		);
-	const groups = groupFleet(sessions, { filter: "all", here, now });
+	const groups = groupFleet(sessions, { here, now });
 	assert.deepEqual(
 		groups.map((group) => [
 			group.label,
@@ -230,7 +216,7 @@ test("the sessions of several projects group by project, the window's first", ()
 	// A project's group is named by its URI, the window's own by the window's:
 	// the same project is the same group in whichever window lists it.
 	const ids = (ownProject?: string) =>
-		groupFleet(sessions, { filter: "all", here, ownProject, now })
+		groupFleet(sessions, { here, ownProject, now })
 			.filter((group) => group.project)
 			.map((group) => group.id);
 	assert.deepEqual(ids("file:///work/here"), [
@@ -242,7 +228,7 @@ test("the sessions of several projects group by project, the window's first", ()
 	assert.equal(ids()[0], "project:");
 	// One project's sessions keep their days.
 	assert.deepEqual(
-		groupFleet(sessions.filter(here), { filter: "all", here, now }).map(
+		groupFleet(sessions.filter(here), { here, now }).map(
 			(group) => group.label,
 		),
 		["Today", "This week"],
@@ -258,7 +244,6 @@ test("projects with the same last activity sort naturally after the open project
 		),
 	);
 	const groups = groupFleet(sessions, {
-		filter: "all",
 		here: (session) => session.title === "work",
 		ownProject: "file:///work",
 		now,
@@ -284,7 +269,6 @@ test("grouping applies to history and archives and leaves live sessions first", 
 		}),
 	].map(fleetSession);
 	const query = {
-		filter: "all" as const,
 		now,
 		here: (session: (typeof list)[number]) => session.project !== other,
 		ownProject: project.uri,
@@ -321,21 +305,12 @@ test("grouping applies to history and archives and leaves live sessions first", 
 	const archived = groupFleet(list, {
 		...query,
 		groupBy: "agent",
-		filter: "archived",
+		archived: true,
 	});
 	assert.equal(archived[0].id, "agent:codex");
 	assert.deepEqual(
 		archived.flatMap((g) => g.sessions.map((s) => s.title)),
 		["hidden"],
-	);
-	const one = groupFleet(list, {
-		...query,
-		groupBy: "folder",
-		provider: "codex",
-	});
-	assert.deepEqual(
-		one.map((g) => g.label),
-		["other"],
 	);
 });
 
@@ -409,7 +384,6 @@ test("a list derives its sessions once, and an unchanged summary keeps its sessi
 	const list = [one, two];
 	const sessions = fleetSessions(list);
 	assert.equal(fleetSessions(list), sessions);
-	assert.equal(fleetCounts(sessions), fleetCounts(sessions));
 	assert.equal(newestSessions(sessions), newestSessions(sessions));
 	assert.deepEqual(
 		newestSessions(sessions).map((session) => session.title),
@@ -424,8 +398,8 @@ test("a list derives its sessions once, and an unchanged summary keeps its sessi
 	const next = fleetSessions([one, { ...two, status: INPUT_NEEDED }]);
 	assert.equal(next[0], sessions[0]);
 	assert.notEqual(next[1], sessions[1]);
-	assert.deepEqual(fleetCounts(next), { needsInput: 1, working: 0 });
-	assert.deepEqual(fleetCounts(sessions), { needsInput: 0, working: 1 });
+	assert.equal(needsInputCount(next), 1);
+	assert.equal(needsInputCount(sessions), 0);
 	// A session without a date sorts last.
 	assert.deepEqual(
 		newestSessions(
@@ -516,8 +490,7 @@ test("the list's view follows the window to another project", () => {
 	const stored = storeFleetView(
 		{
 			...DEFAULT_FLEET_VIEW,
-			filter: "needs-input",
-			provider: "codex",
+			archived: true,
 			expanded: { [`project:${b}`]: true, [`project:${c}`]: false },
 		},
 		a,
@@ -525,8 +498,7 @@ test("the list's view follows the window to another project", () => {
 	// In project b the list is as the window left it, and a stays open.
 	assert.deepEqual(restoreFleetView(stored), {
 		...DEFAULT_FLEET_VIEW,
-		filter: "needs-input",
-		provider: "codex",
+		archived: true,
 		expanded: {
 			[`project:${a}`]: true,
 			[`project:${b}`]: true,
@@ -560,46 +532,55 @@ test("old inline search fields are ignored and a damaged view starts afresh", ()
 	);
 });
 
-test("grouping and per-section choices survive project changes and reset independently", () => {
-	const start = new FleetViewStore(windowStorage(), "file:///a");
-	const id = "project:file:///a";
-	start.set({
-		groupBy: "folder",
-		sections: updateSection(start.getSnapshot(), id, { sortBy: "title" }),
-	});
-	start.set({
-		sections: updateSection(start.getSnapshot(), id, { show: "unread" }),
-	});
-	start.set({
-		sections: updateSection(start.getSnapshot(), "project:file:///b", {
-			activity: "week",
-		}),
-	});
-	const next = new FleetViewStore(windowStorage(), "file:///b");
-	next.inherit(start);
-	assert.equal(next.getSnapshot().groupBy, "folder");
-	assert.deepEqual(next.getSnapshot().sections[id], {
-		sortBy: "title",
-		activity: "all",
-		show: "unread",
-	});
-	const sections = updateSection(next.getSnapshot(), id, DEFAULT_SECTION);
-	assert.deepEqual(sections, {
-		"project:file:///b": { ...DEFAULT_SECTION, activity: "week" },
-	});
-	assert.equal(start.getSnapshot().sections[id].show, "unread");
-	const damaged = restoreFleetView(
-		JSON.stringify({
-			groupBy: "toString",
+test("session settings keep valid overrides and default missing or stale choices", () => {
+	assert.deepEqual(fleetSettings(undefined), { groupBy: "auto", sections: {} });
+	const id = "project:file:///work/a";
+	assert.deepEqual(
+		fleetSettings({
+			groupBy: "folder",
 			sections: {
+				[id]: { sortBy: "title", activity: "week" },
 				today: { sortBy: "constructor", activity: 2, show: "unread" },
 				working: null,
+				older: { ...DEFAULT_SECTION },
 			},
 		}),
+		{
+			groupBy: "folder",
+			sections: {
+				[id]: { sortBy: "title", activity: "week", show: "all" },
+				today: { ...DEFAULT_SECTION, show: "unread" },
+			},
+		},
 	);
-	assert.equal(damaged.groupBy, "auto");
-	assert.deepEqual(damaged.sections, {
-		today: { ...DEFAULT_SECTION, show: "unread" },
+	assert.equal(fleetSettings({ groupBy: "toString" }).groupBy, "auto");
+});
+
+test("section updates send only changed keys and clear defaults independently", () => {
+	const id = "project:file:///work/a";
+	assert.deepEqual(sectionPatch(id, { sortBy: "title" }), {
+		sections: { [id]: { sortBy: "title" } },
+	});
+	assert.deepEqual(sectionPatch(id, { show: "all", activity: "all" }), {
+		sections: { [id]: { show: null, activity: null } },
+	});
+	assert.deepEqual(sectionPatch(id, null), { sections: { [id]: null } });
+});
+
+test("the browser neither restores nor saves session list settings", () => {
+	const transient = { ...DEFAULT_FLEET_VIEW, expanded: { drafts: false } };
+	const legacy = {
+		...transient,
+		filter: "running",
+		provider: "codex",
+		groupBy: "folder",
+		sections: { today: { ...DEFAULT_SECTION, sortBy: "title" } },
+	};
+	assert.deepEqual(restoreFleetView(JSON.stringify(legacy)), transient);
+	assert.deepEqual(JSON.parse(storeFleetView(legacy)), transient);
+	assert.deepEqual(JSON.parse(storeFleetView(legacy, "file:///a")), {
+		...transient,
+		expanded: { drafts: false, "project:file:///a": true },
 	});
 });
 
@@ -622,19 +603,17 @@ test("the view store shares one view and keeps it for the window's next page", (
 	assert.deepEqual(store.getSnapshot(), DEFAULT_FLEET_VIEW);
 	let changes = 0;
 	const release = store.subscribe(() => changes++);
-	store.set({ filter: "running" });
+	store.set({ archived: true });
 	store.set({ expanded: { [`project:${b}`]: true } });
 	assert.equal(changes, 2);
-	assert.equal(store.getSnapshot().filter, "running");
+	assert.equal(store.getSnapshot().archived, true);
 	assert.equal(store.getSnapshot(), store.getSnapshot());
 	release();
-	store.set({ provider: "codex" });
+	store.set({ archived: false });
 	assert.equal(changes, 2);
 	// The page of project b reads the view that the page of a left.
 	assert.deepEqual(new FleetViewStore(storage, b).getSnapshot(), {
 		...DEFAULT_FLEET_VIEW,
-		filter: "running",
-		provider: "codex",
 		expanded: { [`project:${a}`]: true, [`project:${b}`]: true },
 	});
 });
@@ -657,8 +636,8 @@ test("a window that leaves its project keeps it open in the list, with or withou
 	// Where the browser keeps nothing the view still holds for the page.
 	const none = windowStorage(false);
 	const store = new FleetViewStore(none, a);
-	store.set({ filter: "archived" });
-	assert.equal(store.getSnapshot().filter, "archived");
+	store.set({ archived: true });
+	assert.equal(store.getSnapshot().archived, true);
 	assert.deepEqual(
 		new FleetViewStore(none, a).getSnapshot(),
 		DEFAULT_FLEET_VIEW,
@@ -671,7 +650,7 @@ test("a group shows its latest sessions, and the one on screen wherever it stand
 			summary(`s${index}`, IDLE | READ, `2026-11-${17 - index}T10:00:00Z`),
 		),
 	);
-	const [group] = groupFleet(sessions, { filter: "all", now });
+	const [group] = groupFleet(sessions, { now });
 	const titles = (current = "") =>
 		shownSessions({ ...group, id: "older", sessions }, 3, current).map(
 			(session) => session.title,
@@ -705,7 +684,6 @@ test("the projects used last are listed, the others wait behind one line", () =>
 		}),
 	);
 	const groups = groupFleet([...sessions, waiting], {
-		filter: "all",
 		here: (session) => session.project?.displayName === "here",
 		ownProject: "file:///work/here",
 		now,
@@ -758,7 +736,7 @@ test("private session folders share one sidebar group but open their own directo
 			}),
 		);
 	const entries = [privateChat("one"), privateChat("two")];
-	const query = { filter: "all" as const, here: () => false, now };
+	const query = { here: () => false, now };
 	const grouped = groupFleet(entries, query);
 	assert.deepEqual(
 		grouped.map((g) => g.label),
