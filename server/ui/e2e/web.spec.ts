@@ -881,6 +881,9 @@ test("keeps the active tab visible as the tab strip fills", async ({
 	for (let index = 0; index < 6; index++) {
 		await openNewTerminal(page);
 		await expect(tabs).toHaveCount(initialCount + index + 1);
+		// The host supplies the shell title when the terminal is ready.
+		// Until then the workspace ignores a second launch.
+		await expect(tabs.last()).not.toHaveAttribute("title", "Terminal");
 	}
 
 	await expect
@@ -5623,6 +5626,44 @@ test.describe("phone navigation", () => {
 		isMobile: true,
 	});
 
+	test("section options open above the sessions dialog and use phone pickers", async ({
+		page,
+	}) => {
+		await mockSavedSessions(page, [
+			{
+				id: "phone-filter",
+				title: "Phone session",
+				updated_at: new Date().toISOString(),
+			},
+		]);
+		await composer(page);
+		await page
+			.getByRole("button", { name: "Show sessions", exact: true })
+			.tap();
+		const dialog = page.getByRole("dialog", { name: "Sessions", exact: true });
+		const button = dialog.getByRole("button", {
+			name: "Filter and sort Today",
+		});
+		await expect(button).toHaveCSS("opacity", "1");
+		await button.tap();
+		const menu = page.getByRole("menu", { name: "Filter and sort Today" });
+		await expectFloatingInViewport(page, menu);
+		const picker = menu.getByRole("combobox", { name: "Group by" });
+		// A native menu behind the modal backdrop is present but cannot be tapped.
+		await picker.tap({ trial: true, timeout: 2000 });
+		await picker.selectOption("none");
+		await expect(menu).toBeHidden();
+		await expect(
+			dialog.getByRole("button", { name: "Filter and sort Sessions" }),
+		).toBeVisible();
+		await expect(dialog.getByText("Phone session")).toBeVisible();
+		await dialog.getByRole("button", { name: "Filter sessions" }).tap();
+		await page.getByRole("menuitemradio", { name: "Archived" }).tap();
+		await expect(dialog.getByText("No archived sessions")).toBeVisible();
+		await dialog.getByRole("button", { name: "Show all sessions" }).tap();
+		await expect(dialog.getByText("Phone session")).toBeVisible();
+	});
+
 	test("opens workspace views with a single way back to the session on phones", async ({
 		page,
 	}) => {
@@ -6737,6 +6778,47 @@ test.describe("session list", () => {
 		return { fixture, dispatched, commands, waiting, finished, old };
 	}
 
+	test("sidebar shortcuts keep drafts below live sessions and expose row actions", async ({
+		page,
+	}) => {
+		await fleet(page);
+		const panel = sessionsPanel(page);
+		const input = page
+			.getByPlaceholder("Message Wingman…")
+			.filter({ visible: true });
+		await input.fill("An unfinished thought");
+		await panel.getByRole("button", { name: "New session" }).click();
+		await expect(input).toHaveValue("");
+		await expect(panel.getByRole("heading")).toHaveText([
+			/^Needs you\s*1$/,
+			/^Working\s*1$/,
+			"Drafts",
+			"Today",
+			"Older",
+		]);
+		await panel.getByRole("button", { name: "An unfinished thought" }).click();
+		await expect(input).toHaveValue("An unfinished thought");
+		await expect(
+			panel.getByRole("button", { name: "More commands" }),
+		).toHaveCount(0);
+		const search = panel.getByRole("button", { name: "Search sessions" });
+		await search.click();
+		const dialog = page.getByRole("dialog", { name: "Search" });
+		await expect(dialog.getByRole("tab", { name: "Sessions" })).toHaveAttribute(
+			"aria-selected",
+			"true",
+		);
+		await page.keyboard.press("Escape");
+		await expect(search).toBeFocused();
+		const old = sessionRow(page, "fleet-old");
+		await old.hover();
+		await old.getByRole("button", { name: "Actions for Old session" }).click();
+		await expect(
+			page.getByRole("menuitem", { name: "Archive", exact: true }),
+		).toBeVisible();
+		await expect(input).toHaveValue("An unfinished thought");
+	});
+
 	test("shows what needs the user first and answers an approval in place", async ({
 		page,
 	}) => {
@@ -6763,6 +6845,58 @@ test.describe("session list", () => {
 				commands.find((command) => command.type === "prompt_response"),
 			)
 			.toMatchObject({ action: "accept", promptId: "push" });
+	});
+
+	test("section menus regroup history from the keyboard without moving live work", async ({
+		page,
+	}) => {
+		await fleet(page);
+		const panel = sessionsPanel(page);
+		const button = panel.getByRole("button", { name: "Filter and sort Older" });
+		await button.focus();
+		await expect(button).toHaveCSS("opacity", "1");
+		await button.press("Enter");
+		const branch = page.getByRole("menuitem", { name: /^Group by/ });
+		await expect(branch).toBeFocused();
+		await branch.press("ArrowRight");
+		const choices = page.getByRole("menu", { name: "Group by", exact: true });
+		await expectFloatingInViewport(page, choices);
+		const automatic = choices.getByRole("menuitemradio", { name: "Automatic" });
+		await expect(automatic).toBeFocused();
+		await expect(automatic).toBeChecked();
+		await page.keyboard.press("Escape");
+		await expect(choices).toBeHidden();
+		await expect(branch).toBeFocused();
+		await page.keyboard.press("ArrowRight");
+		await expect(automatic).toBeFocused();
+		await page.keyboard.press("End");
+		await expect(
+			choices.getByRole("menuitemradio", { name: "None" }),
+		).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(panel.getByRole("heading")).toHaveText([
+			/^Needs you/,
+			/^Working/,
+			"Sessions",
+		]);
+		await expect(sessionRow(page, "fleet-old")).toBeVisible();
+		await expect(sessionRow(page, "fleet-finished")).toBeVisible();
+		await page.reload();
+		const options = panel.getByRole("button", {
+			name: "Filter and sort Sessions",
+		});
+		await options.click();
+		await branch.hover();
+		await expect(
+			choices.getByRole("menuitemradio", { name: "None" }),
+		).toBeChecked();
+		await choices.getByRole("menuitemradio", { name: "Agent" }).click();
+		await expect(panel.getByRole("heading")).toHaveText([
+			/^Needs you/,
+			/^Working/,
+			"Wingman",
+		]);
+		await expect(panel.locator("[data-session-request]")).toBeVisible();
 	});
 
 	test("opening an unseen session reads it, and next goes to what waits", async ({
@@ -6912,9 +7046,94 @@ test.describe("session list across projects", () => {
 	// Real windows send their own instance; the suite's would name the start folder.
 	test.use({ extraHTTPHeaders: {} });
 	const IDLE = 1,
-		READ = 32;
+		READ = 32,
+		ARCHIVED = 64;
 	const ago = (minutes: number) =>
 		new Date(Date.now() - minutes * 60_000).toISOString();
+
+	test("section menus filter and sort one folder independently across project switches", async ({
+		page,
+	}) => {
+		const fixture = await ahpFixture(page);
+		const main = {
+			uri: pathToFileURL(await realpath(workspacePath("."))).href,
+			displayName: "Desk",
+		};
+		const other = {
+			uri: pathToFileURL(await realpath(process.env.E2E_OTHER_PROJECT!)).href,
+			displayName: "Studio",
+		};
+		fixture.add("wingman", {
+			id: "z",
+			title: "Zebra",
+			updated_at: ago(1),
+		}).listed = { project: main, status: IDLE | READ };
+		fixture.add("wingman", {
+			id: "a",
+			title: "Alpha",
+			updated_at: ago(60 * 24 * 14),
+		}).listed = { project: main, status: IDLE };
+		fixture.add("wingman", {
+			id: "remote",
+			title: "Studio chat",
+			updated_at: ago(60 * 24 * 20),
+		}).listed = { project: other, status: IDLE | READ };
+		fixture.add("wingman", {
+			id: "archive",
+			title: "Archived chat",
+			updated_at: ago(2),
+		}).listed = { project: main, status: IDLE | ARCHIVED };
+		await composer(page);
+		await openSessions(page);
+		const panel = sessionsPanel(page);
+		const desk = panel.getByRole("region", { name: "Desk", exact: true });
+		const rows = desk.locator("[data-session-row]");
+		const filter = desk.getByRole("button", { name: "Filter and sort Desk" });
+		const choose = async (label: string, value: string) => {
+			await filter.click();
+			await page
+				.getByRole("menuitem", { name: new RegExp("^" + label) })
+				.click();
+			await page
+				.getByRole("menuitemradio", { name: value, exact: true })
+				.click();
+			await expect(
+				page.getByRole("menu", { name: "Filter and sort Desk" }),
+			).toBeHidden();
+		};
+		await panel.getByRole("button", { name: /^Studio\b/ }).click();
+		await expect(rows).toHaveText([/^Zebra/, /^Alpha/]);
+		await choose("Sort by", "Title");
+		await expect(rows).toHaveText([/^Alpha/, /^Zebra/]);
+		await choose("Last activity", "Last 7 days");
+		await expect(rows).toHaveText([/^Zebra/]);
+		await choose("Show", "Unread");
+		await expect(desk.getByText("No matches.", { exact: false })).toBeVisible();
+		await expect(sessionRow(page, "remote")).toBeVisible();
+		await desk.getByRole("button", { name: "Clear filters" }).click();
+		await expect(rows).toHaveText([/^Alpha/, /^Zebra/]);
+		await choose("Show", "Unread");
+		await expect(rows).toHaveText([/^Alpha/]);
+		await sessionRow(page, "remote").click();
+		await expectSession(page, "remote");
+		await expect(rows).toHaveText([/^Alpha/]);
+		await filter.click();
+		await page.getByRole("menuitem", { name: "Reset to defaults" }).click();
+		await expect(rows).toHaveText([/^Zebra/, /^Alpha/]);
+		await filter.click();
+		await page.getByRole("menuitem", { name: "View archived" }).click();
+		await expect(rows).toHaveText([/^Archived chat/]);
+		await filter.click();
+		await page.getByRole("menuitem", { name: "View all" }).click();
+		await expect(rows).toHaveText([/^Zebra/, /^Alpha/]);
+		await choose("Group by", "Date");
+		await expect(
+			sessionRow(page, "z").locator("[data-session-origin]"),
+		).toHaveText("Desk");
+		await expect(
+			sessionRow(page, "remote").locator("[data-session-origin]"),
+		).toHaveCount(0);
+	});
 
 	test("a long session list keeps its place and drafts across session folders", async ({
 		page,
@@ -7626,6 +7845,16 @@ test("hovering Sessions previews the list and clicking pins it", async ({
 	await expect(input).toBeFocused();
 	await sessionRow(page, "hover-example").hover();
 	await expect(preview).toBeVisible();
+	await preview.getByRole("button", { name: /^Filter and sort / }).click();
+	await page.getByRole("menuitem", { name: /^Group by/ }).hover();
+	const none = page.getByRole("menuitemradio", { name: "None", exact: true });
+	await none.hover();
+	// Menu portals extend past the preview's normal 180 ms leave delay.
+	await page.waitForTimeout(250);
+	await none.click();
+	await expect(
+		preview.getByRole("heading", { name: "Sessions" }),
+	).toBeVisible();
 	await page.screenshot({
 		path: test.info().outputPath("session-preview.png"),
 	});

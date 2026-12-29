@@ -38,13 +38,30 @@ you have not logged in to says how to log in, such as Copilot's `copilot login`.
 - **Working** lists the sessions that run a turn, with what each does now, such
   as the command it runs. A session of another project names that project
   beside it, so an approval is given knowing where it applies.
-- The rest follow by day. A blue dot marks a session that finished or failed
-  since you last looked at it, and `+12 −3` shows the lines its turns changed.
-  A session at rest takes one line, with its agent's icon when you use several.
+- **Drafts** keeps unsent messages you can return to.
+- The rest follow by day or folder by default. A blue dot marks a session
+  that finished or failed since you last looked at it, and `+12 −3` shows
+  the lines its turns changed. In a section that mixes folders, sessions
+  from other projects show their folder names.
 
-A group shows its eight latest sessions; **Show more** lists the rest, and the
-session you have open always shows. Headings stay in view while you scroll
-through their group.
+Hover over a section heading or focus it with the keyboard to reveal the
+filter button. On phones the button is always visible.
+
+- **Group by** organizes the whole history by **Folder**, **Date** or
+  **Agent**. Choose **None** for one list. **Automatic** uses dates for one
+  folder and folders for multiple projects. Live work and drafts stay at
+  the top.
+- **Sort by**, **Last activity** and **Show** affect just that section.
+  For example, you can sort one folder by title and show only unread sessions
+  in another. **Reset to defaults** restores the section's original order
+  and clears its filters.
+- **View archived** switches the list to archived sessions. **View all**
+  returns to the regular list. The filter in the title bar applies to the
+  whole list and can narrow it to one agent or to sessions that need you.
+
+Each history section shows its first eight matches and the open session
+if it matches. **Show more** lists the rest. Headings stay in view while
+you scroll through their sections.
 
 When you select a session, the current chat stays visible until the next one
 is ready. If it takes a moment, a spinner appears beside the session you
@@ -53,20 +70,22 @@ picked. Choosing another session cancels the pending switch.
 `wingman server` shows the folder it started in: its list holds that folder's
 sessions and its window opens no other folder. The desktop app shows every
 project. Its list holds the sessions of all of them, in any folder on any
-drive. With more than one, the rest
-group by project: the window's own first, open, and the others closed, with
-a folder icon, which appears on its heading, to show that project in the window.
+drive. In folder view the window's project appears first and starts expanded.
+Use **+** on its heading to start another session there. Other projects start
+collapsed. Use the folder icon on a heading to open that project in the window.
 The eight projects used last are listed; **Show more projects** lists the
 others, and a search looks through all of them. Opening a session of another
 project moves the window there, with its files, changes and terminals; the
 agents of both projects keep running, and approvals in the list work for any
-project. The list keeps its filter, expanded groups and scroll position
-through the move. The project you left stays open in it. If a folder is gone,
-the window stays where it is and tells you why.
+project. The list keeps its grouping, filters, sorting, expanded sections
+and scroll position through the move. The project you left stays open in
+it. If a folder is gone, the window stays where it is and tells you why.
 
-Choose **Search** in the session list to search titles, projects and agents.
-The **Sessions** tab includes forks and can find archived conversations.
-Use **All** to search sessions, files, code and actions together.
+At the top of the desktop sidebar, **New** starts a session and **Search**
+finds titles, projects and agents. The **Sessions** tab includes forks and
+can find archived conversations. Use **All** to search sessions, files, code
+and actions together, or **Actions** for commands. To manage a session,
+hover over it or use the keyboard to reach its **…** button.
 
 A window shows one project at a time, named in its address; **Open Folder**
 moves it to any folder.

@@ -29,6 +29,7 @@ export interface FleetSession extends FleetChat {
 	activity?: string;
 	archived: boolean;
 	modifiedAt: string;
+	created: number;
 	/** `modifiedAt` as the list sorts by it: milliseconds, 0 for no date. */
 	modified: number;
 	project?: { uri: string; displayName: string };
@@ -117,6 +118,7 @@ export const fleetSession = once((summary: SessionSummary): FleetSession => {
 		archived: (summary.status & SessionStatus.IsArchived) !== 0,
 		activity: summary.activity || undefined,
 		modifiedAt: summary.modifiedAt,
+		created: Date.parse(summary.createdAt) || 0,
 		modified: new Date(summary.modifiedAt).getTime() || 0,
 		project: summary.project,
 		sessionFolder: summary._meta?.["wingman.sessionFolder"] === true,
@@ -168,18 +170,79 @@ const FLEET_FILTERS: readonly FleetFilter[] = [
 	"running",
 	"archived",
 ];
-/** What a session list shows of the sessions: its filters and the
- * project groups the user opened or closed, by group id. */
+export const GROUP_BY = {
+	auto: "Automatic",
+	folder: "Folder",
+	date: "Date",
+	agent: "Agent",
+	none: "None",
+};
+export const SORT_BY = {
+	updated: "Last updated",
+	created: "Date created",
+	title: "Title",
+};
+export const LAST_ACTIVITY = {
+	all: "All",
+	today: "Today",
+	week: "Last 7 days",
+	month: "Last 30 days",
+};
+export const SHOW = {
+	all: "All",
+	unread: "Unread",
+	changes: "With changes",
+	failed: "Failed",
+};
+export type SectionView = {
+	sortBy: keyof typeof SORT_BY;
+	activity: keyof typeof LAST_ACTIVITY;
+	show: keyof typeof SHOW;
+};
+export const DEFAULT_SECTION: SectionView = {
+	sortBy: "updated",
+	activity: "all",
+	show: "all",
+};
+
+/** Grouping applies to the whole list. Each section keeps its own sort
+ * and filters even when another grouping temporarily replaces it. */
 export type FleetView = {
 	filter: FleetFilter;
 	provider: string;
+	groupBy: keyof typeof GROUP_BY;
+	sections: Readonly<Record<string, SectionView>>;
 	expanded: Readonly<Record<string, boolean>>;
 };
 export const DEFAULT_FLEET_VIEW: FleetView = {
 	filter: "all",
 	provider: "",
+	groupBy: "auto",
+	sections: {},
 	expanded: {},
 };
+
+/** Keep only overrides. Clearing the last filter restores the default view. */
+export function updateSection(
+	view: FleetView,
+	id: string,
+	patch: Partial<SectionView>,
+): FleetView["sections"] {
+	const sections = { ...view.sections };
+	const next = { ...(sections[id] ?? DEFAULT_SECTION), ...patch };
+	if (isDefaultSection(next)) delete sections[id];
+	else sections[id] = next;
+	return sections;
+}
+
+function isDefaultSection(section: SectionView) {
+	return (
+		section.sortBy === DEFAULT_SECTION.sortBy &&
+		section.activity === DEFAULT_SECTION.activity &&
+		section.show === DEFAULT_SECTION.show
+	);
+}
+
 /** A project's group is named by the project's URI, in every window alike. */
 const projectGroup = (uri: string) => `project:${uri}`;
 
@@ -195,6 +258,16 @@ export function storeFleetView(view: FleetView, project?: string): string {
 	});
 }
 
+function choice<T extends string>(
+	options: Record<T, string>,
+	value: unknown,
+	fallback: T,
+): T {
+	return typeof value === "string" && Object.hasOwn(options, value)
+		? (value as T)
+		: fallback;
+}
+
 /** Reads a stored view; one that is missing or damaged starts afresh. */
 export function restoreFleetView(stored: string | null): FleetView {
 	let saved: Partial<Record<keyof FleetView, unknown>>;
@@ -208,9 +281,24 @@ export function restoreFleetView(stored: string | null): FleetView {
 	if (saved.expanded && typeof saved.expanded === "object")
 		for (const [group, open] of Object.entries(saved.expanded))
 			if (typeof open === "boolean") expanded[group] = open;
+	const sections: Record<string, SectionView> = {};
+	if (saved.sections && typeof saved.sections === "object") {
+		for (const [id, section] of Object.entries(saved.sections)) {
+			if (!section || typeof section !== "object" || id === "__proto__")
+				continue;
+			const settings: SectionView = {
+				sortBy: choice(SORT_BY, section.sortBy, "updated"),
+				activity: choice(LAST_ACTIVITY, section.activity, "all"),
+				show: choice(SHOW, section.show, "all"),
+			};
+			if (!isDefaultSection(settings)) sections[id] = settings;
+		}
+	}
 	return {
 		filter: FLEET_FILTERS.find((filter) => filter === saved.filter) ?? "all",
 		provider: typeof saved.provider === "string" ? saved.provider : "",
+		groupBy: choice(GROUP_BY, saved.groupBy, "auto"),
+		sections,
 		expanded,
 	};
 }
@@ -280,10 +368,14 @@ export interface FleetGroup {
 export type FleetQuery = {
 	filter: FleetFilter;
 	provider?: string;
+	groupBy?: FleetView["groupBy"];
+	agentName?: (provider: string) => string;
 	/** Whether a session belongs to the window's project. */
 	here?: (session: FleetSession) => boolean;
 	/** The URI of the window's project, which names the group of its sessions. */
 	ownProject?: string;
+	/** The window's folder name for sessions without project metadata. */
+	ownName?: string;
 	now?: Date;
 };
 
@@ -323,7 +415,7 @@ export function searchChats(
 	return { attention, recent };
 }
 
-/** Sessions that need the user come first, then those that work, then the rest by day. */
+/** Pin sessions that wait or work above the user's grouping. */
 export function groupFleet(
 	sessions: readonly FleetSession[],
 	query: FleetQuery,
@@ -349,11 +441,24 @@ export function groupFleet(
 	}
 	const section = (id: string, label: string, items: FleetSession[]) =>
 		items.length ? [{ id, label, sessions: items }] : [];
-	// The sessions of several projects group by project; one project's by day.
-	const settled = (items: FleetSession[]) =>
-		projects.size > 1
-			? byProject(items, here, own)
-			: byDay(items, query.now ?? new Date());
+	const settled = (items: FleetSession[]): FleetGroup[] => {
+		const groupBy =
+			!query.groupBy || query.groupBy === "auto"
+				? projects.size > 1
+					? "folder"
+					: "date"
+				: query.groupBy;
+		switch (groupBy) {
+			case "none":
+				return section("sessions", "Sessions", items);
+			case "agent":
+				return byAgent(items, query.agentName);
+			case "date":
+				return byDay(items, query.now ?? new Date());
+			case "folder":
+				return byProject(items, here, own, query.ownName);
+		}
+	};
 	switch (query.filter) {
 		case "needs-input":
 			return section("needs-input", "Needs you", waiting);
@@ -370,16 +475,67 @@ export function groupFleet(
 	}
 }
 
-/** The sessions that wait or work: a list shows every one of them. */
+/** The sessions that wait or work are never paginated. */
 export const LIVE_GROUPS: ReadonlySet<string> = new Set([
 	"needs-input",
 	"working",
 ]);
 
-/** The sessions a group shows: its latest ones, and the session of the chat
- * on screen wherever it stands, so that a list never hides where the user
- * is. A project's latest sessions are the ones that are opened, and a list of
- * thousands stays light. */
+/** Calendar days, including today, in the window's local time. */
+export function activityStart(
+	activity: SectionView["activity"],
+	now: Date,
+): number {
+	if (activity === "all") return -Infinity;
+	const days = activity === "today" ? 1 : activity === "week" ? 7 : 30;
+	return new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate() - days + 1,
+	).getTime();
+}
+
+function hasChanges(chat: FleetChat) {
+	return !!(
+		chat.changes?.files ||
+		chat.changes?.additions ||
+		chat.changes?.deletions
+	);
+}
+
+export function hasUnread(session: FleetSession) {
+	return session.unread || session.forks.some((fork) => fork.unread);
+}
+
+/** Apply section preferences after grouping, before pagination. Keep a
+ * heading even when no rows match so its filters are still reachable. */
+export function sectionSessions(
+	group: FleetGroup,
+	view: SectionView | undefined,
+	now: Date,
+): FleetGroup {
+	if (!view) return group;
+	const since = activityStart(view.activity, now);
+	const sessions = group.sessions.filter((session) => {
+		if (session.modified < since) return false;
+		switch (view.show) {
+			case "unread":
+				return hasUnread(session);
+			case "changes":
+				return hasChanges(session) || session.forks.some(hasChanges);
+			case "failed":
+				return session.sessionState === "failed";
+			default:
+				return true;
+		}
+	});
+	if (view.sortBy === "title")
+		sessions.sort((a, b) => names.compare(a.title, b.title));
+	if (view.sortBy === "created") sessions.sort((a, b) => b.created - a.created);
+	return { ...group, sessions };
+}
+
+/** Include the current chat even when it falls after the first page. */
 export function shownSessions(
 	group: FleetGroup,
 	limit: number,
@@ -423,10 +579,34 @@ function projectKey(
 	return here(session) ? own : (session.project?.uri ?? "");
 }
 
+const names = new Intl.Collator(undefined, {
+	numeric: true,
+	sensitivity: "base",
+});
+
+function byAgent(
+	sessions: FleetSession[],
+	agentName?: (id: string) => string,
+): FleetGroup[] {
+	// The input is newest first, so agents follow their latest session.
+	const groups = new Map<string, FleetGroup>();
+	for (const session of sessions) {
+		const id = session.provider;
+		let group = groups.get(id);
+		if (!group) {
+			group = { id: `agent:${id}`, label: agentName?.(id) ?? id, sessions: [] };
+			groups.set(id, group);
+		}
+		group.sessions.push(session);
+	}
+	return [...groups.values()];
+}
+
 function byProject(
 	sessions: FleetSession[],
 	here: (session: FleetSession) => boolean,
 	own: string,
+	ownName?: string,
 ): FleetGroup[] {
 	const groups = new Map<string, FleetGroup>();
 	// Newest first, so projects follow their latest session.
@@ -440,7 +620,10 @@ function byProject(
 				? { id: key, label: "Sessions", sessions: [] }
 				: {
 						id: projectGroup(key),
-						label: session.project?.displayName ?? "Other",
+						label:
+							session.project?.displayName ||
+							(key === own && ownName) ||
+							"Other",
 						sessions: [],
 						project: { uri: session.project?.uri ?? "", here: key === own },
 					};
@@ -448,9 +631,13 @@ function byProject(
 		}
 		group.sessions.push(session);
 	}
-	// The window's project comes first; a stable sort keeps the others' order.
+	// Keep the open project first. When several projects have the same
+	// activity time (or none), give them a predictable, natural name order.
 	return [...groups.values()].sort(
-		(a, b) => Number(!!b.project?.here) - Number(!!a.project?.here),
+		(a, b) =>
+			Number(!!b.project?.here) - Number(!!a.project?.here) ||
+			b.sessions[0].modified - a.sessions[0].modified ||
+			names.compare(a.label, b.label),
 	);
 }
 

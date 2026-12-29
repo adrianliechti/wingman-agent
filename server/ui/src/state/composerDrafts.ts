@@ -97,7 +97,7 @@ export class ComposerDrafts {
 	private writes = new Map<string, SavedDraft>();
 	private writer: Promise<void> | null = null;
 	private listeners = new Set<() => void>();
-	private inactive?: { tab: SessionTarget; preview: string }[];
+	private inactive?: { tab: SessionTarget; preview: string; updated: number }[];
 	private notifyInactive() {
 		this.inactive = undefined;
 		for (const listener of this.listeners) listener();
@@ -284,6 +284,7 @@ export class ComposerDrafts {
 			.map((r) => ({
 				tab: r.tab,
 				preview: r.content.text.slice(0, 60) || "Attachments",
+				updated: r.updated,
 			})));
 	};
 	private enqueue(record: SavedDraft) {

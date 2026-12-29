@@ -2073,7 +2073,7 @@ export default function App({
 			{sessionsDocked && (
 				<>
 					<div className="min-w-0 flex-1" />
-					<SessionsToolbar onSearch={searchSessions} />
+					<SessionsToolbar />
 				</>
 			)}
 		</div>
@@ -2130,7 +2130,7 @@ export default function App({
 				>
 					<Settings size={16} />
 				</button>
-				{showNewSession && (
+				{showNewSession && !sessionsDocked && !preview.visible && (
 					<button
 						type="button"
 						className="toolbar-button"
@@ -2223,6 +2223,12 @@ export default function App({
 					preview={preview.visible}
 					currentSessionId={sessionId}
 					opening={opening}
+					onNewSession={() => {
+						preview.close();
+						handleNewSession();
+					}}
+					onSearch={searchSessions}
+					onOpenFolder={window.shell ? () => changeFolder() : undefined}
 					onSessionSelect={(id) => {
 						preview.close();
 						openSession(id);
@@ -2412,7 +2418,7 @@ export default function App({
 					>
 						<div className="flex h-10 shrink-0 items-center gap-1 border-r border-border pr-2 pl-4 text-[13px] font-medium">
 							<span className="flex-1">Sessions</span>
-							<SessionsToolbar onSearch={searchSessions} />
+							<SessionsToolbar />
 						</div>
 						<div className="min-h-0 flex-1">{sessionsList}</div>
 					</div>

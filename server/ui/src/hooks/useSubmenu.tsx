@@ -9,7 +9,7 @@ import {
 import { FloatingMenu } from "../components/ui/Floating";
 
 /** Rows of a menu that open another menu beside it, one at a time. */
-export function useSubmenu<T extends string>(placement: Placement) {
+export function useSubmenu<T extends string>(placement: Placement, gap = 5) {
 	const [child, setChild] = useState<{
 		anchor: HTMLElement;
 		id: T;
@@ -61,7 +61,7 @@ export function useSubmenu<T extends string>(placement: Placement) {
 					open
 					reference={child.anchor}
 					placement={placement}
-					gap={5}
+					gap={gap}
 					label={label}
 					key={child.id + child.focus}
 					focusOnOpen={child.focus}
