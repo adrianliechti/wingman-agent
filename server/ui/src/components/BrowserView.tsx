@@ -17,6 +17,7 @@ import {
 } from "react";
 import { workspaceURL } from "../api/http.ts";
 import { chatPath } from "../state/workspaceClient.ts";
+import { overlaysOpen, watchOverlays } from "../utils/nativeSurface.ts";
 import { PanelEmptyState } from "./ui/EmptyState";
 
 interface LocationInfo {
@@ -91,9 +92,7 @@ export function BrowserView({
 		let previous = "";
 		let checkOverlays = true;
 		let covered = false;
-		const overlays = new MutationObserver(() => {
-			checkOverlays = true;
-		});
+		let releaseOverlays = () => {};
 		const resize = () => {
 			const width = host.clientWidth,
 				height = host.clientHeight;
@@ -102,9 +101,7 @@ export function BrowserView({
 			// Use inline frames while Wingman needs to draw over the page.
 			if (surface && checkOverlays) {
 				checkOverlays = false;
-				covered = !!document.querySelector(
-					'body > [aria-live="polite"] > *, [role="dialog"], [role="menu"], [role="listbox"]',
-				);
+				covered = overlaysOpen();
 			}
 			const next = JSON.stringify(
 				width && height && !document.hidden
@@ -138,16 +135,14 @@ export function BrowserView({
 		const observer = new ResizeObserver(restart);
 		const stop = () => {
 			observer.disconnect();
-			overlays.disconnect();
+			releaseOverlays();
 			cancelAnimationFrame(animation);
 			document.removeEventListener("visibilitychange", restart);
 		};
 		ws.onopen = () => {
 			if (surface)
-				overlays.observe(document.body, {
-					childList: true,
-					subtree: true,
-					attributeFilter: ["role"],
+				releaseOverlays = watchOverlays(() => {
+					checkOverlays = true;
 				});
 			restart();
 			observer.observe(host);

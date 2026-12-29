@@ -26,6 +26,29 @@ func TestSlowSubscriberReceivesAWholeBurst(t *testing.T) {
 	}
 }
 
+func TestSubscriberThatReadsGetsEverything(t *testing.T) {
+	manager := NewManager(t.TempDir())
+	defer manager.Close()
+	const size = 8 << 20
+	session, err := manager.CreateCommand(CommandSpec{Path: "/bin/sh", Args: []string{"-c", "read go; yes 0123456789 | tr -d '\\n' | head -c 8388608"}}, DefaultCols, DefaultRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, output, cancel := session.Subscribe()
+	defer cancel()
+	if err := session.Write([]byte("\n")); err != nil {
+		t.Fatal(err)
+	}
+	received := 0
+	for chunk := range output {
+		received += len(chunk)
+		time.Sleep(time.Millisecond) // slower than the program
+	}
+	if received < size {
+		t.Fatalf("received %d of %d bytes", received, size)
+	}
+}
+
 func TestExitedSessionsAreRetainedButBounded(t *testing.T) {
 	manager := NewManager(t.TempDir())
 	defer manager.Close()

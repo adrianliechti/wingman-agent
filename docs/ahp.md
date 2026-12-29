@@ -482,6 +482,17 @@ clients. Scrollback is bounded to 256 KiB. Shell-integration markers are filtere
 without splitting UTF-8 characters. Close confirmation asks the terminal status
 route whether a foreground process runs.
 
+The web UI shows a terminal channel with the emulator of
+[adrianliechti/terminal](https://github.com/adrianliechti/terminal), which is
+written in Go. `/api/terminal` is a WebSocket with one emulator for the page: the
+page writes the channel's snapshot and `terminal/data` to it and dispatches the
+input and size that it gets as `terminal/input` and `terminal/resized`. The
+emulator keeps the scrollback, searches, and draws; the page has only
+`/api/terminal/pane.js`, from the same module. A browser shows the pictures on a
+canvas. In the desktop app the window process has the emulator at
+`/app/terminal` and draws on a native surface above the page, also for the
+terminals of another device.
+
 Workspace file operations use standard AHP `resourceList`, `resourceRead`,
 `resourceResolve`, `resourceWrite`, `resourceCopy`, `resourceMove`,
 `resourceDelete`, and `resourceMkdir`. Directory creation uses `mkdir -p`

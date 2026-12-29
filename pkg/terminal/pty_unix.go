@@ -3,6 +3,7 @@
 package terminal
 
 import (
+	"math"
 	"os"
 	"os/exec"
 	"sync/atomic"
@@ -23,12 +24,23 @@ type unixPTY struct {
 	exited atomic.Bool
 }
 
+// winsize also has the size in pixels, which programs need to show pictures.
+// Clients tell only columns and rows, so it is the one of the web UI's
+// terminals on a high-density display.
+func winsize(cols, rows int) *pty.Winsize {
+	const width, height = 15, 33
+	return &pty.Winsize{
+		Cols: uint16(cols), Rows: uint16(rows),
+		X: uint16(min(cols*width, math.MaxUint16)), Y: uint16(min(rows*height, math.MaxUint16)),
+	}
+}
+
 func startPTY(spec CommandSpec, cols, rows int) (Terminal, error) {
 	cmd := exec.Command(spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = commandEnv(spec.Env)
 
-	master, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	master, err := pty.StartWithSize(cmd, winsize(cols, rows))
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +52,7 @@ func (p *unixPTY) Read(b []byte) (int, error)  { return p.master.Read(b) }
 func (p *unixPTY) Write(b []byte) (int, error) { return p.master.Write(b) }
 
 func (p *unixPTY) Resize(cols, rows int) error {
-	return pty.Setsize(p.master, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
+	return pty.Setsize(p.master, winsize(cols, rows))
 }
 
 func (p *unixPTY) ProcessID() int {
