@@ -44,7 +44,11 @@ export const queryKeys = {
 		tree: (path: string, directory?: string) =>
 			["server", "files", "tree", path, directory] as const,
 		search: (query: string) => ["server", "files", "search", query] as const,
+		designs: ["server", "files", "designs"] as const,
+		design: (path: string) => ["server", "files", "design", path] as const,
 	},
+	/** Project scans are refreshed explicitly, never by file events or reconnects. */
+	taggedDesigns: ["tagged-designs"] as const,
 	computer: (sessionId: string) => ["server", "computer", sessionId] as const,
 	tasks: {
 		all: ["server", "tasks"] as const,

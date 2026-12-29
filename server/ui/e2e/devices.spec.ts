@@ -102,6 +102,17 @@ test("joins another device and works there", async ({ page }) => {
 	await page.unroute("**/api/devices");
 	await expect(harness).toHaveAccessibleName("Harness: Wingman on home");
 
+	// The isolated preview server listens on the other device's loopback.
+	await page
+		.getByRole("button", { name: "Open workspace", exact: true })
+		.click();
+	const views = page.getByRole("group", { name: "Open a workspace view" });
+	await expect(views.getByRole("button", { name: "Files" })).toBeVisible();
+	await expect(views.getByRole("button", { name: "Design" })).toHaveCount(0);
+	await page
+		.getByRole("button", { name: "Hide workspace", exact: true })
+		.click();
+
 	// Its folders are at home as well.
 	await page
 		.getByRole("button", { name: "Folder: Open a folder on home" })

@@ -16,6 +16,11 @@ export function workspaceFilePreviewURL(path: string): string {
 	return workspaceURL(`/${kind}?path=${encodeURIComponent(path)}`);
 }
 
+/** An empty page at the file's address that shows the HTML its canvas sends. */
+export function designPreviewURL(path: string): string {
+	return workspaceURL(`/preview?design=1&path=${encodeURIComponent(path)}`);
+}
+
 export function workspaceFileDownloadURL(path: string): string {
 	return workspaceURL(`/content?path=${encodeURIComponent(path)}`);
 }

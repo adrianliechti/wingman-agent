@@ -21,6 +21,7 @@ export interface WorkspaceTab {
 		| "terminal"
 		| "browser"
 		| "computer"
+		| "design"
 		| "task";
 	label: string;
 	path?: string;

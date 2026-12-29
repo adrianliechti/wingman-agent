@@ -54,6 +54,10 @@ import {
 export type Bootstrap = WorkspaceScope & {
 	protocol: number;
 	namespace: string;
+	/** Only this preview origin can request an artboard from the canvas. */
+	designPreview?: string;
+	/** A shared host can support preview frames but predate the file API. */
+	designFiles?: boolean;
 };
 /** What the browser keeps of a project, so that no computer reads another's. */
 export function scopeStorage({ device, workspaceId }: Bootstrap): string {

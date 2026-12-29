@@ -51,6 +51,7 @@ import {
 	Loader2,
 	SquarePen,
 	Maximize2,
+	Palette,
 	Minimize2,
 	MessageSquarePlus,
 	Monitor,
@@ -129,6 +130,7 @@ import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
 import { WorktreesDialog } from "./components/WorktreesDialog";
 import { BrowserView } from "./components/BrowserView";
+import type { DesignRequest } from "./components/design/DesignView";
 import { ComputerUseView } from "./components/ComputerUseView";
 import type { FileTreeHandle } from "./components/FileTree";
 
@@ -190,6 +192,11 @@ const FileTab = lazy(async () => {
 });
 const DiffTab = lazy(async () => {
 	return { default: (await import("./components/DiffTab")).DiffTab };
+});
+const DesignView = lazy(async () => {
+	return {
+		default: (await import("./components/design/DesignView")).DesignView,
+	};
 });
 type SessionDeleteRequest = { id: string; title: string } | null;
 const WORKSPACE_SPLIT_KEY = "wingman.workspace.width";
@@ -1227,6 +1234,35 @@ export default function App({
 			});
 		}
 	};
+	// The canvas needs a writable project and this device's preview server.
+	const canDesign = !device && !sessionFiles;
+	const showDesign = (path?: string) => {
+		const tab: WorkspaceTab = {
+			id: "design",
+			type: "design",
+			label: path?.split("/").pop() ?? "Design",
+			path,
+		};
+		setTabs((current) =>
+			current.some((item) => item.id === tab.id)
+				? current.map((item) => (item.id === tab.id ? tab : item))
+				: [...current, tab],
+		);
+		activateTab(tab);
+	};
+	const askForDesign = ({ text, files, attachment }: DesignRequest) => {
+		const { text: written, attachments } = composer.getSnapshot();
+		showSession();
+		composer.update({
+			attachments: attachments?.filter((item) => item.displayKind !== "design"),
+		});
+		setComposerSeed({
+			text: [written.trim(), text].filter(Boolean).join("\n"),
+			files,
+			attachments: [attachment],
+			nonce: Date.now(),
+		});
+	};
 	const openBrowser = async () => {
 		if (browserOff) return;
 		if (device) {
@@ -1369,6 +1405,19 @@ export default function App({
 						label: "Computer",
 						icon: Monitor,
 						run: () => void openComputer(),
+					},
+				]
+			: []),
+		...(canDesign
+			? [
+					{
+						label: "Design",
+						icon: Palette,
+						run: () => {
+							const open = tabs.find((tab) => tab.type === "design");
+							if (open) activateTab(open);
+							else showDesign();
+						},
 					},
 				]
 			: []),
@@ -1778,6 +1827,24 @@ export default function App({
 							),
 						)
 					}
+				/>
+			);
+		}
+		if (tab.type === "design") {
+			if (!canDesign)
+				return (
+					<PanelEmptyState
+						icon={Palette}
+						title="Design needs a local project"
+					/>
+				);
+			return (
+				<DesignView
+					visible={workspaceOpen}
+					path={tab.path}
+					onPath={showDesign}
+					onAsk={askForDesign}
+					onOpenFile={openFile}
 				/>
 			);
 		}

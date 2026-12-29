@@ -5,6 +5,7 @@ import { loseFirstInputReceipt } from "./ahpFaults.ts";
 import { mockGit } from "./gitFixture.ts";
 import { ahpFixture, mockResource, waitResource } from "./ahpFixture.ts";
 import { canonicalChatURI, emptySession } from "../src/state/sessionStore.ts";
+import { readArtboard } from "../src/state/designSource.ts";
 import type {
 	ChatEntry,
 	PendingPrompt,
@@ -27,7 +28,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // These tests share one Go host, even in separate browser contexts.
@@ -4047,6 +4048,7 @@ test("a session opens a resizable workspace, enters fullscreen, and restores its
 		/^Terminal/,
 		/^Browser/,
 		/^Computer/,
+		/^Design/,
 		/^Background tasks/,
 	];
 	await expect(choices.getByRole("button")).toHaveText(viewOrder);
@@ -8971,4 +8973,863 @@ test("standalone line prompts persist, support multiple comments and remove clea
 	await expect(
 		page.locator('[data-entry-id^="user:"] [data-line-card]'),
 	).toHaveCount(1);
+});
+
+test("the design canvas edits artboards on disk and stages comments", async ({
+	page,
+}) => {
+	const folder = join(process.env.E2E_WORKSPACE!, "designs/untitled");
+	const source = () => readFile(join(folder, "desktop.html"), "utf8");
+	await composer(page);
+	const menu = await openWorkspaceMenuViews(page);
+	await menu.getByRole("menuitem", { name: "Design", exact: true }).click();
+	await page.getByRole("button", { name: "Desktop", exact: true }).click();
+	await expect(
+		page.locator("[data-chat-composer]").getByText("designs/untitled"),
+	).toBeVisible();
+
+	const artboard = page.locator('[data-artboard="desktop"]');
+	await expect(artboard.locator("iframe")).toHaveAttribute(
+		"sandbox",
+		"allow-scripts allow-same-origin",
+	);
+	const heading = artboard
+		.locator("iframe")
+		.contentFrame()
+		.getByRole("heading");
+	const surface = artboard.locator("[data-design-surface]");
+	const clickHeading = async (action: "click" | "dblclick") => {
+		const box = (await heading.boundingBox())!;
+		await page.mouse[action](box.x + 20, box.y + box.height / 2);
+	};
+	await expect(heading).toHaveText("Heading");
+	await clickHeading("click");
+	await expect(surface.locator('[data-design-selection="h1"]')).toBeVisible();
+	const size = page.getByRole("textbox", { name: "Font size" });
+	await size.fill("90");
+	await size.press("Enter");
+	await expect.poll(source).toContain('<h1 style="font-size: 90px">Heading');
+
+	await clickHeading("dblclick");
+	await expect(heading).toBeFocused();
+	await page.keyboard.type("Beans & bread");
+	await page.keyboard.press("Enter");
+	await expect.poll(source).toContain(">Beans &amp; bread</h1>");
+	await page.keyboard.press("ControlOrMeta+z");
+	await expect.poll(source).toContain(">Heading</h1>");
+
+	await page.keyboard.press("Escape");
+	await page.getByRole("button", { name: "Controls and properties" }).click();
+	await page.getByRole("slider", { name: /Corners/ }).fill("28");
+	await expect
+		.poll(() => readFile(join(folder, "tokens.css"), "utf8"))
+		.toContain("--radius: 28px;");
+
+	await writeFile(
+		join(folder, "desktop.html"),
+		(await source()).replace(">Heading<", ">Changed by the agent<"),
+	);
+	await expect(heading).toHaveText("Changed by the agent");
+	await page.keyboard.press("c");
+	await clickHeading("click");
+	await page
+		.getByRole("textbox", { name: "Tell Wingman what to change" })
+		.fill("Use a warmer tone");
+	await page.keyboard.press("Enter");
+	const line = (await source())
+		.split("\n")
+		.findIndex((text) => text.includes("<h1"));
+	await expect(
+		page.locator("[data-chat-composer] [data-line-card]"),
+	).toContainText(`desktop.html:${line + 1}`);
+	await expect(artboard.locator("[data-design-pin]")).toBeVisible();
+});
+
+test("importing a CSV starts a data design", async ({ page }) => {
+	const chat = await composer(page);
+	const menu = await openWorkspaceMenuViews(page);
+	await menu.getByRole("menuitem", { name: "Design", exact: true }).click();
+	await page.getByRole("button", { name: "Data", exact: true }).click();
+	await page.getByLabel("Import data").setInputFiles({
+		name: "Orders 2026.csv",
+		mimeType: "text/csv",
+		buffer: Buffer.from("month,orders\n2026-01,3\n"),
+	});
+	await expect(chat).toHaveValue(
+		"Build a dashboard from data/orders-2026.csv.",
+	);
+	expect(
+		await readFile(
+			join(
+				process.env.E2E_WORKSPACE!,
+				"designs/dashboard/data/orders-2026.csv",
+			),
+			"utf8",
+		),
+	).toBe("month,orders\n2026-01,3\n");
+});
+
+test("design data imports preserve existing files and colliding names", async ({
+	page,
+}) => {
+	const { source } = await openDesign(page, "imports", {
+		"panel.html": "<h1>Report</h1>",
+		"data/orders-2026.csv": "original",
+	});
+	await page.getByLabel("Import data").setInputFiles(
+		["Orders 2026.csv", "orders-2026.csv"].map((name, index) => ({
+			name,
+			mimeType: "text/csv",
+			buffer: Buffer.from("import " + index),
+		})),
+	);
+	await page.getByRole("button", { name: "Controls and properties" }).click();
+	const panel = page.getByRole("complementary", { name: "Properties" });
+	await expect(
+		panel.getByRole("button", { name: /orders-2026.*\.csv/ }),
+	).toHaveCount(3);
+	expect(await source("data/orders-2026.csv")).toBe("original");
+	expect(await source("data/orders-2026 copy.csv")).toBe("import 0");
+	expect(await source("data/orders-2026 copy 2.csv")).toBe("import 1");
+});
+
+async function openDesign(
+	page: Page,
+	name: string,
+	files: Record<string, string>,
+) {
+	const folder = join(process.env.E2E_WORKSPACE!, "designs", name);
+	for (const [file, content] of Object.entries(files)) {
+		await mkdir(dirname(join(folder, file)), { recursive: true });
+		await writeFile(join(folder, file), content);
+	}
+	const chat = await composer(page);
+	const menu = await openWorkspaceMenuViews(page);
+	await menu.getByRole("menuitem", { name: "Design", exact: true }).click();
+	await page.getByRole("button", { name, exact: true }).click();
+	const content = (board: string) =>
+		// A refresh keeps the outgoing frame visible while the next one loads.
+		page.locator(`[data-artboard="${board}"] iframe`).last().contentFrame();
+	const at = async (
+		target: Locator,
+		action: "click" | "dblclick" = "click",
+	) => {
+		const box = (await target.boundingBox())!;
+		await page.mouse[action](box.x + 8, box.y + 8);
+	};
+	return {
+		chat,
+		content,
+		at,
+		source: (file: string) => readFile(join(folder, file), "utf8"),
+		write: (file: string, text: string) => writeFile(join(folder, file), text),
+	};
+}
+
+test("design updates replace the visible starter even when an older desktop host is shared", async ({
+	page,
+}) => {
+	// A busy host can outlive the window that started it. Old hosts return
+	// the saved page for /preview, so waiting for a layout message hangs.
+	await page.route(/\/api\/workspace(?:\?.*)?$/, async (route) => {
+		const response = await route.fetch();
+		const workspace = await response.json();
+		delete workspace.designPreview;
+		delete workspace.designFiles;
+		await route.fulfill({ response, json: workspace });
+	});
+	await page.route("**/preview?**", (route) => {
+		const url = new URL(route.request().url());
+		url.searchParams.delete("design");
+		return route.continue({ url: url.href });
+	});
+	const document = (title: string, text: string) =>
+		`<!doctype html><html><head><title>${title}</title><meta name="artboard" content="width=816, height=1056"><link rel="stylesheet" href="tokens.css"></head><body><main><h1>${text}</h1></main></body></html>`;
+	const { content, source, write } = await openDesign(page, "event-flyer", {
+		"letter.html": document("Letter", "Heading"),
+		"tokens.css": "body { background: white }",
+	});
+	const heading = content("letter").getByRole("heading");
+	await expect(heading).toBeVisible();
+	await expect(heading).toHaveText("Heading");
+	await page.getByRole("button", { name: "Layers", exact: true }).click();
+	await Promise.all([
+		write("letter.html", document("Invitation", "Happy New Year")),
+		write("tokens.css", "body { background: #17102b; color: white }"),
+	]);
+	const layer = page.getByRole("treeitem", { name: "Happy New Year" });
+	await expect(layer).toBeVisible();
+	await expect(heading).toHaveText("Happy New Year");
+	await expect(heading).toBeVisible();
+	const frames = page.locator('[data-artboard="letter"] iframe');
+	await expect(frames).toHaveCount(1);
+	await expect(frames).toHaveAttribute("sandbox", "allow-scripts");
+	await expect(content("letter").locator("body")).toHaveCSS(
+		"background-color",
+		"rgb(23, 16, 43)",
+	);
+	await layer.press("Enter");
+	await expect(layer).toHaveAttribute("aria-selected", "true");
+	await layer.press("Enter");
+	await expect(heading).toBeFocused();
+	await page.keyboard.type("Welcome");
+	await page.keyboard.press("Enter");
+	await expect.poll(() => source("letter.html")).toContain("<h1>Welcome</h1>");
+	await write("tokens.css", "body { background: #204060; color: white }");
+	await expect(content("letter").locator("body")).toHaveCSS(
+		"background-color",
+		"rgb(32, 64, 96)",
+	);
+	await expect(heading).toBeVisible();
+	await expect(heading).toHaveText("Welcome");
+	await expect(frames).toHaveCount(1);
+	await page.getByRole("button", { name: "Present Invitation" }).click();
+	await expect(
+		page
+			.locator('iframe[title="Invitation"]')
+			.contentFrame()
+			.getByRole("heading"),
+	).toHaveText("Welcome");
+});
+
+test("design titles remain clickable when a nested layer is selected", async ({
+	page,
+}) => {
+	const { content, source, at } = await openDesign(page, "styled-title", {
+		"letter.html":
+			'<title>Flyer</title><meta name="artboard" content="width=816, height=1056"><style>h1{font-size:49px;margin:150px 60px;text-align:center}span{display:block;font-size:160px}</style><h1>Hello <span>2027!</span></h1>',
+		"bad.html": "\u0000binary",
+	});
+	await expect(
+		page.getByText(/Could not open as text.*bad\.html/),
+	).toBeVisible();
+	await expect(page.locator("[data-artboard]")).toHaveCount(1);
+	await page.getByRole("button", { name: "Layers", exact: true }).click();
+	const heading = content("letter").getByRole("heading");
+	await expect(heading).toBeVisible();
+	const year = page.getByRole("treeitem", { name: "2027!" });
+	await year.click();
+	await expect(year).toHaveAttribute("aria-selected", "true");
+	await page.getByRole("button", { name: "Edit text", exact: true }).click();
+	await expect(heading.locator("span")).toBeFocused();
+	await page.keyboard.type("2028!");
+	await page.keyboard.press("Enter");
+	await expect
+		.poll(() => source("letter.html"))
+		.toContain("<h1>Hello <span>2028!</span></h1>");
+	await page.getByRole("button", { name: "Edit text", exact: true }).click();
+	await expect(heading.locator("span")).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(page.locator('[data-design-selection="span"]')).toBeVisible();
+	const box = (await heading.boundingBox())!;
+	await page.mouse.dblclick(box.x + box.width / 2, box.y + 8);
+	await expect(heading).toBeFocused();
+	await page.keyboard.type("Welcome");
+	await page.keyboard.press("Enter");
+	await expect
+		.poll(() => source("letter.html"))
+		.toContain("<h1>Welcome <span>2028!</span></h1>");
+	await expect(page.locator('[data-design-selection="h1"]')).toBeVisible();
+	await at(heading.locator("span"));
+	await expect(page.getByRole("treeitem", { name: "2028!" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	expect(await source("bad.html")).toBe("\u0000binary");
+});
+
+test("the design canvas edits headings with markup and leaves data to scripts", async ({
+	page,
+}) => {
+	const { content, at, source, write } = await openDesign(page, "report", {
+		"data/sales.csv": "month,sales\n1,120\n",
+		"overview.html": `<!doctype html>
+<html><head><title>Overview</title>
+<meta name="artboard" content="width=600, height=400"></head>
+<body>
+<h1>Good<br>things <em>today</em></h1>
+<p>Total <b id="total"></b></p>
+<div id="rows"></div>
+<script>
+fetch("data/sales.csv").then((response) => response.text()).then((text) => {
+	document.querySelector("#total").textContent = text.split(",").at(-1).trim();
+	document.querySelector("#rows").innerHTML = '<div style="height: 700px">Rows</div>';
+});
+</script>
+</body></html>`,
+	});
+	const overview = content("overview");
+	await expect(overview.getByText("120")).toBeVisible();
+	// The artboard grows with what the script draws.
+	await expect
+		.poll(async () =>
+			page
+				.locator('[data-artboard="overview"]')
+				.evaluate((element) => (element as HTMLElement).offsetHeight),
+		)
+		.toBeGreaterThan(700);
+
+	const heading = overview.getByRole("heading");
+	await at(heading, "dblclick");
+	await expect(heading).toBeFocused();
+	// Collapse the initial selection at the end in both WebKit and Chromium.
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.type("!");
+	await page.keyboard.press("Enter");
+	const canvas = page.locator("[data-design-canvas]");
+	await page.getByRole("button", { name: "Present", exact: true }).focus();
+	await page.keyboard.press("Tab");
+	await canvas.focus();
+	expect(await canvas.evaluate((el) => el.matches(":focus-visible"))).toBe(
+		true,
+	);
+	await expect(canvas).toHaveCSS("outline-style", "none");
+	const saved = async () =>
+		/<h1>(.*)<\/h1>/.exec(await source("overview.html"))![1];
+	await expect.poll(saved).toContain("!");
+	expect((await saved()).replace("!", "")).toBe(
+		"Good<br>things <em>today</em>",
+	);
+
+	await at(overview.getByText("120"), "dblclick");
+	await expect(
+		page.getByText("The page fills in this text itself."),
+	).toBeVisible();
+	expect(await source("overview.html")).toContain('<b id="total"></b>');
+
+	// Another element of the same kind now has the selected element's id.
+	await at(heading);
+	await expect(page.locator("[data-design-selection]")).toBeVisible();
+	await write(
+		"overview.html",
+		(await source("overview.html")).replace("<h1>", "<h1>New</h1><h1>"),
+	);
+	await expect(overview.getByRole("heading", { name: "New" })).toBeVisible();
+	await expect(page.locator("[data-design-selection]")).toHaveCount(0);
+});
+
+test("the design canvas reports broken pages and accepts images", async ({
+	page,
+}) => {
+	const { chat, content, source } = await openDesign(page, "problems", {
+		"01-broken.html": `<title>Broken</title><meta name="artboard" content="width=600, height=400"><p style="width: 900px">Wide</p><script>missing()</script>`,
+		"02-fine.html": `<title>Fine</title><meta name="artboard" content="width=600, height=400"><a href="#">Link</a>`,
+	});
+	const problems = page.getByRole("button", { name: "Problems in Broken" });
+	await expect(problems).toHaveAttribute(
+		"title",
+		/missing is not defined|Can't find variable: missing/,
+	);
+	await expect(problems).toHaveAttribute("title", /wider than the artboard/);
+	await expect(
+		page.getByRole("button", { name: "Problems in Fine" }),
+	).toHaveCount(0);
+	await problems.click();
+	await expect(chat).toHaveValue(/^Fix these problems in 01-broken\.html:/);
+
+	await page.locator('[data-artboard="02-fine"]').evaluate((element) => {
+		const bytes = Uint8Array.from(
+			atob(
+				"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+			),
+			(character) => character.charCodeAt(0),
+		);
+		const dataTransfer = new DataTransfer();
+		dataTransfer.items.add(
+			new File([bytes], "My Photo.png", { type: "image/png" }),
+		);
+		const { x, y } = element.getBoundingClientRect();
+		element.dispatchEvent(
+			new DragEvent("drop", {
+				bubbles: true,
+				cancelable: true,
+				clientX: x + 30,
+				clientY: y + 30,
+				dataTransfer,
+			}),
+		);
+	});
+	await expect
+		.poll(() => source("02-fine.html"))
+		.toContain('<img src="images/my-photo.png"');
+	await expect
+		.poll(() =>
+			content("02-fine")
+				.locator("img")
+				.evaluate((image) => (image as HTMLImageElement).naturalWidth),
+		)
+		.toBe(1);
+
+	await page
+		.locator('[data-artboard="02-fine"]')
+		.getByText("Fine", { exact: true })
+		.dblclick();
+	const name = page.getByRole("textbox", { name: "Artboard name" });
+	await expect(name).toBeFocused();
+	await name.fill("Better");
+	await name.press("Enter");
+	await expect(name).toHaveCount(0);
+	await expect
+		.poll(() => source("02-fine.html"))
+		.toContain("<title>Better</title>");
+
+	// The arrow keys still turn pages after a click into the page.
+	await page.getByRole("button", { name: "Present Better" }).click();
+	const presented = page.locator('iframe[title="Better"]').contentFrame();
+	await presented.getByRole("link", { name: "Link" }).click();
+	await page.keyboard.press("ArrowLeft");
+	await expect(page.locator('iframe[title="Broken"]')).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.locator("[data-design-canvas]")).toBeVisible();
+});
+
+test("design review stages a request with the chosen artboard and preserves the draft", async ({
+	page,
+}) => {
+	const original = "<title>Checkout</title><main>Confirm order</main>";
+	const { chat, source } = await openDesign(page, "review", {
+		"01-list.html": "<title>Cart</title><main>Items</main>",
+		"02-detail.htm": original,
+	});
+	await chat.fill("Pay attention to keyboard navigation.");
+	await page.getByRole("button", { name: "Checkout actions" }).click();
+	await page.getByRole("menuitem", { name: "Review artboard" }).click();
+	await expect(chat).toHaveValue(
+		/^Pay attention to keyboard navigation\.\nReview "Checkout".*Leave files unchanged\.$/,
+	);
+	const draft = page.locator("[data-chat-composer]");
+	await expect(draft).toContainText("02-detail.htm");
+	await expect(draft).toContainText("designs/review");
+	expect(await source("02-detail.htm")).toBe(original);
+});
+
+test("design text edits keep line breaks and respect an intervening agent edit", async ({
+	page,
+}) => {
+	const { content, at, source, write } = await openDesign(page, "revisions", {
+		"page.html": "<h1>Original</h1>",
+	});
+	const heading = content("page").getByRole("heading");
+	await expect(heading).toHaveText("Original");
+	await at(heading, "dblclick");
+	await expect(heading).toBeFocused();
+	await page.keyboard.type("A & B");
+	await page.keyboard.press("Shift+Enter");
+	await page.keyboard.type("Next");
+	await page.keyboard.press("Enter");
+	await expect.poll(() => source("page.html")).toContain("A &amp; B<br>Next");
+	await expect(heading).toHaveText("A & BNext");
+	await at(heading, "dblclick");
+	await expect(heading).toBeFocused();
+	await page.keyboard.type("Unsaved draft");
+	await write("page.html", "<title>Updated</title><h1>Agent edit</h1>");
+	await expect(
+		page.getByRole("button", { name: "Present Updated" }),
+	).toBeVisible();
+	await page.keyboard.press("Enter");
+	await expect(heading).toHaveText("Agent edit");
+	await expect(page.locator("[data-design-surface]")).toBeVisible();
+	await expect(
+		page.getByText(/just changed, so your edit was not saved/),
+	).toBeVisible();
+	expect(await source("page.html")).toBe(
+		"<title>Updated</title><h1>Agent edit</h1>",
+	);
+});
+
+test("design rename and delete preserve intervening edits", async ({
+	page,
+}) => {
+	const { source, write } = await openDesign(page, "edit-conflict", {
+		"page.html": "<title>Original</title><h1>Before</h1>",
+	});
+	await page.getByRole("button", { name: "Original actions" }).click();
+	await page.getByRole("menuitem", { name: "Rename" }).click();
+	const name = page.getByRole("textbox", { name: "Artboard name" });
+	await name.fill("User title");
+	const edited = "<title>New title</title><h1>After</h1>";
+	await write("page.html", edited);
+	await expect(
+		page.getByRole("button", { name: "New title actions" }),
+	).toBeVisible();
+	await name.press("Enter");
+	await expect(
+		page.getByText(/just changed, so your edit was not saved/),
+	).toBeVisible();
+	expect(await source("page.html")).toBe(edited);
+
+	const openDelete = async () => {
+		await page.getByRole("button", { name: "New title actions" }).click();
+		await page.getByRole("menuitem", { name: /Delete/ }).click();
+		return page
+			.getByRole("dialog", { name: "Delete artboard?" })
+			.getByRole("button", { name: "Delete" });
+	};
+	const confirm = await openDelete();
+	const latest = edited + "<p>New paragraph</p>";
+	await write("page.html", latest);
+	await confirm.click();
+	await expect(page.getByText(/artboard was not deleted/)).toBeVisible();
+	expect(await source("page.html")).toBe(latest);
+	await expect(
+		page
+			.locator("[data-artboard] iframe")
+			.last()
+			.contentFrame()
+			.getByText("New paragraph"),
+	).toBeVisible();
+	await (await openDelete()).click();
+	await expect(page.getByText("Nothing here yet")).toBeVisible();
+	await expect(source("page.html")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("design movement, undo and duplicate keep artboards separate and in view", async ({
+	page,
+}) => {
+	const artboard = (title: string) =>
+		`<title>${title}</title><meta name="artboard" content="width=440, height=300"><h1>${title}</h1>`;
+	const { content, source, at } = await openDesign(page, "positions", {
+		"first.html": artboard("First"),
+		"second.html": artboard("Second"),
+	});
+	const info = async (name: string) =>
+		readArtboard(await source(name + ".html"), name);
+	await expect(content("first").getByRole("heading")).toBeVisible();
+	await at(content("first").getByRole("heading"), "dblclick");
+	await expect(content("first").getByRole("heading")).toBeFocused();
+	await page.keyboard.type("Edited");
+	await page.keyboard.press("Enter");
+	await expect.poll(() => source("first.html")).toContain("<h1>Edited</h1>");
+	const name = page.getByRole("button", {
+		name: "Select First, artboard 1 of 2",
+	});
+	const box = (await name.boundingBox())!;
+	await page.mouse.move(box.x + 20, box.y + 15);
+	await page.mouse.down();
+	await page.mouse.move(box.x - 60, box.y - 45, { steps: 5 });
+	await page.mouse.up();
+	await expect.poll(async () => (await info("first")).x).toBeLessThan(0);
+	await expect.poll(async () => (await info("second")).x).toBe(560);
+	const canvas = page.locator("[data-pan-zoom-preview]");
+	await page.getByRole("button", { name: "Fit to view" }).click();
+	const first = page.locator('[data-artboard="first"]');
+	await expect
+		.poll(async () => (await first.boundingBox())!.x)
+		.toBeGreaterThan((await canvas.boundingBox())!.x);
+	const root = page.locator("[data-design-canvas]");
+	await root.press("ControlOrMeta+z");
+	await expect.poll(async () => (await info("first")).x).toBe(0);
+	await root.press("ControlOrMeta+Shift+z");
+	await expect.poll(async () => (await info("first")).x).toBeLessThan(0);
+	await root.press("ControlOrMeta+z");
+	await expect.poll(async () => (await info("first")).x).toBe(0);
+	await root.press("ControlOrMeta+z");
+	await expect.poll(() => source("first.html")).toContain("<h1>First</h1>");
+	expect((await info("first")).x).toBe(0);
+	await page.getByRole("button", { name: "First actions" }).click();
+	await page.getByRole("menuitem", { name: "Duplicate" }).click();
+	await expect(content("first-2").getByRole("heading")).toHaveText("First");
+	expect((await info("first-2")).x).toBeGreaterThanOrEqual(560 + 440);
+});
+
+test("design layers select nested elements and keep the active artboard for export", async ({
+	page,
+}) => {
+	const { content, source } = await openDesign(page, "layers-demo", {
+		"01-overview.html":
+			'<title>Overview</title><meta name="artboard" content="width=480, height=340"><h1>Overview</h1>',
+		"02-detail.html":
+			'<title>Detail</title><meta name="artboard" content="width=480, height=340"><style>body{font: 20px/1.4 system-ui;margin:48px}h1{font-weight:500}button{font:inherit;color:white;background:#1545a8;border:0;border-radius:6px;padding:6px 16px}</style><main aria-label="Content"><h1>Order history</h1><button>See orders</button><p>Member status</p></main>',
+	});
+	const heading = content("02-detail").getByRole("heading");
+	await expect(heading).toHaveText("Order history");
+	const title = page.getByRole("button", {
+		name: "Select Detail, artboard 2 of 2",
+	});
+	const overview = (await heading.boundingBox())!;
+	await title.press("Enter");
+	const layers = page.getByRole("tree", { name: "Layers" });
+	const parent = layers.getByRole("treeitem", { name: "Content" });
+	await expect(parent).toBeFocused();
+	const result = await new AxeBuilder({ page })
+		.include('[aria-label="Artboard layers"]')
+		.withTags(["wcag2a", "wcag2aa"])
+		.analyze();
+	expect(result.violations).toEqual([]);
+	await expect
+		.poll(async () => (await heading.boundingBox())!.width)
+		.toBeGreaterThan(overview.width);
+	await parent.press("ArrowLeft");
+	await expect(layers.getByRole("treeitem")).toHaveCount(1);
+	await parent.press("ArrowRight");
+	await parent.press("ArrowDown");
+	const item = layers.getByRole("treeitem", { name: "Order history" });
+	await expect(item).toBeFocused();
+	await item.press("Enter");
+	await expect(item).toHaveAttribute("aria-selected", "true");
+	await expect(page.locator('[data-design-selection="h1"]')).toBeVisible();
+	await page.screenshot({ path: test.info().outputPath("design-layers.png") });
+	await item.press("Enter");
+	await expect(heading).toBeFocused();
+	await page.keyboard.type("Saved orders");
+	await page.keyboard.press("Enter");
+	await expect
+		.poll(() => source("02-detail.html"))
+		.toContain("<h1>Saved orders</h1>");
+	const button = layers.getByRole("treeitem", { name: "See orders" });
+	await button.click();
+	await expect(button).toHaveAttribute("aria-selected", "true");
+	await button.press("c");
+	const comment = page.getByRole("textbox", {
+		name: "Tell Wingman what to change",
+	});
+	await comment.fill("Use a clearer action");
+	await comment.press("Enter");
+	const card = page.locator("[data-chat-composer] [data-line-card]");
+	await card.locator("summary").click();
+	await expect(card.locator("pre")).toHaveText("<button>See orders</button>");
+	await expect(card).toContainText("Detail · <button> at");
+	await page.getByRole("button", { name: "Export", exact: true }).click();
+	const downloading = page.waitForEvent("download");
+	await page.getByRole("menuitem", { name: /^Download HTML/ }).click();
+	expect((await downloading).suggestedFilename()).toBe("02-detail.html");
+	await page.getByRole("button", { name: "Present", exact: true }).click();
+	await expect(
+		page.locator('iframe[title="Detail"]').contentFrame().getByRole("heading"),
+	).toHaveText("Saved orders");
+});
+
+test("exported designs work without their folder", async ({
+	page,
+	context,
+}) => {
+	await context.addInitScript(() => {
+		window.print = () => {};
+	});
+	const { content, write } = await openDesign(page, "shareable", {
+		"tokens.css": '@import "./theme/colors.css";',
+		"theme/colors.css": ":root { --accent: rgb(1, 2, 3); }",
+		"data/sales.csv": "month,sales\n1,120\n",
+		"data/internal.csv": "other dashboard data",
+		"notes.md": "unpublished notes",
+		"sales.js": `fetch("data/sales.csv").then((response) => response.text()).then((text) => {
+	document.querySelector("#total").textContent = "Total " + text.split(",").at(-1).trim();
+});`,
+		"01-sales.html": `<!doctype html><html><head><title>Sales</title><meta name="artboard" content="width=600, height=400"><link rel="stylesheet" href="tokens.css"><script src="sales.js" defer></script></head><body><p id="total" style="color: var(--accent)">Loading</p></body></html>`,
+	});
+	await expect(content("01-sales").getByText("Total 120")).toBeVisible();
+
+	const menu = page.getByRole("button", { name: "Export" });
+	await menu.click();
+	const download = page.waitForEvent("download");
+	await page.getByRole("menuitem", { name: /^Download HTML/ }).click();
+	const shared = await context.newPage();
+	const file = join(process.env.E2E_WORKSPACE!, "shared-design.html");
+	await (await download).saveAs(file);
+	const bytes = await readFile(file, "utf8");
+	expect(bytes).not.toContain("other dashboard data");
+	expect(bytes).not.toContain("unpublished notes");
+	await shared.goto(pathToFileURL(file).href);
+	const total = shared.getByText("Total 120");
+	await expect(total).toBeVisible();
+	await expect(total).toHaveCSS("color", "rgb(1, 2, 3)");
+	await shared.close();
+
+	await menu.click();
+	await page.getByRole("menuitem", { name: /^Print or save as PDF/ }).click();
+	const printed = page
+		.locator('iframe[aria-hidden="true"]')
+		.contentFrame()
+		.locator("iframe")
+		.contentFrame();
+	await expect(printed.locator("#total")).toHaveText("Total 120");
+
+	await write(
+		"sales.js",
+		'document.querySelector("#total").textContent = "New script";',
+	);
+	await expect(content("01-sales").getByText("New script")).toBeVisible();
+});
+
+test("designs are found by their tag without delaying the start screen", async ({
+	page,
+}) => {
+	const workspace = process.env.E2E_WORKSPACE!;
+	const tagged = (title: string) =>
+		`<!doctype html><html><head><title>${title}</title><meta\n  name="artboard"\n  content="width=600, height=400"\n><link rel="stylesheet" href="mock.css"></head><body><h1>${title}</h1></body></html>`;
+	for (const [file, content] of Object.entries({
+		"designs/old-logos/logo.png": "png",
+		"docs/mockups/checkout.html": tagged("Checkout mockup"),
+		"docs/mockups/mock.css": "h1 { color: rgb(1, 2, 3); }",
+		"docs/mockups/notes.html": "<title>Notes</title><p>Ordinary page</p>",
+		"docs/mockups/unrelated.txt": "text",
+		"docs/plain/index.html": "<title>Plain</title><p>No tag</p>",
+		"docs/forms/index.html": '<form><input name="artboard"></form>',
+		"docs/samples/sample.html": '<!-- <meta name="artboard"> -->',
+		"docs/scripts/preview.html":
+			"<script>const tag = '<meta name=\"artboard\">'</script>",
+		"node_modules/kit/demo/page.html": tagged("Package demo"),
+	})) {
+		await mkdir(dirname(join(workspace, file)), { recursive: true });
+		await writeFile(join(workspace, file), content);
+	}
+	let release = () => {};
+	const held = new Promise<void>((resolve) => (release = resolve));
+	let scans = 0;
+	await page.route("**/api/workspace/artboards", async (route) => {
+		scans++;
+		await held;
+		await route.continue();
+	});
+	const { content } = await openDesign(page, "found-at-once", {
+		"page.html": "<title>Untagged</title><h1>Untagged</h1>",
+	});
+	// Opened while the search was still waiting.
+	await expect(content("page").getByRole("heading")).toHaveText("Untagged");
+	expect(scans).toBe(1);
+
+	await page.getByRole("button", { name: "found-at-once" }).last().click();
+	await page.getByRole("menuitem", { name: "All designs" }).click();
+	const start = page.getByRole("button", { name: "mockups docs" });
+	await expect(
+		page.getByRole("button", { name: "found-at-once", exact: true }),
+	).toBeVisible();
+	await expect(start).toHaveCount(0);
+	await expect.poll(() => scans).toBe(2);
+	release();
+	await expect(start).toBeVisible();
+	for (const name of [
+		/old-logos/,
+		/^plain/,
+		/^demo/,
+		/^forms docs/,
+		/^samples docs/,
+		/^scripts docs/,
+	])
+		await expect(page.getByRole("button", { name })).toHaveCount(0);
+
+	await start.click();
+	const heading = content("checkout").getByRole("heading");
+	await expect(heading).toHaveCSS("color", "rgb(1, 2, 3)");
+	await expect(page.locator("[data-artboard]")).toHaveCount(1);
+	await writeFile(
+		join(workspace, "docs/mockups/mock.css"),
+		"h1 { color: rgb(4, 5, 6); }",
+	);
+	await expect(heading).toHaveCSS("color", "rgb(4, 5, 6)");
+	await page.getByRole("button", { name: "mockups", exact: true }).click();
+	await expect(
+		page.getByRole("menuitem", { name: "All designs" }),
+	).toBeVisible();
+	await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
+	await page.getByRole("menuitem", { name: "All designs" }).click();
+	await expect(start).toBeVisible();
+	expect(scans).toBe(2);
+	await writeFile(join(workspace, "docs/mockups/checkout.html"), "<p>Done</p>");
+	await page.getByRole("button", { name: "Refresh designs" }).click();
+	await expect(start).toHaveCount(0);
+	expect(scans).toBe(3);
+});
+
+test("Design scans only while open and checks unchanged files without reading them", async ({
+	page,
+}) => {
+	const folder = join(process.env.E2E_WORKSPACE!, "guide", "examples");
+	await mkdir(folder, { recursive: true });
+	const board = '<META NAME="Artboard"><h1>Example</h1>';
+	await writeFile(join(folder, "article.HTM"), board);
+	await writeFile(join(folder, "other.html"), "<h1>Other</h1>");
+	await writeFile(join(folder, "article-2.html"), "Existing page");
+	const reads: string[] = [];
+	page.on("websocket", (socket) => {
+		if (!/\/ahp\?/.test(socket.url())) return;
+		socket.on("framesent", ({ payload }) => {
+			const { method, params } = JSON.parse(payload.toString());
+			if (
+				["resourceRead", "resourceResolve"].includes(method) &&
+				params.uri.includes("/guide/examples/")
+			)
+				reads.push(method + " " + params.uri.split("/").pop());
+		});
+	});
+	let scans = 0,
+		checks = 0,
+		searches = 0;
+	page.on("request", (request) => {
+		const path = new URL(request.url()).pathname;
+		if (path === "/api/workspace/artboards") scans++;
+		if (path === "/api/workspace/design-files") checks++;
+		if (path === "/api/workspace/search") searches++;
+	});
+	await page.clock.install();
+	await composer(page);
+	await openWorkspace(page);
+	expect(scans).toBe(0);
+	await openView(page, "Design");
+	const examples = page.getByRole("button", { name: "examples guide" });
+	await expect(examples).toBeVisible();
+	await page.clock.fastForward(61_000);
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await openWorkspace(page);
+	await expect(examples).toBeVisible();
+	await examples.click();
+	await expect(
+		page.locator("[data-artboard] iframe").contentFrame().getByRole("heading"),
+	).toHaveText("Example");
+	await page.clock.fastForward(2_000);
+	await expect.poll(() => checks).toBeGreaterThan(1);
+	expect(reads).toEqual([
+		"resourceResolve article.HTM",
+		"resourceRead article.HTM",
+	]);
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	const hidden = checks;
+	await writeFile(join(folder, "other.html"), board);
+	await page.clock.fastForward(61_000);
+	expect(checks).toBe(hidden);
+	await openWorkspace(page);
+	await expect(page.locator("[data-artboard]")).toHaveCount(2);
+	await page.getByRole("button", { name: "article actions" }).click();
+	await page.getByRole("menuitem", { name: "Duplicate" }).click();
+	await expect(page.locator('[data-artboard="article-3"]')).toBeVisible();
+	expect(await readFile(join(folder, "article-2.html"), "utf8")).toBe(
+		"Existing page",
+	);
+	expect(scans).toBe(1);
+	expect(searches).toBe(0);
+});
+
+test("design slides copy project tokens and present in file order", async ({
+	page,
+}) => {
+	const workspace = process.env.E2E_WORKSPACE!;
+	const system = join(workspace, "designs/design-system");
+	const slides = join(workspace, "designs/slides");
+	const tokens = ":root { --text: #305070; }";
+	await mkdir(system, { recursive: true });
+	await writeFile(join(system, "tokens.css"), tokens);
+	await writeFile(join(workspace, "DESIGN.md"), "Use the project colors.");
+	await composer(page);
+	await openView(page, "Design");
+	await expect(
+		page.getByRole("button", { name: "Design system", exact: true }),
+	).toBeVisible();
+	await page.getByRole("button", { name: "Slides", exact: true }).click();
+	await page.getByRole("button", { name: "Widescreen" }).click();
+	const first = page.locator('[data-artboard="01-slide"] iframe').last();
+	await expect(first.contentFrame().getByRole("heading")).toHaveCSS(
+		"color",
+		"rgb(48, 80, 112)",
+	);
+	expect(await readFile(join(slides, "tokens.css"), "utf8")).toBe(tokens);
+	await page.getByRole("button", { name: "Add artboard" }).click();
+	await page.getByRole("menuitem", { name: /Classic/ }).click();
+	await expect(page.locator('[data-artboard="02-slide"]')).toBeVisible();
+	await page.getByRole("button", { name: "Present Widescreen" }).click();
+	await expect(page.getByText("1 / 2", { exact: true })).toBeVisible();
+	await page.keyboard.press("ArrowRight");
+	await expect(page.locator('iframe[title="Classic"]')).toBeVisible();
+	await expect(page.getByText("2 / 2", { exact: true })).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.locator("[data-artboard]")).toHaveCount(2);
 });

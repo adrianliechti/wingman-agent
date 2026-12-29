@@ -151,6 +151,17 @@ export class FileClient {
 		}
 		return textFile(path, result.data);
 	}
+	async revision(path: string, signal?: AbortSignal): Promise<string> {
+		signal?.throwIfAborted();
+		const metadata = await this.ahp.request("resourceResolve", {
+			channel: rootChannel,
+			uri: await this.uri(path),
+		});
+		signal?.throwIfAborted();
+		// Large assets have no etag. This revision is for change detection
+		// only. Writes always use the revision of a successful text read.
+		return metadata.etag ?? `${metadata.mtime}:${metadata.size}`;
+	}
 	async create(
 		path: string,
 		options: { content?: string; directory?: boolean } = {},
@@ -191,12 +202,15 @@ export class FileClient {
 		// which could already describe a concurrent writer's version.
 		return { revision: await contentRevision(input.content) };
 	}
-	async delete(path: string) {
+	async delete(path: string, revision?: string) {
 		try {
 			await this.ahp.request("resourceDelete", {
 				channel: rootChannel,
 				uri: await this.uri(path),
-				recursive: true,
+				recursive: revision === undefined,
+				...(revision === undefined
+					? {}
+					: { _meta: { "wingman.ifMatch": revision } }),
 			});
 		} catch (error) {
 			if (resourceErrorCode(error) !== -32008) throw error;

@@ -5,6 +5,7 @@ import {
 	GitCompare,
 	Globe,
 	Monitor,
+	Palette,
 	Terminal,
 	X,
 } from "lucide-react";
@@ -20,6 +21,7 @@ const icons = {
 	compare: GitCompare,
 	browser: Globe,
 	computer: Monitor,
+	design: Palette,
 	terminal: Terminal,
 	tasks: Bot,
 	task: Bot,

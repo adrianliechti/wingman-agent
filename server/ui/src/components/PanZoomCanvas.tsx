@@ -1,5 +1,6 @@
 import { Maximize, ZoomIn, ZoomOut } from "lucide-react";
 import {
+	type CSSProperties,
 	type ReactNode,
 	useEffect,
 	useLayoutEffect,
@@ -8,7 +9,7 @@ import {
 	useCallback,
 } from "react";
 
-const MIN_ZOOM = 0.15;
+const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 2.5;
 const FIT_PADDING = 96;
 const UNFIT = Symbol("unfit");
@@ -20,6 +21,8 @@ function clampZoom(k: number) {
 export function PanZoomCanvas({
 	width,
 	height,
+	left = 0,
+	top = 0,
 	fitKey,
 	wheelMode = "pan-and-zoom",
 	dragExclude,
@@ -29,6 +32,9 @@ export function PanZoomCanvas({
 }: {
 	width: number;
 	height: number;
+	/** World coordinates of the area to center when fitting the view. */
+	left?: number;
+	top?: number;
 	fitKey?: unknown;
 	wheelMode?: "pan-and-zoom" | "zoom-only";
 	dragExclude?: string;
@@ -40,11 +46,11 @@ export function PanZoomCanvas({
 	const [transform, setTransform] = useState({ x: 48, y: 48, k: 1 });
 	const [dragging, setDragging] = useState(false);
 	const transformRef = useRef(transform);
-	const contentRef = useRef({ width, height });
+	const contentRef = useRef({ width, height, left, top });
 	useLayoutEffect(() => {
 		transformRef.current = transform;
-		contentRef.current = { width, height };
-	}, [transform, width, height]);
+		contentRef.current = { width, height, left, top };
+	}, [transform, width, height, left, top]);
 	const dragRef = useRef<{
 		pointerId: number;
 		startX: number;
@@ -54,10 +60,11 @@ export function PanZoomCanvas({
 		moved: boolean;
 	} | null>(null);
 
+	const fitted = useRef(false);
 	const fit = useCallback(() => {
 		const container = containerRef.current;
 		if (!container) return;
-		const { width: w, height: h } = contentRef.current;
+		const { width: w, height: h, left, top } = contentRef.current;
 		const cw = container.clientWidth;
 		const ch = container.clientHeight;
 		if (!cw || !ch || !w || !h) return;
@@ -66,9 +73,10 @@ export function PanZoomCanvas({
 		);
 		setTransform({
 			k,
-			x: (cw - w * k) / 2,
-			y: (ch - h * k) / 2,
+			x: (cw - w * k) / 2 - left * k,
+			y: (ch - h * k) / 2 - top * k,
 		});
+		fitted.current = true;
 	}, []);
 
 	const fittedFor = useRef<unknown>(UNFIT);
@@ -77,6 +85,13 @@ export function PanZoomCanvas({
 		fittedFor.current = fitKey;
 		fit();
 	}, [fitKey, fit]);
+	useEffect(() => {
+		const observer = new ResizeObserver(() => {
+			if (fitted.current) fit();
+		});
+		observer.observe(containerRef.current!);
+		return () => observer.disconnect();
+	}, [fit]);
 
 	useEffect(() => {
 		const container = containerRef.current;
@@ -85,6 +100,7 @@ export function PanZoomCanvas({
 			const zooming = event.ctrlKey || event.metaKey;
 			if (!zooming && wheelMode === "zoom-only") return;
 			event.preventDefault();
+			fitted.current = false;
 			const current = transformRef.current;
 			if (zooming) {
 				const rect = container.getBoundingClientRect();
@@ -112,6 +128,7 @@ export function PanZoomCanvas({
 	const zoomBy = (factor: number) => {
 		const container = containerRef.current;
 		if (!container) return;
+		fitted.current = false;
 		const current = transformRef.current;
 		const k = clampZoom(current.k * factor);
 		const scale = k / current.k;
@@ -160,7 +177,10 @@ export function PanZoomCanvas({
 				if (!drag || drag.pointerId !== event.pointerId) return;
 				const dx = event.clientX - drag.startX;
 				const dy = event.clientY - drag.startY;
-				if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+				if (Math.abs(dx) + Math.abs(dy) > 3) {
+					drag.moved = true;
+					fitted.current = false;
+				}
 				setTransform({
 					...transformRef.current,
 					x: drag.originX + dx,
@@ -181,12 +201,15 @@ export function PanZoomCanvas({
 		>
 			<div
 				className="absolute top-0 left-0"
-				style={{
-					width,
-					height,
-					transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`,
-					transformOrigin: "0 0",
-				}}
+				style={
+					{
+						width,
+						height,
+						transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.k})`,
+						transformOrigin: "0 0",
+						"--canvas-zoom": transform.k,
+					} as CSSProperties
+				}
 			>
 				{children}
 			</div>
