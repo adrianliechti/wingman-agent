@@ -5080,11 +5080,78 @@ test("runs a command in a terminal tab", async ({ page }) => {
 	}
 });
 
-test("terminal reconnect restores scrollback and accepts new input", async ({
+test("starts the shell at the size of a narrow terminal pane", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 900, height: 700 });
+	let launch: { cols: number; rows: number } | undefined;
+	page.on("websocket", (socket) => {
+		if (!/\/ahp\?/.test(socket.url())) return;
+		socket.on("framesent", ({ payload }) => {
+			const message = JSON.parse(payload.toString());
+			if (message.method === "createTerminal") launch = message.params;
+		});
+	});
+	await composer(page);
+	await openNewTerminal(page);
+	const screen = page.locator("[data-terminal]:visible");
+	await expect(screen.locator("textarea")).toBeFocused();
+	await page.keyboard.type('echo "terminal-size-$(stty size)"');
+	await page.keyboard.press("Enter");
+	const rows = screen.locator("pre");
+	await expect(rows).toContainText(/terminal-size-\d+ \d+/);
+	// zsh writes a whole row to detect partial lines before its first prompt.
+	// Starting at 80 columns and resizing afterwards leaves a stray % behind.
+	expect(launch?.cols).toBeLessThan(80);
+	await expect(rows).toContainText(
+		`terminal-size-${launch?.rows} ${launch?.cols}`,
+	);
+	await page
+		.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
+		.press("Delete");
+	await expect(page.locator('[data-center-tab^="terminal:"]')).toHaveCount(0);
+});
+
+test("closing a terminal while its shell starts disposes it", async ({
+	page,
+}) => {
+	let start: (() => void) | undefined;
+	let disposed = false;
+	await page.routeWebSocket(/\/ahp(?:\?|$)/, (socket) => {
+		const server = socket.connectToServer();
+		socket.onMessage((data) => {
+			const { method } = JSON.parse(data.toString());
+			if (method === "createTerminal") {
+				start = () => server.send(data);
+				return;
+			}
+			if (method === "disposeTerminal") disposed = true;
+			server.send(data);
+		});
+	});
+	await composer(page);
+	await openNewTerminal(page);
+	await expect.poll(() => !!start).toBe(true);
+	const tab = page.locator('[data-center-tab^="terminal:"]');
+	await tab.press("Delete");
+	start!();
+	await expect.poll(() => disposed).toBe(true);
+	await expect(tab).toHaveCount(0);
+});
+
+test("terminal reconnect restores scrollback, Find and input", async ({
 	page,
 }) => {
 	let connections = 0;
 	let disconnect = () => {};
+	let panes = 0;
+	let disconnectPane = () => {};
+	await page.routeWebSocket(/\/api\/terminal(?:\?|$)/, (socket) => {
+		panes++;
+		socket.connectToServer();
+		disconnectPane = () =>
+			socket.close({ code: 1012, reason: "pane interrupted" });
+	});
 	await page.routeWebSocket(/\/ahp(?:\?|$)/, (socket) => {
 		connections++;
 		socket.connectToServer();
@@ -5106,10 +5173,21 @@ test("terminal reconnect restores scrollback and accepts new input", async ({
 	await expect(page.getByText("Reconnecting terminal…")).toHaveCount(0);
 	await expect(rows).toContainText("reconnect-before");
 	expect((await rows.innerText()).match(/reconnect-before/g)).toHaveLength(1);
+
+	// The pane connection can also restart independently of the shell.
+	await screen.click({ button: "right" });
+	await page.getByRole("menuitem", { name: /^Find/ }).click();
+	const find = page.getByRole("search");
+	await find.getByRole("textbox").fill("reconnect-");
+	await expect(find.getByRole("status")).toHaveText("1 of 1");
+	const initialPanes = panes;
+	disconnectPane();
+	await expect.poll(() => panes).toBeGreaterThan(initialPanes);
 	await screen.click();
 	await page.keyboard.type('echo reconnect""-after');
 	await page.keyboard.press("Enter");
 	await expect(rows).toContainText("reconnect-after");
+	await expect(find.getByRole("status")).toHaveText(/[12] of 2/);
 	await page
 		.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
 		.press("Delete");
@@ -5152,6 +5230,53 @@ test("terminals share the workspace tab strip and keep independent scrollback", 
 	await expect(tabs).toHaveCount(0);
 });
 
+test("macOS terminal Find takes focus again and selects the query", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 900, height: 700 });
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+	});
+	await composer(page);
+	await openNewTerminal(page);
+	const screen = page.locator("[data-terminal]:visible");
+	await expect(screen.locator("textarea")).toBeFocused();
+	await page.keyboard.type("clear; printf 'found-%s\\n' first second third");
+	await page.keyboard.press("Enter");
+	await expect(screen.locator("pre")).toContainText("found-third");
+	const find = page.getByRole("search");
+	const query = find.getByRole("textbox", { name: "Find in terminal" });
+	await page.keyboard.press("Meta+f");
+	await expect(query).toBeFocused();
+	// The first match must remain visible even in a narrow split.
+	const bar = (await find.boundingBox())!;
+	expect(bar.y + bar.height).toBeLessThanOrEqual(
+		(await screen.boundingBox())!.y,
+	);
+	await query.fill("found-");
+	await expect(find.getByRole("status")).toHaveText("3 of 3");
+	await page.keyboard.press("Meta+g");
+	await expect(find.getByRole("status")).toHaveText("1 of 3");
+	await page.keyboard.press("Meta+Shift+g");
+	await expect(find.getByRole("status")).toHaveText("3 of 3");
+	await screen.click();
+	await page.keyboard.press("Meta+f");
+	await expect(query).toBeFocused();
+	await page.keyboard.type("first");
+	await expect(query).toHaveValue("first");
+	await expect(find.getByRole("status")).toHaveText("1 of 1");
+	await page.keyboard.press("Meta+f");
+	await page.keyboard.type("second");
+	await expect(query).toHaveValue("second");
+	await page.keyboard.press("Escape");
+	await expect(find).toHaveCount(0);
+	await expect(screen.locator("textarea")).toBeFocused();
+	await page
+		.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
+		.press("Delete");
+	await expect(page.locator('[data-center-tab^="terminal:"]')).toHaveCount(0);
+});
+
 test("finds, selects and copies in a terminal", async ({ page, context }) => {
 	const browser = context.browser()!.browserType().name();
 	if (browser === "chromium")
@@ -5192,6 +5317,8 @@ test("finds, selects and copies in a terminal", async ({ page, context }) => {
 	await expect(find.getByRole("status")).toHaveText("9 of 10");
 	await query.fill("(");
 	await expect(find.getByRole("status")).toHaveText("Invalid");
+	await query.fill("no-such-match");
+	await expect(find.getByRole("status")).toHaveText("0 of 0");
 	await query.press("Escape");
 	await expect(find).toHaveCount(0);
 	await expect(screen.locator("textarea")).toBeFocused();

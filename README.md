@@ -180,10 +180,12 @@ conversation. Choose **Files**, **Changes**, **Terminal**, **Browser** or
 **Background tasks**. The macOS app also has [Computer](#computer-use). The
 **+** beside the tabs opens another view. Each terminal opens in its own tab.
 
-In a terminal, double-click selects a word and triple-click a line; hold Alt
-to select a block. Right-click to copy, paste, find or clear. Use
+In a terminal, double-click to select a word, triple-click to select a line
+or hold Alt to select a block. Right-click to copy, paste, find or clear. Use
 `Ctrl+Shift+C` and `Ctrl+Shift+V` (`⌘C` and `⌘V` on macOS, also `Ctrl+V` on
-Windows) for the clipboard and `⌘F` on macOS to find text in the scrollback.
+Windows) for the clipboard. On macOS, press `⌘F` to search the scrollback,
+`⌘G` for the next match and `⇧⌘G` for the previous one. Press Escape in
+Find to return to the shell.
 Terminals show pictures of the kitty protocol, sixel and Powerline symbols.
 
 Drag the divider to resize the split, or choose **Enter fullscreen** to hide

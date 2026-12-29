@@ -89,7 +89,7 @@ import { listSchedules, listTasks } from "./api/tasks";
 import {
 	deleteTerminal,
 	getTerminal,
-	startTerminal,
+	TerminalLaunch,
 	terminalQueries,
 } from "./api/terminals";
 import { errorText } from "./utils/errorText.ts";
@@ -332,8 +332,6 @@ export default function App({
 	const terminalsQuery = useQuery({
 		...terminalQueries.list(),
 	});
-	const terminalCreatingRef = useRef(false);
-
 	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
 	// Disabling preview keeps the current preview open, even after re-enabling it.
 	if (!previewTabs && tabs.some((tab) => tab.preview)) {
@@ -405,38 +403,17 @@ export default function App({
 		else requestFolderChange(folder);
 	};
 
-	const createTerminal = async () => {
-		if (terminalCreatingRef.current) return;
-		terminalCreatingRef.current = true;
-		let entry: TerminalEntry;
-		try {
-			entry = await startTerminal();
-		} catch (error) {
-			toast({
-				title: "Could not create terminal",
-				description: error instanceof Error ? error.message : String(error),
-				tone: "error",
-			});
-			terminalCreatingRef.current = false;
-			return;
-		}
-		terminalCreatingRef.current = false;
-		queryClient.setQueryData<TerminalEntry[]>(
-			queryKeys.terminals.list,
-			(current = []) =>
-				current.some((terminal) => terminal.id === entry.id)
-					? current
-					: [...current, entry],
-		);
+	const createTerminal = () => {
+		if (activeTab?.terminalLaunch && workspaceOpen) return;
+		const launch = new TerminalLaunch();
 		const tab: WorkspaceTab = {
-			id: `terminal:${entry.id}`,
+			id: `terminal:${launch.uri}`,
 			type: "terminal",
-			label: entry.title,
-			terminalId: entry.id,
+			label: "Terminal",
+			terminalId: launch.uri,
+			terminalLaunch: launch,
 		};
-		setTabs((prev) =>
-			prev.some((item) => item.id === tab.id) ? prev : [...prev, tab],
-		);
+		setTabs((prev) => [...prev, tab]);
 		activateTabId(tab.id);
 	};
 
@@ -447,7 +424,10 @@ export default function App({
 		// oxlint-disable-next-line react/set-state-in-effect -- Synchronize tabs with terminal sessions created or closed by the host.
 		setTabs((prev) => {
 			const next = prev.filter(
-				(tab) => tab.type !== "terminal" || ids.has(tab.terminalId ?? ""),
+				(tab) =>
+					tab.type !== "terminal" ||
+					tab.terminalLaunch ||
+					ids.has(tab.terminalId ?? ""),
 			);
 			const known = new Set(
 				next.flatMap((tab) => (tab.terminalId ? [tab.terminalId] : [])),
@@ -835,6 +815,19 @@ export default function App({
 		const tab = tabs.find((item) => item.id === id);
 		if (!tab) return true;
 		if (tab.type === "terminal" && tab.terminalId) {
+			if (tab.terminalLaunch) {
+				// Before measurement there is no shell to close. Once creation
+				// starts, checking its status too soon can leave a shell behind.
+				if (!tab.terminalLaunch.request) {
+					closeTabNow(id);
+					return true;
+				}
+				try {
+					await tab.terminalLaunch.request;
+				} catch {
+					return true; // The pane reports the failure and closes the tab.
+				}
+			}
 			let state: Awaited<ReturnType<typeof terminalCloseState>>;
 			try {
 				state = await terminalCloseState(tab.terminalId);
@@ -940,11 +933,11 @@ export default function App({
 	};
 
 	const setTerminalTitle = (id: string, title: string) => {
-		if (!title) return;
+		// The first title arrives with the host's snapshot of the new terminal.
 		setTabs((prev) =>
 			prev.map((tab) =>
 				tab.type === "terminal" && tab.terminalId === id
-					? { ...tab, label: title }
+					? { ...tab, label: title || tab.label, terminalLaunch: undefined }
 					: tab,
 			),
 		);
@@ -1378,7 +1371,7 @@ export default function App({
 			label: "Terminal",
 			icon: Terminal,
 			shortcut: TERMINAL_SHORTCUT,
-			run: () => void createTerminal(),
+			run: createTerminal,
 		},
 		{ label: "Background tasks", icon: Bot, run: showTasks },
 	];
@@ -1419,7 +1412,7 @@ export default function App({
 			((e.altKey && e.code === "KeyT") || (!e.altKey && e.code === "Backquote"))
 		) {
 			e.preventDefault();
-			void createTerminal();
+			createTerminal();
 		}
 		if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey) {
 			const action = new Map<string, () => void>([
@@ -1603,7 +1596,7 @@ export default function App({
 			alias: "New shell",
 			hint: TERMINAL_SHORTCUT,
 			icon: <Terminal size={12} className="text-fg-dim shrink-0" />,
-			run: () => void createTerminal(),
+			run: createTerminal,
 		},
 		{
 			id: "find-in-files",
@@ -1749,6 +1742,7 @@ export default function App({
 			return (
 				<TerminalView
 					id={tab.terminalId}
+					launch={tab.terminalLaunch}
 					placement={
 						workspaceOpen && tab === activeTab
 							? split
@@ -1756,7 +1750,15 @@ export default function App({
 								: "fullscreen"
 							: undefined
 					}
-					onExit={() => closeTabNow(tab.id)}
+					onExit={(error) => {
+						if (error)
+							toast({
+								title: "Could not create terminal",
+								description: errorText(error),
+								tone: "error",
+							});
+						closeTabNow(tab.id);
+					}}
 					onTitle={setTerminalTitle}
 				/>
 			);

@@ -9,6 +9,7 @@ import {
 	X,
 } from "lucide-react";
 import {
+	type Ref,
 	useCallback,
 	useEffect,
 	useEffectEvent,
@@ -27,8 +28,10 @@ import {
 	hostTerminalClientId,
 	terminalURI,
 	ownTerminalClaim,
+	type TerminalLaunch,
 } from "../api/terminals.ts";
 import { useColorScheme } from "../hooks/useColorScheme";
+import type { ChannelUpdate } from "../state/ahpConnection.ts";
 import { ActionType } from "../state/ahpValues.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
 import { overlaysOpen, watchOverlays } from "../utils/nativeSurface.ts";
@@ -43,8 +46,9 @@ import {
 
 interface Props {
 	id: string;
+	launch?: TerminalLaunch;
 	placement?: "split" | "fullscreen";
-	onExit: (id: string) => void;
+	onExit: (error?: unknown) => void;
 	onTitle: (id: string, title: string) => void;
 }
 
@@ -53,11 +57,24 @@ type Matches = Pick<
 	"matches" | "more" | "current"
 >;
 const noMatches: Matches = { matches: 0, more: false, current: 0 };
+interface FindQuery {
+	text: string;
+	case: boolean;
+	word: boolean;
+	regexp: boolean;
+}
 
 /** Shows a terminal channel of the host. The page dispatches what the user
  * types and writes the output to a pane, which has the terminal's screen and
  * history and draws them. */
-export function TerminalView({ id, placement, onExit, onTitle }: Props) {
+export function TerminalView({
+	id,
+	launch,
+	placement,
+	onExit,
+	onTitle,
+}: Props) {
+	const pending = useRef(launch);
 	const hostRef = useRef<HTMLDivElement>(null);
 	const paneRef = useRef<TerminalPane | null>(null);
 	const pointer = useRef({ x: 0, y: 0 });
@@ -72,6 +89,8 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 		link: string;
 	} | null>(null);
 	const [finding, setFinding] = useState(false);
+	const findInput = useRef<HTMLInputElement>(null);
+	const activeQuery = useRef<FindQuery | null>(null);
 	const [matches, setMatches] = useState<Matches>(noMatches);
 	const [invalid, setInvalid] = useState("");
 
@@ -118,8 +137,9 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 					.dispatch(uri, { type: ActionType.TerminalInput, data })
 					.catch(report);
 		};
-		const watch = () =>
-			ahp.watch(uri, (event) => {
+		let release = () => {};
+		const attach = () => {
+			function onUpdate(event: ChannelUpdate) {
 				const state = event.state as TerminalState;
 				const wasOwned = owned,
 					wasExited = exited;
@@ -138,7 +158,10 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 							.join(""),
 						true,
 					);
-					resize();
+					// A reconnected pane has lost its search as well as its screen.
+					if (activeQuery.current)
+						pane?.send({ type: "find", ...activeQuery.current });
+					if (state.cols !== size.cols || state.rows !== size.rows) resize();
 				} else if (event.action?.action.type === "terminal/data")
 					pane?.write(event.action.action.data);
 				else if (event.action?.action.type === "terminal/cleared")
@@ -150,7 +173,7 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 				// A host-created or handed-over terminal takes this client's size.
 				if (owned && !wasOwned && !event.snapshot) resize();
 				if (!exited) sawRunning = true;
-				else if (sawRunning && !wasExited) handleExit(id);
+				else if (sawRunning && !wasExited) handleExit();
 				if (
 					event.snapshot ||
 					event.action?.action.type === "terminal/titleChanged"
@@ -179,18 +202,18 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 							claiming = false;
 						});
 				}
-			});
-		let release = () => {};
+			}
+			// A new pane is empty: it gets all that the channel has.
+			const previous = release;
+			release = ahp.watch(uri, onUpdate, (error) => report(error));
+			previous();
+		};
 		const receive = (event: PaneEvent) => {
 			if (stopped) return;
 			switch (event.type) {
-				case "connected": {
-					// A new pane is empty: it gets all that the channel has.
-					const previous = release;
-					release = watch();
-					previous();
+				case "connected":
+					if (!pending.current) attach();
 					break;
-				}
 				case "open":
 					if (/^(https?|mailto):/i.test(event.uri))
 						window.open(event.uri, "_blank", "noopener");
@@ -209,8 +232,21 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 					);
 					if (event.matches) setInvalid("");
 					if (event.cols !== size.cols || event.rows !== size.rows) {
+						const first = !size.cols;
 						size = { cols: event.cols, rows: event.rows };
-						resize();
+						if (first && pending.current) {
+							// zsh writes a full row before the first prompt. A wider
+							// default PTY would wrap that row and leave a stray %.
+							void pending.current.start(size).then(
+								() => {
+									pending.current = undefined;
+									if (!stopped) attach();
+								},
+								(error) => {
+									if (!stopped) handleExit(error);
+								},
+							);
+						} else resize();
 					}
 					break;
 				case "input":
@@ -235,7 +271,6 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 					break;
 			}
 		};
-		void ahp.read<TerminalState>(uri).catch(report);
 		void loadPane()
 			.then(({ Pane }) => {
 				if (stopped) return;
@@ -251,12 +286,11 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 								!event.metaKey ||
 								event.altKey ||
 								event.ctrlKey ||
-								event.shiftKey
+								event.shiftKey ||
+								key !== "a"
 							)
 								return false;
-							if (key === "f") setFinding(true);
-							else if (key === "a") pane.command("selectAll");
-							else return false;
+							pane.command("selectAll");
 							return true;
 						}
 						if (!event.ctrlKey || event.altKey || event.metaKey) return false;
@@ -269,9 +303,13 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 					},
 					on: receive,
 				});
-				if (focusWanted.current) pane.focus();
+				if (focusWanted.current && !findInput.current) pane.focus();
 			})
-			.catch(report);
+			.catch((error) => {
+				if (stopped) return;
+				if (pending.current) handleExit(error);
+				else report(error);
+			});
 
 		const releaseConnection = ahp.subscribeConnection(() => {
 			if (!ahp.getConnected())
@@ -312,7 +350,7 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 		if (!placement) return;
 		// Without a pane yet, keys must not go on to the chat.
 		const handle = window.setTimeout(
-			() => (paneRef.current ?? hostRef.current)?.focus(),
+			() => (findInput.current ?? paneRef.current ?? hostRef.current)?.focus(),
 			0,
 		);
 		return () => window.clearTimeout(handle);
@@ -320,7 +358,7 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 
 	// A native surface follows the element, and goes while the page has to
 	// draw above it.
-	const pageCovers = finding || !!status || !!menu;
+	const pageCovers = !!status || !!menu;
 	useEffect(() => {
 		if (!window.shell || !placement) return;
 		let animation = 0,
@@ -344,7 +382,16 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 		};
 	}, [placement, pageCovers]);
 
+	function openFind() {
+		setMenu(null);
+		setFinding(true);
+		// autoFocus handles the first mount. Find can already be open while
+		// the shell or one of the search buttons has focus.
+		findInput.current?.focus();
+		findInput.current?.select();
+	}
 	function closeFind() {
+		activeQuery.current = null;
 		setFinding(false);
 		setInvalid("");
 		paneRef.current?.send({ type: "find", text: "" });
@@ -359,30 +406,58 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 		IS_MAC ? `⌘${key}` : `Ctrl+Shift+${key}`;
 
 	return (
-		<div className="relative h-full w-full bg-bg">
-			<div
-				ref={hostRef}
-				data-terminal
-				tabIndex={-1}
-				className="size-full outline-none"
-			/>
+		<div
+			className="relative flex h-full w-full flex-col bg-bg"
+			onKeyDownCapture={(event) => {
+				// Handle Find in both the pane and the search field, before the
+				// pane can send the keystroke to the program.
+				if (
+					!IS_MAC ||
+					!event.metaKey ||
+					event.ctrlKey ||
+					event.altKey ||
+					event.nativeEvent.isComposing
+				)
+					return;
+				const key = event.key.toLowerCase();
+				if (key === "f" && !event.shiftKey) openFind();
+				else if (key === "g" && finding)
+					paneRef.current?.command("match", { dir: event.shiftKey ? -1 : 1 });
+				else return;
+				event.preventDefault();
+				event.stopPropagation();
+			}}
+		>
 			{finding && (
 				<TerminalFind
+					ref={findInput}
 					matches={matches}
 					invalid={invalid}
-					find={(query) => paneRef.current?.send({ type: "find", ...query })}
+					find={(query) => {
+						activeQuery.current = query;
+						setInvalid("");
+						paneRef.current?.send({ type: "find", ...query });
+					}}
 					step={(dir) => paneRef.current?.command("match", { dir })}
 					close={closeFind}
 				/>
 			)}
-			{status && (
+			<div className="relative min-h-0 flex-1">
 				<div
-					role="status"
-					className={`absolute right-2 rounded bg-bg-elevated px-2 py-1 text-[11px] text-fg-muted ${finding ? "top-12" : "top-2"}`}
-				>
-					{status}
-				</div>
-			)}
+					ref={hostRef}
+					data-terminal
+					tabIndex={-1}
+					className="size-full outline-none"
+				/>
+				{status && (
+					<div
+						role="status"
+						className="absolute top-2 right-2 rounded bg-bg-elevated px-2 py-1 text-[11px] text-fg-muted"
+					>
+						{status}
+					</div>
+				)}
+			</div>
 			<FloatingMenu
 				open={!!menu}
 				onOpenChange={(open) => !open && setMenu(null)}
@@ -431,10 +506,7 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 					icon={<Search size={14} />}
 					label="Find…"
 					hint={IS_MAC ? "⌘F" : undefined}
-					onClick={() => {
-						setMenu(null);
-						setFinding(true);
-					}}
+					onClick={openFind}
 				/>
 				<MenuItem
 					icon={<Eraser size={14} />}
@@ -447,20 +519,17 @@ export function TerminalView({ id, placement, onExit, onTitle }: Props) {
 }
 
 function TerminalFind({
+	ref,
 	matches,
 	invalid,
 	find,
 	step,
 	close,
 }: {
+	ref: Ref<HTMLInputElement>;
 	matches: Matches;
 	invalid: string;
-	find: (query: {
-		text: string;
-		case: boolean;
-		word: boolean;
-		regexp: boolean;
-	}) => void;
+	find: (query: FindQuery) => void;
 	step: (dir: number) => void;
 	close: () => void;
 }) {
@@ -478,10 +547,17 @@ function TerminalFind({
 	return (
 		<div
 			role="search"
-			className="absolute top-2 right-3 flex max-w-[calc(100%-1.5rem)] items-center gap-1 rounded-xl border border-border-strong bg-bg-elevated p-1 text-[13px] text-fg-dim shadow-lg"
+			onKeyDown={(event) => {
+				if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+					event.stopPropagation();
+					close();
+				}
+			}}
+			className="flex shrink-0 flex-wrap items-center justify-end gap-1 border-b border-border bg-bg-surface px-2 py-1 text-[13px] text-fg-dim"
 		>
-			<div className="flex h-7 min-w-0 flex-1 items-center rounded-lg bg-bg-input pr-1 focus-within:ring-1 focus-within:ring-info">
+			<div className="flex h-7 min-w-0 max-w-sm flex-1 basis-56 items-center rounded-lg bg-bg-input pr-1 focus-within:ring-1 focus-within:ring-info">
 				<input
+					ref={ref}
 					type="text"
 					aria-label="Find in terminal"
 					placeholder="Find in terminal"
@@ -495,10 +571,6 @@ function TerminalFind({
 					onChange={(event) => change({ ...query, query: event.target.value })}
 					onKeyDown={(event) => {
 						if (event.nativeEvent.isComposing) return;
-						if (event.key === "Escape") {
-							event.stopPropagation();
-							close();
-						}
 						if (event.key === "Enter") {
 							event.preventDefault();
 							// Newer output is below: Enter goes back in time.
@@ -511,38 +583,42 @@ function TerminalFind({
 					onChange={(options) => change({ ...query, ...options })}
 				/>
 			</div>
-			<span role="status" className="min-w-14 truncate text-center text-xs">
-				{invalid
-					? "Invalid"
-					: query.query &&
-						`${matches.current} of ${count}${matches.more ? "+" : ""}`}
-			</span>
-			<button
-				type="button"
-				className="toolbar-button"
-				disabled={!count}
-				aria-label="Previous match"
-				onClick={() => step(-1)}
-			>
-				<ChevronUp size={16} />
-			</button>
-			<button
-				type="button"
-				className="toolbar-button"
-				disabled={!count}
-				aria-label="Next match"
-				onClick={() => step(1)}
-			>
-				<ChevronDown size={16} />
-			</button>
-			<button
-				type="button"
-				className="toolbar-button"
-				aria-label="Close find"
-				onClick={close}
-			>
-				<X size={16} />
-			</button>
+			<div className="flex items-center gap-1">
+				<span role="status" className="min-w-14 truncate text-center text-xs">
+					{invalid
+						? "Invalid"
+						: query.query &&
+							`${matches.current} of ${count}${matches.more ? "+" : ""}`}
+				</span>
+				<button
+					type="button"
+					className="toolbar-button"
+					disabled={!count}
+					aria-label="Previous match"
+					onMouseDown={(event) => event.preventDefault()}
+					onClick={() => step(-1)}
+				>
+					<ChevronUp size={16} />
+				</button>
+				<button
+					type="button"
+					className="toolbar-button"
+					disabled={!count}
+					aria-label="Next match"
+					onMouseDown={(event) => event.preventDefault()}
+					onClick={() => step(1)}
+				>
+					<ChevronDown size={16} />
+				</button>
+				<button
+					type="button"
+					className="toolbar-button"
+					aria-label="Close find"
+					onClick={close}
+				>
+					<X size={16} />
+				</button>
+			</div>
 		</div>
 	);
 }

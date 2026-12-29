@@ -55,16 +55,24 @@ export const terminalQueries = {
 			},
 		}),
 };
-export async function startTerminal(): Promise<TerminalEntry> {
-	const ahp = workspaceClient().ahp,
-		uri = `ahp-terminal:/${crypto.randomUUID()}`;
-	await ahp.request("createTerminal", {
-		channel: uri,
-		claim: ownTerminalClaim(),
-		...(ahp.directory ? { cwd: ahp.directory } : {}),
-	});
-	return terminalEntry(uri, await ahp.read<TerminalState>(uri));
+
+/** The tab needs an ID before the pane can measure the shell's initial size.
+ * Closing the tab and connecting the pane both wait for the same request. */
+export class TerminalLaunch {
+	readonly uri = `ahp-terminal:/${crypto.randomUUID()}`;
+	request?: Promise<unknown>;
+
+	start(size: { cols: number; rows: number }) {
+		const ahp = workspaceClient().ahp;
+		return (this.request ??= ahp.request("createTerminal", {
+			channel: this.uri,
+			claim: ownTerminalClaim(),
+			...size,
+			...(ahp.directory ? { cwd: ahp.directory } : {}),
+		}));
+	}
 }
+
 export async function getTerminal(id: string): Promise<TerminalEntry | null> {
 	const uri = terminalURI(id);
 	try {

@@ -322,11 +322,11 @@ func (sub *subscriber) signal() {
 	}
 }
 
-// full reports that more output could cut the subscriber off.
-func (sub *subscriber) full() bool {
+// wouldOverflow reports whether the next n bytes would cut the subscriber off.
+func (sub *subscriber) wouldOverflow(n int) bool {
 	sub.mu.Lock()
 	defer sub.mu.Unlock()
-	return !sub.behind && len(sub.pending)+readChunk > maxScrollback
+	return !sub.behind && len(sub.pending)+n > maxScrollback
 }
 
 func (sub *subscriber) cancel() { sub.stopOnce.Do(func() { close(sub.stop) }) }
@@ -375,8 +375,8 @@ func (s *Session) read() {
 	for {
 		n, err := s.pty.Read(buf)
 		if n > 0 {
+			s.pace(n)
 			s.publish(buf[:n])
-			s.pace()
 		}
 		if err != nil {
 			break
@@ -402,14 +402,14 @@ func (s *Session) publish(p []byte) {
 	}
 }
 
-// pace slows the program down to what subscribers can follow, like the buffer
-// of any terminal does. Without it, output faster than they are, such as a
-// picture, would cost them the history.
-func (s *Session) pace() {
+// Give subscribers time to catch up before dropping output. Wait only for
+// the bytes actually read. A PTY can return many small reads, each of
+// which would otherwise cost another timeout near the scrollback limit.
+func (s *Session) pace(n int) {
 	s.mu.Lock()
 	var full []*subscriber
 	for sub := range s.subs {
-		if sub.full() {
+		if sub.wouldOverflow(n) {
 			full = append(full, sub)
 		}
 	}
@@ -418,12 +418,13 @@ func (s *Session) pace() {
 		return
 	}
 	limit := time.After(slowSubscriber)
+next:
 	for _, sub := range full {
-		for sub.full() {
+		for sub.wouldOverflow(n) {
 			select {
 			case <-sub.room:
 			case <-sub.stop:
-				return
+				continue next
 			case <-limit:
 				return
 			}
