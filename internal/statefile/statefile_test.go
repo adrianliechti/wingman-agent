@@ -77,3 +77,38 @@ func TestConcurrentWritesUseSeparateTemporaryFiles(t *testing.T) {
 		t.Fatalf("concurrent writes left temporary files: %v, %v", entries, err)
 	}
 }
+
+func TestReplaceKeepsLinkAndPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs symbolic links and POSIX permissions")
+	}
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "target.json"), filepath.Join(dir, "link.json")
+	if err := os.WriteFile(target, []byte("old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Replace(link, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("link was replaced: %v, %v", info, err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "new" {
+		t.Fatalf("target = %q, %v", data, err)
+	}
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o640 {
+		t.Fatalf("permissions = %v, %v; want 0640", info, err)
+	}
+
+	created := filepath.Join(dir, "created.json")
+	if err := Replace(created, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(created); err != nil || info.Mode().Perm() != 0o644 {
+		t.Fatalf("new file permissions = %v, %v; want 0644", info, err)
+	}
+}

@@ -89,10 +89,13 @@ func matchesProjectCwd(cwd, recordedCwd string) bool {
 }
 
 func transcriptPath(cwd, id string, env []string) string {
+	if !filepath.IsLocal(id) || strings.ContainsAny(id, `/\`) || id == "." {
+		return ""
+	}
 	cwd = resolveProjectCwd(cwd)
 	for _, dir := range projectDirsFor(cwd, env) {
 		path := filepath.Join(dir, id+".jsonl")
-		if _, err := os.Stat(path); err == nil {
+		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
 			if len(encodeCwd(cwd)) > maxProjectKeyLen && !matchesProjectCwd(cwd, scanSessionCwd(path)) {
 				continue
 			}
@@ -104,6 +107,7 @@ func transcriptPath(cwd, id string, env []string) string {
 
 type historyHeader struct {
 	Type            string               `json:"type"`
+	CustomTitle     string               `json:"customTitle,omitempty"`
 	AITitle         string               `json:"aiTitle,omitempty"`
 	Cwd             string               `json:"cwd,omitempty"`
 	ParentToolUseID string               `json:"parent_tool_use_id,omitempty"`
@@ -159,7 +163,7 @@ func listProjectSessions(cwd string, env []string) ([]acp.SessionInfo, error) {
 				continue
 			}
 			info, err := e.Info()
-			if err != nil {
+			if err != nil || !info.Mode().IsRegular() {
 				continue
 			}
 			id := strings.TrimSuffix(name, ".jsonl")
@@ -294,7 +298,7 @@ func scanSessionMetadata(path string) (title, cwd string) {
 	defer f.Close()
 	scanner := newCLIScanner(f)
 
-	var firstUserText, latestAITitle string
+	var firstUserText, latestAITitle, customTitle string
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
@@ -302,7 +306,7 @@ func scanSessionMetadata(path string) (title, cwd string) {
 		}
 		// Once the cwd and the first message are known, only a later title
 		// matters: parsing the rest of a long transcript is most of the work.
-		if cwd != "" && firstUserText != "" && !bytes.Contains(line, aiTitle) {
+		if cwd != "" && firstUserText != "" && !bytes.Contains(line, aiTitle) && !bytes.Contains(line, []byte(`"custom-title"`)) {
 			continue
 		}
 		var h historyHeader
@@ -313,6 +317,8 @@ func scanSessionMetadata(path string) (title, cwd string) {
 			cwd = h.Cwd
 		}
 		switch h.Type {
+		case "custom-title":
+			customTitle = h.CustomTitle
 		case "ai-title":
 			// The CLI appends a fresh ai-title line as the conversation
 			// evolves rather than rewriting the old one, so keep scanning
@@ -329,6 +335,9 @@ func scanSessionMetadata(path string) (title, cwd string) {
 		}
 	}
 	_ = scanner.Err()
+	if customTitle != "" {
+		return customTitle, cwd
+	}
 	if latestAITitle != "" {
 		return latestAITitle, cwd
 	}
@@ -360,29 +369,120 @@ func firstTextFromContent(raw json.RawMessage) string {
 func truncateTitle(s string) string {
 	const max = 80
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max-1] + "…"
+	return string(runes[:max-1]) + "…"
 }
 
-func replayHistory(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, cwd, transcriptID string, env []string) error {
+func transcriptMessageID(line []byte) string {
+	var header struct {
+		Type string `json:"type"`
+		UUID string `json:"uuid"`
+	}
+	if json.Unmarshal(line, &header) != nil || header.Type != "user" && header.Type != "assistant" {
+		return ""
+	}
+	return header.UUID
+}
+
+func (a *Agent) ResolveForkCursor(ctx context.Context, id acp.SessionId, cwd, cursor string) (string, error) {
+	path := transcriptPath(cwd, string(id), a.env)
+	if path == "" {
+		return "", acp.SessionNotFound(id)
+	}
+	return findTranscriptMessage(ctx, path, func(line []byte) string {
+		if point := transcriptMessageID(line); point != "" && acp.ForkCursorID(id, point) == cursor {
+			return point
+		}
+		return ""
+	})
+}
+
+func hasMessage(ctx context.Context, path, id string) bool {
+	point, _ := findTranscriptMessage(ctx, path, func(line []byte) string {
+		if bytes.Contains(line, []byte(id)) && transcriptMessageID(line) == id {
+			return id
+		}
+		return ""
+	})
+	return point != ""
+}
+
+func findTranscriptMessage(ctx context.Context, path string, match func([]byte) string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	scanner := newCLIScanner(f)
+	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if point := match(scanner.Bytes()); point != "" {
+			return point, nil
+		}
+	}
+	return "", scanner.Err()
+}
+
+// The fork's CLI starts lazily. Pin both the command and any replay to
+// the last saved message at the time the fork was requested.
+func transcriptEnd(ctx context.Context, path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	// The common case is a short final answer. Avoid decoding the whole
+	// conversation on each turn. Fall back for large messages or metadata.
+	for start := max(0, info.Size()-64*1024); ; start = 0 {
+		scanner := newCLIScanner(io.NewSectionReader(f, start, info.Size()-start))
+		if start != 0 {
+			scanner.Scan() // skip a possible partial record
+		}
+		var end string
+		for scanner.Scan() {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if id := transcriptMessageID(scanner.Bytes()); id != "" {
+				end = id
+			}
+		}
+		if start == 0 || end != "" || scanner.Err() != nil {
+			return end, scanner.Err()
+		}
+	}
+}
+
+func replayHistory(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, cwd, transcriptID string, env []string, at string) error {
 	path := transcriptPath(cwd, transcriptID, env)
 	if path == "" {
-		return nil
+		return acp.SessionNotFound(sid)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
 		return err
 	}
 	defer f.Close()
-	return streamHistory(ctx, conn, sid, cwd, f)
+	return streamHistory(ctx, conn, sid, cwd, f, at)
 }
 
-func streamHistory(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, cwd string, r io.Reader) error {
+func replyForkPoint(env cliEnvelope, message cliMessage) string {
+	if env.ParentToolUseID != "" || env.ParentAgentID != "" || len(message.Content) == 0 || message.Content[len(message.Content)-1].Type != "text" {
+		return ""
+	}
+	return env.UUID
+}
+
+func streamHistory(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, cwd string, r io.Reader, at string) error {
 	cache := toolUseCache{}
 	scanner := newCLIScanner(r)
 	for scanner.Scan() {
@@ -399,6 +499,11 @@ func streamHistory(ctx context.Context, conn acp.ClientConnection, sid acp.Sessi
 		}
 		switch env.Type {
 		case "user":
+			// The CLI appends a synthetic user message when interrupted.
+			// It records cancellation, not another prompt.
+			if env.InterruptedByCancel {
+				break
+			}
 			if err := replayUserMessage(ctx, conn, sid, env.Message, cache, env.ParentToolUseID, env.UUID); err != nil {
 				return err
 			}
@@ -410,10 +515,21 @@ func streamHistory(ctx context.Context, conn acp.ClientConnection, sid acp.Sessi
 			if err := emitAssistant(ctx, conn, sid, env.Message, cwd, cache, nil, nil, env.ParentToolUseID); err != nil {
 				return err
 			}
+			// An unmaterialized fork is replaying the parent's transcript.
+			// Only offer native positions in this session's own history.
+			if at == "" {
+				acp.ReplayForkPoint(ctx, conn, sid, replyForkPoint(env, message))
+			}
+		}
+		if at != "" && at == env.UUID {
+			return nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("scan history: %w", err)
+	}
+	if at != "" {
+		return fmt.Errorf("fork point is no longer in the transcript")
 	}
 	return nil
 }

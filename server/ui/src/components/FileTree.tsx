@@ -37,6 +37,7 @@ import { queryKeys } from "../api/query";
 import type { FileEntry, GitFileStatus } from "../types/protocol";
 import type { TabDisposition } from "../types/tabs";
 import { useAddFiles } from "../hooks/useAddFiles";
+import { workspaceClient } from "../state/workspaceClient";
 import { beginFileDrag, bringsFiles, droppedItems } from "../utils/fileDrag";
 import { Dialog, dialogButtonClass, useToast } from "./ui/Feedback";
 import { FileIcon } from "./ui/FileIcon";
@@ -53,6 +54,7 @@ export interface FileTreeHandle {
 
 interface Props {
 	ref?: Ref<FileTreeHandle>;
+	sessionDirectory?: string;
 	currentPath?: string;
 	onFileSelect: (path: string, disposition?: TabDisposition) => void;
 	onFileMove?: (from: string, to: string) => void;
@@ -115,6 +117,7 @@ async function pasteClipboard(
 
 export function FileTree({
 	ref,
+	sessionDirectory,
 	currentPath,
 	onFileSelect,
 	onFileMove,
@@ -145,8 +148,9 @@ export function FileTree({
 		nodesRef.current = nodes;
 	});
 
-	const rootQuery = useQuery(fileQueries.tree(""));
-	const changed = useQuery(gitStatusQuery).data?.files;
+	const rootQuery = useQuery(fileQueries.tree("", sessionDirectory));
+	const changed = useQuery({ ...gitStatusQuery, enabled: !sessionDirectory })
+		.data?.files;
 	const colors = useMemo(() => gitColors(changed ?? []), [changed]);
 	useImperativeHandle(ref, () => ({
 		collapseAll: () => {
@@ -165,8 +169,12 @@ export function FileTree({
 	}, []);
 	const loadDir = useCallback(
 		async (dirPath: string): Promise<TreeNode[]> =>
-			asTreeNodes(await queryClient.fetchQuery(fileQueries.tree(dirPath))),
-		[asTreeNodes, queryClient],
+			asTreeNodes(
+				await queryClient.fetchQuery(
+					fileQueries.tree(dirPath, sessionDirectory),
+				),
+			),
+		[asTreeNodes, queryClient, sessionDirectory],
 	);
 
 	const rebuild = useCallback(
@@ -246,7 +254,17 @@ export function FileTree({
 			return;
 		}
 
-		const children = await loadDir(path);
+		let children: TreeNode[];
+		try {
+			children = await loadDir(path);
+		} catch (error) {
+			toast({
+				title: "Could not open folder",
+				description: String(error),
+				tone: "error",
+			});
+			return;
+		}
 		setNodes((current) =>
 			updateNode(current, path, (node) =>
 				node.loaded
@@ -581,6 +599,7 @@ export function FileTree({
 				);
 			return;
 		}
+		if (sessionDirectory) return;
 		if (
 			event.key === "ContextMenu" ||
 			(event.shiftKey && event.key === "F10")
@@ -633,8 +652,9 @@ export function FileTree({
 					<div
 						className={`flex h-7 cursor-pointer items-center gap-2 rounded-lg pr-2 text-[13px] whitespace-nowrap text-fg select-none hover:bg-bg-surface aria-selected:bg-bg-hover ${fileClipboard?.operation === "cut" && fileClipboard.path === node.path ? "opacity-50" : ""} ${dropFolder === node.path ? dropTargetClass : ""}`}
 						style={{ paddingLeft: 8 + depth * 16 }}
-						draggable={!node.is_dir && !isRenaming}
+						draggable={!sessionDirectory && !node.is_dir && !isRenaming}
 						onDragStart={(e) => {
+							if (sessionDirectory) return e.preventDefault();
 							beginFileDrag(e.dataTransfer, node.path);
 						}}
 						onClick={() => {
@@ -653,6 +673,7 @@ export function FileTree({
 						onContextMenu={(e) => {
 							e.preventDefault();
 							e.stopPropagation();
+							if (sessionDirectory) return;
 							setMenu({ x: e.clientX, y: e.clientY, node });
 						}}
 						title={node.name}
@@ -731,7 +752,7 @@ export function FileTree({
 			role="tree"
 			aria-label="Workspace files"
 			onDragOver={(event) => {
-				if (!bringsFiles(event.dataTransfer)) return;
+				if (sessionDirectory || !bringsFiles(event.dataTransfer)) return;
 				event.preventDefault();
 				event.dataTransfer.dropEffect = "copy";
 				setDropFolder(folderAt(event.target));
@@ -740,16 +761,26 @@ export function FileTree({
 				if (!event.currentTarget.contains(event.relatedTarget as Node))
 					setDropFolder(null);
 			}}
-			onDrop={(event) => void handleDrop(event)}
+			onDrop={sessionDirectory ? undefined : (event) => void handleDrop(event)}
 			onContextMenu={(event) => {
 				if ((event.target as Element).closest("[data-tree-path]")) return;
 				event.preventDefault();
+				if (sessionDirectory) return;
 				setMenu({ x: event.clientX, y: event.clientY, node: null });
 			}}
 		>
+			{sessionDirectory && !rootQuery.data?.length && (
+				<div role="status" className="px-2 py-3 text-[13px] text-fg-muted">
+					{rootQuery.isPending
+						? "Loading files…"
+						: rootQuery.error
+							? "Folder unavailable"
+							: "Empty folder"}
+				</div>
+			)}
 			{creating?.parent === "" && renderCreateInput(creating, 0)}
 			{renderNodes(nodes, 0)}
-			{menu && (
+			{!sessionDirectory && menu && (
 				<ContextMenu
 					menu={menu}
 					onClose={() => setMenu(null)}
@@ -1000,7 +1031,7 @@ function ContextMenu({
 					onClick={onCopyRelativePath}
 				/>
 			)}
-			{menu.node && (
+			{menu.node && !workspaceClient().scope.device && (
 				<MenuItem
 					icon={<FolderSearch size={15} />}
 					label={revealLabel(platform)}

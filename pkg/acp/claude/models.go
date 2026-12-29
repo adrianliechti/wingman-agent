@@ -7,11 +7,13 @@ import (
 )
 
 type ModelEntry struct {
-	ID            string
-	Name          string
-	Description   string
-	ResolvedModel string
-	EffortLevels  []string
+	ID               string
+	Name             string
+	Description      string
+	ResolvedModel    string
+	EffortLevels     []string
+	SupportsFastMode bool
+	FastModeEnabled  bool
 }
 
 func findModel(models []ModelEntry, id string) *ModelEntry {
@@ -140,7 +142,10 @@ func modelConfigOption(models []ModelEntry, currentID string) acp.SessionConfigO
 	if currentID == "" && len(models) > 0 {
 		currentID = models[0].ID
 	}
-	if currentID != "" && findModel(models, currentID) == nil {
+	if currentID == "" {
+		currentID = "default"
+	}
+	if findModel(models, currentID) == nil {
 		ungrouped = append(acp.SessionConfigSelectOptionsUngrouped{
 			{Value: acp.SessionConfigValueId(currentID), Name: currentID},
 		}, ungrouped...)

@@ -42,7 +42,7 @@ func main() {
 	// The background host shares the executable and runs without a window;
 	// it inherits the PATH its window repaired.
 	if len(os.Args) > 1 && os.Args[1] == hostCommand {
-		if err := runHost(os.Args[2:]); err != nil {
+		if err := runDesktopHost(os.Args[2:]); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -104,6 +104,9 @@ func newApp() *App {
 	mux := http.NewServeMux()
 	mux.Handle("/app/", http.NotFoundHandler())
 	mux.HandleFunc("GET /app/browser/{chat}", a.handleBrowser)
+	mux.Handle("GET /app/terminal", a.terminalViews())
+	mux.Handle("GET /app/terminal/pane.js", a.terminalViews())
+	mux.HandleFunc("GET /app/usage", server.ServeDesktopUsage)
 	mux.HandleFunc("GET /app/workspaces", a.handleWorkspaces)
 	mux.HandleFunc("POST /app/workspaces/remove", a.handleRemoveWorkspace)
 	mux.HandleFunc("POST /app/workspaces/open", a.handleOpenWorkspace)
@@ -111,18 +114,23 @@ func newApp() *App {
 	mux.HandleFunc("POST /app/folder", a.handleSelectFolder)
 	mux.HandleFunc("POST /app/window", a.handleNewWindow)
 
-	// The first window loads the same UI before there is a host. Once
-	// connected, only the native commands above stay in this process.
-	files := http.FileServerFS(server.StaticFS)
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if host := a.host.Load(); host != nil {
-			host.ServeHTTP(w, r)
-			return
-		}
-		files.ServeHTTP(w, r)
-	})
+	// A busy host can outlive an update. Keep the entry page and every
+	// lazy import together in the window's build, even after attaching.
+	mux.Handle("/", server.UIHandler())
+	mux.Handle("/__wingman/", http.NotFoundHandler())
+	for _, pattern := range []string{"/api/", "/ahp", "/content", "/preview"} {
+		mux.HandleFunc(pattern, a.handleHost)
+	}
 	a.Handler = server.LocalHostOnly(http.NewCrossOriginProtection().Handler(mux))
 	return a
+}
+
+func (a *App) handleHost(w http.ResponseWriter, r *http.Request) {
+	if host := a.host.Load(); host != nil {
+		host.ServeHTTP(w, r)
+		return
+	}
+	http.NotFound(w, r)
 }
 
 func (a *App) handleWorkspaces(w http.ResponseWriter, r *http.Request) {

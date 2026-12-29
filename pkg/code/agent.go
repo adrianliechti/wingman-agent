@@ -137,6 +137,11 @@ type HostToolAgent interface {
 	SetHostTools(sessionID string, tools func() []tool.Tool) error
 }
 
+// HostContextAgent refreshes chat-local host state at model request boundaries.
+type HostContextAgent interface {
+	SetHostContext(sessionID string, current func() string) error
+}
+
 // UnattendedAgent exposes an interaction policy independent of Agent/Plan mode.
 // Adapters that only expose provider-defined modes may omit this interface.
 type UnattendedAgent interface {

@@ -1,3 +1,4 @@
+import { chatStyle, useChatSettings } from "../hooks/useChatSettings";
 import { useQuery } from "@tanstack/react-query";
 import { GitFork, Loader2 } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef } from "react";
@@ -13,9 +14,8 @@ interface Props {
 	onReviewWorktree?: (name: string) => void;
 }
 
-const noAnchor = () => {};
-
 export function TaskTab({ sessionId, taskId, onReviewWorktree }: Props) {
+	const chatSettings = useChatSettings();
 	const query = useQuery({
 		queryKey: queryKeys.tasks.detail(sessionId, taskId),
 		enabled: !!sessionId,
@@ -82,18 +82,13 @@ export function TaskTab({ sessionId, taskId, onReviewWorktree }: Props) {
 	return (
 		<div
 			ref={scrollRef}
+			style={chatStyle(chatSettings)}
 			onScroll={handleScroll}
 			className="h-full overflow-y-auto [overflow-anchor:none] bg-bg"
 		>
 			<div className="px-4 py-4">
 				{turns.map((turn) => (
-					<TurnView
-						key={turn.key}
-						turn={turn}
-						isActive={false}
-						phase="idle"
-						applyPendingAnchor={noAnchor}
-					/>
+					<TurnView key={turn.key} turn={turn} isActive={false} phase="idle" />
 				))}
 				{detail.worktree && onReviewWorktree && (
 					<button

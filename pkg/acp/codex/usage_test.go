@@ -1,11 +1,14 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
+
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
 func tokenUsageParams(t *testing.T, total, last tokenBreakdown) json.RawMessage {
@@ -50,6 +53,41 @@ func TestPromptUsageCoversEveryModelRequest(t *testing.T) {
 	}
 	if sum := u.InputTokens + *u.CachedReadTokens + *u.CachedWriteTokens + u.OutputTokens + *u.ThoughtTokens; sum != u.TotalTokens {
 		t.Fatalf("component sum = %d, total = %d", sum, u.TotalTokens)
+	}
+}
+
+func TestTokenReportsOmitHistoryDuplicatesAndContextEstimates(t *testing.T) {
+	var frames bytes.Buffer
+	d := newEventDispatcher(t.Context(), newFrameConn(&frames), "s")
+	d.tokens = newPromptTokenUsage(nil)
+	d.usageModel = "original"
+	history := tokenBreakdown{TotalTokens: 1000, InputTokens: 950, OutputTokens: 50}
+	first := tokenBreakdown{TotalTokens: 150, InputTokens: 120, CachedInputTokens: 100, OutputTokens: 30}
+	second := tokenBreakdown{TotalTokens: 90, InputTokens: 80, OutputTokens: 10}
+	d.handleTokenUsage(tokenUsageParams(t, history, history))
+	d.handleItemStarted(modelItemStarted("agentMessage"))
+	total := history.combine(first, add)
+	d.handleTokenUsage(tokenUsageParams(t, total, first))
+	d.handleTokenUsage(tokenUsageParams(t, total, first))
+	d.handleTokenUsage(tokenUsageParams(t, tokenBreakdown{TotalTokens: 10000}, tokenBreakdown{TotalTokens: 10000}))
+	d.handle("model/rerouted", json.RawMessage(`{"fromModel":"original","toModel":"replacement","reason":"test"}`))
+	d.handleTokenUsage(tokenUsageParams(t, second, second))
+	var got []*acp.TokenUsage
+	decoder := json.NewDecoder(&frames)
+	for decoder.More() {
+		var frame struct {
+			Params acp.SessionNotification `json:"params"`
+		}
+		if err := decoder.Decode(&frame); err != nil {
+			t.Fatal(err)
+		}
+		if u := frame.Params.Update.TokenUsage; u != nil {
+			got = append(got, u)
+		}
+	}
+	if len(got) != 2 || *got[0].Model != "original" || *got[1].Model != "replacement" || got[0].Usage.TotalTokens != 150 ||
+		*got[0].Usage.InputTokens != 120 || *got[0].Usage.CachedReadTokens != 100 || got[1].Usage.TotalTokens != 90 || d.getUsage().TotalTokens != 240 {
+		t.Fatalf("reports = %+v, prompt = %+v", got, d.getUsage())
 	}
 }
 

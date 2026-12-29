@@ -3,7 +3,6 @@ package server
 import (
 	"cmp"
 	"context"
-	"crypto/subtle"
 	"fmt"
 	"net"
 	"net/http"
@@ -140,7 +139,7 @@ func newHost(ctx context.Context) *Host {
 }
 
 func (h *Host) handleAHP(w http.ResponseWriter, r *http.Request) {
-	if h.token != "" && subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("tkn")), []byte(h.token)) != 1 {
+	if !validToken(r, h.token) {
 		http.Error(w, "connection token required", http.StatusUnauthorized)
 		return
 	}

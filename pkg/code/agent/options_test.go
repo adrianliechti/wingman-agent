@@ -13,22 +13,20 @@ import (
 func TestOptionsFromEnvironment(t *testing.T) {
 	for _, value := range []string{"1", "true", "TRUE", "yes", "on"} {
 		t.Run(value, func(t *testing.T) {
-			t.Setenv("WINGMAN_DISABLE_SHELL", value)
+			t.Setenv("WINGMAN_SHELL", value)
 			t.Setenv("WINGMAN_SANDBOX_NETWORK", value)
 			resolved := optionsFromEnvironment()
-			if !resolved.DisableShell || !resolved.SandboxNetwork {
-				t.Fatalf("WINGMAN_DISABLE_SHELL/WINGMAN_SANDBOX_NETWORK=%q did not enable options: %+v", value, resolved)
+			if resolved.DisableShell || !resolved.SandboxNetwork {
+				t.Fatalf("WINGMAN_SHELL/WINGMAN_SANDBOX_NETWORK=%q: %+v", value, resolved)
 			}
 		})
 	}
 
 	for _, value := range []string{"", "0", "false", "no", "off", "anything"} {
 		t.Run("ignored_"+value, func(t *testing.T) {
-			t.Setenv("WINGMAN_DISABLE_SHELL", value)
 			t.Setenv("WINGMAN_SANDBOX_NETWORK", value)
-			resolved := optionsFromEnvironment()
-			if resolved.DisableShell || resolved.SandboxNetwork {
-				t.Fatalf("WINGMAN_DISABLE_SHELL/WINGMAN_SANDBOX_NETWORK=%q enabled options: %+v", value, resolved)
+			if optionsFromEnvironment().SandboxNetwork {
+				t.Fatalf("WINGMAN_SANDBOX_NETWORK=%q enabled the network", value)
 			}
 		})
 	}
@@ -51,12 +49,12 @@ func TestOptionsFromEnvironment(t *testing.T) {
 		})
 	}
 
-	t.Setenv("WINGMAN_DISABLE_SHELL", "")
+	t.Setenv("WINGMAN_SHELL", "")
 	t.Setenv("WINGMAN_SANDBOX", "off")
 	t.Setenv("WINGMAN_SANDBOX_NETWORK", "on")
-	t.Setenv("WINGMAN_DISABLE_WEBFETCH", "on")
+	t.Setenv("WINGMAN_BROWSER", "off")
 	resolved := optionsFromEnvironment()
-	if !resolved.DisableWebFetch || !resolved.DisableSandbox || !resolved.SandboxNetwork {
+	if !resolved.DisableBrowserAutomation || !resolved.DisableSandbox || !resolved.SandboxNetwork {
 		t.Fatalf("resolved options = %+v", resolved)
 	}
 }
@@ -95,16 +93,6 @@ func TestSessionsApplySandboxSwitches(t *testing.T) {
 	}
 }
 
-func TestOptionsFromEnvironmentIgnoresSeparatedWebEnvironmentNames(t *testing.T) {
-	t.Setenv("WINGMAN_DISABLE_WEBFETCH", "")
-	t.Setenv("WINGMAN_DISABLE_WEB_FETCH", "1")
-
-	resolved := optionsFromEnvironment()
-	if resolved.DisableWebFetch {
-		t.Fatalf("separated names unexpectedly changed options: %+v", resolved)
-	}
-}
-
 func TestLocalCodingToolsAfterWorkspaceWarmup(t *testing.T) {
 	workspace := newOptionsTestWorkspace(t)
 	workspace.WarmUp()
@@ -137,19 +125,19 @@ func TestLocalCodingToolsAfterWorkspaceWarmup(t *testing.T) {
 
 func TestEnvironmentOptionsAreResolvedAtAgentStartup(t *testing.T) {
 	workspace := newOptionsTestWorkspace(t)
-	t.Setenv("WINGMAN_DISABLE_SHELL", "1")
-	t.Setenv("WINGMAN_DISABLE_WEBFETCH", "yes")
+	t.Setenv("WINGMAN_SHELL", "off")
+	t.Setenv("WINGMAN_BROWSER", "off")
 
 	options := optionsFromEnvironment()
 
 	// The environment is a startup input, not mutable per-session state.
-	t.Setenv("WINGMAN_DISABLE_SHELL", "")
-	t.Setenv("WINGMAN_DISABLE_WEBFETCH", "")
+	t.Setenv("WINGMAN_SHELL", "")
+	t.Setenv("WINGMAN_BROWSER", "")
 
 	a := New(workspace, Config{Options: options}, nil)
 	defer a.Close()
 	options.DisableShell = false
-	options.DisableWebFetch = false
+	options.DisableBrowserAutomation = false
 
 	sessionID, err := a.NewSession(context.Background())
 	if err != nil {
@@ -163,8 +151,8 @@ func TestEnvironmentOptionsAreResolvedAtAgentStartup(t *testing.T) {
 
 func TestNewUsesExplicitSettingsWithoutEnvironmentMerge(t *testing.T) {
 	workspace := newOptionsTestWorkspace(t)
-	t.Setenv("WINGMAN_DISABLE_SHELL", "1")
-	t.Setenv("WINGMAN_DISABLE_WEBFETCH", "1")
+	t.Setenv("WINGMAN_SHELL", "off")
+	t.Setenv("WINGMAN_BROWSER", "off")
 	t.Setenv("WINGMAN_SANDBOX_NETWORK", "1")
 	t.Setenv("WINGMAN_MODEL", "environment-model")
 	t.Setenv("WINGMAN_EFFORT", "low")
@@ -179,14 +167,14 @@ func TestNewUsesExplicitSettingsWithoutEnvironmentMerge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Model() != "environment-model" || cfg.Effort() != "low" || cfg.ComplexModel != "environment-complex" || cfg.UtilityModel != "environment-utility" || !cfg.DisableShell || !cfg.DisableWebFetch || !cfg.SandboxNetwork {
+	if cfg.Model() != "environment-model" || cfg.Effort() != "low" || cfg.ComplexModel != "environment-complex" || cfg.UtilityModel != "environment-utility" || !cfg.DisableShell || !cfg.DisableBrowserAutomation || !cfg.SandboxNetwork {
 		t.Fatal("DefaultConfig did not load model and tool settings together")
 	}
 	cfg.Model = func() string { return "gpt-6-sol" }
 	cfg.Effort = func() string { return "high" }
 	cfg.MaxTurns = 7
 	cfg.DisableShell = false
-	cfg.DisableWebFetch = false
+	cfg.DisableBrowserAutomation = false
 	cfg.SandboxNetwork = false
 	cfg.ComplexModel = "gpt-6-astra"
 	cfg.UtilityModel = "gpt-6-luna"
@@ -266,13 +254,14 @@ func newOptionsTestWorkspace(t *testing.T) *code.Workspace {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
 	for _, name := range []string{
-		"WINGMAN_DISABLE_SHELL",
+		"WINGMAN_SHELL",
 		"WINGMAN_SANDBOX",
 		"WINGMAN_SANDBOX_NETWORK",
 		"WINGMAN_SANDBOX_TEMP",
 		"WINGMAN_SANDBOX_LOOPBACK",
 		"WINGMAN_SANDBOX_CREDENTIALS",
-		"WINGMAN_DISABLE_WEBFETCH",
+		"WINGMAN_BROWSER",
+		"WINGMAN_COMPUTER",
 	} {
 		t.Setenv(name, "")
 	}

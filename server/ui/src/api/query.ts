@@ -4,6 +4,10 @@ import type { ServerMessage } from "../types/protocol";
 export const queryKeys = {
 	all: ["server"] as const,
 	workspace: ["server", "workspace"] as const,
+	usage: {
+		desktop: ["server", "usage", "desktop"] as const,
+		chat: (id: string) => ["server", "usage", "chat", id] as const,
+	},
 	skills: {
 		all: ["server", "skills"] as const,
 		list: ["server", "skills", "list"] as const,
@@ -13,6 +17,7 @@ export const queryKeys = {
 		list: (sessionId?: string, inline = false) =>
 			["server", "chat-commands", sessionId ?? "", inline] as const,
 	},
+	mcp: ["server", "mcp"] as const,
 	terminals: {
 		all: ["server", "terminals"] as const,
 		list: ["server", "terminals", "list"] as const,
@@ -33,14 +38,17 @@ export const queryKeys = {
 	},
 	files: {
 		all: ["server", "files"] as const,
-		content: (path: string) => ["server", "files", "content", path] as const,
-		tree: (path: string) => ["server", "files", "tree", path] as const,
+		content: (path: string, directory?: string) =>
+			["server", "files", "content", path, directory] as const,
+		tree: (path: string, directory?: string) =>
+			["server", "files", "tree", path, directory] as const,
 		search: (query: string) => ["server", "files", "search", query] as const,
 		designs: ["server", "files", "designs"] as const,
 		design: (path: string) => ["server", "files", "design", path] as const,
 	},
 	/** Kept out of `files`, because every file change would restart the scan. */
 	taggedDesigns: ["server", "tagged-designs"] as const,
+	computer: (sessionId: string) => ["server", "computer", sessionId] as const,
 	tasks: {
 		all: ["server", "tasks"] as const,
 		session: (sessionId: string) => ["server", "tasks", sessionId] as const,
@@ -51,7 +59,10 @@ export const queryKeys = {
 		detail: (sessionId: string, taskId: string) =>
 			["server", "tasks", sessionId, "detail", taskId] as const,
 	},
-} satisfies Record<string, QueryKey | Record<string, unknown>>;
+} satisfies Record<
+	string,
+	QueryKey | Record<string, unknown> | ((...args: never[]) => QueryKey)
+>;
 
 export const createServerQueryClient = () =>
 	new QueryClient({
@@ -109,6 +120,9 @@ export function invalidateForServerMessage(
 		case "skills_changed":
 			invalidate(queryKeys.skills.all);
 			invalidate(queryKeys.chatCommands.all);
+			break;
+		case "mcp_changed":
+			invalidate(queryKeys.mcp);
 			break;
 		case "terminals_changed":
 			invalidate(queryKeys.terminals.all);

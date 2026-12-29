@@ -22,7 +22,7 @@ func TestACPContract(t *testing.T) {
 func newContractAgent(t *testing.T) acptest.Agent {
 	t.Helper()
 	agentIO, serverIO := net.Pipe()
-	server := &contractAppServer{conn: serverIO, threads: map[string]bool{}}
+	server := &contractAppServer{conn: serverIO, threads: map[string]threadInfo{}}
 	go server.run()
 	t.Cleanup(func() {
 		_ = serverIO.Close()
@@ -39,7 +39,7 @@ type contractAppServer struct {
 	conn        net.Conn
 	mu          sync.Mutex
 	initialized bool
-	threads     map[string]bool
+	threads     map[string]threadInfo
 }
 
 func (s *contractAppServer) run() {
@@ -67,6 +67,8 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 	switch msg.Method {
 	case "initialize", "thread/unsubscribe", "thread/settings/update":
 		s.respond(msg, map[string]any{})
+	case "account/read":
+		s.respond(msg, map[string]any{"requiresOpenaiAuth": true, "account": map[string]any{"type": "apiKey"}})
 	case "model/list":
 		if !s.initialized {
 			s.respondError(msg, -32600, "missing initialized notification")
@@ -75,13 +77,28 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 		s.respond(msg, map[string]any{"data": []any{map[string]any{
 			"id": "contract-model", "displayName": "Contract Model", "description": "ACP contract model",
 			"supportedReasoningEfforts": []any{map[string]any{"reasoningEffort": "medium", "description": "Balanced"}},
-			"isDefault":                 true,
+			"isDefault":                 true, "serviceTiers": []modelServiceTier{{ID: "priority"}, {ID: "ultrafast"}},
 		}}})
 	case "thread/start", "thread/fork":
-		id := uuid.NewString()
-		s.threads[id] = true
+		var p threadForkParams
+		_ = json.Unmarshal(msg.Params, &p)
+		thread := threadInfo{ID: uuid.NewString(), Cwd: p.Cwd, Model: "contract-model"}
+		if msg.Method == "thread/fork" {
+			source, ok := s.threads[p.ThreadID]
+			if !ok {
+				s.respondError(msg, -32602, "thread not found")
+				return
+			}
+			for _, turn := range source.Turns {
+				thread.Turns = append(thread.Turns, turn)
+				if p.LastTurnID == turn.ID {
+					break
+				}
+			}
+		}
+		s.threads[thread.ID] = thread
 		s.respond(msg, map[string]any{
-			"thread": map[string]any{"id": id, "cwd": "/contract"},
+			"thread": thread,
 			"model":  "contract-model", "reasoningEffort": "medium",
 		})
 	case "turn/start":
@@ -113,6 +130,11 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 			"id": toolID, "type": "commandExecution", "command": "pwd", "cwd": "/contract", "status": "completed", "aggregatedOutput": "/contract\n",
 		}})
 		s.notify("item/completed", map[string]any{"threadId": p.ThreadID, "item": map[string]any{"id": itemID, "type": "agentMessage", "phase": "final_answer", "text": acptest.NormalText}})
+		thread := s.threads[p.ThreadID]
+		question, _ := json.Marshal(map[string]any{"id": uuid.NewString(), "type": "userMessage", "content": p.Input})
+		answer, _ := json.Marshal(map[string]any{"id": itemID, "type": "agentMessage", "text": acptest.NormalText})
+		thread.Turns = append(thread.Turns, rawTurn{ID: turnID, Items: []json.RawMessage{question, answer}})
+		s.threads[p.ThreadID] = thread
 		s.notify("turn/completed", map[string]any{"threadId": p.ThreadID, "turn": map[string]any{"id": turnID, "status": "completed"}})
 	case "turn/interrupt":
 		s.respond(msg, map[string]any{})
@@ -123,13 +145,21 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 			s.respondError(msg, -32602, "invalid list cursor")
 			return
 		}
-		s.respond(msg, map[string]any{"data": []any{}})
+		sessions := []threadSummary{}
+		for _, t := range s.threads {
+			if cwd, ok := list.Cwd.(string); ok && cwd != t.Cwd {
+				continue
+			}
+			sessions = append(sessions, threadSummary{ID: t.ID, Cwd: t.Cwd, Name: &t.Name})
+		}
+		s.respond(msg, map[string]any{"data": sessions})
 	case "config/read":
 		s.respond(msg, map[string]any{"config": map[string]any{"model_provider": "contract"}})
-	case "thread/archive", "thread/resume", "thread/read":
-		var thread struct{ ThreadID string }
+	case "thread/archive", "thread/resume", "thread/read", "thread/name/set":
+		var thread struct{ ThreadID, Name string }
 		_ = json.Unmarshal(msg.Params, &thread)
-		if !s.threads[thread.ThreadID] {
+		current, ok := s.threads[thread.ThreadID]
+		if !ok {
 			s.respondError(msg, -32602, "thread not found")
 			return
 		}
@@ -138,7 +168,13 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 			s.respond(msg, map[string]any{})
 			return
 		}
-		s.respond(msg, map[string]any{"thread": map[string]any{"id": thread.ThreadID, "cwd": "/contract", "turns": []any{}}, "model": "contract-model", "reasoningEffort": "medium"})
+		if msg.Method == "thread/name/set" {
+			current.Name = thread.Name
+			s.threads[thread.ThreadID] = current
+			s.respond(msg, map[string]any{})
+			return
+		}
+		s.respond(msg, map[string]any{"thread": current, "model": "contract-model", "reasoningEffort": "medium"})
 	default:
 		s.respondError(msg, -32601, "method not found")
 	}

@@ -23,12 +23,13 @@ class StdioMCPClient {
 		this.closed = false;
 	}
 
-	async start() {
+	async start(signal) {
 		this.child = spawn(this.server.command, this.server.args ?? [], {
 			cwd: config.cwd,
 			env: { ...process.env, ...(this.server.env ?? {}) },
 			stdio: ["pipe", "pipe", "pipe"],
 		});
+		this.child.stdin.on("error", (error) => this.fail(error));
 		this.child.stdout.setEncoding("utf8");
 		this.child.stdout.on("data", (chunk) => this.onData(chunk));
 		this.child.stderr.setEncoding("utf8");
@@ -42,7 +43,7 @@ class StdioMCPClient {
 			protocolVersion: "2024-11-05",
 			capabilities: { roots: { listChanged: false } },
 			clientInfo: { name: "wingman-pi-acp", version: "0.1.0" },
-		});
+		}, signal);
 		if (!initialized?.protocolVersion) {
 			throw new Error(`${this.server.name}: initialize returned no protocol version`);
 		}
@@ -131,11 +132,11 @@ class StdioMCPClient {
 		});
 	}
 
-	async listTools() {
+	async listTools(signal) {
 		const tools = [];
 		let cursor;
 		do {
-			const result = await this.request("tools/list", cursor ? { cursor } : {});
+			const result = await this.request("tools/list", cursor ? { cursor } : {}, signal);
 			if (Array.isArray(result?.tools)) tools.push(...result.tools);
 			cursor = result?.nextCursor;
 		} while (cursor);
@@ -222,11 +223,24 @@ export default function mcpBridge(pi) {
 		startup = (async () => {
 			try {
 				const usedNames = new Set(pi.getAllTools().map((tool) => tool.name));
-				for (const server of config.servers) {
+				// Bound setup as a group. A failed server must not take the
+				// remaining servers or the ACP session down with it.
+				const signal = AbortSignal.timeout(8000);
+				const failed = [];
+				const results = await Promise.all(config.servers.map(async (server) => {
 					const client = new StdioMCPClient(server);
 					clients.push(client);
-					await client.start();
-					for (const tool of await client.listTools()) {
+					try {
+						await client.start(signal);
+						return { server, client, tools: await client.listTools(signal) };
+					} catch {
+						client.close();
+						failed.push(server.name);
+						return { server, client, tools: [] };
+					}
+				}));
+				for (const { server, client, tools } of results) {
+					for (const tool of tools) {
 						if (!tool?.name) continue;
 						const name = piToolName(server.name, tool.name, usedNames);
 						const description = `[MCP server ${server.name}; tool ${tool.name}] ${tool.description ?? ""}`.trim();
@@ -245,7 +259,7 @@ export default function mcpBridge(pi) {
 						});
 					}
 				}
-				writeStatus({ ready: true });
+				writeStatus({ ready: true, failed });
 			} catch (error) {
 				shutdown();
 				writeStatus({ error: errorText(error) });

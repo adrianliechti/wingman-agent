@@ -32,6 +32,7 @@ type TranscriptEntry struct {
 	ToolLocations []harness.ToolLocation `json:"toolLocations,omitempty"`
 	ToolHint      string                 `json:"toolHint,omitempty"`
 	ToolResult    *string                `json:"toolResult,omitempty"`
+	ToolFailed    bool                   `json:"toolFailed,omitempty"`
 	ToolPartial   bool                   `json:"toolPartial,omitempty"`
 	ReasoningID   string                 `json:"reasoningId,omitempty"`
 	Source        json.RawMessage        `json:"source,omitempty"` // a user input as its client sent it
@@ -403,9 +404,11 @@ func (c *sessionController) apply(f Frame) {
 		e := TranscriptEntry{ID: id, Type: "tool", ToolID: f.ID, ToolName: f.Name, ToolKind: f.Kind, ToolArgs: f.Args, ToolLocations: f.Locations, ToolHint: f.Hint, ToolPartial: f.Partial}
 		if i := c.index(id); i >= 0 {
 			e.ToolResult = c.entries[i].ToolResult
+			e.ToolFailed = c.entries[i].ToolFailed
 		}
 		if f.Type == EvtToolResult {
 			e.ToolResult = &f.Content
+			e.ToolFailed = f.ToolFailed
 			delete(c.state.ToolProgress, f.ID)
 		}
 		c.upsertLocked(e)

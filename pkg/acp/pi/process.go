@@ -264,9 +264,13 @@ func (p *process) requestWithin(ctx context.Context, cmd map[string]any, wait ti
 	}
 }
 
-func (p *process) prompt(ctx context.Context, message string, images []piImage) error {
-	_, err := p.request(ctx, map[string]any{"type": "prompt", "message": message, "images": images})
-	return err
+func (p *process) prompt(ctx context.Context, message string, images []piImage) (string, error) {
+	res, err := p.request(ctx, map[string]any{"type": "prompt", "message": message, "images": images})
+	var accepted struct {
+		Disposition string `json:"disposition"`
+	}
+	_ = json.Unmarshal(res.Data, &accepted)
+	return accepted.Disposition, err
 }
 
 func (p *process) abort(ctx context.Context) error {

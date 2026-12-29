@@ -1,3 +1,4 @@
+import { earlierTurns, expectChatEnd } from "./chatFixture.ts";
 import { mockWorkspace } from "./workspaceFixture.ts";
 import { readSavedFile } from "./fileFixture.ts";
 import { loseFirstInputReceipt } from "./ahpFaults.ts";
@@ -173,11 +174,211 @@ test("session command picker preserves completion metadata through reload and se
 	);
 });
 
+const pixelPNG =
+	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+
+test("Codex replies show workspace screenshots and open local HTML galleries", async ({
+	page,
+}) => {
+	const folder = "build/console-preview";
+	const root = (
+		await (await page.request.get("/api/workspace")).json()
+	).path.replaceAll("\\", "/");
+	const absolute = `${root}/${folder}`;
+	await mkdir(workspacePath(folder), { recursive: true });
+	const png = await readFile("public/wingman.png");
+	await writeFile(workspacePath(`${folder}/ready screen.png`), png);
+	await writeFile(
+		workspacePath(`${folder}/index.html`),
+		`<img src="ready%20screen.png" alt="Ready"><button onclick="this.textContent='Opened'">Next</button>`,
+	);
+	const rawRequests: string[] = [];
+	page.on("request", (request) => {
+		if (new URL(request.url()).pathname.includes("/console-preview/"))
+			rawRequests.push(request.url());
+	});
+	const fixture = await ahpFixture(page);
+	fixture.add(
+		"codex",
+		{ id: "gallery", title: "Gallery", updated_at: new Date().toISOString() },
+		[
+			...earlierTurns(100),
+			{ id: "ask", type: "user", content: "Show me the console." },
+			{
+				id: "answer",
+				type: "assistant",
+				content: [
+					`![Boot screen](${encodeURI(absolute)}/ready%20screen.png)`,
+					"[![Console](./pixel.png)](theme-preview.html)",
+					`[**View all screenshots**](${encodeURI(absolute)}/index.html)`,
+					"[Documentation](https://example.com/guide#ready)",
+				].join("\n\n"),
+			},
+		],
+	);
+	await page.goto("/codex/gallery");
+	const history = page.getByLabel("Chat history");
+	const image = history.getByRole("img", { name: "Boot screen" });
+	const gallery = history.getByRole("link", { name: "View all screenshots" });
+	const width = png.readUInt32BE(16);
+	for (let pass = 0; pass < 2; pass++) {
+		if (pass) await page.reload();
+		await expect(image).toHaveJSProperty("naturalWidth", width);
+		const src = new URL(await image.evaluate((img) => img.src));
+		expect(src.pathname).toBe("/content");
+		expect(src.searchParams.get("path")).toBe(`${folder}/ready screen.png`);
+		expect(src.searchParams.get("instance")).toBe(process.env.E2E_INSTANCE);
+		await expectChatEnd(history);
+	}
+	await image.click();
+	const viewer = page.getByRole("dialog", { name: "Boot screen" });
+	await expect(viewer.locator("img")).toHaveJSProperty("naturalWidth", width);
+	await page.keyboard.press("Escape");
+	await expect(viewer).toBeHidden();
+	await expect(
+		history.getByRole("link", { name: "Documentation" }),
+	).toHaveAttribute("href", "https://example.com/guide#ready");
+	await expect(gallery).toHaveAttribute("href", /^\/preview\?path=/);
+	const sessionURL = page.url();
+	await gallery.click();
+	const frame = page.frameLocator(
+		`iframe[title="Preview of ${folder}/index.html"]`,
+	);
+	await expect(frame.getByRole("img")).toHaveJSProperty("naturalWidth", width);
+	await frame.getByRole("button", { name: "Next" }).click();
+	await expect(frame.getByRole("button", { name: "Opened" })).toBeVisible();
+	await expect(page).toHaveURL(sessionURL);
+	await history.getByRole("img", { name: "Console" }).click();
+	await expect(page.getByTitle("Preview of theme-preview.html")).toBeVisible();
+	await expect(viewer).toBeHidden();
+	expect(rawRequests).toEqual([]);
+});
+
+test("Markdown files resolve their own images, source lines and downloads within the workspace", async ({
+	page,
+}) => {
+	const dir = "build/markdown";
+	await mkdir(workspacePath(dir), { recursive: true });
+	await writeFile(
+		workspacePath(`${dir}/screen.png`),
+		await readFile(workspacePath("pixel.png")),
+	);
+	await writeFile(
+		workspacePath(`${dir}/bundle.bin`),
+		Buffer.from([0, 1, 2, 3]),
+	);
+	await writeFile(
+		workspacePath(`${dir}/guide.md`),
+		[
+			"![Screen](screen.png)",
+			"![Missing](missing.png)",
+			"![Outside](../../../outside.png)",
+			"[Invalid](../../../outside.html)",
+			"[Bundle](bundle.bin)",
+			"[Source](../../readme-preview.md#L3)",
+		].join("\n\n"),
+	);
+	const requests: string[] = [];
+	page.on("request", (req) => {
+		if (req.url().includes("outside.")) requests.push(req.url());
+	});
+	const fixture = await ahpFixture(page);
+	fixture.add(
+		"codex",
+		{ id: "guide", title: "Guide", updated_at: new Date().toISOString() },
+		[
+			{ id: "ask", type: "user", content: "Show me the guide." },
+			{
+				id: "answer",
+				type: "assistant",
+				content: `[Read the guide](./${dir}/guide.md)`,
+			},
+		],
+	);
+	await page.goto("/codex/guide");
+	const link = page.getByRole("link", { name: "Read the guide" });
+	await link.click();
+	const doc = page.getByRole("article", { name: `Preview of ${dir}/guide.md` });
+	await expect(doc.getByRole("img", { name: "Screen" })).toHaveJSProperty(
+		"naturalWidth",
+		1,
+	);
+	await expect(doc).toContainText("Missing (unavailable)");
+	await expect(doc).toContainText("Outside (unavailable)");
+	await expect(doc.getByRole("link", { name: "Invalid" })).toHaveCount(0);
+	expect(requests).toEqual([]);
+	await doc.getByRole("link", { name: "Source" }).click();
+	await expect(
+		page.locator('[data-source-view="readme-preview.md"] [data-line="3"]'),
+	).toHaveClass(/border-info/);
+	await link.click();
+	await doc.getByRole("link", { name: "Bundle" }).click();
+	const download = page.waitForEvent("download");
+	await page.getByRole("link", { name: "Download file" }).click();
+	expect((await download).suggestedFilename()).toBe("bundle.bin");
+});
+
+test("restores Codex screenshots from typed attachments and legacy inline links", async ({
+	page,
+}) => {
+	// Use a full-size PNG so leaking its data URL would add pages of text.
+	const png = await readFile("public/wingman.png");
+	const width = png.readUInt32BE(16); // Width in the PNG header
+	const image = `data:image/png;base64,${png.toString("base64")}`;
+	const link = `[@image](${image})`;
+	await mockSavedSessions(
+		page,
+		[
+			{
+				id: "screenshots",
+				title: "Screenshots",
+				updated_at: "2026-10-17T00:00:00Z",
+			},
+		],
+		[],
+		"codex",
+		[
+			...earlierTurns(100),
+			{ id: "typed", type: "user", content: "New host", images: [image] },
+			{ id: "legacy", type: "user", content: `Check${link} this` },
+			{ id: "only", type: "user", content: link },
+			{ id: "last", type: "assistant", content: "I see it." },
+		],
+	);
+	await page.goto("/codex/screenshots");
+	const history = page.getByLabel("Chat history");
+	for (let i = 0; i < 2; i++) {
+		if (i) await page.reload();
+		for (const [id, text] of [
+			["typed", "New host"],
+			["legacy", "Check this"],
+			["only", ""],
+		]) {
+			const bubble = history.locator(
+				`[data-entry-id="user:${id}"] .chat-user-message`,
+			);
+			await expect(bubble).toHaveText(text);
+			await expect(bubble.locator("img")).toHaveJSProperty(
+				"naturalWidth",
+				width,
+			);
+		}
+		await expectChatEnd(history);
+		expect(
+			await history.evaluate((el) => el.scrollWidth - el.clientWidth),
+		).toBe(0);
+		await history.locator('[data-entry-id="user:only"] img').click();
+		const viewer = page.getByRole("dialog", { name: "attachment" });
+		await expect(viewer.locator("img")).toHaveAttribute("src", image);
+		await page.keyboard.press("Escape");
+		await expect(viewer).toBeHidden();
+	}
+});
+
 test("renders read and fetch image attachments in restored transcripts", async ({
 	page,
 }) => {
-	const image =
-		"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+	const image = `data:image/png;base64,${pixelPNG}`;
 	const entries: ChatEntry[] = [
 		{
 			id: "user",
@@ -218,9 +419,11 @@ test("renders read and fetch image attachments in restored transcripts", async (
 		entries,
 	);
 	await page.goto("/wingman/images");
-	await page
-		.getByRole("button", { name: "Read a file, fetched a page", exact: true })
-		.click();
+	// The tool images are visible between collapsed tool groups.
+	for (const name of ["Read a file", "Fetched a page"])
+		await expect(
+			page.getByRole("button", { name, exact: true, expanded: false }),
+		).toBeVisible();
 	for (const id of ["user", "read-image", "fetch-image"]) {
 		const preview = page.locator(
 			`[data-entry-id="${id === "user" ? "user:user" : id}"] img`,
@@ -589,82 +792,83 @@ test("keeps diagram source and their follow-up answer visible in a finished turn
 	await expect(thinking).toContainText("Choosing examples");
 });
 
-test("preserves the visible reply when a finished turn collapses its working steps", async ({
-	page,
-}) => {
-	const id = "scroll-snapshot";
+for (const count of [1, 120]) {
+	test(`preserves the visible reply and progress when a finished turn folds its thought (${count} earlier turns)`, async ({
+		page,
+	}) => {
+		const id = "scroll-snapshot";
 
-	const entries: ChatEntry[] = [
-		{ id: "previous-user", type: "user", content: "Earlier question" },
-		{
-			id: "previous-reply",
-			type: "assistant",
-			content: "Earlier reply.\n\n".repeat(30),
-		},
-		{ id: "current-user", type: "user", content: "Current question" },
-		{
-			id: "working-reply",
-			type: "assistant",
-			content: "Working through the details.\n\n".repeat(30),
-		},
-		{
-			id: "working-tool",
-			type: "tool",
-			content: "",
-			toolName: "Read file",
-			toolKind: "read",
-			toolResult: "done",
-		},
-		{
-			id: "visible-reply",
-			type: "assistant",
-			content: "Final response anchor.\n\n".repeat(30),
-		},
-	];
-	const fixture = await ahpFixture(page);
-	const session = fixture.add(
-		"wingman",
-		{ id, title: "Scroll snapshot", updated_at: "2026-01-01T00:00:00Z" },
-		entries,
-		"streaming",
-	);
-	const finishTurn = () => {
-		session.phase = "idle";
-		fixture.publish(session);
-	};
-
-	await composer(page);
-	await openSessions(page);
-	await sessionRow(page, id).click();
-	const history = page.locator("[data-chat-history]").filter({ visible: true });
-	const reply = page.locator('[data-entry-id="visible-reply"]');
-	const working = page.locator('[data-entry-id="working-reply"]');
-	await expect(working).toBeAttached();
-	// Let the initial programmatic scroll guard expire before scrolling manually.
-	await page.waitForTimeout(150);
-	await history.evaluate((container) => {
-		const reply = container.querySelector('[data-entry-id="visible-reply"]')!;
-		container.scrollTop +=
-			reply.getBoundingClientRect().top -
-			container.getBoundingClientRect().top -
-			96;
-		container.dispatchEvent(new Event("scroll"));
+		const entries: ChatEntry[] = [
+			...earlierTurns(count),
+			{ id: "current-user", type: "user", content: "Current question" },
+			{
+				id: "working-reply",
+				type: "assistant",
+				content: "Working through the details.\n\n".repeat(30),
+			},
+			{
+				id: "working-tool",
+				type: "tool",
+				content: "",
+				toolName: "Read file",
+				toolKind: "read",
+				toolResult: "done",
+			},
+			{
+				id: "working-thought",
+				type: "reasoning",
+				content: "Inspecting results.\n\n".repeat(20),
+			},
+			{
+				id: "visible-reply",
+				type: "assistant",
+				content: "Final response anchor.\n\n".repeat(30),
+			},
+		];
+		const fixture = await ahpFixture(page);
+		fixture.add(
+			"wingman",
+			{ id, title: "Scroll snapshot", updated_at: "2026-01-01T00:00:00Z" },
+			entries,
+			"streaming",
+		);
+		await page.goto(`/wingman/${id}`);
+		const history = page
+			.locator("[data-chat-history]")
+			.filter({ visible: true });
+		const reply = page.locator('[data-entry-id="visible-reply"]');
+		const working = page.locator('[data-entry-id="working-reply"]');
+		await expect(working).toBeAttached();
+		await expect(history).toContainText("Inspecting results.");
+		await expectChatEnd(history);
+		await history.evaluate((container) => {
+			const reply = container.querySelector('[data-entry-id="visible-reply"]')!;
+			container.scrollTop +=
+				reply.getBoundingClientRect().top -
+				container.getBoundingClientRect().top -
+				96;
+		});
+		const before = await reply.evaluate(
+			(element) => element.getBoundingClientRect().top,
+		);
+		fixture.send(canonicalChatURI("wingman", id), {
+			type: "chat/turnComplete",
+			turnId: "current-user",
+			duration: 1,
+		});
+		await expect(history).not.toContainText("Inspecting results.");
+		await expect(working).toBeAttached();
+		await expect
+			.poll(async () =>
+				Math.abs(
+					(await reply.evaluate(
+						(element) => element.getBoundingClientRect().top,
+					)) - before,
+				),
+			)
+			.toBeLessThan(2);
 	});
-	const before = await reply.evaluate(
-		(element) => element.getBoundingClientRect().top,
-	);
-	finishTurn();
-	await expect(working).toHaveCount(0);
-	await expect
-		.poll(async () =>
-			Math.abs(
-				(await reply.evaluate(
-					(element) => element.getBoundingClientRect().top,
-				)) - before,
-			),
-		)
-		.toBeLessThan(2);
-});
+}
 
 test("keeps the active tab visible as the tab strip fills", async ({
 	page,
@@ -911,11 +1115,22 @@ test("a slow session switch keeps the current chat and a later choice wins", asy
 test("search dialog arrow keys remain stable while scrolling under the pointer", async ({
 	page,
 }) => {
+	// Keep the list fixed while moving through it. A late batch of real
+	// sessions would insert rows ahead of the action under the pointer.
+	await mockSavedSessions(
+		page,
+		Array.from({ length: 5 }, (_, i) => ({
+			id: `recent-${i}`,
+			title: `Recent chat ${i}`,
+			updated_at: `2026-08-14T10:00:0${i}Z`,
+		})),
+	);
 	await composer(page);
 	await page.keyboard.press("Control+k");
 	const palette = page.getByRole("dialog", { name: "Search" });
 	const input = palette.getByRole("combobox", { name: "Search" });
 	const options = palette.getByRole("option");
+	await expect(options.filter({ hasText: "Recent chat" })).toHaveCount(5);
 	await expect(options.nth(15)).toBeAttached();
 	await options.nth(3).hover();
 	await expect(options.nth(3)).toHaveAttribute("aria-selected", "true");
@@ -3636,6 +3851,7 @@ test("a session opens a resizable workspace, enters fullscreen, and restores its
 	await expect(choices.getByRole("button")).toHaveText([
 		/^Changes/,
 		/^Browser/,
+		/^Computer/,
 		/^Files/,
 		/^Design/,
 		/^Terminal/,
@@ -3964,6 +4180,22 @@ test("runs a coding tool and renders its result", async ({ page }) => {
 	await input.fill("create e2e-result.txt");
 	await input.press("Enter");
 
+	const history = page.getByRole("region", { name: "Chat history" });
+	await expect(history.locator("[data-turn-review]")).toBeInViewport();
+	await expect(history.locator("[data-chat-working]")).toHaveCount(0);
+	// Exercise the actual server turn with two model calls and no Desktop
+	// counters. Input uses the final request, output accumulates both calls.
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	const settings = page.getByRole("dialog", { name: "Settings" });
+	await settings.getByRole("button", { name: "Usage", exact: true }).click();
+	await expect(settings.getByLabel("Usage source")).toHaveValue("chat");
+	await expect(settings.locator("dl").first().locator("dd")).toHaveText([
+		"1",
+		"0",
+		"4",
+		"3",
+	]);
+	await page.keyboard.press("Escape");
 	await page
 		.getByRole("button", { name: "Edited a file", exact: true })
 		.click();
@@ -4038,6 +4270,7 @@ test("renders streaming Markdown with TanStack highlighting", async ({
 test("preserves highlighted code, aliases and links without loading Monaco", async ({
 	page,
 	context,
+	browserName,
 }) => {
 	const samples = [
 		{ lang: "c", code: "int main() {\n\treturn 42;\n}", token: "return" },
@@ -4169,7 +4402,12 @@ test("preserves highlighted code, aliases and links without loading Monaco", asy
 			),
 		),
 	).toBe(false);
-	await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	// WebKit allows writing on click and only exposes clipboard-read.
+	await context.grantPermissions(
+		browserName === "webkit"
+			? ["clipboard-read"]
+			: ["clipboard-read", "clipboard-write"],
+	);
 	await shellBlock
 		.getByRole("button", { name: "Copy code", exact: true })
 		.click();
@@ -4271,11 +4509,28 @@ test("steers an active turn without merging response boundaries", async ({
 	await expect(page.getByText("Working", { exact: true })).toBeVisible();
 
 	await input.fill("steer this turn");
+	await page.locator('[data-chat-composer] input[type="file"]').setInputFiles({
+		name: "steer.png",
+		mimeType: "image/png",
+		buffer: Buffer.from(pixelPNG, "base64"),
+	});
+	await expect(page.getByRole("img", { name: "steer.png" })).toBeVisible();
 	await input.press("Enter");
 	await expect(input).toHaveValue("");
-	await expect(
-		page.getByRole("note").filter({ hasText: /^steer this turn$/ }),
-	).toBeVisible();
+	const history = page.getByRole("region", { name: "Chat history" });
+	const checkBubbles = async () => {
+		const bubbles = history.locator(".chat-user-message");
+		await expect(bubbles).toHaveText(["initial request", "steer this turn"]);
+		const image = bubbles.last().getByRole("img", { name: "attachment" });
+		await expect(image).toBeVisible();
+		await expect
+			.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth))
+			.toBe(1);
+		await expect(
+			history.getByRole("note").filter({ hasText: "steer this turn" }),
+		).toHaveCount(0);
+	};
+	await checkBubbles();
 
 	const release = await request.post(`${controlURL()}/release-steer`);
 	expect(release.ok()).toBeTruthy();
@@ -4286,6 +4541,423 @@ test("steers an active turn without merging response boundaries", async ({
 		page.getByText("WorkingSteering applied", { exact: true }),
 	).toHaveCount(0);
 	await expect(page.getByText("Queue paused", { exact: true })).toHaveCount(0);
+	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
+	await checkBubbles();
+	await page.reload();
+	await expect(history).toContainText("Steering applied");
+	await checkBubbles();
+});
+
+test("chat scroll: a real turn alternates text and tools without losing follow", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await input.fill("interleaved scrolling fixture");
+	await input.press("Enter");
+	const history = page.getByRole("region", { name: "Chat history" });
+	const indicator = history.locator("[data-chat-working]");
+	// No clicks, scrolling or focus changes. Starting a tool used to detach
+	// the previous paragraph and send WebKit back to the top of this turn.
+	for (const batch of [3, 6, 9, 12]) {
+		await expect(history).toContainText(`Test group ${batch}, part 0.`);
+		await expect(indicator).toBeInViewport();
+		await expectChatEnd(history);
+	}
+	await expect(history).toContainText("Test group 14, part 17.");
+	await expect(indicator).not.toBeAttached();
+	await expect(
+		history.locator("[data-tool-group] > button[aria-expanded=false]"),
+	).toHaveCount(13);
+	await expect(history).toContainText("Test group 1, part 0.");
+	await expectChatEnd(history);
+});
+
+test("chat scroll: wheel input over the workspace terminal and browser leaves chat follow alone", async ({
+	page,
+	request,
+}) => {
+	const input = await composer(page);
+	await input.fill("workspace scrolling fixture");
+	await input.press("Enter");
+	const history = page.getByRole("region", { name: "Chat history" });
+	const next = async (step: string) => {
+		const response = await request.post(
+			`${controlURL()}/release-task?name=${step}`,
+		);
+		expect(response.ok()).toBe(true);
+		await expect(history).toContainText(`After ${step}.`);
+	};
+	await expect(history).toContainText("Before opening workspace.");
+	await expectChatEnd(history);
+	await openNewTerminal(page);
+	const screen = workspacePanel(page).locator("[data-terminal]:visible");
+	try {
+		await screen.click();
+		await page.keyboard.type('seq 1 200; echo scroll""-ready');
+		await page.keyboard.press("Enter");
+		const rows = screen.locator("pre");
+		await expect(rows).toContainText("scroll-ready");
+		await screen.hover();
+		// The terminal schedules its scroll range update after painting the
+		// last row. Send wheel steps until the marker has actually left view.
+		await expect
+			.poll(async () => {
+				await page.mouse.wheel(0, -450);
+				return rows.textContent();
+			})
+			.not.toContain("scroll-ready");
+		await next("terminal");
+		await expectChatEnd(history);
+	} finally {
+		// Terminals live on the shared server across browser contexts.
+		await page
+			.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
+			.press("Delete");
+		await expect(screen).toBeHidden();
+	}
+
+	await openView(page, "Browser");
+	const panel = page.getByRole("tabpanel", { name: "Browser" });
+	await expect(panel.getByText("Type a URL to open a site.")).toBeVisible();
+	const address = panel.getByRole("textbox", { name: "Browser address" });
+	await address.fill(`${controlURL()}/scout-scroll`);
+	await address.press("Enter");
+	const frame = panel.getByRole("img");
+	await expect(frame).toHaveAttribute("alt", "Top of page");
+	await frame.hover();
+	await page.mouse.wheel(0, 800);
+	await expect(frame).toHaveAttribute("alt", "Scrolled down");
+	await page.mouse.wheel(0, -1800);
+	await expect(frame).toHaveAttribute("alt", "Top of page");
+	await page.mouse.wheel(0, -400);
+	await next("browser");
+	await expectChatEnd(history);
+
+	await history.hover();
+	await page.mouse.wheel(0, -380);
+	const jump = page.getByRole("button", { name: /Jump to latest/ });
+	await expect(jump).toBeVisible();
+	const reading = await history.evaluate((el) => el.scrollTop);
+	await frame.hover();
+	await page.mouse.wheel(0, 900);
+	await expect(frame).toHaveAttribute("alt", "Scrolled down");
+	await next("reading");
+	await expect(jump).toBeVisible();
+	expect(await history.evaluate((el) => el.scrollTop)).toBe(reading);
+	await jump.click();
+	await expectChatEnd(history);
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await next("closing");
+	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
+	await expectChatEnd(history);
+});
+
+test("Computer shares a macOS selection once input is allowed", async ({
+	page,
+}) => {
+	const requests: unknown[] = [];
+	let cancelled = false;
+	let checks = 0;
+	let send: (message: unknown) => void = () => {};
+	let screenshot = () => {};
+	const target = "Notes — Draft";
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) => {
+		send = (msg) => socket.send(JSON.stringify(msg));
+		screenshot = () =>
+			socket.send(
+				Buffer.from(
+					"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+					"base64",
+				),
+			);
+		socket.onMessage((data) => {
+			const msg = JSON.parse(String(data));
+			requests.push(msg);
+			if (msg.type === "pick" && !cancelled) {
+				cancelled = true;
+				send({ status: "cancelled" });
+				return;
+			}
+			// The first check after a grant still fails, as when the user
+			// returns before enabling the app.
+			if (msg.type === "pick" || ++checks < 2) {
+				send({
+					status: "blocked",
+					target,
+					kind: "window",
+					access: { panel: "Accessibility", app: "Notes", control: false },
+				});
+				return;
+			}
+			send({ status: "shared", target, kind: "window", time: at(0) });
+			screenshot();
+		});
+		send({ status: "ready" });
+	});
+	const at = (second: number) =>
+		new Date(Date.UTC(2026, 0, 2, 10, 0, second)).toISOString();
+	await composer(page);
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const button = (name: string) =>
+		panel.getByRole("button", { name, exact: true });
+	const sharing = page.getByRole("tab", { name: /Computer, Sharing/ });
+	const choose = button("Choose window or display");
+	await expect(choose).toBeEnabled();
+	await expect(
+		panel.getByRole("note", { name: "Before you share" }),
+	).toContainText("Wingman gets full control of what you share");
+	expect(requests).toHaveLength(0);
+	// Cancelling in macOS returns to the same choice.
+	await choose.click();
+	await expect(choose).toBeEnabled();
+	expect(requests).toEqual([{ type: "pick" }]);
+	await choose.click();
+	await expect(panel.getByText(target)).toBeVisible();
+	await expect(panel.getByText("Accessibility")).toBeVisible();
+	await expect(sharing).toHaveCount(0);
+	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+	await expect.poll(() => checks).toBe(1);
+	await button("Check again").click();
+	await expect(sharing).toBeVisible();
+
+	const history = panel.getByRole("region", { name: "History" });
+	const marks = panel.locator("[data-computer-mark]");
+	const look = {
+		id: "look",
+		time: at(1),
+		target,
+		steps: [{ type: "screenshot", label: "Take screenshot" }],
+	};
+	send({ status: "running", ...look });
+	await expect(panel.getByText("Looking at the screen")).toBeVisible();
+	send({ status: "done", ...look, index: 1 });
+	screenshot();
+	await expect(history.getByText("On screen now")).toBeVisible();
+	const act = {
+		id: "act",
+		time: at(2),
+		target,
+		steps: [
+			{ type: "click", label: "Click", points: [[0.25, 0.5]] },
+			{
+				type: "drag",
+				label: "Drag",
+				points: [
+					[0.25, 0.5],
+					[0.75, 0.5],
+				],
+			},
+			{ type: "keypress", label: "Press", keys: ["cmd", "a"] },
+			{ type: "type", label: "Type 3 characters" },
+		],
+	};
+	send({ status: "running", ...act, index: 1 });
+	await expect(marks).toHaveCount(2);
+	await expect(panel.locator('li[aria-current="step"]').first()).toHaveText(
+		/Drag/,
+	);
+	const pointer = panel.locator("[data-computer-pointer]");
+	await expect(pointer).toHaveAttribute("style", /left: 75%; top: 50%/);
+	send({ status: "done", ...act, index: 4 });
+	screenshot();
+	await expect(marks).toHaveCount(0);
+	await expect(pointer).toHaveAttribute("style", /left: 75%; top: 50%/);
+	await expect(history.getByText("⌘")).toBeVisible();
+	await expect(history.getByText("Type 3 characters")).toBeVisible();
+
+	// An earlier step shows the screenshot it was aimed at.
+	await button("Previous screenshot").click();
+	await expect(marks).toHaveCount(2);
+	await expect(pointer).toHaveCount(0);
+	send({
+		status: "failed",
+		id: "lost",
+		time: at(3),
+		target,
+		steps: [act.steps[0]],
+		error: "target changed after 0 actions",
+	});
+	await expect(
+		history.getByText("target changed after 0 actions"),
+	).toBeVisible();
+	await expect(marks).toHaveCount(2);
+	await button("Back to live").click();
+	await expect(marks).toHaveCount(1);
+
+	// Stopping ends control and keeps the history.
+	await button("Stop").click();
+	await expect(choose).toBeEnabled();
+	await expect(sharing).toHaveCount(0);
+	await history
+		.getByRole("button", { name: /^Show screenshot from/ })
+		.last()
+		.click();
+	await expect(marks).toHaveCount(2);
+	await button("Close").click();
+	await expect(choose).toBeEnabled();
+});
+
+test("Computer view only promises no control", async ({ page }) => {
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) =>
+		socket.send(JSON.stringify({ status: "ready", viewOnly: true })),
+	);
+	await composer(page);
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	await expect(panel.getByText("View only", { exact: true })).toBeVisible();
+	await expect(panel.getByText("Wingman sees what you share")).toBeVisible();
+	await expect(panel.getByText("Takes screenshots")).toBeVisible();
+	await expect(panel.getByText("Types and uses shortcuts")).toHaveCount(0);
+});
+
+test("Computer offers displays and windows with previews once the screen is visible", async ({
+	page,
+}) => {
+	const requests: unknown[] = [];
+	await page.routeWebSocket(/\/computer(?:\?|$)/, (socket) => {
+		const send = (msg: unknown) => socket.send(JSON.stringify(msg));
+		socket.onMessage((data) => {
+			const msg = JSON.parse(String(data));
+			requests.push(msg);
+			if (msg.type === "pick")
+				send({
+					status: "blocked",
+					access: { panel: "Screen Recording", control: false, screen: true },
+				});
+			if (msg.type === "check")
+				send({
+					status: "choose",
+					sources: [
+						{
+							kind: "display",
+							title: "Display 1 (main)",
+							detail: "1920 × 1080",
+						},
+						{
+							kind: "window",
+							title: "Budget 2027.xlsx",
+							detail: "Microsoft Excel",
+							image: previewImage,
+						},
+						{ kind: "window", title: "Notes", detail: "Notepad" },
+					],
+				});
+		});
+		send({ status: "ready" });
+	});
+	await composer(page);
+	const previewImage = await page.evaluate(() => {
+		const canvas = document.createElement("canvas");
+		canvas.width = 480;
+		canvas.height = 270;
+		const context = canvas.getContext("2d")!;
+		context.fillStyle = "#1d6f42";
+		context.fillRect(0, 0, 480, 270);
+		return canvas.toDataURL("image/jpeg").split(",")[1];
+	});
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const choose = panel.getByRole("button", {
+		name: "Choose window or display",
+	});
+	const check = panel.getByRole("button", { name: "Check again" });
+	await choose.click();
+	await expect(panel.getByText(/see your screen yet/)).toBeVisible();
+	await panel.getByRole("button", { name: "Use the macOS picker" }).click();
+	await expect(panel.getByText("Choose in the picker…")).toBeVisible();
+	await panel.getByRole("button", { name: "Cancel" }).click();
+	await choose.click();
+	await check.click();
+	const windows = panel.getByRole("region", { name: "Windows" });
+	await expect(windows.getByRole("button")).toHaveCount(2);
+	await expect(
+		panel.getByRole("region", { name: "Displays" }).getByRole("button"),
+	).toHaveText(/Display 1 \(main\)\s*1920 × 1080/);
+	const preview = windows.locator("img");
+	await expect
+		.poll(() => preview.evaluate((img: HTMLImageElement) => img.naturalWidth))
+		.toBe(480);
+	await windows.getByRole("button", { name: /Budget 2027/ }).click();
+	await expect(windows.getByRole("button", { name: /Notes/ })).toBeDisabled();
+	expect(requests).toEqual([
+		{ type: "pick" },
+		{ type: "system" },
+		{ type: "pick" },
+		{ type: "check" },
+		{ type: "choose", source: 1 },
+	]);
+});
+
+test("Computer controls a picked display until stopped and keeps its history", async ({
+	page,
+}) => {
+	const chat = await composer(page);
+	await openView(page, "Computer");
+	const panel = page.getByRole("tabpanel", { name: "Computer" });
+	const history = panel.getByRole("region", { name: "History" });
+	const choose = panel.getByRole("button", {
+		name: "Choose window or display",
+	});
+	const sharing = page.getByRole("tab", { name: /Computer, Sharing/ });
+	const loaded = (image: Locator) =>
+		expect
+			.poll(() =>
+				image.evaluate((img) => (img as HTMLImageElement).naturalWidth),
+			)
+			.toBeGreaterThan(0);
+	await expect(history).toHaveCount(0);
+	// The fixture display already allows input, so the pick starts sharing.
+	await choose.click();
+	const frame = panel.getByRole("img", { name: "Latest computer screenshot" });
+	await loaded(frame);
+	await expect(sharing).toBeVisible();
+	await chat.fill("computer use fixture");
+	await chat.press("Enter");
+	await expect(
+		page.getByText("Saw the updated form.", { exact: true }),
+	).toBeVisible();
+	await expect(history.getByText("Type 3 characters")).toBeVisible();
+	await expect(panel).not.toContainText("abc");
+	await panel.getByRole("button", { name: "Enlarge screenshot" }).click();
+	const zoom = page.getByRole("dialog", { name: "Latest computer screenshot" });
+	await expect(zoom).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(zoom).toHaveCount(0);
+	// Hiding the workspace keeps control, so its tab still says so.
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await openWorkspace(page);
+	await expect(sharing).toBeVisible();
+
+	await panel.getByRole("button", { name: "Stop" }).click();
+	await expect(frame).toHaveCount(0);
+	await expect(choose).toBeEnabled();
+	await expect(sharing).toHaveCount(0);
+	await chat.fill("check computer use fixture again");
+	await chat.press("Enter");
+	await expect(
+		page.getByText("No computer shared.", { exact: true }),
+	).toBeVisible();
+
+	// The session keeps the steps and their screenshots.
+	await page.reload();
+	await expect(
+		page.getByText("No computer shared.", { exact: true }),
+	).toBeVisible();
+	await openView(page, "Computer");
+	await expect(choose).toBeEnabled();
+	await expect(history.getByText("Type 3 characters")).toBeVisible();
+	await history
+		.getByRole("button", { name: /^Show screenshot from/ })
+		.last()
+		.click();
+	await loaded(panel.getByRole("img", { name: /^Computer screenshot from/ }));
+	await expect(panel.locator("[data-computer-mark]")).toHaveCount(1);
+	await expect(panel).not.toContainText("abc");
+	const results = await new AxeBuilder({ page })
+		.include('[role="tabpanel"][aria-label="Computer"]')
+		.analyze();
+	expect(results.violations).toEqual([]);
 });
 
 test("Scout browser shares the rendered tab only while open", async ({
@@ -4301,6 +4973,7 @@ test("Scout browser shares the rendered tab only while open", async ({
 	await address.press("Enter");
 	const frame = panel.getByRole("img");
 	await expect(frame).toHaveAttribute("alt", "Scout fixture");
+	await expect(panel.getByText("No agent access")).toHaveCount(0);
 	await expect
 		.poll(() => frame.evaluate((img) => (img as HTMLImageElement).naturalWidth))
 		.toBeGreaterThan(0);
@@ -4349,14 +5022,14 @@ test("runs a command in a terminal tab", async ({ page }) => {
 
 	await openNewTerminal(page);
 
-	const screen = page.locator(".xterm-screen");
+	const screen = page.locator("[data-terminal]");
 	await expect(screen).toBeVisible();
 	await screen.click();
 
 	await page.keyboard.type('echo term""-e2e-ok');
 	await page.keyboard.press("Enter");
 
-	await expect(page.locator(".xterm-rows").first()).toContainText(
+	await expect(page.locator("[data-terminal] pre").first()).toContainText(
 		"term-e2e-ok",
 		{ timeout: 15_000 },
 	);
@@ -4366,12 +5039,12 @@ test("runs a command in a terminal tab", async ({ page }) => {
 		page.getByRole("region", { name: "Session", exact: true }),
 	).toBeHidden();
 	await expect(screen).toBeVisible();
-	await expect(page.locator(".xterm-helper-textarea").first()).toBeFocused();
+	await expect(page.locator("[data-terminal] textarea").first()).toBeFocused();
 	await page.getByRole("button", { name: "Exit fullscreen" }).click();
 	await page.getByRole("button", { name: "Hide workspace" }).click();
 	await expect(screen).toBeHidden();
 	await openWorkspace(page);
-	await expect(page.locator(".xterm-rows").first()).toContainText(
+	await expect(page.locator("[data-terminal] pre").first()).toContainText(
 		"term-e2e-ok",
 	);
 	await screen.click();
@@ -4387,7 +5060,7 @@ test("runs a command in a terminal tab", async ({ page }) => {
 	await screen.click();
 	await page.keyboard.type("echo terminal-close-$((20+22))");
 	await page.keyboard.press("Enter");
-	await expect(page.locator(".xterm-rows").first()).toContainText(
+	await expect(page.locator("[data-terminal] pre").first()).toContainText(
 		"terminal-close-42",
 	);
 	await terminalTab.press("Delete");
@@ -4408,11 +5081,78 @@ test("runs a command in a terminal tab", async ({ page }) => {
 	}
 });
 
-test("terminal reconnect restores scrollback and accepts new input", async ({
+test("starts the shell at the size of a narrow terminal pane", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 900, height: 700 });
+	let launch: { cols: number; rows: number } | undefined;
+	page.on("websocket", (socket) => {
+		if (!/\/ahp\?/.test(socket.url())) return;
+		socket.on("framesent", ({ payload }) => {
+			const message = JSON.parse(payload.toString());
+			if (message.method === "createTerminal") launch = message.params;
+		});
+	});
+	await composer(page);
+	await openNewTerminal(page);
+	const screen = page.locator("[data-terminal]:visible");
+	await expect(screen.locator("textarea")).toBeFocused();
+	await page.keyboard.type('echo "terminal-size-$(stty size)"');
+	await page.keyboard.press("Enter");
+	const rows = screen.locator("pre");
+	await expect(rows).toContainText(/terminal-size-\d+ \d+/);
+	// zsh writes a whole row to detect partial lines before its first prompt.
+	// Starting at 80 columns and resizing afterwards leaves a stray % behind.
+	expect(launch?.cols).toBeLessThan(80);
+	await expect(rows).toContainText(
+		`terminal-size-${launch?.rows} ${launch?.cols}`,
+	);
+	await page
+		.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
+		.press("Delete");
+	await expect(page.locator('[data-center-tab^="terminal:"]')).toHaveCount(0);
+});
+
+test("closing a terminal while its shell starts disposes it", async ({
+	page,
+}) => {
+	let start: (() => void) | undefined;
+	let disposed = false;
+	await page.routeWebSocket(/\/ahp(?:\?|$)/, (socket) => {
+		const server = socket.connectToServer();
+		socket.onMessage((data) => {
+			const { method } = JSON.parse(data.toString());
+			if (method === "createTerminal") {
+				start = () => server.send(data);
+				return;
+			}
+			if (method === "disposeTerminal") disposed = true;
+			server.send(data);
+		});
+	});
+	await composer(page);
+	await openNewTerminal(page);
+	await expect.poll(() => !!start).toBe(true);
+	const tab = page.locator('[data-center-tab^="terminal:"]');
+	await tab.press("Delete");
+	start!();
+	await expect.poll(() => disposed).toBe(true);
+	await expect(tab).toHaveCount(0);
+});
+
+test("terminal reconnect restores scrollback, Find and input", async ({
 	page,
 }) => {
 	let connections = 0;
 	let disconnect = () => {};
+	let panes = 0;
+	let disconnectPane = () => {};
+	await page.routeWebSocket(/\/api\/terminal(?:\?|$)/, (socket) => {
+		panes++;
+		socket.connectToServer();
+		disconnectPane = () =>
+			socket.close({ code: 1012, reason: "pane interrupted" });
+	});
 	await page.routeWebSocket(/\/ahp(?:\?|$)/, (socket) => {
 		connections++;
 		socket.connectToServer();
@@ -4421,11 +5161,11 @@ test("terminal reconnect restores scrollback and accepts new input", async ({
 	});
 	await composer(page);
 	await openNewTerminal(page);
-	const screen = page.locator(".xterm-screen:visible");
+	const screen = page.locator("[data-terminal]:visible");
 	await screen.click();
 	await page.keyboard.type('echo reconnect""-before');
 	await page.keyboard.press("Enter");
-	const rows = page.locator(".xterm-rows:visible");
+	const rows = page.locator("[data-terminal] pre:visible");
 	await expect(rows).toContainText("reconnect-before");
 	const initialConnections = connections;
 	expect(initialConnections).toBeGreaterThan(0);
@@ -4434,10 +5174,21 @@ test("terminal reconnect restores scrollback and accepts new input", async ({
 	await expect(page.getByText("Reconnecting terminal…")).toHaveCount(0);
 	await expect(rows).toContainText("reconnect-before");
 	expect((await rows.innerText()).match(/reconnect-before/g)).toHaveLength(1);
+
+	// The pane connection can also restart independently of the shell.
+	await screen.click({ button: "right" });
+	await page.getByRole("menuitem", { name: /^Find/ }).click();
+	const find = page.getByRole("search");
+	await find.getByRole("textbox").fill("reconnect-");
+	await expect(find.getByRole("status")).toHaveText("1 of 1");
+	const initialPanes = panes;
+	disconnectPane();
+	await expect.poll(() => panes).toBeGreaterThan(initialPanes);
 	await screen.click();
 	await page.keyboard.type('echo reconnect""-after');
 	await page.keyboard.press("Enter");
 	await expect(rows).toContainText("reconnect-after");
+	await expect(find.getByRole("status")).toHaveText(/[12] of 2/);
 	await page
 		.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
 		.press("Delete");
@@ -4461,10 +5212,10 @@ test("terminals share the workspace tab strip and keep independent scrollback", 
 	const tabs = page
 		.getByRole("tablist", { name: "Workspace tabs" })
 		.locator('[data-center-tab^="terminal:"]');
-	const visible = workspacePanel(page).locator(".xterm-rows:visible");
+	const visible = workspacePanel(page).locator("[data-terminal] pre:visible");
 	await expect(tabs).toHaveCount(1);
 	await expect(visible).toHaveCount(1);
-	await expect(page.locator(".xterm-helper-textarea:visible")).toBeFocused();
+	await expect(page.locator("[data-terminal] textarea:visible")).toBeFocused();
 	await page.keyboard.type("echo answer-$((6*7))");
 	await page.keyboard.press("Enter");
 	await expect(visible).toContainText("answer-42");
@@ -4478,6 +5229,117 @@ test("terminals share the workspace tab strip and keep independent scrollback", 
 	await expect(tabs).toHaveCount(1);
 	await tabs.first().press("Delete");
 	await expect(tabs).toHaveCount(0);
+});
+
+test("macOS terminal Find takes focus again and selects the query", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 900, height: 700 });
+	await page.addInitScript(() => {
+		Object.defineProperty(navigator, "platform", { value: "MacIntel" });
+	});
+	await composer(page);
+	await openNewTerminal(page);
+	const screen = page.locator("[data-terminal]:visible");
+	await expect(screen.locator("textarea")).toBeFocused();
+	await page.keyboard.type("clear; printf 'found-%s\\n' first second third");
+	await page.keyboard.press("Enter");
+	await expect(screen.locator("pre")).toContainText("found-third");
+	const find = page.getByRole("search");
+	const query = find.getByRole("textbox", { name: "Find in terminal" });
+	await page.keyboard.press("Meta+f");
+	await expect(query).toBeFocused();
+	// The first match must remain visible even in a narrow split.
+	const bar = (await find.boundingBox())!;
+	expect(bar.y + bar.height).toBeLessThanOrEqual(
+		(await screen.boundingBox())!.y,
+	);
+	await query.fill("found-");
+	await expect(find.getByRole("status")).toHaveText("3 of 3");
+	await page.keyboard.press("Meta+g");
+	await expect(find.getByRole("status")).toHaveText("1 of 3");
+	await page.keyboard.press("Meta+Shift+g");
+	await expect(find.getByRole("status")).toHaveText("3 of 3");
+	await screen.click();
+	await page.keyboard.press("Meta+f");
+	await expect(query).toBeFocused();
+	await page.keyboard.type("first");
+	await expect(query).toHaveValue("first");
+	await expect(find.getByRole("status")).toHaveText("1 of 1");
+	await page.keyboard.press("Meta+f");
+	await page.keyboard.type("second");
+	await expect(query).toHaveValue("second");
+	await page.keyboard.press("Escape");
+	await expect(find).toHaveCount(0);
+	await expect(screen.locator("textarea")).toBeFocused();
+	await page
+		.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
+		.press("Delete");
+	await expect(page.locator('[data-center-tab^="terminal:"]')).toHaveCount(0);
+});
+
+test("finds, selects and copies in a terminal", async ({ page, context }) => {
+	const browser = context.browser()!.browserType().name();
+	if (browser === "chromium")
+		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	await page.emulateMedia({ colorScheme: "dark" });
+	await composer(page);
+	// A server of one project refuses requests that do not name its instance.
+	const view = page.waitForEvent("websocket", (socket) =>
+		/\/api\/terminal\?instance=./.test(socket.url()),
+	);
+	const module = page.waitForRequest(/\/api\/terminal\/pane\.js\?instance=./);
+	await openNewTerminal(page);
+	await Promise.all([view, module]);
+	const screen = page.locator("[data-terminal]:visible");
+	const rows = screen.locator("pre");
+	await expect(screen).toHaveCSS("background-color", "rgb(25, 25, 25)");
+	await page.emulateMedia({ colorScheme: "light" });
+	await expect(screen).toHaveCSS("background-color", "rgb(255, 255, 255)");
+	// Keys that come before the shell's output do not get lost.
+	await page.keyboard.type("clear; seq 1 300 | sed 's/^/needle-/'");
+	await page.keyboard.press("Enter");
+	await expect(rows).toContainText("needle-300");
+	await expect(rows).not.toContainText("needle-123");
+
+	const menu = page.getByRole("menu", { name: "Terminal" });
+	await screen.click({ button: "right" });
+	await expect(menu.getByRole("menuitem", { name: /^Copy/ })).toBeDisabled();
+	await menu.getByRole("menuitem", { name: /^Find/ }).click();
+	const find = page.getByRole("search");
+	const query = find.getByRole("textbox", { name: "Find in terminal" });
+	await expect(query).toBeFocused();
+	await query.fill("needle-12\\d$");
+	await expect(find.getByRole("status")).toHaveText("0 of 0");
+	await find.getByRole("button", { name: "Use regular expression" }).click();
+	await expect(find.getByRole("status")).toHaveText("10 of 10");
+	await expect(rows).toContainText("needle-129");
+	await query.press("Enter");
+	await expect(find.getByRole("status")).toHaveText("9 of 10");
+	await query.fill("(");
+	await expect(find.getByRole("status")).toHaveText("Invalid");
+	await query.fill("no-such-match");
+	await expect(find.getByRole("status")).toHaveText("0 of 0");
+	await query.press("Escape");
+	await expect(find).toHaveCount(0);
+	await expect(screen.locator("textarea")).toBeFocused();
+
+	// A double click selects a word.
+	await page.keyboard.type("clear; printf 'copied-%s\\n' word");
+	await page.keyboard.press("Enter");
+	await expect(rows).toContainText("copied-word");
+	await screen.dblclick({ position: { x: 30, y: 18 } });
+	await screen.click({ button: "right", position: { x: 30, y: 18 } });
+	await menu.getByRole("menuitem", { name: /^Copy/ }).click();
+	await expect(menu).toHaveCount(0);
+	if (browser === "chromium")
+		await expect
+			.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+			.toBe("copied-word");
+	await page
+		.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
+		.press("Delete");
+	await expect(page.locator('[data-center-tab^="terminal:"]')).toHaveCount(0);
 });
 
 test("follows the system theme in browser previews", async ({ page }) => {
@@ -4970,96 +5832,6 @@ test.describe("phone navigation", () => {
 	});
 });
 
-test.describe("remote access", () => {
-	test.use({
-		viewport: { width: 390, height: 700 },
-		hasTouch: true,
-		isMobile: true,
-	});
-
-	test("pairs a phone and shares the running session with a local browser", async ({
-		page,
-		context,
-	}) => {
-		const pairURL = process.env.E2E_PAIR_URL!;
-		const requestURLs: string[] = [];
-		page.on("request", (request) => requestURLs.push(request.url()));
-		await page.goto(pairURL);
-		const input = page
-			.getByPlaceholder("Message Wingman…")
-			.filter({ visible: true });
-		await expect(input).toBeVisible();
-		await expect(page.locator("[data-mobile-navigation]")).toBeVisible();
-		const secret = new URL(pairURL).hash.split(".")[1];
-		expect(requestURLs.some((url) => url.includes(secret))).toBe(false);
-		const cookies = await context.cookies(process.env.E2E_RELAY_URL!);
-		expect(
-			cookies.find((cookie) => cookie.name === "wingman_remote")?.httpOnly,
-		).toBe(true);
-		await input.fill("cancel this request");
-		await input.press("Enter");
-		await expect(
-			page.getByText("Long-running work", { exact: true }),
-		).toBeVisible();
-		const observer = await context.newPage();
-		await observer.goto(
-			new URL(new URL(page.url()).pathname, process.env.E2E_BASE_URL!).href,
-		);
-		await expect(
-			observer.getByText("Long-running work", { exact: true }),
-		).toBeVisible();
-		await page.reload();
-		await expect(
-			page.getByText("Long-running work", { exact: true }),
-		).toBeVisible();
-		await expect
-			.poll(
-				async () =>
-					(await page.locator("[data-mobile-navigation]").boundingBox())?.y ??
-					-1,
-			)
-			.toBeGreaterThanOrEqual(0);
-		await page.screenshot({ path: test.info().outputPath("remote-phone.png") });
-		await observer.getByTitle("Stop (Esc)").tap();
-		await expect(page.getByTitle("Stop (Esc)")).toHaveCount(0);
-		await observer.close();
-	});
-
-	test("retries a lost receipt through the relay without another model invocation", async ({
-		page,
-		request,
-	}) => {
-		const ids: string[] = [];
-		await loseFirstInputReceipt(page, ids);
-		await page.goto(process.env.E2E_PAIR_URL!);
-		const input = page
-			.getByPlaceholder("Message Wingman…")
-			.filter({ visible: true });
-		await expect(input).toBeVisible();
-		const before = await (
-			await request.get(`${controlURL()}/model-stats`)
-		).json();
-
-		await input.fill("render markdown");
-		await input.press("Enter");
-		await expect(
-			page.getByText("Input delivery was not confirmed", { exact: true }),
-		).toBeVisible();
-		await expect(input).toHaveValue("render markdown");
-		await expect(
-			page.getByRole("heading", { name: "Migration result" }),
-		).toBeVisible();
-		await input.press("Enter");
-		await expect(input).toHaveValue("");
-		expect(ids).toHaveLength(2);
-		expect(ids[0]).toBe(ids[1]);
-		const after = await (
-			await request.get(`${controlURL()}/model-stats`)
-		).json();
-		expect(after.requests - before.requests).toBe(1);
-	});
-});
-
 async function reviewActive(
 	page: Page,
 	entries: ChatEntry[] = [
@@ -5181,10 +5953,7 @@ test("recovery: drafts survive reload with attachments and recover after switchi
 	await page.locator('[data-chat-composer] input[type="file"]').setInputFiles({
 		name: "diagram.png",
 		mimeType: "image/png",
-		buffer: Buffer.from(
-			"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=",
-			"base64",
-		),
+		buffer: Buffer.from(pixelPNG, "base64"),
 	});
 	await expect(attachment).toHaveCount(1);
 	await page.reload();
@@ -5302,7 +6071,8 @@ test("recovery: long transcripts render a bounded window and jump to latest", as
 	).toBeVisible();
 	await input.fill("Drafting while reading old output");
 	await page.getByRole("button", { name: /Jump to latest/ }).click();
-	await expect(page.getByText(/Response number 999:/)).toBeVisible();
+	await expectChatEnd(history);
+	await expect(page.getByText(/Response number 999:/)).toBeInViewport();
 	await expect(input).toHaveValue("Drafting while reading old output");
 	expect(await virtual.locator(":scope > [data-index]").count()).toBeLessThan(
 		30,
@@ -5595,88 +6365,38 @@ test("recovery: expanded tool output renders a bounded window", async ({
 		},
 	]);
 	const entry = page.locator('[data-entry-id="large-tool"]');
+	await page.locator("[data-tool-group] > button").click();
 	await entry.getByRole("button", { expanded: false }).click();
 	await entry.getByRole("button", { name: /Show all/ }).click();
 	const virtual = entry.locator("[data-virtual-output]");
 	await expect(virtual).toBeVisible();
 	expect(await virtual.locator("[data-index]").count()).toBeLessThan(100);
+	// With single-line rows the estimated range should agree with the measured
+	// line height, including after a live change of code size.
+	const checkRange = () =>
+		expect
+			.poll(() =>
+				virtual.evaluate((el) => {
+					const row = el.querySelector("[data-index]")!;
+					return Math.abs(
+						el.scrollHeight / 5000 - row.getBoundingClientRect().height,
+					);
+				}),
+			)
+			.toBeLessThan(0.02);
+	await checkRange();
+	await page.keyboard.press("Control+,");
+	await page.getByLabel("Code font size").selectOption("18");
+	await page.keyboard.press("Escape");
+	await expect(virtual).toHaveCSS("font-size", "18px");
+	await checkRange();
 	await virtual.evaluate((element) => {
 		element.scrollTop = element.scrollHeight;
 	});
 	await expect(
 		virtual.getByText("Output line 4999: details", { exact: true }),
-	).toBeVisible();
+	).toBeInViewport();
 	expect(await virtual.locator("[data-index]").count()).toBeLessThan(100);
-});
-
-test("recovery: streaming output is followed until the user scrolls away", async ({
-	page,
-}) => {
-	const id = "review-active";
-
-	const entries: ChatEntry[] = Array.from({ length: 10 }, (_, index) => [
-		{
-			id: `u-${index}`,
-			inputId: `input-${index}`,
-			type: "user" as const,
-			content: `Request number ${index}`,
-		},
-		{
-			id: `a-${index}`,
-			type: "assistant" as const,
-			content: `Response number ${index}: ` + "Completed work. ".repeat(40),
-		},
-	]).flat();
-	const fixture = await ahpFixture(page);
-	const session = fixture.add(
-		"wingman",
-		{ id, title: "Streaming", updated_at: "2026-09-13T00:00:00Z" },
-		entries,
-		"streaming",
-	);
-	let revision = 0;
-	const stream = () => {
-		revision++;
-		const existing = session.entries.find((entry) => entry.id === "a-live");
-		if (existing) existing.content = "More output.\n\n".repeat(revision * 10);
-		else
-			session.entries.push({
-				id: "a-live",
-				type: "assistant",
-				content: "More output.\n\n".repeat(revision * 10),
-			});
-		fixture.publish(session);
-	};
-
-	await composer(page);
-	await openSessions(page);
-	await sessionRow(page, id).click();
-	const history = page.locator("[data-chat-history]").filter({ visible: true });
-	const jump = page.getByRole("button", { name: /Jump to latest/ });
-	const distance = () =>
-		history.evaluate(
-			(element) =>
-				element.scrollHeight - element.scrollTop - element.clientHeight,
-		);
-	await expect(history).toContainText("Response number 9");
-
-	for (let step = 0; step < 3; step++) stream();
-	await expect(history).toContainText("More output.");
-	await expect.poll(distance).toBeLessThan(40);
-
-	await history.evaluate((element) => {
-		element.scrollTop = 0;
-	});
-	await expect(jump).toBeVisible();
-	for (let step = 0; step < 3; step++) stream();
-	await expect
-		.poll(() => history.evaluate((element) => element.scrollTop))
-		.toBe(0);
-
-	await jump.click();
-	await expect(jump).toBeHidden();
-	for (let step = 0; step < 3; step++) stream();
-	await expect.poll(distance).toBeLessThan(40);
 });
 
 test("holding Space dictates into the composer", async ({ page }) => {

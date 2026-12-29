@@ -46,6 +46,8 @@ func mcpStateLabel(state mcp.State) (glyph, label string, color ansi.Color) {
 		return "!", "needs login", t.Yellow
 	case mcp.StateDisconnected:
 		return "○", "disconnected", t.Red
+	case mcp.StateDisabled, mcp.StateStopped:
+		return "○", string(state), t.BrBlack
 	default:
 		return "○", "not started", t.BrBlack
 	}

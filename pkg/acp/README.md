@@ -40,8 +40,8 @@ wingman acp antigravity --backend wingman
 The gateway defaults to `http://localhost:4242`. Set `WINGMAN_URL` and, if needed,
 `WINGMAN_TOKEN` in the client environment to use another gateway.
 
-Claude and Codex also accept `--model ID` and `--effort LEVEL`. Run
-`wingman acp --help` for supported options. See the [Claude](claude/README.md)
+Claude Code and Codex also accept `--model ID` and `--effort LEVEL`. Run
+`wingman acp --help` for supported options. See the [Claude Code](claude/README.md)
 and [Codex](codex/README.md) guides for agent-specific behavior.
 
 Antigravity runs as `agy acp`, which serves ACP v1, and Wingman translates it to
@@ -52,8 +52,10 @@ Antigravity login and settings.
 Pi launches set `PI_OFFLINE=1`, `PI_SKIP_VERSION_CHECK=1`, and `PI_TELEMETRY=0`
 for both backends. These suppress startup update/package/catalog requests and
 install telemetry while allowing normal model requests. Native launches keep
-their existing Pi configuration directory; gateway launches use Wingman's Pi
-directory.
+their existing Pi configuration directory. Gateway launches use Wingman's Pi
+directory. Pi extension dialogs use ACP forms when the client supports them.
+Requests for credentials are cancelled. Check startup notices if a configured
+MCP server is missing.
 
 ## Compatibility and troubleshooting
 
@@ -62,7 +64,42 @@ All five commands speak ACP v2 over stdio. Send `initialize` with
 version. A higher offer selects v2. A v1 offer receives error `-32022` with
 `supported: [2]`.
 
-The wire tests use the [ACP v2.0.0-beta.6 preview schema](https://github.com/agentclientprotocol/agent-client-protocol/releases/tag/schema-v2.0.0-beta.6).
+The wire tests track [ACP v2.0.0-beta.9](https://github.com/agentclientprotocol/agent-client-protocol/releases/tag/schema-v2.0.0-beta.9)
+plus the [request ID bounds](https://github.com/agentclientprotocol/agent-client-protocol/tree/507bb6e52d209f2e923ac27493478d4661b2fb1b/schema/v2).
+Use strings or integers between `-9007199254740991` and `9007199254740991` for
+JSON-RPC IDs. Check the capabilities returned by `initialize` before using
+optional methods.
+
+### Configuring and naming sessions
+
+Codex, Claude Code and Pi support [session options](https://agentclientprotocol.com/protocol/v2/session-config-options#options-before-a-session-exists)
+and [titles](https://agentclientprotocol.com/protocol/v2/session-titles).
+
+- Call `session/options` with an absolute `cwd` to preview settings and commands.
+  Include `sessionId` to inspect a saved session without activating it.
+- Pass `configOptions` to `session/new`, `session/resume` or `session/fork`.
+  Choose a model before its effort or speed. The bridge applies values in order
+  and skips unavailable choices. The response contains the effective settings.
+  A malformed entry, repeated `configId` or unsupported value type fails setup.
+- Call `session/set_title` with `sessionId` and `title` to rename an active or
+  saved conversation. Use the stored title in the response. An empty draft
+  can be named before its first prompt. Its persistence depends on when
+  the CLI saves the session.
+
+Look for the [`speed` category](https://agentclientprotocol.com/announcements/speed-config-category-stabilized)
+in the returned options. Use the advertised `configId` and values. For example,
+these entries enable faster responses when the selected model supports them.
+
+| Bridge | Control | Entry in the setup request's `configOptions` array |
+| --- | --- | --- |
+| Codex | Speed selector | `{"configId":"fast-mode","type":"id","value":"fast"}` |
+| Claude Code | Fast mode switch | `{"configId":"fast","type":"boolean","value":true}` |
+
+Faster responses may cost more. Pi exposes thinking level separately and has
+no speed control. When changing models, refresh the controls from the response.
+
+### Prompts and history
+
 A prompt response acknowledges insertion. A later `state_update` reports
 foreground completion or cancellation. Clients can submit another prompt during
 a turn and use an `idempotencyKey` to retry after reconnecting. Wingman stores
@@ -70,12 +107,23 @@ the accepted message ID under its state directory. If the process exits during
 insertion, before it can record the ID, a retry reports an unknown outcome to
 avoid executing the prompt twice. Modes appear in `configOptions`.
 
+When token counts are available, `token_usage` reports new usage during live
+turns. Cached input and reasoning output are already included in the input
+and output totals. Treat `usage_update.cumulativeUsage` as a snapshot. It can
+reset on reconnect. Adding it to the live events would count tokens twice.
+
 Request `session/resume` with `replayFrom: {"type":"start"}` to replay retained
 history. Wingman sends `replay_complete`, current session information, and the
 foreground state before responding. When a backend needs to reload a running
 session, replay or workspace reconfiguration waits for that turn to settle.
-The adapters fork whole sessions. A v2 fork that supplies a `cursorId`
-returns `-32602`, since the adapters do not issue session cursors.
+
+Omit `cursorId` in `session/fork` to copy the current history. To fork at a
+specific position, use a `cursor_update` with the `fork` capability from that
+session. Codex and Claude Code can resolve earlier positions across reconnects
+when their CLIs retain the saved turn or message ID. Pi offers the current tip
+and retires that cursor when the next prompt is accepted. An unknown or
+expired cursor returns `-32602`. Cursors and token reporting are preview
+features.
 
 Claude receives session MCP configuration through a private temporary file so
 headers and environment values stay out of process arguments. Codex reports a
@@ -85,13 +133,6 @@ Wingman's UI requires ACP v2 when launching an external ACP agent.
 Installed Copilot CLI and OpenCode are detected automatically and run as
 `copilot --acp --stdio` and `opencode acp`. Their installed versions must support
 v2. Custom ACP agents can be registered in `agents.json`.
-
-In the December 10, 2026 compatibility check, the upstream Codex and Claude
-adapters both selected v2. The standalone Pi adapter at v0.0.36 selected v1.
-Use `wingman acp pi` for Pi over v2. Antigravity CLI 1.5.30 serves only v1;
-use `wingman acp antigravity` for it. [Codex adapter](https://github.com/agentclientprotocol/codex-acp/tree/c3d7d7c40eeae74d94f41688c415f2ac1cd3818c),
-[Claude adapter](https://github.com/agentclientprotocol/claude-agent-acp/tree/ab30ab98227ef607afdbd74f6269addeb534bf21),
-[Pi adapter](https://github.com/svkozak/pi-acp/tree/v0.0.36).
 
 With Wingman's built-in agent, results of background subagents, background
 commands, and scheduled tasks reach the model inside a prompt. One that arrives
@@ -112,7 +153,7 @@ To use installed agents directly in Wingman's own terminal or browser UI, see
 schema and encode to the wire format directly, and its JSON-RPC transport
 handles framing, request ids, cancellation, and message ordering. The four
 adapters, Wingman's agent host, and the in-process connections between them
-all use it, so no ACP v1 path remains.
+all use it. The Antigravity bridge handles its v1 backend internally.
 
 An agent implements `acp.Agent` and is served with `acp.NewAgentConnection`.
 That runtime owns the protocol's bookkeeping: prompt queueing and idempotency,
@@ -138,16 +179,35 @@ Run the bridge and agent-host regressions with:
 go test ./pkg/acp/... ./pkg/code/... ./pkg/external/... ./server
 ```
 
-The [official ACP TCK](https://github.com/agentclientprotocol/acp-tck) exercises
-stdio framing, negotiation, sessions, streaming, cancellation, and replay. The
-runner pins the TCK revision and exercises v2 against all four bridges.
+The gateway smoke test runs the three installed CLIs in temporary profiles
+and workspaces. It uses the same `WINGMAN_URL`, `WINGMAN_TOKEN` and CLI path
+overrides as the command. Setup checks discovery, initial settings, naming,
+listing and closing. Prompt mode also sends one short prompt per CLI and
+checks the saved reply on replay, then forks at its cursor. It prefers a small
+model when available and can incur provider charges.
 
 ```bash
-# Real bridges with deterministic backend fixtures; requires Go, uv, curl, tar.
+WINGMAN_ACP_GATEWAY_LIVE=setup go test -count=1 -v -run '^TestLiveACPGateway$' ./cmd/wingman
+WINGMAN_ACP_GATEWAY_LIVE=prompt go test -count=1 -v -run '^TestLiveACPGateway$/^codex$' ./cmd/wingman
+```
+
+Use `/^pi$` or `/^claude$` to select another CLI, or omit the suffix for all three.
+
+The [official ACP TCK](https://github.com/agentclientprotocol/acp-tck) exercises
+stdio framing, negotiation, sessions, streaming, cancellation, and replay. The
+runner tests the Codex, Claude Code and Pi bridges and the built-in server.
+The pinned TCK ships the beta.7 schema. By default the runner refreshes its
+v2 schema, metadata and event names in a temporary checkout, verifies the
+registry against the schema, then runs the original tests. Use `--upstream`
+to compare with the unmodified kit, which flags `token_usage` as unknown.
+
+```bash
+# Real bridges with deterministic backend fixtures. Requires Go, uv, curl and tar.
 scripts/test-acp-tck.sh
+scripts/test-acp-tck.sh --upstream codex
 
 # Built wingman executable and installed CLIs, using their native settings.
-# Sends real prompts and creates sessions; optional logout tests stay disabled.
+# Sends real prompts and creates sessions. Optional logout tests stay disabled.
 scripts/test-acp-tck.sh --live
 
 # Route every live command through a Wingman gateway.
@@ -157,7 +217,7 @@ WINGMAN_URL=http://localhost:4242 ACP_TCK_BACKEND=wingman \
 
 Append `claude`, `codex`, `pi`, or `server` to select bridges. Set
 `ACP_TCK_REPORT_DIR` to retain JSON reports and logs at a chosen path, or
-`ACP_TCK_DIR` to use an existing TCK checkout. Live runs inherit model and
+`ACP_TCK_DIR` to run an existing TCK checkout unchanged. Live runs inherit model and
 provider settings, including `WINGMAN_MODEL` and the `WINGMAN_*_PATH` CLI
 overrides. The TCK is experimental; its reports describe the checks exercised,
 not an official certification. The fixture backends simulate MCP connections.

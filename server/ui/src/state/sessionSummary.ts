@@ -7,6 +7,7 @@ export function summarizeSession(view: SessionView) {
 		phase: view.phase,
 		error: view.error,
 		synchronized: view.synchronized,
+		fileDirectory: view.fileDirectory,
 		usage: view.usage,
 		hasConversation:
 			view.entries.length > 0 ||

@@ -9,13 +9,15 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agents"
+	"github.com/adrianliechti/wingman-agent/pkg/device"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
 // agentHost owns the CLI workspace and telemetry; telemetry flushes after the agent and workspace close.
 type agentHost struct {
 	agent     code.Agent
-	workspace *code.Workspace
+	workspace *code.Workspace // nil for an agent of another computer
+	devices   *device.Client  // for such an agent
 	// builtin is false for another agent's CLI, which brings its own tools.
 	builtin   bool
 	telemetry *telemetry.Telemetry
@@ -23,7 +25,11 @@ type agentHost struct {
 	closeErr  error
 }
 
-func newAgentHost(ctx context.Context, workDir, name string) (*agentHost, error) {
+// newAgentHost starts an agent. A sessionID is that of a session to continue.
+func newAgentHost(ctx context.Context, workDir, name, sessionID string) (*agentHost, error) {
+	if name, ok := parseRemoteName(name); ok {
+		return newRemoteHost(ctx, workDir, name, sessionID != "" && sessionID != "latest")
+	}
 	ws, err := code.NewWorkspace(workDir)
 	if err != nil {
 		return nil, err
@@ -51,7 +57,12 @@ func (h *agentHost) Close() error {
 		if h.agent != nil {
 			h.closeErr = h.agent.Close()
 		}
-		h.workspace.Close()
+		if h.workspace != nil {
+			h.workspace.Close()
+		}
+		if h.devices != nil {
+			h.devices.Close()
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		h.closeErr = errors.Join(h.closeErr, h.telemetry.Shutdown(ctx))

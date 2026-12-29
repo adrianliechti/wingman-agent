@@ -6,7 +6,8 @@ require (
 	github.com/adrianliechti/go-cli v0.2.0
 	github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d
 	github.com/adrianliechti/go-shell v0.1.13-0.20261226225245-c05ffba3e232
-	github.com/adrianliechti/scout v0.3.2
+	github.com/adrianliechti/scout v0.3.5
+	github.com/adrianliechti/terminal v0.0.0-20261229082907-d3c5075afb8d
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bmatcuk/doublestar/v4 v4.10.8
 	github.com/coder/websocket v1.8.17
@@ -17,14 +18,12 @@ require (
 	github.com/google/flatbuffers v26.12.11+incompatible
 	github.com/google/jsonschema-go v0.4.4
 	github.com/google/uuid v1.6.0
-	github.com/hashicorp/yamux v0.1.2
 	github.com/microsoft/agent-host-protocol/clients/go v1.1.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/openai/openai-go/v4 v4.16.1
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/sergi/go-diff v1.4.5
-	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	github.com/yuin/goldmark v1.8.8
 	go.lsp.dev/jsonrpc2 v1.0.1
 	go.lsp.dev/protocol v1.0.1
@@ -46,6 +45,7 @@ require (
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.51.0
+	golang.org/x/term v0.49.0
 	google.golang.org/protobuf v1.36.12
 )
 
@@ -76,7 +76,6 @@ require (
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace v1.48.0 // indirect
 	go.opentelemetry.io/proto/slim/otlp v1.12.0 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
-	golang.org/x/term v0.49.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20261221170044-6871568f69e5 // indirect

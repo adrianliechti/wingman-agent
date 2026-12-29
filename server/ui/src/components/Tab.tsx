@@ -4,6 +4,7 @@ import {
 	Folder,
 	GitCompare,
 	Globe,
+	Monitor,
 	Palette,
 	Terminal,
 	X,
@@ -19,6 +20,7 @@ const icons = {
 	diff: SquareDiff,
 	compare: GitCompare,
 	browser: Globe,
+	computer: Monitor,
 	design: Palette,
 	terminal: Terminal,
 	tasks: Bot,
@@ -31,7 +33,7 @@ export function Tab({
 	label,
 	active,
 	preview,
-
+	sharing,
 	position,
 	count,
 	onActivate,
@@ -46,7 +48,7 @@ export function Tab({
 	label: string;
 	active: boolean;
 	preview: boolean;
-
+	sharing: boolean;
 	position: number;
 	count: number;
 	onActivate: () => void;
@@ -103,10 +105,11 @@ export function Tab({
 			}}
 			onDoubleClick={onKeepOpen}
 			title={label}
-			aria-label={`${label}${preview ? ", preview" : ""}. Press Delete to close.`}
+			aria-label={`${label}${preview ? ", preview" : ""}${sharing ? ", Sharing" : ""}. Press Delete to close.`}
 		>
 			<Icon size={15} className="shrink-0" />
 			<span className="max-w-[220px] truncate">{label}</span>
+			{sharing && <span className="text-[12px] text-success">Sharing</span>}
 			<span
 				data-tab-close
 				aria-hidden="true"

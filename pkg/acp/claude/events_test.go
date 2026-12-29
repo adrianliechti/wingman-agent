@@ -45,7 +45,7 @@ func TestStreamedBlocksPreserveUnstreamedBlockTypes(t *testing.T) {
 func TestStreamedBlocksResetAtNextMessage(t *testing.T) {
 	streamed := &streamedBlockTracker{}
 	streamed.append(0, "text", "cancelled answer")
-	streamed.reset()
+	streamed.resetBlocks()
 
 	got := streamed.consume([]cliMsgBlock{{Type: "text", Text: "next answer"}})
 	if len(got) != 1 || got[0].Text != "next answer" {

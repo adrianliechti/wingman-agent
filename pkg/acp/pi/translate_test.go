@@ -174,7 +174,7 @@ func TestReplayMessagesPreservesRichConversation(t *testing.T) {
 		{"role":"toolResult","toolCallId":"call-1","toolName":"read","content":[{"type":"text","text":"contents"}],"isError":false}
 	]}`)
 	var updates []acp.SessionUpdate
-	replayMessages(func(update acp.SessionUpdate) { updates = append(updates, update) }, data, "/workspace")
+	replayMessages(func(update acp.SessionUpdate) { updates = append(updates, update) }, data, "/workspace", "test")
 
 	var userText, userImage, agentThought, agentText, toolStart, toolEnd bool
 	for _, update := range updates {

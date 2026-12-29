@@ -5,7 +5,7 @@ import "time"
 // Refresh completions off the UI loop while typing. Explicit invocations
 // also check for changes at submission time.
 func (a *App) requestSkillRefresh() {
-	if a.ctx == nil || a.ctx.Err() != nil || time.Since(a.skillRefreshAt) < time.Second || a.skillRefreshPending {
+	if _, remote := a.remote(); remote || a.ctx == nil || a.ctx.Err() != nil || time.Since(a.skillRefreshAt) < time.Second || a.skillRefreshPending {
 		return
 	}
 	a.skillRefreshPending = true

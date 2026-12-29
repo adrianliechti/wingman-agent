@@ -41,7 +41,7 @@ func TestLiveSteerDuringAgentWait(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg.DisableWebFetch = true
+			cfg.DisableBrowserAutomation = true
 			a := New(ws, cfg, nil)
 			t.Cleanup(func() { _ = a.Close() })
 			id, err := a.NewSession(ctx)

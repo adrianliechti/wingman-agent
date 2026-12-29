@@ -8,9 +8,15 @@ import type { ModelInfo } from "../api/models.ts";
 import type { ModeOption } from "../api/sessions.ts";
 import { summarizeSession, type SessionSummary } from "./sessionSummary.ts";
 
+/** How requests name the window's project, wherever it is. */
+export function scopeInstance({ device, instanceId }: WorkspaceScope): string {
+	return device ? `device:${device.id}:${instanceId}` : instanceId;
+}
 export type WorkspaceScope = {
 	workspaceId: string;
 	instanceId: string;
+	/** The other computer the project is on, if any. */
+	device?: { id: string; name: string };
 	/** The host process; a host serves the windows of several projects. */
 	host?: string;
 	/** The project's directory URI, where its sessions, terminals and files are. */
@@ -53,6 +59,8 @@ export type SessionView = SessionFields & {
 	id: string;
 	/** The URI of the session the chat belongs to. */
 	session: string;
+	/** A private, read-only session root advertised by the host. */
+	fileDirectory?: string;
 	provider: string;
 	entries: ChatEntry[];
 	revision: number;

@@ -10,6 +10,10 @@ import {
 	WorkspaceLauncher,
 	type WorkspaceAction,
 } from "./components/WorkspaceViews";
+import {
+	SettingsDialog,
+	type SettingsPage,
+} from "./components/settings/SettingsDialog";
 import { MobileNavigation } from "./components/MobileNavigation";
 import {
 	useWorkspace,
@@ -45,12 +49,15 @@ import {
 	Palette,
 	Minimize2,
 	MessageSquarePlus,
+	Monitor,
 	Menu as MenuIcon,
 	PanelLeftClose,
 	PanelLeftOpen,
 	PanelRightOpen,
 	Plus,
 	Search,
+	Settings,
+	ChartNoAxesColumn,
 	Terminal,
 	Wrench,
 } from "lucide-react";
@@ -83,7 +90,7 @@ import { listSchedules, listTasks } from "./api/tasks";
 import {
 	deleteTerminal,
 	getTerminal,
-	startTerminal,
+	TerminalLaunch,
 	terminalQueries,
 } from "./api/terminals";
 import { errorText } from "./utils/errorText.ts";
@@ -91,6 +98,7 @@ import { readStored, writeStored } from "./utils/storage.ts";
 import { openNewWindow } from "./api/workspaces";
 import { TurnChanges } from "./components/chat/TurnChanges";
 import { SessionChatPanel } from "./components/SessionChatPanel";
+import { MarkdownWorkspace } from "./components/markdownWorkspace";
 import { TabStrip } from "./components/TabStrip";
 import {
 	tabSession,
@@ -108,6 +116,7 @@ import {
 	type SearchType,
 	type SearchSkill,
 } from "./components/SearchDialog";
+import { DeviceFolderDialog } from "./components/DeviceFolderDialog";
 import { DiffsPanel } from "./components/DiffsPanel";
 
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -117,9 +126,13 @@ import { TaskTab } from "./components/TaskTab";
 import { WorktreesDialog } from "./components/WorktreesDialog";
 import { BrowserView } from "./components/BrowserView";
 import type { DesignRequest } from "./components/design/DesignView";
+import { ComputerUseView } from "./components/ComputerUseView";
 import type { FileTreeHandle } from "./components/FileTree";
 
-import { WorkspaceFilesPanel } from "./components/WorkspaceFilesPanel";
+import {
+	SessionFilesPanel,
+	WorkspaceFilesPanel,
+} from "./components/WorkspaceFilesPanel";
 import { FileDropZone } from "./components/FileDropZone";
 import { useAddFiles } from "./hooks/useAddFiles";
 import { bringsFiles, droppedItems } from "./utils/fileDrag";
@@ -165,6 +178,7 @@ import {
 	formatTokens,
 	shouldShowContextIndicator,
 } from "./utils/usage";
+import { IS_MAC } from "./utils/platform";
 const TerminalView = lazy(async () => ({
 	default: (await import("./components/TerminalView")).TerminalView,
 }));
@@ -216,9 +230,6 @@ const EMPTY_USAGE = {
 	contextWindow: 0,
 };
 
-const IS_MAC =
-	window.shell?.platform === "macos" ||
-	(!window.shell && /Mac|iPhone|iPad/.test(navigator.platform));
 const TERMINAL_SHORTCUT = IS_MAC ? "⌃⌥T" : "Ctrl+Alt+T";
 
 function moveWorkspacePath(path: string, from: string, to: string): string {
@@ -328,8 +339,6 @@ export default function App({
 	const terminalsQuery = useQuery({
 		...terminalQueries.list(),
 	});
-	const terminalCreatingRef = useRef(false);
-
 	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
 	// Disabling preview keeps the current preview open, even after re-enabling it.
 	if (!previewTabs && tabs.some((tab) => tab.preview)) {
@@ -358,8 +367,12 @@ export default function App({
 		setWorkspaceMode(fullscreen ? "split" : "fullscreen");
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
 	const [worktrees, setWorktrees] = useState<string | null>(null);
+	const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
+	const openSettings = () => setSettingsPage("Appearance");
 	const [searchType, setSearchType] = useState<SearchType | null>(null);
-	const preview = useSessionsPreview(!mobile && !sessionsOpen && !searchType);
+	const preview = useSessionsPreview(
+		!mobile && !sessionsOpen && !searchType && !settingsPage,
+	);
 	const searchSessions = () => setSearchType("Sessions");
 	const searchCode = () => setSearchType("Code");
 	const gitState = useQuery({
@@ -391,38 +404,23 @@ export default function App({
 		switchChat,
 	} = useSessionNavigation(changeProject);
 
-	const createTerminal = async () => {
-		if (terminalCreatingRef.current) return;
-		terminalCreatingRef.current = true;
-		let entry: TerminalEntry;
-		try {
-			entry = await startTerminal();
-		} catch (error) {
-			toast({
-				title: "Could not create terminal",
-				description: error instanceof Error ? error.message : String(error),
-				tone: "error",
-			});
-			terminalCreatingRef.current = false;
-			return;
-		}
-		terminalCreatingRef.current = false;
-		queryClient.setQueryData<TerminalEntry[]>(
-			queryKeys.terminals.list,
-			(current = []) =>
-				current.some((terminal) => terminal.id === entry.id)
-					? current
-					: [...current, entry],
-		);
+	const [choosingFolder, setChoosingFolder] = useState(false);
+	const changeFolder = (folder?: string | null) => {
+		if (folder === undefined && client.scope.device) setChoosingFolder(true);
+		else requestFolderChange(folder);
+	};
+
+	const createTerminal = () => {
+		if (activeTab?.terminalLaunch && workspaceOpen) return;
+		const launch = new TerminalLaunch();
 		const tab: WorkspaceTab = {
-			id: `terminal:${entry.id}`,
+			id: `terminal:${launch.uri}`,
 			type: "terminal",
-			label: entry.title,
-			terminalId: entry.id,
+			label: "Terminal",
+			terminalId: launch.uri,
+			terminalLaunch: launch,
 		};
-		setTabs((prev) =>
-			prev.some((item) => item.id === tab.id) ? prev : [...prev, tab],
-		);
+		setTabs((prev) => [...prev, tab]);
 		activateTabId(tab.id);
 	};
 
@@ -433,7 +431,10 @@ export default function App({
 		// oxlint-disable-next-line react/set-state-in-effect -- Synchronize tabs with terminal sessions created or closed by the host.
 		setTabs((prev) => {
 			const next = prev.filter(
-				(tab) => tab.type !== "terminal" || ids.has(tab.terminalId ?? ""),
+				(tab) =>
+					tab.type !== "terminal" ||
+					tab.terminalLaunch ||
+					ids.has(tab.terminalId ?? ""),
 			);
 			const known = new Set(
 				next.flatMap((tab) => (tab.terminalId ? [tab.terminalId] : [])),
@@ -452,6 +453,45 @@ export default function App({
 	}, [terminalsQuery.data, setTabs]);
 
 	const sessionId = session.sessionId || draftKey(session.backendId ?? agentId);
+	const activeSession = sessionId ? sessions[sessionId] : undefined;
+	// Swarm's project is a session picker. Never send file requests against
+	// its placeholder while a subscription is loading or reconnecting.
+	const sessionFiles =
+		client.scope.namespace === "swarm" || !!activeSession?.fileDirectory;
+	const sessionDirectory =
+		connected && activeSession?.synchronized && activeSession.status === "ready"
+			? activeSession.fileDirectory
+			: undefined;
+	const filesUnavailable = isDraft(sessionId)
+		? "Choose a session to see files"
+		: !connected
+			? "Reconnecting…"
+			: activeSession?.status === "error"
+				? "Session unavailable"
+				: !activeSession?.synchronized
+					? "Opening session…"
+					: "This session doesn’t share files";
+
+	// File tabs from another session must never resolve against the new root,
+	// even when both workspaces have a file with the same name.
+	if (
+		tabs.some(
+			(tab) =>
+				tab.type === "file" && tab.sessionId && tab.sessionId !== sessionId,
+		)
+	) {
+		const remaining = tabs.filter(
+			(tab) =>
+				tab.type !== "file" || !tab.sessionId || tab.sessionId === sessionId,
+		);
+		if (activeTab?.type === "file" && activeTab.sessionId !== sessionId) {
+			if (!remaining.some((tab) => tab.type === "files"))
+				remaining.push({ id: "files", type: "files", label: "Files" });
+			setSelectedId("files");
+		}
+		setTabs(remaining);
+		setFileViews({});
+	}
 	const activeTaskSessionId = session.sessionId ?? "";
 	const activeTaskPhase = activeTaskSessionId
 		? sessions[activeTaskSessionId]?.phase
@@ -509,8 +549,6 @@ export default function App({
 						: activePreviewKind === "csv" || activePreviewKind === "tsv"
 							? "Show table preview"
 							: "Show data preview";
-	const activeSession = sessionId ? sessions[sessionId] : undefined;
-
 	const phase = activeSession?.phase ?? "idle";
 	const usage = activeSession?.usage ?? EMPTY_USAGE;
 
@@ -564,6 +602,13 @@ export default function App({
 		find?: WorkspaceTab["find"],
 	) => {
 		// Tool locations and links carry absolute paths even inside the workspace.
+		if (sessionFiles) {
+			if (!sessionDirectory) {
+				toast({ title: filesUnavailable });
+				return;
+			}
+			path = path.replace(/^\/data\/workspace\//, "/workspace/");
+		}
 		if (workspace?.path && isAbsolutePath(path)) {
 			const target = workspaceFileTarget(path, workspace.path);
 			if (target.external) {
@@ -601,6 +646,7 @@ export default function App({
 		const tab: WorkspaceTab = {
 			id: `file:${path}`,
 			type: "file",
+			sessionId: sessionFiles ? sessionId : undefined,
 			label,
 			path,
 			line,
@@ -752,7 +798,7 @@ export default function App({
 		const command = (event as CustomEvent<unknown>).detail;
 		switch (command) {
 			case "open-folder":
-				requestFolderChange();
+				changeFolder();
 				break;
 			case "new-window":
 				openNewWindow().catch((error: unknown) =>
@@ -776,6 +822,19 @@ export default function App({
 		const tab = tabs.find((item) => item.id === id);
 		if (!tab) return true;
 		if (tab.type === "terminal" && tab.terminalId) {
+			if (tab.terminalLaunch) {
+				// Before measurement there is no shell to close. Once creation
+				// starts, checking its status too soon can leave a shell behind.
+				if (!tab.terminalLaunch.request) {
+					closeTabNow(id);
+					return true;
+				}
+				try {
+					await tab.terminalLaunch.request;
+				} catch {
+					return true; // The pane reports the failure and closes the tab.
+				}
+			}
 			let state: Awaited<ReturnType<typeof terminalCloseState>>;
 			try {
 				state = await terminalCloseState(tab.terminalId);
@@ -881,11 +940,11 @@ export default function App({
 	};
 
 	const setTerminalTitle = (id: string, title: string) => {
-		if (!title) return;
+		// The first title arrives with the host's snapshot of the new terminal.
 		setTabs((prev) =>
 			prev.map((tab) =>
 				tab.type === "terminal" && tab.terminalId === id
-					? { ...tab, label: title }
+					? { ...tab, label: title || tab.label, terminalLaunch: undefined }
 					: tab,
 			),
 		);
@@ -913,7 +972,12 @@ export default function App({
 		}
 		selectSession(draftSession(backend));
 	};
-	const handleBackendSelect = (backend: string) => {
+	const device = client.scope.device;
+	const handleBackendSelect = (backend: string, on = device?.id ?? "") => {
+		if (on !== (device?.id ?? "")) {
+			requestFolderChange(null, backend, on);
+			return;
+		}
 		if (backend === client.backendOf(sessionId)) return;
 		if (composerDrafts.get(session).getSnapshot().submitting) return;
 		const view = client.store.getSnapshot()[sessionId];
@@ -1132,13 +1196,15 @@ export default function App({
 		}
 	};
 
-	const openBrowser = async () => {
+	const browserOff = workspace?.browser === false;
+	const openLiveTab = async (type: "browser" | "computer") => {
+		const label = type === "browser" ? "Browser" : "Computer";
 		try {
 			const id = await createSessionForDraft();
 			const tab: WorkspaceTab = {
-				id: `browser:${id}`,
-				type: "browser",
-				label: "Browser",
+				id: `${type}:${id}`,
+				type,
+				label,
 				sessionId: id,
 			};
 			setTabs((current) =>
@@ -1149,7 +1215,7 @@ export default function App({
 			activateTab(tab);
 		} catch (error) {
 			toast({
-				title: "Could not open browser",
+				title: `Could not open ${label}`,
 				description: errorText(error),
 				tone: "error",
 			});
@@ -1182,6 +1248,15 @@ export default function App({
 			nonce: Date.now(),
 		});
 	};
+	const openBrowser = async () => {
+		if (browserOff) return;
+		if (device) {
+			toast({ title: "The browser works only with sessions on this device" });
+			return;
+		}
+		await openLiveTab("browser");
+	};
+	const openComputer = () => openLiveTab("computer");
 	const consumeComposerSeed = (nonce: number) => {
 		setComposerSeed((current) => (current?.nonce === nonce ? null : current));
 	};
@@ -1301,12 +1376,25 @@ export default function App({
 			shortcut: shortcut("D"),
 			run: () => showNavigator("changes"),
 		},
-		{
-			label: "Browser",
-			icon: Globe,
-			shortcut: shortcut("B"),
-			run: () => void openBrowser(),
-		},
+		...(browserOff
+			? []
+			: [
+					{
+						label: "Browser",
+						icon: Globe,
+						shortcut: shortcut("B"),
+						run: () => void openBrowser(),
+					},
+				]),
+		...(workspace?.computer
+			? [
+					{
+						label: "Computer",
+						icon: Monitor,
+						run: () => void openComputer(),
+					},
+				]
+			: []),
 		{
 			label: "Files",
 			icon: Folder,
@@ -1326,13 +1414,24 @@ export default function App({
 			label: "Terminal",
 			icon: Terminal,
 			shortcut: TERMINAL_SHORTCUT,
-			run: () => void createTerminal(),
+			run: createTerminal,
 		},
 		{ label: "Background tasks", icon: Bot, run: showTasks },
 	];
 	const handleShortcutKey = useEffectEvent((e: KeyboardEvent) => {
+		if (settingsPage) return;
 		if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.isComposing) {
 			const key = e.key.toLowerCase();
+			if (
+				key === "," &&
+				!e.shiftKey &&
+				!document.querySelector('[aria-modal="true"]')
+			) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) openSettings();
+				return;
+			}
 			if (key === "f" && e.shiftKey) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -1356,7 +1455,7 @@ export default function App({
 			((e.altKey && e.code === "KeyT") || (!e.altKey && e.code === "Backquote"))
 		) {
 			e.preventDefault();
-			void createTerminal();
+			createTerminal();
 		}
 		if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey) {
 			const action = new Map<string, () => void>([
@@ -1423,6 +1522,21 @@ export default function App({
 					},
 				]
 			: []),
+		{
+			id: "settings",
+			label: "Open settings",
+			alias: "Preferences appearance chat font size theme scrolling",
+			hint: IS_MAC ? "⌘," : "Ctrl+,",
+			icon: <Settings size={12} className="shrink-0 text-fg-dim" />,
+			run: openSettings,
+		},
+		{
+			id: "usage",
+			label: "Show usage",
+			alias: "Usage tokens models",
+			icon: <ChartNoAxesColumn size={12} className="shrink-0 text-fg-dim" />,
+			run: () => setSettingsPage("Usage"),
+		},
 		{
 			id: "next-attention",
 			label: "Go to next session that needs you",
@@ -1497,19 +1611,35 @@ export default function App({
 					},
 				]
 			: []),
-		{
-			id: "new-browser",
-			label: "New Browser",
-			icon: <Globe size={12} className="text-fg-dim shrink-0" />,
-			run: () => void openBrowser(),
-		},
+		...(browserOff
+			? []
+			: [
+					{
+						id: "new-browser",
+						label: "New Browser",
+						icon: <Globe size={12} className="text-fg-dim shrink-0" />,
+						run: () => void openBrowser(),
+					},
+				]),
+		...(workspace?.computer
+			? [
+					{
+						id: "computer",
+						label: "Computer",
+						alias: "Computer Use",
+						hint: "Share a window or display with the agent",
+						icon: <Monitor size={12} className="text-fg-dim shrink-0" />,
+						run: () => void openComputer(),
+					},
+				]
+			: []),
 		{
 			id: "new-terminal",
 			label: "New Terminal",
 			alias: "New shell",
 			hint: TERMINAL_SHORTCUT,
 			icon: <Terminal size={12} className="text-fg-dim shrink-0" />,
-			run: () => void createTerminal(),
+			run: createTerminal,
 		},
 		{
 			id: "find-in-files",
@@ -1559,9 +1689,10 @@ export default function App({
 		: undefined;
 	const deletesFiles =
 		sessionDelete &&
-		(deleteEntry
-			? deleteEntry.id === sessionDelete.id && deleteEntry.sessionFolder
-			: sessionDelete.id === sessionId && workspace?.sessionFolder);
+		(client.scope.namespace === "swarm" ||
+			(deleteEntry
+				? deleteEntry.id === sessionDelete.id && deleteEntry.sessionFolder
+				: sessionDelete.id === sessionId && workspace?.sessionFolder));
 	const showNewSession =
 		hasDraft || activeSession?.hasConversation || phase !== "idle";
 	const draftError = !session.sessionId
@@ -1585,7 +1716,7 @@ export default function App({
 				onSelectBackend={handleBackendSelect}
 				onConversationSession={createSessionForDraft}
 				onBrowseFiles={() => showNavigator("files")}
-				onChangeFolder={window.shell ? requestFolderChange : undefined}
+				onChangeFolder={window.shell ? changeFolder : undefined}
 				switchingFolder={workspaceSwitching}
 				onOpenChanges={(id, path) =>
 					showNavigator("changes", { sessionId, id, path })
@@ -1626,7 +1757,11 @@ export default function App({
 				<PanelEmptyState
 					icon={Folder}
 					title="Open files appear here"
-					hint="Pick a file in the tree, click a file path in the conversation, or drop a file here to add it."
+					hint={
+						sessionFiles
+							? "Choose a file in this session to preview it."
+							: "Pick a file in the tree, click a file path in the conversation, or drop a file here to add it."
+					}
 				/>
 			);
 		}
@@ -1650,6 +1785,7 @@ export default function App({
 			return (
 				<TerminalView
 					id={tab.terminalId}
+					launch={tab.terminalLaunch}
 					placement={
 						workspaceOpen && tab === activeTab
 							? split
@@ -1657,13 +1793,41 @@ export default function App({
 								: "fullscreen"
 							: undefined
 					}
-					onExit={() => closeTabNow(tab.id)}
+					onExit={(error) => {
+						if (error)
+							toast({
+								title: "Could not create terminal",
+								description: errorText(error),
+								tone: "error",
+							});
+						closeTabNow(tab.id);
+					}}
 					onTitle={setTerminalTitle}
 				/>
 			);
 		}
 		if (tab.type === "browser" && tab.sessionId) {
-			return <BrowserView sessionId={tab.sessionId} />;
+			return (
+				<BrowserView
+					sessionId={tab.sessionId}
+					viewOnly={workspace?.browserViewOnly}
+				/>
+			);
+		}
+		if (tab.type === "computer" && tab.sessionId) {
+			return (
+				<ComputerUseView
+					sessionId={tab.sessionId}
+					onChat={() => openSession(tab.sessionId!)}
+					onSharing={(sharing) =>
+						setTabs((current) =>
+							current.map((item) =>
+								item.id === tab.id ? { ...item, sharing } : item,
+							),
+						)
+					}
+				/>
+			);
 		}
 		if (tab.type === "design") {
 			return (
@@ -1695,10 +1859,13 @@ export default function App({
 			);
 		}
 		if (tab.type === "file" && tab.path) {
+			if (sessionFiles && (!sessionDirectory || tab.sessionId !== sessionId))
+				return <PanelEmptyState icon={Folder} title={filesUnavailable} />;
 			return (
 				<FileTab
 					toolbar={fileTools}
-					key={tab.path}
+					key={JSON.stringify([sessionDirectory, tab.path])}
+					sessionDirectory={sessionDirectory}
 					path={tab.path}
 					line={tab.line}
 					column={tab.column}
@@ -1731,7 +1898,9 @@ export default function App({
 	);
 
 	const staysConnected = (tab: WorkspaceTab) =>
-		tab.type === "browser" || tab.type === "terminal";
+		tab.type === "browser" ||
+		tab.type === "computer" ||
+		tab.type === "terminal";
 	const workspaceContent = (
 		<div
 			className="relative h-full min-h-0 min-w-0 overflow-hidden bg-bg"
@@ -1742,13 +1911,14 @@ export default function App({
 				if (activeTab?.preview) keepTab(activeTab.id);
 			}}
 		>
-			{(activeTab?.type === "file" || activeTab?.type === "files") && (
-				<FileDropZone
-					label="Drop to add to the project"
-					accepts={bringsFiles}
-					onDrop={(data) => void dropFiles(data)}
-				/>
-			)}
+			{!sessionFiles &&
+				(activeTab?.type === "file" || activeTab?.type === "files") && (
+					<FileDropZone
+						label="Drop to add to the project"
+						accepts={bringsFiles}
+						onDrop={(data) => void dropFiles(data)}
+					/>
+				)}
 			{!activeTab && <WorkspaceLauncher actions={workspaceActions} />}
 			{activeTab && !staysConnected(activeTab) && renderTabBoundary(activeTab)}
 			{/* Keep live sessions connected when switching views or hiding the workspace. */}
@@ -1792,23 +1962,36 @@ export default function App({
 			<span className="toolbar-divider" />
 		</>
 	);
-	const filesPanel = tabs.some(
-		(tab) => tab.type === "file" || tab.type === "files",
-	) && (
-		<WorkspaceFilesPanel
-			treeRef={fileTree}
-			currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
-			subscribe={subscribe}
-			onSearchResult={(path, line, column, find, disposition) =>
-				openFile(path, line, column, disposition, find)
-			}
-			onFileSelect={(path, disposition) =>
-				openFile(path, undefined, undefined, disposition)
-			}
-			onFileMove={handleFileMove}
-			platform={workspace?.platform}
-		/>
-	);
+	const filesPanel =
+		tabs.some((tab) => tab.type === "file" || tab.type === "files") &&
+		(sessionFiles ? (
+			sessionDirectory ? (
+				<SessionFilesPanel
+					directory={sessionDirectory}
+					treeRef={fileTree}
+					currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
+					onFileSelect={(path, disposition) =>
+						openFile(path, undefined, undefined, disposition)
+					}
+				/>
+			) : (
+				<PanelEmptyState icon={Folder} title={filesUnavailable} />
+			)
+		) : (
+			<WorkspaceFilesPanel
+				treeRef={fileTree}
+				currentPath={activeTab?.type === "file" ? activeTab.path : undefined}
+				subscribe={subscribe}
+				onSearchResult={(path, line, column, find, disposition) =>
+					openFile(path, line, column, disposition, find)
+				}
+				onFileSelect={(path, disposition) =>
+					openFile(path, undefined, undefined, disposition)
+				}
+				onFileMove={handleFileMove}
+				platform={workspace?.platform}
+			/>
+		));
 	const changesPanel = tabs.some(
 		(tab) =>
 			tab.type === "changes" || tab.type === "diff" || tab.type === "compare",
@@ -1877,7 +2060,7 @@ export default function App({
 							files={filesPanel}
 							changes={changesPanel}
 							documentActions={documentActions}
-							onSearch={() => setSearchType("Files")}
+							onSearch={sessionFiles ? undefined : () => setSearchType("Files")}
 							onMove={toggleSidebarPlacement}
 							onBrowse={showNavigator}
 							onCollapseFolders={() => fileTree.current?.collapseAll()}
@@ -1990,6 +2173,16 @@ export default function App({
 						/>
 					</button>
 				)}
+				<button
+					type="button"
+					className="toolbar-button"
+					title={IS_MAC ? "Settings (⌘,)" : "Settings (Ctrl+,)"}
+					aria-label="Settings"
+					aria-haspopup="dialog"
+					onClick={openSettings}
+				>
+					<Settings size={16} />
+				</button>
 				{showNewSession && (
 					<button
 						type="button"
@@ -2063,6 +2256,21 @@ export default function App({
 			aria-label="Session list"
 			className="flex h-full flex-col overflow-hidden border-r border-border bg-bg-surface"
 		>
+			{device && (
+				<div className="flex shrink-0 items-center gap-2 border-b border-border py-1.5 pr-1.5 pl-3 text-xs">
+					<span className="min-w-0 flex-1 truncate text-fg-muted">
+						Sessions on {device.name}
+					</span>
+					<button
+						type="button"
+						className="shrink-0 rounded px-2 py-1 text-fg-muted hover:bg-bg-hover hover:text-fg"
+						disabled={workspaceSwitching}
+						onClick={() => requestFolderChange(null, "wingman", "")}
+					>
+						This device
+					</button>
+				</div>
+			)}
 			<div className="min-h-0 flex-1">
 				<SessionsPanel
 					preview={preview.visible}
@@ -2120,7 +2328,24 @@ export default function App({
 			data-layout-panel="center"
 			className="relative flex h-full min-w-0 flex-col overflow-hidden bg-bg"
 		>
-			{centerMain}
+			<MarkdownWorkspace
+				value={{
+					root: workspace?.path ?? "",
+					sessionDirectory,
+					open: ({ path, line, column }) => {
+						// An HTML link in a reply is meant to be viewed. The file
+						// tree still opens HTML as source, as do links to a line.
+						if (!line && textPreviewKind(path) === "html")
+							setFileViews((views) => ({
+								...views,
+								["file:" + path]: "preview",
+							}));
+						openFile(path, line, column);
+					},
+				}}
+			>
+				{centerMain}
+			</MarkdownWorkspace>
 		</Panel>
 	);
 
@@ -2152,6 +2377,7 @@ export default function App({
 				<FleetWatch shown={shownChats} onOpen={(id) => openSession(id)} />
 				{mobile && (
 					<MobileNavigation
+						onSettings={openSettings}
 						onSearch={searchSessions}
 						opening={opening}
 						title={sessionTitle}
@@ -2243,6 +2469,25 @@ export default function App({
 						</div>
 						<div className="min-h-0 flex-1">{sessionsList}</div>
 					</div>
+				)}
+				{settingsPage !== null && (
+					<SettingsDialog
+						page={settingsPage}
+						onSelect={setSettingsPage}
+						onClose={() => setSettingsPage(null)}
+						sessionId={sessionId}
+						usage={usage}
+					/>
+				)}
+				{choosingFolder && device && (
+					<DeviceFolderDialog
+						device={device}
+						onClose={() => setChoosingFolder(false)}
+						onOpen={(path) => {
+							setChoosingFolder(false);
+							requestFolderChange(path);
+						}}
+					/>
 				)}
 				{worktrees !== null && (
 					<WorktreesDialog

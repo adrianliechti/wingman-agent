@@ -13,8 +13,10 @@ import {
 import { Check, Copy } from "lucide-react";
 import {
 	Children,
+	createContext,
 	isValidElement,
 	memo,
+	useContext,
 	useEffect,
 	useRef,
 	useState,
@@ -22,6 +24,19 @@ import {
 	type ReactElement,
 	type ReactNode,
 } from "react";
+import {
+	workspaceFileDownloadURL,
+	workspaceFilePreviewURL,
+} from "../api/files";
+import { textPreviewKind } from "../utils/filePreview";
+import { markdownUrl } from "../utils/markdownFiles";
+import { useMarkdownFile } from "./markdownWorkspace";
+import { useQuery } from "@tanstack/react-query";
+import { workspaceClient } from "../state/workspaceClient";
+import { queryKeys } from "../api/query";
+import { assetType, svgURL } from "../utils/sessionFiles";
+import { useBlobURL } from "../hooks/useBlobURL";
+import { ImageViewer } from "./ui/ImageViewer";
 import {
 	autolinkExtension,
 	findUrls,
@@ -186,21 +201,139 @@ function MarkdownCodeBlock({ children, ...props }: CodePreProps) {
 	);
 }
 
-const components = {
-	a({ href, children, ...props }: MarkdownComponentProps<"a">) {
-		const internal = href?.startsWith("#");
+const InsideLink = createContext(false);
+
+function MarkdownLink({
+	href,
+	children,
+	...props
+}: MarkdownComponentProps<"a">) {
+	const { file, open, sessionDirectory } = useMarkdownFile(href ?? "");
+	if (file === null)
+		return <span title="File unavailable in this workspace">{children}</span>;
+	const internal = href?.startsWith("#");
+	const url =
+		file && sessionDirectory
+			? "#"
+			: file
+				? textPreviewKind(file.path) === "html"
+					? workspaceFilePreviewURL(file.path)
+					: workspaceFileDownloadURL(file.path)
+				: href;
+	return (
+		<a
+			{...props}
+			href={url}
+			target={internal ? undefined : "_blank"}
+			rel={internal ? undefined : "noopener noreferrer"}
+			title={props.title ?? file?.path}
+			onClick={
+				file && open
+					? (event) => {
+							event.preventDefault();
+							open(file);
+						}
+					: undefined
+			}
+			className="text-accent hover:text-accent-hover underline decoration-border-strong underline-offset-2"
+		>
+			<InsideLink value>{children}</InsideLink>
+		</a>
+	);
+}
+
+function MarkdownImage({ src, alt, ...props }: MarkdownComponentProps<"img">) {
+	const url = typeof src === "string" ? src : "";
+	const { file, sessionDirectory } = useMarkdownFile(url);
+	if (file && sessionDirectory)
 		return (
-			<a
+			<SessionImage
 				{...props}
-				href={href}
-				target={internal ? undefined : "_blank"}
-				rel={internal ? undefined : "noopener noreferrer"}
-				className="text-accent hover:text-accent-hover underline decoration-border-strong underline-offset-2"
-			>
-				{children}
-			</a>
+				alt={alt}
+				path={file.path}
+				directory={sessionDirectory}
+			/>
 		);
-	},
+	return (
+		<ImageBody
+			{...props}
+			alt={alt}
+			source={
+				file === null ? "" : file ? workspaceFileDownloadURL(file.path) : url
+			}
+		/>
+	);
+}
+
+function SessionImage({
+	directory,
+	path,
+	alt,
+	...props
+}: MarkdownComponentProps<"img"> & { directory: string; path: string }) {
+	const query = useQuery({
+		queryKey: queryKeys.files.content(path, directory),
+		queryFn: ({ signal }) =>
+			workspaceClient().files.read(path, signal, undefined, directory),
+		enabled: assetType(path)?.startsWith("image/") === true,
+		gcTime: 0,
+	});
+	const url = useBlobURL(query.data?.blob);
+	if (query.isLoading || (query.data?.blob && !url))
+		return <span>{alt || "Loading image…"}</span>;
+	return (
+		<ImageBody
+			{...props}
+			alt={alt}
+			source={url ?? (query.data ? svgURL(query.data) : "")}
+		/>
+	);
+}
+
+function ImageBody({
+	source,
+	alt,
+	...props
+}: MarkdownComponentProps<"img"> & { source: string }) {
+	const linked = useContext(InsideLink);
+	const [failed, setFailed] = useState<string>();
+	const [viewing, setViewing] = useState(false);
+	if (!source || failed === source)
+		return <span className="text-fg-dim">{alt || "Image"} (unavailable)</span>;
+	const image = (
+		<img
+			{...props}
+			src={source}
+			alt={alt}
+			onError={() => setFailed(source)}
+			className="max-h-[65vh] object-contain"
+		/>
+	);
+	if (linked) return image;
+	return (
+		<>
+			<button
+				type="button"
+				aria-label={alt ? `View ${alt}` : "View image"}
+				className="inline-flex max-w-full cursor-zoom-in rounded align-middle focus-visible:ring-2 focus-visible:ring-focus"
+				onClick={() => setViewing(true)}
+			>
+				{image}
+			</button>
+			{viewing && (
+				<ImageViewer
+					src={source}
+					alt={alt || "Image"}
+					onClose={() => setViewing(false)}
+				/>
+			)}
+		</>
+	);
+}
+
+const components = {
+	a: MarkdownLink,
+	img: MarkdownImage,
 	h1({ children }: MarkdownComponentProps<"h1">) {
 		return (
 			<h1 className="mt-4 mb-2 font-semibold text-[15px] text-fg">
@@ -297,6 +430,7 @@ export const MarkdownContent = memo(function MarkdownContent({
 		<div data-markdown-content data-streaming={streaming || undefined}>
 			<Markdown
 				components={components}
+				urlTransform={markdownUrl}
 				extensions={streaming ? STREAMING_EXTENSIONS : MARKDOWN_EXTENSIONS}
 				frontmatter={false}
 				headingIds={false}

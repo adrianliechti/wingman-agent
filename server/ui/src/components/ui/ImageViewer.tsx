@@ -2,8 +2,8 @@ import { X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { createPortal } from "react-dom";
 
-// ImageViewer shows an image full size inside the app. Chat images are data
-// URLs, which neither browsers nor the desktop shell will open in a new window.
+// Keep attachments and workspace images in the app, including data URLs
+// that browsers and the desktop shell won't open in a separate window.
 export function ImageViewer({
 	src,
 	alt,
@@ -54,7 +54,7 @@ export function ImageViewer({
 				type="button"
 				onClick={onClose}
 				aria-label="Close image"
-				className="absolute top-3 right-3 flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+				className="absolute top-[calc(var(--shell-titlebar-height,0px)+0.75rem)] right-3 flex h-7 w-7 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
 			>
 				<X size={14} />
 			</button>

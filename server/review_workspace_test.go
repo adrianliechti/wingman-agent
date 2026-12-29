@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -19,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/remote"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -532,7 +530,10 @@ func reviewWorkspaceRawAHP(t *testing.T, ctx context.Context, endpoint, clientID
 	if err := wsjson.Write(ctx, conn, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"channel": "ahp-root://", "clientId": clientID, "protocolVersions": []string{"1.1.0"}, "initialSubscriptions": []string{"ahp-root://"}}}); err != nil {
 		t.Fatal(err)
 	}
-	var reply remoteAHPFrame
+	var reply struct {
+		ID    int        `json:"id"`
+		Error *ahp.Error `json:"error"`
+	}
 	if err := wsjson.Read(ctx, conn, &reply); err != nil || reply.ID != 1 || reply.Error != nil {
 		t.Fatalf("initialize: %+v %v", reply, err)
 	}
@@ -637,105 +638,5 @@ func TestReviewWorkspaceAHPMalformedFramesKeepConnection(t *testing.T) {
 	send(`{"jsonrpc":"2.0","id":"p","method":"ping"}`)
 	if frame := read(); frame["id"] != "p" || frame["error"] != nil {
 		t.Fatalf("ping after malformed frames: %v", frame)
-	}
-}
-
-func TestReviewWorkspaceRelayKeepsOriginAndInstanceChecks(t *testing.T) {
-	app, _ := reviewWorkspaceApp(t, map[string]string{"a.txt": "a"})
-	relay := remote.NewRelay("test-token")
-	web := httptest.NewServer(relay)
-	t.Cleanup(func() { relay.Close(); web.Close() })
-	credentials := remote.NewCredentials()
-	connectTestRemote(t, app, web.URL, credentials)
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
-	pairTestRemote(t, client, web.URL, credentials)
-	get := func(path, instance string) int {
-		t.Helper()
-		req, _ := http.NewRequest("GET", web.URL+path, nil)
-		if instance != "" {
-			req.Header.Set(instanceHeader, instance)
-		}
-		res, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = io.Copy(io.Discard, res.Body)
-		res.Body.Close()
-		return res.StatusCode
-	}
-	if code := get("/api/workspace/files?query=a", app.Project.scope.InstanceID); code != http.StatusOK {
-		t.Fatalf("paired request: %d", code)
-	}
-	if code := get("/api/workspace/files?query=a", ""); code != http.StatusConflict {
-		t.Fatalf("relay request without instance: %d", code)
-	}
-	if code := get("/content?path=a.txt", "stale"); code != http.StatusConflict {
-		t.Fatalf("relay content with stale instance: %d", code)
-	}
-	relayURL, _ := url.Parse(web.URL)
-	sibling := "http://" + relayURL.Hostname() + ":1"
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	dial := func(path, origin string) error {
-		headers := http.Header{"Origin": {origin}}
-		for _, cookie := range jar.Cookies(relayURL) {
-			headers.Add("Cookie", cookie.String())
-		}
-		conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(web.URL, "http")+path, &websocket.DialOptions{HTTPHeader: headers})
-		if conn != nil {
-			conn.CloseNow()
-		}
-		return err
-	}
-	if err := dial("/ahp", web.URL); err != nil {
-		t.Fatalf("same-origin relay AHP: %v", err)
-	}
-	// A same-site page carries the pairing cookie but not the relay's origin.
-	for _, path := range []string{"/ahp", "/dap?instance=" + app.Project.scope.InstanceID} {
-		if err := dial(path, sibling); err == nil {
-			t.Fatalf("relay %s accepted sibling origin", path)
-		}
-	}
-}
-
-// Bug: a search the remote browser aborts (the search panel aborts on every new query) stays blocked writing into the half-closed relay stream until yamux's 5-minute close timeout, so eight aborted remote searches lock search out with 429; an abort should release the slot.
-func TestReviewWorkspaceRelayAbortedSearchReleasesSlot(t *testing.T) {
-	app, _ := reviewWorkspaceApp(t, reviewWorkspaceLargeSearchFiles())
-	relay := remote.NewRelay("test-token")
-	web := httptest.NewServer(relay)
-	t.Cleanup(func() { relay.Close(); web.Close() })
-	credentials := remote.NewCredentials()
-	connectTestRemote(t, app, web.URL, credentials)
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar}
-	pairTestRemote(t, client, web.URL, credentials)
-	search := func(ctx context.Context, query string) *http.Response {
-		t.Helper()
-		req, _ := http.NewRequestWithContext(ctx, "POST", web.URL+"/api/workspace/search", strings.NewReader(`{"query":"`+query+`"}`))
-		req.Header.Set(instanceHeader, app.Project.scope.InstanceID)
-		req.Header.Set("Origin", web.URL)
-		res, err := client.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
-	}
-	for range maxWorkspaceSearches {
-		ctx, cancel := context.WithCancel(t.Context())
-		res := search(ctx, "x")
-		line, err := bufio.NewReader(res.Body).ReadString('\n')
-		if err != nil || !strings.Contains(line, `"type":"file"`) {
-			t.Fatalf("first relayed event: %v", err)
-		}
-		cancel()
-		res.Body.Close()
-	}
-	reviewWorkspaceWaitSearches(app, 0, 5*time.Second)
-	res := search(t.Context(), "nothing-matches-this")
-	_, _ = io.Copy(io.Discard, res.Body)
-	res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		t.Fatalf("search after aborted remote searches: %d, %d slots still held", res.StatusCode, app.searches.Load())
 	}
 }

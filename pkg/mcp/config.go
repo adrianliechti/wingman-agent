@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
 )
 
@@ -68,10 +69,6 @@ func GlobalConfigPath() string {
 
 // LoadConfig reads one mcp.json. A missing file yields os.ErrNotExist.
 func LoadConfig(path string) (*Config, error) {
-	return loadConfig(path)
-}
-
-func loadConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 
 	if err != nil {
@@ -171,5 +168,10 @@ func writeDocument(path string, doc, servers map[string]json.RawMessage) error {
 		return err
 	}
 
-	return os.WriteFile(path, append(data, '\n'), 0o644)
+	// The global file may hold secrets; a project's is shared with its repository.
+	perm := os.FileMode(0o644)
+	if path == GlobalConfigPath() {
+		perm = 0o600
+	}
+	return statefile.Replace(path, append(data, '\n'), perm)
 }

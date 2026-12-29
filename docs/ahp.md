@@ -482,6 +482,17 @@ clients. Scrollback is bounded to 256 KiB. Shell-integration markers are filtere
 without splitting UTF-8 characters. Close confirmation asks the terminal status
 route whether a foreground process runs.
 
+The web UI shows a terminal channel with the emulator of
+[adrianliechti/terminal](https://github.com/adrianliechti/terminal), which is
+written in Go. `/api/terminal` is a WebSocket with one emulator for the page: the
+page writes the channel's snapshot and `terminal/data` to it and dispatches the
+input and size that it gets as `terminal/input` and `terminal/resized`. The
+emulator keeps the scrollback, searches, and draws; the page has only
+`/api/terminal/pane.js`, from the same module. A browser shows the pictures on a
+canvas. In the desktop app the window process has the emulator at
+`/app/terminal` and draws on a native surface above the page, also for the
+terminals of another device.
+
 Workspace file operations use standard AHP `resourceList`, `resourceRead`,
 `resourceResolve`, `resourceWrite`, `resourceCopy`, `resourceMove`,
 `resourceDelete`, and `resourceMkdir`. Directory creation uses `mkdir -p`
@@ -495,6 +506,13 @@ files remain available through the streaming content URL, and dropped files are
 added through it. The file tree derives
 paths and directory flags, applies its UI filtering locally, and no longer
 transfers unused entry sizes. Language and text sizes are derived locally.
+
+Swarm uses a virtual project to select sessions. When a session advertises
+`_meta["wingman.sessionFiles"]`, the desktop reads its own `workingDirectories`
+URI with `resourceList`, `resourceResolve` and `resourceRead`. File tabs and
+cached results are scoped to that session. The tree is read-only and refreshes
+on demand. Binary replies are decoded into temporary blobs. HTML previews
+render local styles and images in a sandbox with scripting disabled.
 
 The browser displays read-only source and diff views. Inline requests use
 the ordinary chat path with the file name, line range and a snapshot of the
@@ -540,10 +558,34 @@ and never starts an agent; `/api/skills` has been removed.
 
 `GET /api/workspace/mcp` lists the workspace's MCP servers with their
 transport, scope (`global`, `project` or `plugin`), target, connection `state`
-(`pending`, `connecting`, `connected`, `failed`, `unapproved`, `login_required`
-or `disconnected`), last `error` and `tools`. Targets and errors omit the
-credentials a URL can carry; headers and environment values are never
-included. `mcp_changed` follows every change to this list.
+(`pending`, `connecting`, `connected`, `failed`, `unapproved`, `login_required`,
+`disconnected`, `disabled` or `stopped`), last `error` and `tools`. Targets and errors
+omit the credentials a URL can carry; headers and environment values are never
+included. Servers from a global or project `mcp.json` carry a `config` to edit,
+which names their headers and environment variables without the values.
+`mcp_changed` follows every change to this list.
+
+`POST /api/workspace/mcp/save` writes one server to the `global` or `project`
+`mcp.json`; a `null` header or environment value keeps the stored one, and
+`create` refuses to replace a server. `/remove` deletes one, `/enable` turns
+one on or off for the workspace, `/reload` rereads the files and retries servers
+that failed, were stopped or were declined, and `/login` runs the host's browser sign-in of a server in state
+`login_required`. Changes apply to the running workspace:
+only servers that were added, changed or removed connect or disconnect. A
+global change reaches every open project. Saving a project server approves
+that exact configuration.
+
+AHP clients follow the same servers without these endpoints. Sessions of the
+Wingman agent list them in `customizations` as top-level `mcpServer` entries,
+with their state and enablement. Clients may dispatch
+`session/mcpServerStartRequested`, `session/mcpServerStopRequested` and
+`session/customizationToggled`, and answer an `authRequired` state with
+`authenticate`; a token given that way is kept in memory only. The servers
+belong to the workspace, so an action in one session applies to all of them,
+and enablement for a single session is rejected. AHP leaves a server's
+configuration to the host and only describes it within a session, which is why
+the endpoints above remain for the settings screen. Other agents' own servers,
+`mcp://` channels and MCP Apps are not published.
 
 `GET /api/workspace/plugins` lists the plugins loaded for the workspace with
 their `version`, `description`, `scope` (`personal` or `project`) and what

@@ -12,17 +12,14 @@ import (
 )
 
 func TestServiceOptions(t *testing.T) {
-	t.Setenv("WINGMAN_REMOTE_TOKEN", "remote")
 	t.Setenv("WINGMAN_HOST_TOKEN", "host")
-	t.Setenv("WINGMAN_RELAY_TOKEN", "relay")
 	for _, tc := range []struct {
 		args             string
 		port             int
 		tokenFlag, token string
 	}{
-		{"server", 0, "remote-token", "remote"},
+		{"server", 0, "", ""},
 		{"host --port 09090", 9090, "token", "host"}, // decimal even with a leading zero
-		{"relay", 8080, "token", "relay"},
 	} {
 		cmd, err := command().Parse(strings.Fields(tc.args))
 		if err != nil || cmd.Int("port") != tc.port || cmd.String(tc.tokenFlag) != tc.token {

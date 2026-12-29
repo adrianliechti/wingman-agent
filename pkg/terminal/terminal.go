@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -18,6 +19,9 @@ const (
 	compactSlack  = 64 << 10
 
 	readChunk = 32 << 10
+
+	// slowSubscriber is how long output waits for a subscriber.
+	slowSubscriber = time.Second
 
 	DefaultCols = 80
 	DefaultRows = 24
@@ -277,6 +281,7 @@ func (s *Session) unsubscribe(sub *subscriber) {
 type subscriber struct {
 	out      chan []byte
 	wake     chan struct{}
+	room     chan struct{} // what was pending is on its way
 	stop     chan struct{}
 	stopOnce sync.Once
 
@@ -287,7 +292,7 @@ type subscriber struct {
 }
 
 func newSubscriber() *subscriber {
-	sub := &subscriber{out: make(chan []byte), wake: make(chan struct{}, 1), stop: make(chan struct{})}
+	sub := &subscriber{out: make(chan []byte), wake: make(chan struct{}, 1), room: make(chan struct{}, 1), stop: make(chan struct{})}
 	go sub.run()
 	return sub
 }
@@ -317,6 +322,13 @@ func (sub *subscriber) signal() {
 	}
 }
 
+// wouldOverflow reports whether the next n bytes would cut the subscriber off.
+func (sub *subscriber) wouldOverflow(n int) bool {
+	sub.mu.Lock()
+	defer sub.mu.Unlock()
+	return !sub.behind && len(sub.pending)+n > maxScrollback
+}
+
 func (sub *subscriber) cancel() { sub.stopOnce.Do(func() { close(sub.stop) }) }
 
 func (sub *subscriber) run() {
@@ -340,6 +352,10 @@ func (sub *subscriber) run() {
 			}
 			select {
 			case sub.out <- data:
+				select {
+				case sub.room <- struct{}{}:
+				default:
+				}
 			case <-sub.stop:
 				return
 			}
@@ -359,6 +375,7 @@ func (s *Session) read() {
 	for {
 		n, err := s.pty.Read(buf)
 		if n > 0 {
+			s.pace(n)
 			s.publish(buf[:n])
 		}
 		if err != nil {
@@ -382,6 +399,36 @@ func (s *Session) publish(p []byte) {
 
 	for sub := range s.subs {
 		sub.add(chunk)
+	}
+}
+
+// Give subscribers time to catch up before dropping output. Wait only for
+// the bytes actually read. A PTY can return many small reads, each of
+// which would otherwise cost another timeout near the scrollback limit.
+func (s *Session) pace(n int) {
+	s.mu.Lock()
+	var full []*subscriber
+	for sub := range s.subs {
+		if sub.wouldOverflow(n) {
+			full = append(full, sub)
+		}
+	}
+	s.mu.Unlock()
+	if len(full) == 0 {
+		return
+	}
+	limit := time.After(slowSubscriber)
+next:
+	for _, sub := range full {
+		for sub.wouldOverflow(n) {
+			select {
+			case <-sub.room:
+			case <-sub.stop:
+				continue next
+			case <-limit:
+				return
+			}
+		}
 	}
 }
 

@@ -12,28 +12,41 @@ import { useColorScheme } from "../hooks/useColorScheme";
 import { textPreviewKind, type FileView } from "../utils/filePreview";
 import { DataPreview } from "./DataPreview";
 import { MarkdownContent } from "./MarkdownContent";
+import { MarkdownDocumentPath } from "./markdownWorkspace";
 import { SourceView, type SourceLocation } from "./SourceView";
+import { PanelEmptyState } from "./ui/EmptyState";
 import { beginFileDrag } from "../utils/fileDrag";
+import { SessionHTML } from "./SessionHTML";
+import { svgURL } from "../utils/sessionFiles";
+import { useBlobURL } from "../hooks/useBlobURL";
 
 export function FileTab({
 	path,
+	sessionDirectory,
 	view,
 	toolbar,
 	...location
 }: SourceLocation & {
 	path: string;
+	sessionDirectory?: string;
 	view: FileView;
 	toolbar: HTMLDivElement | null;
 }) {
 	const scheme = useColorScheme();
 	const query = useQuery({
-		queryKey: queryKeys.files.content(path),
+		queryKey: queryKeys.files.content(path, sessionDirectory),
 		queryFn: ({ signal, client, queryKey }) =>
-			workspaceClient().files.read(path, signal, client.getQueryData(queryKey)),
+			workspaceClient().files.read(
+				path,
+				signal,
+				client.getQueryData(queryKey),
+				sessionDirectory,
+			),
 		staleTime: 0,
-		gcTime: 30_000,
-		// The workspace can miss external edits. Unchanged revisions only need a metadata check.
-		refetchInterval: 2000,
+		gcTime: sessionDirectory ? 0 : 30_000,
+		// Reading an idle session may wake its worker. Refresh those files on demand.
+		refetchInterval: sessionDirectory ? false : 2000,
+		refetchOnWindowFocus: !sessionDirectory,
 	});
 	const file = query.data;
 	if (query.isPending && !file) {
@@ -73,13 +86,26 @@ export function FileTab({
 		previewKind === "tsv"
 			? previewKind
 			: null;
-	const previewSrc = workspaceFilePreviewURL(file.path);
+	const previewSrc = sessionDirectory
+		? previewKind === "svg" && view === "preview"
+			? svgURL(file)
+			: ""
+		: workspaceFilePreviewURL(file.path);
+	const remote = !!workspaceClient().scope.device;
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			{toolbar &&
 				createPortal(<CopyFileButton text={file.content ?? ""} />, toolbar)}
 			<div className="min-h-0 flex-1">
-				{previewKind === "html" && view === "preview" ? (
+				{previewKind === "html" && view === "preview" && sessionDirectory ? (
+					<SessionHTML directory={sessionDirectory} file={file} />
+				) : previewKind === "html" && view === "preview" && remote ? (
+					<PanelEmptyState
+						icon={FileDigit}
+						title="No preview"
+						hint="HTML previews work only for files on this device."
+					/>
+				) : previewKind === "html" && view === "preview" ? (
 					<iframe
 						key={file.revision}
 						src={previewSrc}
@@ -98,7 +124,9 @@ export function FileTab({
 							aria-label={`Preview of ${file.path}`}
 							className="mx-auto max-w-4xl px-8 py-7 text-[13px] leading-relaxed select-text"
 						>
-							<MarkdownContent text={file.content ?? ""} />
+							<MarkdownDocumentPath value={file.path}>
+								<MarkdownContent text={file.content ?? ""} />
+							</MarkdownDocumentPath>
 						</article>
 					</div>
 				) : dataFormat && view === "preview" ? (
@@ -125,8 +153,10 @@ function BinaryPreview({
 }: {
 	file: import("../types/protocol").FileContent;
 }) {
-	const mime = file.mime ?? "application/octet-stream";
-	const src = workspaceFileDownloadURL(file.path);
+	const mime = file.blob?.type ?? file.mime ?? "application/octet-stream";
+	const objectURL = useBlobURL(file.blob);
+	const src = file.blob ? objectURL : workspaceFileDownloadURL(file.path);
+	if (!src) return null;
 	return (
 		<div className="h-full w-full overflow-auto bg-bg">
 			<PreviewBody mime={mime} src={src} name={file.path} />
@@ -172,11 +202,11 @@ function PreviewBody({
 				className="h-full w-full"
 				aria-label="PDF preview"
 			>
-				<UnknownBinary />
+				<UnknownBinary src={src} />
 			</object>
 		);
 	}
-	return <UnknownBinary />;
+	return <UnknownBinary src={src} />;
 }
 
 function ImagePreview({ src, name }: { src: string; name: string }) {
@@ -188,7 +218,11 @@ function ImagePreview({ src, name }: { src: string; name: string }) {
 			<img
 				src={src}
 				alt={name}
-				onDragStart={(event) => beginFileDrag(event.dataTransfer, name)}
+				draggable={!/^(blob|data):/.test(src)}
+				onDragStart={(event) => {
+					if (!/^(blob|data):/.test(src))
+						beginFileDrag(event.dataTransfer, name);
+				}}
 				className="h-auto w-auto object-contain"
 				style={{
 					maxWidth: "min(100%, 1024px)",
@@ -199,13 +233,20 @@ function ImagePreview({ src, name }: { src: string; name: string }) {
 	);
 }
 
-function UnknownBinary() {
+function UnknownBinary({ src }: { src: string }) {
 	return (
 		<div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center">
 			<FileDigit size={36} className="text-fg-dim/60" strokeWidth={1.25} />
 			<div className="font-mono text-[12px] text-fg-dim">
 				Binary file — no inline preview
 			</div>
+			<a
+				href={src}
+				download
+				className="text-[13px] text-accent underline underline-offset-2"
+			>
+				Download file
+			</a>
 		</div>
 	);
 }

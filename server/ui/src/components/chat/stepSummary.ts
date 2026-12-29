@@ -10,6 +10,7 @@ const phrases = {
 	search: ["ran a search", (n) => `ran ${n} searches`],
 	fetch: ["fetched a page", (n) => `fetched ${n} pages`],
 	browser: ["used the browser", (n) => `used the browser ${n} times`],
+	computer: ["used the computer", (n) => `used the computer ${n} times`],
 } satisfies Record<string, [one: string, many: (n: number) => string]>;
 export type ToolBucket = keyof typeof phrases;
 const order = Object.keys(phrases) as ToolBucket[];
@@ -20,6 +21,29 @@ export function toolBucket(entry: ChatEntry): ToolBucket | null {
 	if (entry.toolName === "Web search") return "search";
 	const kind = entry.toolKind as ToolBucket;
 	return kind in phrases ? kind : null;
+}
+
+// Completed calls and the one still in flight can share the same group.
+// Don't count preceding commands as running while the last one finishes.
+export function summarizeTools(entries: ChatEntry[], active: boolean) {
+	const finished = active
+		? entries.filter((entry) => entry.toolResult !== undefined)
+		: entries;
+	const running = entries.length - finished.length;
+	const failed = finished.filter((entry) => entry.toolFailed).length;
+	let label: string;
+	if (finished.length) {
+		label = summarizeSteps(finished);
+		if (running) label += ` · ${running} running`;
+	} else if (entries.every((entry) => toolBucket(entry) === "execute")) {
+		label = running === 1 ? "Running a command" : `Running ${running} commands`;
+	} else {
+		label =
+			running === 1
+				? entries[0].toolName || "Running a tool"
+				: `Running ${running} tools`;
+	}
+	return { label, running, failed };
 }
 
 // Summarizes a run of tool calls, e.g. "Edited 2 files, ran a command, read 3 files".

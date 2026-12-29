@@ -11,7 +11,9 @@ export interface FileHit {
 }
 
 export function workspaceFilePreviewURL(path: string): string {
-	return workspaceURL(`/preview?path=${encodeURIComponent(path)}`);
+	// The preview server of another computer listens only there.
+	const kind = workspaceClient().scope.device ? "content" : "preview";
+	return workspaceURL(`/${kind}?path=${encodeURIComponent(path)}`);
 }
 
 /** An empty page at the file's address that shows the HTML its canvas sends. */
@@ -68,10 +70,12 @@ export async function revealWorkspaceFile(path: string): Promise<void> {
 	await workspaceClient().files.reveal(path);
 }
 export const fileQueries = {
-	tree: (path: string) =>
+	tree: (path: string, directory?: string) =>
 		queryOptions({
-			queryKey: queryKeys.files.tree(path),
-			queryFn: ({ signal }) => workspaceClient().files.list(path, signal),
+			queryKey: queryKeys.files.tree(path, directory),
+			queryFn: ({ signal }) =>
+				workspaceClient().files.list(path, signal, directory),
+			...(directory ? { staleTime: 0, gcTime: 0, retry: false } : {}),
 		}),
 	search: (query: string) =>
 		queryOptions({

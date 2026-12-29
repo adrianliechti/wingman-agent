@@ -25,7 +25,7 @@ come from skills. See [customization](../../../README.md#customize-your-workflow
 - **Tool guidance** follows the configured tools in `SectionData.ToolNames`.
   Built-in tools cover local coding, delegation, chat history, questions
   and scheduling. Shared browser tabs and MCP tools come from the host
-  or workspace. `DisableShell` disables shell commands and `DisableWebFetch`
+  or workspace. `DisableShell` disables shell commands and `DisableBrowserAutomation`
   disables tab sharing. The lead agent keeps its base instructions
   and tool schemas stable across mode switches. The harness enforces the
   active restrictions at execution time.

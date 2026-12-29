@@ -94,6 +94,8 @@ type Workspace struct {
 	warmed           bool
 	mcpToolsByServer map[string][]tool.Tool
 	mcpApproval      *tool.Elicitation
+	mcpReloadMu      sync.Mutex
+	mcpEnablement    mcpEnablements
 	mcpChanged       func()
 	lspTools         []tool.Tool
 
@@ -165,6 +167,9 @@ func NewWorkspace(workDir string) (*Workspace, error) {
 		MCP:         mcpManager,
 		baseSkills:  skill.Merge(bundled, plugin.Skills(plugins)),
 	}
+	if err := w.applyMCPEnablement(mcpManager); err != nil {
+		fmt.Fprintf(os.Stderr, "mcp: %v\n", err)
+	}
 	w.setSkills(skill.MustDiscoverPersonal(), skill.MustDiscover(workDir))
 	reportShadowedPluginSkills(w.skills)
 	return w, nil
@@ -235,6 +240,19 @@ func (w *Workspace) setSkills(personal, project []skill.Skill) bool {
 // contribute, then drops entries that duplicate an endpoint already configured
 // so its tools are not offered twice.
 func loadMCP(workDir string, plugins []plugin.Plugin) *mcp.Manager {
+	servers, trustRequired, err := loadMCPServers(workDir, plugins)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mcp: %v\n", err)
+	}
+	manager := mcp.NewManager(&mcp.Config{Servers: servers})
+	manager.TrustRequired = trustRequired
+	manager.Dir = workDir
+	return manager
+}
+
+// loadMCPServers returns every server it could read along with the errors of
+// the files it could not.
+func loadMCPServers(workDir string, plugins []plugin.Plugin) (map[string]mcp.ServerConfig, map[string]string, error) {
 	servers, diagnostics := plugin.Servers(plugins)
 	for _, diagnostic := range diagnostics {
 		fmt.Fprintf(os.Stderr, "plugin: %s\n", diagnostic)
@@ -244,7 +262,7 @@ func loadMCP(workDir string, plugins []plugin.Plugin) *mcp.Manager {
 	projectConfig := projectMCPConfigPath(workDir)
 	configs := map[string]mcp.ServerConfig{}
 	trustRequired := map[string]string{}
-	found := false
+	var errs []error
 	for _, path := range []string{globalMCPConfigPath(), projectConfig} {
 		if path == "" {
 			continue
@@ -254,10 +272,9 @@ func loadMCP(workDir string, plugins []plugin.Plugin) *mcp.Manager {
 			continue
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "mcp: %s: %v\n", path, err)
+			errs = append(errs, fmt.Errorf("%s: %w", path, err))
 			continue
 		}
-		found = true
 		maps.Copy(configs, cfg.Servers)
 		if path == projectConfig {
 			for name := range cfg.Servers {
@@ -266,30 +283,23 @@ func loadMCP(workDir string, plugins []plugin.Plugin) *mcp.Manager {
 		}
 	}
 
-	if !found && len(servers) == 0 {
-		return nil
-	}
-
-	manager := mcp.NewManager(&mcp.Config{Servers: configs})
-	manager.TrustRequired = trustRequired
-	configured := slices.Sorted(maps.Keys(manager.Servers))
+	configured := slices.Sorted(maps.Keys(configs))
 
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
-		if _, ok := manager.Servers[name]; ok {
+		if _, ok := configs[name]; ok {
 			fmt.Fprintf(os.Stderr, "plugin: MCP server %q is shadowed by your own configuration\n", name)
 			continue
 		}
 
-		manager.Servers[name] = servers[name]
-		manager.TrustRequired[name] = "plugin configuration at " + servers[name].Dir
+		configs[name] = servers[name]
+		trustRequired[name] = "plugin configuration at " + servers[name].Dir
 	}
 
-	for _, note := range mcp.Dedup(manager.Servers, configured) {
+	for _, note := range mcp.Dedup(configs, configured) {
 		fmt.Fprintf(os.Stderr, "mcp: %s\n", note)
 	}
 
-	manager.Dir = workDir
-	return manager
+	return configs, trustRequired, errors.Join(errs...)
 }
 
 func reportShadowedPluginSkills(skills []skill.Skill) {
@@ -1036,7 +1046,11 @@ func splitFrontmatter(text string) (fm, body string, ok bool) {
 func (w *Workspace) ManagedTools() (mcpTools, lspTools []tool.Tool) {
 	w.mu.RLock()
 	defer w.mu.RUnlock()
-	mcpTools = flattenMCPTools(w.mcpToolsByServer)
+	// A listing that began before a server was stopped or removed may still
+	// have stored its tools.
+	offered := maps.Clone(w.mcpToolsByServer)
+	maps.DeleteFunc(offered, func(name string, _ []tool.Tool) bool { return w.MCP != nil && !w.MCP.Offers(name) })
+	mcpTools = flattenMCPTools(offered)
 	lspTools = append([]tool.Tool(nil), w.lspTools...)
 	return
 }

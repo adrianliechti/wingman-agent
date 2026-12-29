@@ -83,9 +83,10 @@ func transcriptEntries(messages []harness.Message) []TranscriptEntry {
 				content := result.Content.Text()
 				if i := slices.IndexFunc(entries, func(e TranscriptEntry) bool { return result.ID != "" && e.ToolID == result.ID }); i >= 0 {
 					entries[i].ToolResult = &content
+					entries[i].ToolFailed = result.IsError
 				} else {
 					display := displayTool(result.Name, result.Kind, result.Args, result.Locations, result.Presentation)
-					entries = append(entries, TranscriptEntry{ID: id + ":result", Type: "tool", ToolID: result.ID, ToolName: display.name, ToolKind: display.kind, ToolArgs: display.args, ToolLocations: display.locations, ToolResult: &content})
+					entries = append(entries, TranscriptEntry{ID: id + ":result", Type: "tool", ToolID: result.ID, ToolName: display.name, ToolKind: display.kind, ToolArgs: display.args, ToolLocations: display.locations, ToolResult: &content, ToolFailed: result.IsError})
 				}
 				for _, image := range result.Content.ImageURLs() {
 					imageID := fmt.Sprintf("history:%d:%d:image", messageIndex, ci)

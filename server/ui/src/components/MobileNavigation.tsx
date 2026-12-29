@@ -1,4 +1,12 @@
-import { ArrowLeft, Loader2, Menu, Plus, SquarePen, X } from "lucide-react";
+import {
+	ArrowLeft,
+	Loader2,
+	Menu,
+	Plus,
+	Settings,
+	SquarePen,
+	X,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import type { SessionTarget } from "../mainLayout";
 import { useWorkspace } from "../state/workspaceContext.ts";
@@ -16,6 +24,7 @@ interface Props {
 	/** Sessions that wait for the user, counted on the menu button. */
 	needsInput: number;
 	onSearch: () => void;
+	onSettings: () => void;
 	onSelectBackend: (id: string) => void;
 	onSelectSession: (id: string) => void;
 	onResumeDraft: (target: SessionTarget) => void;
@@ -176,6 +185,17 @@ export function MobileNavigation(props: Props) {
 					/>
 				</div>
 
+				<button
+					type="button"
+					aria-haspopup="dialog"
+					className="mr-auto flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm text-fg"
+					onClick={() => {
+						close();
+						props.onSettings();
+					}}
+				>
+					<Settings size={18} /> Settings
+				</button>
 				<button
 					type="button"
 					className="flex min-h-11 items-center gap-2 rounded-lg bg-bg-hover px-4 text-sm text-fg"

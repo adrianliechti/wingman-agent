@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/code/remote"
 	codetui "github.com/adrianliechti/wingman-agent/pkg/tui/code"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
@@ -51,52 +53,91 @@ func latestSessionID(sessions []code.SessionInfo) string {
 func runTUI(ctx context.Context, opts tuiOptions) (err error) {
 	theme.Auto()
 
+	if _, ok := parseRemoteName(opts.Agent); ok && opts.Worktree != "" {
+		return errors.New("--worktree is for this device; use --agent NAME@DEVICE:FOLDER")
+	}
 	wd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
 
-	sessionID := opts.SessionID
+	var first string // the session a worktree is continued with
 	wd, leave, err := enterWorktree(ctx, wd, opts.Worktree, os.Stderr)
 	if err != nil {
 		return err
 	}
-	defer func() { leave(sessionID) }()
-	host, err := newAgentHost(ctx, wd, opts.Agent)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, host.Close()) }()
-	wa := host.agent
+	defer func() { leave(cmp.Or(first, opts.SessionID)) }()
 
-	if sessionID == "latest" {
-		sessions, err := wa.ListSessions(ctx)
+	current, err := openAgentSession(ctx, wd, opts)
+	for err == nil && current != nil {
+		next := make(chan *agentSession, 1)
+		first = cmp.Or(first, current.sessionID)
+		app := codetui.New(ctx, current.host.agent, current.sessionID)
+		app.WithAgents(codetui.AgentSource{
+			List: listAgents,
+			Open: func(wait context.Context, choice codetui.AgentChoice) error {
+				name := choice.ID
+				if agent, ok := current.host.agent.(*remote.Agent); ok {
+					// Another agent of the same computer goes on in the same folder.
+					if computer, folder := agent.Location(); computer == choice.Computer {
+						name += ":" + folder
+					}
+				}
+				opened, err := openAgentSession(ctx, wd, tuiOptions{Agent: name})
+				if err != nil {
+					return err
+				}
+				if wait.Err() != nil {
+					return errors.Join(wait.Err(), opened.host.Close())
+				}
+				next <- opened
+				return nil
+			},
+		})
+		err = errors.Join(app.Run(), current.host.Close())
+		select {
+		case current = <-next:
+		default:
+			current = nil
+		}
+	}
+	return err
+}
+
+type agentSession struct {
+	host      *agentHost
+	sessionID string
+}
+
+func openAgentSession(ctx context.Context, wd string, opts tuiOptions) (_ *agentSession, err error) {
+	host, err := newAgentHost(ctx, wd, opts.Agent, opts.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
 		if err != nil {
-			return err
+			err = errors.Join(err, host.Close())
+		}
+	}()
+	sessionID := opts.SessionID
+	if sessionID == "latest" {
+		sessions, err := host.agent.ListSessions(ctx)
+		if err != nil {
+			return nil, err
 		}
 		sessionID = latestSessionID(sessions)
 	}
-
-	if sessionID != "" && opts.Fork {
-		forker, ok := wa.(code.SessionForker)
+	switch {
+	case sessionID != "" && opts.Fork:
+		forker, ok := host.agent.(code.SessionForker)
 		if !ok {
-			return fmt.Errorf("agent %q cannot fork sessions", opts.Agent)
+			return nil, fmt.Errorf("agent %q cannot fork sessions", opts.Agent)
 		}
 		sessionID, err = forker.ForkSession(ctx, sessionID, "")
-		if err != nil {
-			return err
-		}
-	} else if sessionID != "" {
-		if err := wa.LoadSession(ctx, sessionID); err != nil {
-			return err
-		}
-	} else {
-		sessionID, err = wa.NewSession(ctx)
-		if err != nil {
-			return err
-		}
+	case sessionID != "":
+		err = host.agent.LoadSession(ctx, sessionID)
+	default:
+		sessionID, err = host.agent.NewSession(ctx)
 	}
-
-	app := codetui.New(ctx, wa, sessionID)
-	return app.Run()
+	return &agentSession{host, sessionID}, err
 }

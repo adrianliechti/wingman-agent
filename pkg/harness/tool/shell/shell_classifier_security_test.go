@@ -390,6 +390,7 @@ func TestClassifierSecurityCredentialStoreReadsRequireApproval(t *testing.T) {
 	for _, command := range []string{
 		`cat ~/.ssh/id_ed25519`,
 		`head -1 "$HOME/.aws/credentials"`,
+		`cat ~/.wingman/device.json`,
 		`grep token ~/.config/gh/hosts.yml`,
 		`base64 ~/.docker/config.json`,
 		`sed -n '1,10p' ~/.kube/config`,

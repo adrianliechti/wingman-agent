@@ -277,3 +277,41 @@ func TestBrowserSiteRedirect(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserViewOnlyReadsWithoutActing(t *testing.T) {
+	var loads atomic.Int32
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		loads.Add(1)
+		fmt.Fprint(w, `<!doctype html><title>Account</title><p>Balance 42</p><button onclick="document.title='Deleted'">Delete</button>`)
+	}))
+	defer page.Close()
+	tab := New(t.Context())
+	defer tab.Close()
+	control := tab.Tool(&tool.Elicitation{Review: func(context.Context, tool.Approval) (tool.Verdict, error) {
+		return tool.Verdict{Allowed: true}, nil
+	}})
+	if _, err := control.Execute(t.Context(), map[string]any{"action": "navigate", "url": page.URL}); err != nil {
+		t.Fatal(err)
+	}
+	loaded := loads.Load()
+	view := ViewOnly(control)
+	for _, args := range []map[string]any{
+		{"action": "navigate", "url": page.URL}, {"action": "click", "id": 1}, {"action": "type", "id": 1, "text": "x"},
+		{"action": "select", "id": 1, "text": "x"}, {"action": "press", "text": "Enter"}, {"action": "back"}, {"action": "forward"}, {},
+	} {
+		if _, err := view.Execute(t.Context(), args); err == nil || !strings.Contains(err.Error(), "turned off") {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	for _, action := range []string{"state", "read", "scroll", "screenshot"} {
+		if _, err := view.Execute(t.Context(), map[string]any{"action": action}); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+	if result, err := view.Execute(t.Context(), map[string]any{"action": "state"}); err != nil || !strings.Contains(result.Content.Text(), "Account") || loads.Load() != loaded {
+		t.Fatalf("the page changed or loaded again: %v", err)
+	}
+	if properties := control.Parameters["properties"].(map[string]any); properties["url"] == nil {
+		t.Fatal("view only changed the full tool")
+	}
+}

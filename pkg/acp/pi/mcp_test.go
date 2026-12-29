@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -15,9 +16,10 @@ import (
 
 func TestPrepareMCPBridgeConfiguresStdioServers(t *testing.T) {
 	cwd := t.TempDir()
+	command := filepath.Join(cwd, "server")
 	bridge, err := prepareMCPBridge(cwd, []string{"PATH=/contract/bin", "KEEP=yes"}, []acp.McpServer{{
 		Stdio: &acp.McpServerStdio{
-			Name: "files", Command: "server", Args: []string{"--root", cwd},
+			Name: "files", Command: command, Args: []string{"--root", cwd},
 			Env: []acp.EnvVariable{{Name: "TOKEN", Value: "secret"}},
 		},
 	}})
@@ -54,7 +56,7 @@ func TestPrepareMCPBridgeConfiguresStdioServers(t *testing.T) {
 		t.Fatalf("bridge config = %+v", config)
 	}
 	server := config.Servers[0]
-	if server.Name != "files" || server.Command != "server" || server.Env["TOKEN"] != "secret" {
+	if server.Name != "files" || server.Command != command || server.Env["TOKEN"] != "secret" {
 		t.Fatalf("bridge server = %+v", server)
 	}
 }
@@ -88,10 +90,15 @@ func TestLiveMCPBridgeStartup(t *testing.T) {
 			Name: "live", Command: serverPath,
 			Env: []acp.EnvVariable{{Name: "ACP_LIVE_MCP_SERVER", Value: "1"}},
 		},
+	}, {
+		Stdio: &acp.McpServerStdio{Name: "missing", Command: filepath.Join(t.TempDir(), "absent")},
 	}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	proc.dispose()
-	bridge.cleanup()
+	defer bridge.cleanup()
+	defer proc.dispose()
+	if len(bridge.failed) != 1 || bridge.failed[0] != "missing" {
+		t.Fatalf("failed servers = %v, want only missing", bridge.failed)
+	}
 }

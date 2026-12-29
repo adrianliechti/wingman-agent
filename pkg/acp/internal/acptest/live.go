@@ -37,7 +37,7 @@ type LiveConfig struct {
 	MCPHelperTest string
 	// WantUsageUpdate asserts a usage_update notification arrives per turn.
 	WantUsageUpdate bool
-	// WantCommands asserts an available_commands_update arrives.
+	// WantCommands asserts commands arrive at setup or in a later update.
 	WantCommands bool
 }
 
@@ -351,8 +351,8 @@ func liveBasicTurn(t *testing.T, factory Factory, cfg LiveConfig) {
 	if cfg.WantUsageUpdate && !containsUsageUpdate(updates) {
 		t.Error("no usage_update notification arrived")
 	}
-	if cfg.WantCommands && !containsCommandsUpdate(updates) {
-		t.Error("no available_commands_update notification arrived")
+	if cfg.WantCommands && len(session.AvailableCommands) == 0 && !containsCommandsUpdate(updates) {
+		t.Error("no available commands were reported")
 	}
 
 	if _, err := h.conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: session.SessionId}); err != nil {

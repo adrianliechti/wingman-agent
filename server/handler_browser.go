@@ -16,26 +16,13 @@ import (
 
 	"github.com/adrianliechti/scout/agent"
 	"github.com/adrianliechti/scout/browser"
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	web "github.com/adrianliechti/wingman-agent/pkg/harness/tool/browser"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
-
-// A live browser belongs to the WebSocket that opened it. The chat's pointer
-// is protected by host.mu, like the other tools offered at the start of a turn.
-type liveBrowser struct {
-	control tool.Tool
-	cancel  context.CancelFunc
-}
-
-func (a *Chat) closeBrowser() {
-	if a.browser != nil {
-		a.browser.cancel()
-		a.browser = nil
-	}
-}
 
 type browserInput struct {
 	Type             string
@@ -61,6 +48,10 @@ type browserLocation struct {
 }
 
 func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request) {
+	if feature.Disabled(feature.Browser) {
+		http.Error(w, "the browser is turned off (WINGMAN_BROWSER=off)", http.StatusForbidden)
+		return
+	}
 	if !ahp.OriginAllowed(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
@@ -75,7 +66,7 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = conn.CloseNow() })
 	defer stop()
-	live := &liveBrowser{cancel: cancel}
+	live := &liveTool{cancel: cancel}
 	var controller web.Controller
 	var tab *web.Session
 	var remote *browserControl
@@ -108,7 +99,8 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 	defer func() {
 		h.mu.Lock()
 		if ch.browser == live {
-			ch.closeBrowser()
+			live.cancel()
+			ch.browser = nil
 		}
 		h.mu.Unlock()
 	}()

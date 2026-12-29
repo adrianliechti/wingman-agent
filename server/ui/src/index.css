@@ -64,12 +64,6 @@
 	--color-selection: rgba(255, 255, 255, 0.15);
 }
 
-/* xterm paints an opaque black viewport by default; let the panel background
-   (and therefore the app theme) show through instead. */
-.xterm .xterm-viewport {
-	background-color: transparent;
-}
-
 :root[data-theme="light"] {
 	color-scheme: light;
 	--color-bg: #ffffff;
@@ -199,7 +193,48 @@ select,
 	padding-inline: clamp(16px, 5cqw, 32px);
 }
 .chat-transcript {
-	padding: 32px clamp(20px, 7cqw, 48px) 8px;
+	padding: 0 clamp(20px, 7cqw, 48px) 8px;
+}
+.chat-prose,
+.chat-composer-textarea {
+	font-size: var(--chat-size, 15px);
+	line-height: 1.5;
+}
+.chat-prose [data-markdown-content] > p {
+	color: inherit;
+}
+.chat-prose [data-markdown-content] h1 {
+	font-size: 1.15em;
+}
+.chat-prose [data-markdown-content] h2 {
+	font-size: 1.07em;
+}
+.chat-prose [data-markdown-content] h3,
+.chat-prose [data-markdown-table] table {
+	font-size: 1em;
+}
+.chat-detail {
+	font-size: max(12px, calc(var(--chat-size, 15px) - 2px));
+}
+.chat-thinking [data-markdown-content] p {
+	color: inherit;
+	white-space: pre-wrap;
+}
+.chat-code,
+:is(.chat-prose, .chat-thinking) [data-markdown-content] code {
+	font-family: var(--chat-code-font, var(--font-mono));
+	font-size: var(--chat-code-size, 13px);
+}
+.chat-user-message {
+	max-width: min(84%, 38rem);
+	background: color-mix(in srgb, var(--color-fg) 9%, var(--color-bg));
+	box-shadow: inset 0 0 0 1px
+		color-mix(in srgb, var(--color-fg) 5%, transparent);
+}
+@container session (width < 540px) {
+	.chat-user-message {
+		max-width: 92%;
+	}
 }
 .chat-dock {
 	max-height: 75%;
@@ -854,7 +889,7 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 }
 @media (pointer: coarse) and (max-width: 1024px) {
 	.chat-composer-textarea {
-		font-size: 16px;
+		font-size: max(16px, var(--chat-size, 15px));
 	}
 	[data-chat-composer] button {
 		min-height: 44px;
@@ -909,4 +944,103 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 	color: var(--color-fg-dim);
 	pointer-events: none;
 	user-select: none;
+}
+
+.usage-chart {
+	color: var(--color-fg-dim);
+	--ts-chart-tooltip-background: var(--color-bg-elevated);
+	--ts-chart-tooltip-color: var(--color-fg);
+	--ts-chart-tooltip-border: 1px solid var(--color-border);
+	--ts-chart-tooltip-border-radius: 0.5rem;
+	--ts-chart-tooltip-shadow: 0 6px 20px rgb(0 0 0 / 0.14);
+	--ts-chart-tooltip-padding: 0.375rem 0.625rem;
+	--ts-chart-tooltip-font: 12px/1.45 var(--font-sans);
+}
+
+.usage-chart .ts-chart-tooltip {
+	white-space: pre-line;
+	font-variant-numeric: tabular-nums;
+}
+.settings-dialog {
+	height: min(47rem, calc(100dvh - 2rem));
+}
+.settings-control {
+	width: min(11.5rem, 100%);
+	flex: none;
+	min-height: 32px;
+	border-radius: 7px;
+	padding: 4px 8px;
+	background: var(--color-bg-hover);
+	color: var(--color-fg);
+}
+select.settings-control {
+	appearance: none;
+	padding-right: 26px;
+	background-image:
+		linear-gradient(
+			45deg,
+			transparent 46%,
+			currentColor 48% 66%,
+			transparent 68%
+		),
+		linear-gradient(
+			-45deg,
+			transparent 46%,
+			currentColor 48% 66%,
+			transparent 68%
+		);
+	background-position:
+		right 14px center,
+		right 9px center;
+	background-size: 5px 6px;
+	background-repeat: no-repeat;
+}
+.settings-control:focus-visible {
+	outline: 2px solid var(--color-focus);
+	outline-offset: 2px;
+}
+.settings-switch {
+	position: relative;
+	flex: none;
+	width: 36px;
+	height: 21px;
+	border-radius: 999px;
+	appearance: none;
+	background: var(--color-fg-dim);
+	cursor: pointer;
+}
+.settings-switch:checked {
+	background: #3774cb;
+}
+.settings-switch::after {
+	content: "";
+	display: block;
+	width: 17px;
+	height: 17px;
+	margin: 2px;
+	border-radius: 50%;
+	background: white;
+	box-shadow: 0 1px 3px #0003;
+}
+.settings-switch:checked::after {
+	transform: translateX(15px);
+}
+@media (width < 26rem) {
+	.settings-dialog label:has(.settings-control) {
+		align-items: stretch;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.settings-dialog label .settings-control {
+		width: 100%;
+	}
+}
+@media (pointer: coarse) {
+	.settings-control {
+		font-size: 16px;
+		min-height: 44px;
+	}
+	.settings-dialog button {
+		min-height: 44px;
+	}
 }

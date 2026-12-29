@@ -35,12 +35,14 @@ func parseAvailableModels(data json.RawMessage) []modelEntry {
 	}
 
 	out := make([]modelEntry, 0, len(d.Models))
+	seen := map[string]bool{}
 	for _, m := range d.Models {
 		provider := strings.TrimSpace(m.Provider)
 		id := strings.TrimSpace(m.ID)
-		if provider == "" || id == "" {
+		if provider == "" || id == "" || seen[provider+"/"+id] {
 			continue
 		}
+		seen[provider+"/"+id] = true
 		name := m.Name
 		if name == "" {
 			name = id

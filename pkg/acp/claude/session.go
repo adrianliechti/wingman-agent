@@ -31,6 +31,7 @@ type session struct {
 	closed         bool
 	modelID        string
 	modelOverride  bool
+	fastMode       *bool
 	effort         string
 	mode           string
 	prePlanMode    string
@@ -38,9 +39,11 @@ type session struct {
 	mcpServers     []acp.McpServer
 	additionalDirs []string
 	resumeFrom     string
+	resumeAt       string
 	forkOnResume   bool
 	started        bool
 	lastTitle      string
+	pendingTitle   string
 	cancel         context.CancelFunc
 	proc           *claudeProc
 }
@@ -78,17 +81,33 @@ func (s *session) configOptions(models []ModelEntry) []acp.SessionConfigOption {
 }
 
 func (s *session) configOptionsLocked(models []ModelEntry) []acp.SessionConfigOption {
-	return buildConfigOptions(models, s.modelID, s.effort, s.mode, s.allowBypass)
+	opts := buildConfigOptions(models, s.modelID, s.effort, s.mode, s.allowBypass)
+	if m := findModel(models, s.modelID); m != nil && m.SupportsFastMode && canConfigureFastMode(s.agent.args) {
+		enabled := m.FastModeEnabled
+		if s.fastMode != nil {
+			enabled = *s.fastMode
+		}
+		speed := acp.SessionConfigOption{Boolean: &acp.SessionConfigOptionBoolean{
+			ConfigId: "fast", Name: "Fast mode", Category: new(acp.SessionConfigOptionCategorySpeed),
+			CurrentValue: enabled, Description: new("Faster responses on supported models. May increase usage."),
+		}}
+		opts = slices.Insert(opts, len(opts)-1, speed)
+	}
+	return opts
 }
 
-// Before the first prompt, the client's model and mode choices exist only in memory.
+// Live choices may differ from the model used for the last saved message.
 func (s *session) inheritConfig(from *session) {
 	from.mu.Lock()
 	modelID, modelOverride, effort, mode, prePlanMode := from.modelID, from.modelOverride, from.effort, from.mode, from.prePlanMode
+	if from.id == s.id {
+		s.lastTitle, s.pendingTitle = from.lastTitle, from.pendingTitle
+	}
+	fastMode := from.fastMode
 	from.mu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.modelID, s.modelOverride, s.effort = modelID, modelOverride, effort
+	s.modelID, s.modelOverride, s.effort, s.fastMode = modelID, modelOverride, effort, fastMode
 	if mode != bypassModeID || s.allowBypass {
 		s.mode, s.prePlanMode = mode, prePlanMode
 	}
@@ -130,13 +149,13 @@ func (s *session) isClosed() bool {
 	return s.closed
 }
 
-func (s *session) runTurn(ctx context.Context, prompt []acp.ContentBlock) (acp.StopReason, *acp.Usage, error) {
+func (s *session) runTurn(ctx context.Context, prompt []acp.ContentBlock) (acp.TurnResult, error) {
 	p, err := s.ensureProc()
 	if err != nil {
 		if s.isClosed() {
-			return acp.StopReasonCancelled, nil, nil
+			return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 		}
-		return "", nil, err
+		return acp.TurnResult{}, err
 	}
 
 	turnCtx, cancel := context.WithCancel(ctx)
@@ -144,7 +163,7 @@ func (s *session) runTurn(ctx context.Context, prompt []acp.ContentBlock) (acp.S
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return acp.StopReasonCancelled, nil, nil
+		return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 	}
 	s.cancel = cancel
 	s.mu.Unlock()
@@ -165,7 +184,7 @@ func (s *session) runTurn(ctx context.Context, prompt []acp.ContentBlock) (acp.S
 	if err := p.out.writeJSON(input); err != nil {
 		p.finishTurn()
 		s.dropProc(p)
-		return "", nil, fmt.Errorf("write prompt: %w", err)
+		return acp.TurnResult{}, fmt.Errorf("write prompt: %w", err)
 	}
 
 	acp.PromptAccepted(ctx, input.UUID)
@@ -176,29 +195,29 @@ func (s *session) runTurn(ctx context.Context, prompt []acp.ContentBlock) (acp.S
 		select {
 		case r := <-p.results:
 			p.closeCancelledToolCalls(ctx, s.agent.conn, s.id, true)
-			return acp.StopReasonCancelled, r.usage, nil
+			return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: r.usage}, nil
 		case <-p.dead:
 		case <-time.After(5 * time.Second):
 			s.dropProc(p)
 		}
 		// No further results can arrive from a dead or dropped process.
 		p.closeCancelledToolCalls(ctx, s.agent.conn, s.id, false)
-		return acp.StopReasonCancelled, nil, nil
+		return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 	case r := <-p.results:
 		if turnCtx.Err() != nil {
 			p.closeCancelledToolCalls(ctx, s.agent.conn, s.id, true)
-			return acp.StopReasonCancelled, r.usage, nil
+			return acp.TurnResult{StopReason: acp.StopReasonCancelled, Usage: r.usage}, nil
 		}
 		if r.err != nil {
 			s.dropProc(p)
-			return "", nil, r.err
+			return acp.TurnResult{}, r.err
 		}
 		s.pushTitleUpdate(ctx)
-		return r.stop, r.usage, nil
+		return r.result(), nil
 	case <-p.dead:
 		if turnCtx.Err() != nil {
 			p.closeCancelledToolCalls(ctx, s.agent.conn, s.id, false)
-			return acp.StopReasonCancelled, nil, nil
+			return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil
 		}
 		// Preserve a result already read immediately before process EOF.
 		select {
@@ -206,11 +225,11 @@ func (s *session) runTurn(ctx context.Context, prompt []acp.ContentBlock) (acp.S
 			if r.err != nil {
 				s.dropProc(p)
 			}
-			return r.stop, r.usage, r.err
+			return r.result(), r.err
 		default:
 		}
 		s.dropProc(p)
-		return "", nil, fmt.Errorf("claude process exited unexpectedly")
+		return acp.TurnResult{}, fmt.Errorf("claude process exited unexpectedly")
 	}
 }
 
@@ -220,11 +239,28 @@ func (s *session) runTurn(ctx context.Context, prompt []acp.ContentBlock) (acp.S
 // JSONL file — so we read it back at turn end, the same point a new title
 // would have landed, and only notify when it actually changed.
 func (s *session) pushTitleUpdate(ctx context.Context) {
+	s.agent.titleMu.Lock()
+	defer s.agent.titleMu.Unlock()
 	path := transcriptPath(s.cwd, string(s.id), s.agent.env)
 	if path == "" {
 		return
 	}
 	title, _ := scanSessionMetadata(path)
+	s.mu.Lock()
+	pending := s.pendingTitle
+	s.mu.Unlock()
+	if pending != "" {
+		if title != pending {
+			info, err := os.Lstat(path)
+			if err != nil || !info.Mode().IsRegular() || storeTitle(filepath.Dir(path), string(s.id), pending, info) != nil {
+				return
+			}
+			title = pending
+		}
+		s.mu.Lock()
+		s.pendingTitle = ""
+		s.mu.Unlock()
+	}
 	if title == "" {
 		return
 	}
@@ -306,6 +342,7 @@ func (s *session) ensureProc() (*claudeProc, error) {
 		return nil, fmt.Errorf("start claude: %w", err)
 	}
 
+	models, _ := a.catalog()
 	p := &claudeProc{
 		cmd:             cmd,
 		out:             &streamWriter{w: acp.NewConnectionWriter(stdin, 0)},
@@ -315,7 +352,7 @@ func (s *session) ensureProc() (*claudeProc, error) {
 		cwd:             s.cwd,
 		mcpConfigPath:   configPath,
 		session:         s,
-		models:          append([]ModelEntry(nil), a.models...),
+		models:          models,
 		tools:           toolUseCache{},
 		emitted:         newToolCallTracker(),
 		streamedContent: &streamedBlockTracker{},
@@ -343,7 +380,11 @@ func (s *session) dropProc(p *claudeProc) {
 }
 
 func (s *session) spawnSigLocked() string {
-	return strings.Join(append([]string{s.modelID, s.effort, s.mode}, s.additionalDirs...), "\x00")
+	fast := ""
+	if s.fastMode != nil {
+		fast = fmt.Sprint(*s.fastMode)
+	}
+	return strings.Join(append([]string{s.modelID, s.effort, s.mode, fast}, s.additionalDirs...), "\x00")
 }
 
 type claudeProc struct {
@@ -364,6 +405,7 @@ type claudeProc struct {
 	turnMu              sync.Mutex
 	turnActive          bool
 	turnID              string
+	replyUUID           string
 	turnCtx             context.Context
 	turnCancel          context.CancelFunc
 	deliveredText       bool
@@ -387,6 +429,7 @@ func (p *claudeProc) beginTurn(ctx context.Context) {
 	}
 	p.turnCtx, p.turnCancel = context.WithCancel(ctx)
 	p.turnID = uuid.NewString()
+	p.replyUUID = ""
 	p.turnActive = true
 	p.deliveredText = false
 	p.deliveredCompaction = false
@@ -463,6 +506,11 @@ type turnResult struct {
 	stop  acp.StopReason
 	err   error
 	usage *acp.Usage
+	point string
+}
+
+func (r turnResult) result() acp.TurnResult {
+	return acp.TurnResult{StopReason: r.stop, Usage: r.usage, ForkPoint: r.point}
 }
 
 func (p *claudeProc) isDead() bool {
@@ -559,6 +607,13 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 					continue
 				}
 				p.contextUsage.observeAssistant(message)
+				// The transcript can lag behind the stream. Pin the reply we
+				// actually saw, never a previous turn's last saved message.
+				p.turnMu.Lock()
+				if p.turnActive {
+					p.replyUUID = replyForkPoint(env, message)
+				}
+				p.turnMu.Unlock()
 			}
 			if err := emitAssistant(ctx, conn, sid, env.Message, p.cwd, p.tools, p.emitted, p.streamedContent, env.ParentToolUseID); err != nil {
 				p.failTurn(fmt.Errorf("send assistant: %w", err))
@@ -611,15 +666,20 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 			}
 			p.turnMu.Lock()
 			matches := p.turnActive && result.answers(p.turnID)
+			replyUUID := p.replyUUID
 			// Each root result has a trailing idle, which can arrive after
 			// the next prompt starts. It must not fail that new turn.
 			p.pendingResultIdles++
 			fallback := matches && p.turnCtx != nil && p.turnCtx.Err() == nil && !p.deliveredText && !p.deliveredCompaction
 			p.turnMu.Unlock()
+			calls := p.contextUsage.finishCalls(result.Usage)
 			if !matches {
 				continue
 			}
 			tr := resultToTurn(line)
+			if tr.stop == acp.StopReasonEndTurn {
+				tr.point = replyUUID
+			}
 			if !p.finishTurn() {
 				continue
 			}
@@ -630,6 +690,11 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 					if err := acp.Notify(ctx, conn, sid, acp.UpdateAgentMessageText(text)); err != nil {
 						tr.err = fmt.Errorf("send result text: %w", err)
 					}
+				}
+			}
+			for _, call := range calls {
+				if err := acp.Notify(ctx, conn, sid, acp.SessionUpdate{TokenUsage: &call}); err != nil && tr.err == nil {
+					tr.err = fmt.Errorf("send token usage: %w", err)
 				}
 			}
 			if usageUpd := p.contextUsage.resultUpdate(result, p.models); usageUpd != nil {
@@ -643,7 +708,7 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 			}
 		case "rate_limit_event":
 			if note := rateLimitNote(env); note != "" {
-				if err := acp.Notify(ctx, conn, sid, acp.UpdateAgentMessageText(note)); err != nil {
+				if err := acp.Notify(ctx, conn, sid, acp.UpdateNotice(acp.NoticeSeverityWarning, "Claude Code usage limit", strings.TrimSpace(note))); err != nil {
 					p.failTurn(fmt.Errorf("send rate limit notice: %w", err))
 					return
 				}
@@ -712,23 +777,25 @@ func taskProgressNote(env cliEnvelope) string {
 
 // reportLoadErrors surfaces system/init's mcp_server_errors and plugin_errors.
 func reportLoadErrors(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, env cliEnvelope) {
-	var lines []string
+	seen := map[string]bool{}
+	warn := func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		_ = acp.Notify(ctx, conn, sid, acp.MCPUnavailable(name))
+	}
 	for _, e := range env.MCPServerErrors {
-		lines = append(lines, fmt.Sprintf("- MCP server %q skipped (%s): %s", e.label(), e.Type, e.Message))
+		warn(e.label())
 	}
 	for _, e := range env.PluginErrors {
-		lines = append(lines, fmt.Sprintf("- Plugin %q failed to load (%s): %s", e.label(), e.Type, e.Message))
+		_ = acp.Notify(ctx, conn, sid, acp.UpdateNotice(acp.NoticeSeverityWarning, "Claude Code plugin unavailable", e.label()))
 	}
-	for _, s := range env.MCPServers {
-		if s.Status == "failed" {
-			lines = append(lines, fmt.Sprintf("- MCP server %q failed to connect", s.Name))
+	for _, server := range env.MCPServers {
+		if server.Status == "failed" {
+			warn(server.Name)
 		}
 	}
-	if len(lines) == 0 {
-		return
-	}
-	_ = conn.SessionUpdate(ctx, acp.SessionNotification{SessionId: sid,
-		Update: acp.UpdateAgentMessageText("Startup warnings:\n" + strings.Join(lines, "\n") + "\n\n")})
 }
 
 func (p *claudeProc) handleSystem(ctx context.Context, conn acp.ClientConnection, sid acp.SessionId, env cliEnvelope) {
@@ -1083,9 +1150,16 @@ func resultUsage(r cliResult) *acp.Usage {
 	}
 	u := *r.Usage
 	cacheRead, cacheWrite := u.CacheReadInputTokens, u.CacheCreationInputTokens
+	output := int64(u.OutputTokens)
+	var thought *int64
+	if d := u.OutputDetails; d != nil && d.ThinkingTokens != nil && *d.ThinkingTokens >= 0 && *d.ThinkingTokens <= output {
+		thought = d.ThinkingTokens
+		output -= *thought
+	}
 	return &acp.Usage{
 		InputTokens:       int64(u.InputTokens),
-		OutputTokens:      int64(u.OutputTokens),
+		OutputTokens:      output,
+		ThoughtTokens:     thought,
 		CachedReadTokens:  new(int64(cacheRead)),
 		CachedWriteTokens: new(int64(cacheWrite)),
 		TotalTokens:       int64(u.InputTokens + u.OutputTokens + cacheRead + cacheWrite),
@@ -1149,10 +1223,16 @@ func (s *session) cliArgsLocked() []string {
 			"--session-id", string(s.id),
 			"--fork-session",
 		)
+		if s.resumeAt != "" {
+			args = append(args, "--resume-session-at", s.resumeAt)
+		}
 	case s.resumeFrom != "":
 		args = append(args, "--resume", s.resumeFrom)
 	default:
 		args = append(args, "--session-id", string(s.id))
+	}
+	if s.pendingTitle != "" && !s.started {
+		args = append(args, "--name", s.pendingTitle)
 	}
 	for _, d := range s.additionalDirs {
 		args = append(args, "--add-dir", d)
@@ -1168,6 +1248,22 @@ func (s *session) cliArgsLocked() []string {
 		mode = findMode(defaultModeID)
 	}
 	args = append(args, "--permission-mode", mode.permissionMode)
+	if s.fastMode != nil {
+		// Merge into the flag supplied by Wingman. A second --settings flag
+		// could discard the existing privacy and provider settings.
+		i := slices.Index(args, "--settings")
+		settings := map[string]json.RawMessage{}
+		if i >= 0 && (i+1 >= len(args) || json.Unmarshal([]byte(args[i+1]), &settings) != nil || settings == nil) {
+			return args
+		}
+		settings["fastMode"], _ = json.Marshal(*s.fastMode)
+		raw, _ := json.Marshal(settings)
+		if i >= 0 {
+			args[i+1] = string(raw)
+		} else {
+			args = append(args, "--settings", string(raw))
+		}
+	}
 	return args
 }
 
@@ -1233,3 +1329,13 @@ func formatResourceLink(name, uri string) string {
 }
 
 func requiresLogin(text string) bool { return strings.Contains(strings.ToLower(text), "run /login") }
+
+// A caller can supply --settings as a filename. Do not replace that file.
+func canConfigureFastMode(args []string) bool {
+	i := slices.Index(args, "--settings")
+	if i < 0 {
+		return true
+	}
+	var settings map[string]json.RawMessage
+	return i+1 < len(args) && json.Unmarshal([]byte(args[i+1]), &settings) == nil && settings != nil
+}

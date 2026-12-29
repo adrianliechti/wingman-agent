@@ -21,13 +21,18 @@ type session struct {
 	proc    *process
 	cleanup func()
 
-	promptMu       acp.PromptGate
-	mu             sync.Mutex
-	closed         bool
-	models         []modelEntry
-	currentModel   string
-	thinkingLevels []string
-	thinking       string
+	servers         []acp.McpServer
+	commands        []acp.AvailableCommand
+	formElicitation bool
+	titleMu         sync.Mutex
+	messageIDs      messageIDs
+	promptMu        acp.PromptGate
+	mu              sync.Mutex
+	closed          bool
+	models          []modelEntry
+	currentModel    string
+	thinkingLevels  []string
+	thinking        string
 
 	title       string
 	promptTitle string
@@ -52,8 +57,10 @@ func (s *session) refreshConfiguration(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	state := parseState(stateData)
+	return s.refreshState(ctx, parseState(stateData))
+}
 
+func (s *session) refreshState(ctx context.Context, state piState) error {
 	levelsData, levelsErr := s.proc.getAvailableThinkingLevels(ctx)
 	levels := parseAvailableThinkingLevels(levelsData)
 	if levelsErr != nil || len(levels) == 0 {
@@ -104,6 +111,8 @@ func (s *session) restoreTitle(path string) string {
 }
 
 func (s *session) nameFromPrompt(ctx context.Context, prompt []acp.ContentBlock) *acp.SessionUpdate {
+	s.titleMu.Lock()
+	defer s.titleMu.Unlock()
 	title := promptTitle(prompt)
 	s.mu.Lock()
 	pending := s.autoTitle && title != ""
@@ -232,7 +241,13 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, prompt
 	}
 
 	go func() {
-		err := s.proc.prompt(turnCtx, message, images)
+		disposition, err := s.proc.prompt(turnCtx, message, images)
+		if err == nil && disposition == "handled" {
+			// An extension consumed the command without starting an agent run,
+			// so Pi will not send agent_settled for this prompt.
+			t.resolve(acp.StopReasonEndTurn, nil)
+			return
+		}
 		t.onPromptResult(err)
 	}()
 
@@ -255,6 +270,9 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, prompt
 		s.close()
 		return acp.StopReasonCancelled, nil
 	case <-s.proc.done:
+		if turnCtx.Err() != nil {
+			return acp.StopReasonCancelled, nil
+		}
 		// The final settled event can precede EOF in the same read batch.
 		select {
 		case res := <-t.done:
@@ -271,13 +289,15 @@ func (s *session) runTurn(ctx context.Context, conn acp.ClientConnection, prompt
 }
 
 type turn struct {
-	ctx  context.Context
-	conn acp.ClientConnection
-	sess *session
+	assistantID string
+	ctx         context.Context
+	conn        acp.ClientConnection
+	sess        *session
 
 	done       chan turnResult
 	settled    chan struct{}
 	settleOnce sync.Once
+	lastResult turnResult // accessed on the Pi reader only
 
 	tools     map[string]bool
 	mutations map[string]bool
@@ -347,9 +367,19 @@ func (t *turn) handle(raw json.RawMessage) {
 				Timestamp int64  `json:"timestamp"`
 			} `json:"message"`
 		}
-		if json.Unmarshal(raw, &event) == nil && event.Message.Role == "user" {
-			acp.PromptAccepted(t.ctx, piMessageID(event.Message.Role, event.Message.Timestamp))
+		if json.Unmarshal(raw, &event) == nil {
+			t.sess.mu.Lock()
+			id := t.sess.messageIDs.next(t.sess.id, event.Message.Role, event.Message.Timestamp)
+			t.sess.mu.Unlock()
+			switch event.Message.Role {
+			case "user":
+				acp.PromptAccepted(t.ctx, id)
+			case "assistant":
+				t.assistantID = id
+			}
 		}
+	case "message_end":
+		t.messageEnd(raw)
 	case "message_update":
 		t.handleMessageUpdate(raw)
 
@@ -369,23 +399,23 @@ func (t *turn) handle(raw json.RawMessage) {
 			Method string `json:"method"`
 		}
 		_ = json.Unmarshal(raw, &request)
-		if request.Method == "confirm" || request.Method == "select" {
+		if request.Method == "confirm" || request.Method == "select" || request.Method == "editor" || request.Method == "input" {
 			go t.handleExtensionUI(raw)
 		} else {
 			t.handleExtensionUI(raw)
 		}
 
 	case "auto_retry_start":
-		t.emit(acp.UpdateAgentMessageText("Retrying...\n\n"))
+		t.emit(acp.SessionUpdate{Notice: &acp.Notice{Severity: acp.NoticeSeverityInfo, Title: "Retrying the request"}})
 
 	case "auto_retry_end":
-		t.emit(acp.UpdateAgentMessageText("Retry finished, resuming.\n\n"))
+		t.emit(acp.SessionUpdate{Notice: &acp.Notice{Severity: acp.NoticeSeverityInfo, Title: "Retry finished"}})
 
 	case "compaction_start":
-		t.emit(acp.UpdateAgentMessageText("Context nearing limit, running automatic compaction...\n\n"))
+		t.emit(acp.SessionUpdate{Notice: &acp.Notice{Severity: acp.NoticeSeverityInfo, Title: "Compacting context"}})
 
 	case "compaction_end":
-		t.emit(acp.UpdateAgentMessageText("Automatic compaction finished.\n\n"))
+		t.emit(acp.SessionUpdate{Notice: &acp.Notice{Severity: acp.NoticeSeverityInfo, Title: "Context compaction finished"}})
 
 	case "session_info_changed":
 		var p struct {
@@ -410,14 +440,75 @@ func (t *turn) handle(raw json.RawMessage) {
 		}
 
 	case "agent_settled":
-		reason := acp.StopReasonEndTurn
-		if t.ctx != nil && t.ctx.Err() != nil {
-			reason = acp.StopReasonCancelled
+		result := t.lastResult
+		if result.stop == "" && result.err == nil {
+			result.stop = acp.StopReasonEndTurn
 		}
-		t.resolve(reason, nil)
+		if t.ctx != nil && t.ctx.Err() != nil {
+			result = turnResult{stop: acp.StopReasonCancelled}
+		}
+		t.resolve(result.stop, result.err)
 		if t.settled != nil {
 			t.settleOnce.Do(func() { close(t.settled) })
 		}
+	}
+}
+
+// Pi reports failures after prompt acceptance on the assistant message.
+// Only the final attempt decides the stop reason, since an automatic retry
+// can succeed after an earlier failed attempt.
+func (t *turn) messageEnd(raw json.RawMessage) {
+	var event struct {
+		Message struct {
+			Role, Provider, Model, StopReason, ErrorMessage string
+			Usage                                           *struct {
+				Input, Output, CacheRead, CacheWrite, TotalTokens int64
+				Reasoning                                         *int64
+			}
+		}
+	}
+	if json.Unmarshal(raw, &event) != nil || event.Message.Role != "assistant" {
+		return
+	}
+	m := event.Message
+	t.lastResult = turnResult{stop: acp.StopReasonEndTurn}
+	switch m.StopReason {
+	case "aborted":
+		t.lastResult.stop = acp.StopReasonCancelled
+	case "length":
+		t.lastResult.stop = acp.StopReasonMaxTokens
+	case "refusal":
+		t.lastResult.stop = acp.StopReasonRefusal
+	case "error":
+		message := strings.TrimSpace(m.ErrorMessage)
+		if message == "" {
+			message = "Pi model request failed"
+		}
+		err := errors.New(message)
+		if isAuthError(err) {
+			err = acp.NewAuthRequired(nil)
+		}
+		t.lastResult = turnResult{err: err}
+	}
+	if u := m.Usage; u != nil {
+		// Pi's output already includes reasoning. Its input excludes caches.
+		input := u.Input + u.CacheRead + u.CacheWrite
+		counts := acp.TokenCounts{TotalTokens: input + u.Output, InputTokens: &input, OutputTokens: &u.Output, ThoughtTokens: u.Reasoning, CachedReadTokens: &u.CacheRead, CachedWriteTokens: &u.CacheWrite}
+		if counts.TotalTokens == 0 && u.TotalTokens > 0 {
+			counts = acp.TokenCounts{TotalTokens: u.TotalTokens}
+		}
+		if counts.TotalTokens <= 0 {
+			return
+		}
+		event := &acp.TokenUsage{Usage: counts}
+		if m.Model != "" {
+			model := m.Model
+			if m.Provider != "" {
+				model = m.Provider + "/" + model
+			}
+			event.Model = &model
+		}
+		t.emit(acp.SessionUpdate{TokenUsage: event})
 	}
 }
 
@@ -441,11 +532,15 @@ func (t *turn) handleMessageUpdate(raw json.RawMessage) {
 	switch ame.Type {
 	case "text_delta":
 		if ame.Delta != "" {
-			t.emit(acp.UpdateAgentMessageText(ame.Delta))
+			update := acp.UpdateAgentMessageText(ame.Delta)
+			update.AgentMessageChunk.MessageId = acp.MessageId(t.assistantID)
+			t.emit(update)
 		}
 	case "thinking_delta":
 		if ame.Delta != "" {
-			t.emit(acp.UpdateAgentThoughtText(ame.Delta))
+			update := acp.UpdateAgentThoughtText(ame.Delta)
+			update.AgentThoughtChunk.MessageId = thoughtID(t.assistantID)
+			t.emit(update)
 		}
 	case "toolcall_start", "toolcall_delta", "toolcall_end":
 		tc := ame.ToolCall
@@ -616,134 +711,6 @@ func (t *turn) ensureToolStarted(id string) {
 			acp.WithStartStatus(acp.ToolCallStatusInProgress),
 		))
 	}
-}
-
-func (t *turn) handleExtensionUI(raw json.RawMessage) {
-	var p struct {
-		ID         string   `json:"id"`
-		Method     string   `json:"method"`
-		Title      string   `json:"title"`
-		Message    string   `json:"message"`
-		NotifyType string   `json:"notifyType"`
-		Options    []string `json:"options"`
-	}
-	if json.Unmarshal(raw, &p) != nil || p.ID == "" {
-		return
-	}
-
-	switch p.Method {
-	case "confirm":
-		ok := t.askConfirm(p.ID, p.Title, p.Message)
-		t.sess.proc.sendExtensionResponse(map[string]any{"id": p.ID, "confirmed": ok})
-
-	case "select":
-		if value, ok := t.askSelect(p.ID, p.Title, p.Options); ok {
-			t.sess.proc.sendExtensionResponse(map[string]any{"id": p.ID, "value": value})
-		} else {
-			t.sess.proc.sendExtensionResponse(map[string]any{"id": p.ID, "cancelled": true})
-		}
-
-	case "notify":
-		if p.Message != "" {
-			u := acp.UpdateAgentMessageText(p.Message + "\n\n")
-			level := p.NotifyType
-			if level == "" {
-				level = "info"
-			}
-			u.AgentMessageChunk.Meta = acp.Meta{"piAcp": map[string]any{"notify": map[string]any{"level": level}}}
-			t.emit(u)
-		}
-
-	case "input", "editor":
-		// ACP has no free-form input primitive. Cancel dialog-style requests so
-		// the extension can continue instead of waiting forever.
-		t.sess.proc.sendExtensionResponse(map[string]any{"id": p.ID, "cancelled": true})
-
-	default:
-		// setStatus, setWidget, setTitle, and set_editor_text are fire-and-forget
-		// in Pi RPC mode. Sending a response for them is a protocol violation.
-	}
-}
-
-func (t *turn) askConfirm(id, title, message string) bool {
-	tcTitle := title
-	if tcTitle == "" {
-		tcTitle = "Confirm"
-	}
-	status := acp.ToolCallStatusPending
-	kind := acp.ToolKindOther
-	tc := acp.ToolCallUpdate{
-		ToolCallId: acp.ToolCallId("pi-ui-" + id),
-		Title:      acp.PatchSet(tcTitle),
-		Kind:       acp.PatchSet(kind),
-		Status:     acp.PatchSet(status),
-	}
-	if message != "" {
-		tc.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(message))})
-	}
-
-	resp, err := acp.Call(t.ctx, func() (acp.RequestPermissionResponse, error) {
-		return t.conn.RequestPermission(t.ctx, acp.RequestPermissionRequest{
-			SessionId: t.sess.id,
-			Subject:   acp.ToolCallSubject(tc),
-			Options: []acp.PermissionOption{
-				{OptionId: "yes", Name: "Yes", Kind: acp.PermissionOptionKindAllowOnce},
-				{OptionId: "no", Name: "No", Kind: acp.PermissionOptionKindRejectOnce},
-			},
-		})
-	})
-	if err != nil || resp.Outcome.Selected == nil {
-		return false
-	}
-	return resp.Outcome.Selected.OptionId == "yes"
-}
-
-func (t *turn) askSelect(id, title string, options []string) (string, bool) {
-	if len(options) == 0 {
-		return "", false
-	}
-	tcTitle := title
-	if tcTitle == "" {
-		tcTitle = "Select"
-	}
-	status := acp.ToolCallStatusPending
-	kind := acp.ToolKindOther
-	tc := acp.ToolCallUpdate{
-		ToolCallId: acp.ToolCallId("pi-ui-" + id),
-		Title:      acp.PatchSet(tcTitle),
-		Kind:       acp.PatchSet(kind),
-		Status:     acp.PatchSet(status),
-	}
-
-	opts := make([]acp.PermissionOption, 0, len(options))
-	for i, name := range options {
-		opts = append(opts, acp.PermissionOption{
-			OptionId: acp.PermissionOptionId(choiceID(i)),
-			Name:     name,
-			Kind:     acp.PermissionOptionKindAllowOnce,
-		})
-	}
-
-	resp, err := acp.Call(t.ctx, func() (acp.RequestPermissionResponse, error) {
-		return t.conn.RequestPermission(t.ctx, acp.RequestPermissionRequest{
-			SessionId: t.sess.id,
-			Subject:   acp.ToolCallSubject(tc),
-			Options:   opts,
-		})
-	})
-	if err != nil || resp.Outcome.Selected == nil {
-		return "", false
-	}
-	for i := range options {
-		if string(resp.Outcome.Selected.OptionId) == choiceID(i) {
-			return options[i], true
-		}
-	}
-	return "", false
-}
-
-func choiceID(i int) string {
-	return "choice-" + strconv.Itoa(i)
 }
 
 func toolArgs(tc *piToolCall) map[string]any {

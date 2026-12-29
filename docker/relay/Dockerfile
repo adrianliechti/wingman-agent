@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Rendezvous relay for remote control: `wingman relay`.
+# Relay between the devices of a group: `wingman relay`.
 FROM --platform=$BUILDPLATFORM golang:1-bookworm AS build
 
 ARG TARGETOS

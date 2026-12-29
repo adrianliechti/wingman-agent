@@ -1,4 +1,12 @@
-import { ArrowLeft, ArrowRight, Globe, Loader2, RotateCw } from "lucide-react";
+import {
+	ArrowLeft,
+	ArrowRight,
+	Eye,
+	EyeOff,
+	Globe,
+	Loader2,
+	RotateCw,
+} from "lucide-react";
 import {
 	useEffect,
 	useRef,
@@ -9,6 +17,7 @@ import {
 } from "react";
 import { workspaceURL } from "../api/http.ts";
 import { chatPath } from "../state/workspaceClient.ts";
+import { overlaysOpen, watchOverlays } from "../utils/nativeSurface.ts";
 import { PanelEmptyState } from "./ui/EmptyState";
 
 interface LocationInfo {
@@ -17,6 +26,8 @@ interface LocationInfo {
 	back: boolean;
 	forward: boolean;
 	loading: boolean;
+	/** The chat's agent can read the tab, and control it unless it is view only. */
+	shared: boolean;
 	native?: boolean;
 	error?: string;
 	failedUrl?: string;
@@ -38,7 +49,13 @@ function modifiers(e: MouseEvent | KeyboardEvent) {
 	);
 }
 
-export function BrowserView({ sessionId }: { sessionId: string }) {
+export function BrowserView({
+	sessionId,
+	viewOnly,
+}: {
+	sessionId: string;
+	viewOnly?: boolean;
+}) {
 	const socket = useRef<WebSocket | null>(null);
 	const viewport = useRef<HTMLDivElement>(null);
 	const image = useRef<HTMLImageElement>(null);
@@ -75,9 +92,7 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 		let previous = "";
 		let checkOverlays = true;
 		let covered = false;
-		const overlays = new MutationObserver(() => {
-			checkOverlays = true;
-		});
+		let releaseOverlays = () => {};
 		const resize = () => {
 			const width = host.clientWidth,
 				height = host.clientHeight;
@@ -86,9 +101,7 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 			// Use inline frames while Wingman needs to draw over the page.
 			if (surface && checkOverlays) {
 				checkOverlays = false;
-				covered = !!document.querySelector(
-					'body > [aria-live="polite"] > *, [role="dialog"], [role="menu"], [role="listbox"]',
-				);
+				covered = overlaysOpen();
 			}
 			const next = JSON.stringify(
 				width && height && !document.hidden
@@ -122,16 +135,14 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 		const observer = new ResizeObserver(restart);
 		const stop = () => {
 			observer.disconnect();
-			overlays.disconnect();
+			releaseOverlays();
 			cancelAnimationFrame(animation);
 			document.removeEventListener("visibilitychange", restart);
 		};
 		ws.onopen = () => {
 			if (surface)
-				overlays.observe(document.body, {
-					childList: true,
-					subtree: true,
-					attributeFilter: ["role"],
+				releaseOverlays = watchOverlays(() => {
+					checkOverlays = true;
 				});
 			restart();
 			observer.observe(host);
@@ -310,6 +321,24 @@ export function BrowserView({ sessionId }: { sessionId: string }) {
 						}
 					}}
 				/>
+				{page?.shared === false && (
+					<span
+						className="mx-2 flex shrink-0 items-center gap-1 text-xs text-fg-dim"
+						title="Agents cannot read or control this tab"
+					>
+						<EyeOff size={13} aria-hidden />
+						No agent access
+					</span>
+				)}
+				{page?.shared && viewOnly && (
+					<span
+						className="mx-2 flex shrink-0 items-center gap-1 text-xs text-fg-dim"
+						title="The agent can read this tab but cannot open pages, click or type"
+					>
+						<Eye size={13} aria-hidden />
+						View only
+					</span>
+				)}
 			</form>
 			{message && !disconnected && (
 				<div

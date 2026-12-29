@@ -32,7 +32,7 @@ func newSession(p *Project, resource, provider, title string, created, modified 
 		title = "New session"
 	}
 	return &Session{project: p, resource: resource, created: created.UTC().Format(time.RFC3339Nano), modified: modified.UTC().Format(time.RFC3339Nano), pending: map[string]*pendingAction{}, acks: map[types.ActionOrigin]ack{},
-		state: types.SessionState{Changesets: p.changesetCatalogue(), Provider: provider, Title: title, Status: types.SessionStatusIdle | own&^activityBits, Lifecycle: types.SessionLifecycleReady, ActiveClients: []types.SessionActiveClient{}, Chats: []types.ChatSummary{}, Project: p.info(), WorkingDirectories: []string{p.directoryURI()}},
+		state: types.SessionState{Changesets: p.changesetCatalogue(), Customizations: p.mcpCustomizations(provider), Provider: provider, Title: title, Status: types.SessionStatusIdle | own&^activityBits, Lifecycle: types.SessionLifecycleReady, ActiveClients: []types.SessionActiveClient{}, Chats: []types.ChatSummary{}, Project: p.info(), WorkingDirectories: []string{p.directoryURI()}},
 	}
 }
 
@@ -59,6 +59,9 @@ func (a *Session) addChat(c *sessionController, resource, title string, origin *
 	c.chat = ch
 	if agent, ok := c.backend.agent.(code.HostToolAgent); ok {
 		_ = agent.SetHostTools(c.ref.SessionID, ch.offerTools)
+	}
+	if agent, ok := c.backend.agent.(code.HostContextAgent); ok {
+		_ = agent.SetHostContext(c.ref.SessionID, ch.tabContext)
 	}
 	a.chats = append(a.chats, ch)
 	a.project.host.chats[resource] = ch
@@ -343,7 +346,7 @@ func (a *Session) chatDeleted(ch *Chat) {
 		a.project.host.forgetEverywhere()
 		previous := a.summary()
 		a.chats = slices.DeleteFunc(a.chats, func(other *Chat) bool { return other == ch })
-		ch.closeBrowser()
+		ch.closeLiveTools()
 		delete(a.project.host.chats, ch.chat.Resource)
 		for client := range a.project.host.clients {
 			delete(client.subscriptions, ch.chat.Resource)
@@ -356,7 +359,7 @@ func (a *Session) chatDeleted(ch *Chat) {
 	for _, other := range a.chats {
 		// The session's subscribers learn of every chat that goes with it.
 		a.sessionAction(types.StateAction{Value: &types.SessionChatRemovedAction{Type: types.ActionTypeSessionChatRemoved, Chat: other.chat.Resource}})
-		other.closeBrowser()
+		other.closeLiveTools()
 		delete(a.project.host.chats, other.chat.Resource)
 		for client := range a.project.host.clients {
 			delete(client.subscriptions, other.chat.Resource)

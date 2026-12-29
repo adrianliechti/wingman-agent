@@ -1,4 +1,5 @@
 import type { FileSearch } from "./api/search";
+import type { TerminalLaunch } from "./api/terminals";
 import type { CompareMode, DiffLayer } from "./types/protocol";
 import type { TabDisposition } from "./types/tabs";
 
@@ -19,6 +20,7 @@ export interface WorkspaceTab {
 		| "compare"
 		| "terminal"
 		| "browser"
+		| "computer"
 		| "design"
 		| "task";
 	label: string;
@@ -34,9 +36,12 @@ export interface WorkspaceTab {
 
 	sessionId?: string;
 	terminalId?: string;
+	terminalLaunch?: TerminalLaunch;
 	taskId?: string;
 	changes?: TurnReference;
 	preview?: boolean;
+	/** The agent controls a window or display through this tab. */
+	sharing?: boolean;
 }
 
 export function tabSession(tab: WorkspaceTab) {

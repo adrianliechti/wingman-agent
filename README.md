@@ -6,7 +6,7 @@ run commands, and help you review changes.
 
 - Work in a terminal UI or a browser with file previews, Git diffs, and terminals.
 - Use an OpenAI-compatible API, OpenRouter, Ollama, or a Wingman gateway.
-- Connect the installed Claude, Codex, and Pi CLIs, or an external agent that speaks ACP v2.
+- Connect Claude Code, Codex, Pi, or an [external agent that speaks ACP v2](pkg/acp/README.md).
 - Let the agent look up symbols with your installed language servers.
 - Extend your workflow with skills, plugins, and MCP servers.
 
@@ -106,8 +106,9 @@ wingman --agent claude
 wingman --agent pi
 ```
 
-Sign in through that agent's own CLI first. These agents use their own provider
-settings, including inherited environment variables.
+Sign in through that agent's own CLI first. The `claude` command uses Claude Code.
+These agents use their own provider settings, including inherited environment
+variables.
 
 Sessions are saved automatically:
 
@@ -141,15 +142,51 @@ between conversations in the list on the left. Hover over **Show sessions**
 to peek at the list, or click to keep it open. Drafts and attachments stay
 with their session.
 
+Chat follows new output until you scroll up or expand a tool or thought.
+Scroll back to the end or choose **Jump to latest** to resume. Sending a
+message also returns to the end by default.
+
+Consecutive tool calls share a summary that shows failures even when closed.
+Open it to inspect individual commands and results. When a thought consists
+of several headings, the latest one appears in the chat. Expand it to see
+the earlier headings. Messages you send during a reply appear with their
+attachments where they joined the conversation.
+
+Images from your workspace appear inline in replies. Click an image to enlarge
+it, or follow a file link to open it in the workspace. HTML links open an
+interactive preview. Links to a line of code open the source at that line.
+Web links open in your browser.
+
+Open **Settings** with the gear in the header or `Ctrl+,` (`⌘,` on macOS).
+On phones, open **Show sessions** first. In **Appearance**, adjust the theme
+and chat and code fonts, or turn off **Scroll to the bottom on send** to
+keep your place. Turn off **Virtualize long chats** to make the entire
+transcript available to browser search and screen readers. These preferences
+are saved in your browser.
+
+**Usage** shows daily activity and tokens by model. **Total** counts requests
+from all apps using the local Wingman gateway. It reads the daily counters in
+`$WINGMAN_HOME/usage.json` without changing them. When a conversation is open,
+you can switch to **Chat** for the turns and tokens reported by its agent.
+One turn can include several requests.
+
 Open **Search** with `Ctrl+K` (`⌘K` on macOS) to find sessions, files, code
 and actions. Use `Ctrl+P` (`⌘P`) to search filenames or `Ctrl+Shift+F`
 (`⇧⌘F`) to search file contents. Use the arrow keys to pick a result and
 Enter to open it.
 
 Select **+** in the session header to open the **Workspace** alongside your
-conversation. Choose **Files**, **Changes**, **Design**, **Terminal**,
-**Browser** or **Background tasks**. The **+** beside the tabs opens another view. Each
-terminal opens in its own tab.
+conversation. Choose **Files**, **Changes**, **Design**, **Terminal**, **Browser** or
+**Background tasks**. The macOS app also has [Computer](#computer-use). The
+**+** beside the tabs opens another view. Each terminal opens in its own tab.
+
+In a terminal, double-click to select a word, triple-click to select a line
+or hold Alt to select a block. Right-click to copy, paste, find or clear. Use
+`Ctrl+Shift+C` and `Ctrl+Shift+V` (`⌘C` and `⌘V` on macOS, also `Ctrl+V` on
+Windows) for the clipboard. On macOS, press `⌘F` to search the scrollback,
+`⌘G` for the next match and `⇧⌘G` for the previous one. Press Escape in
+Find to return to the shell.
+Terminals show pictures of the kitty protocol, sixel and Powerline symbols.
 
 Drag the divider to resize the split, or choose **Enter fullscreen** to hide
 the conversation. **Hide workspace** keeps the tabs open. On phones, use
@@ -189,11 +226,16 @@ Choose **Browser** in the workspace or **New Browser** in **Search** to open
 HTTP or HTTPS address, including a local development server such as
 `localhost:3000`. Scout runs in the desktop window or on the Wingman server
 when using the web UI. File URLs are disabled in both.
-The **Shared** button returns to the chat that can read and control this tab.
-The built-in agent gets the `browser` tool on its next turn and can inspect the
-page, take screenshots, navigate, scroll, click and fill forms. Hiding the workspace
-keeps the browser connected. Closing the tab or disconnecting ends access
+The chat that opened the tab can read and control it. The tab shows **No agent
+access** if its agent cannot. The built-in agent gets the `browser` tool on its
+next turn and can inspect the page, take screenshots, navigate, scroll, click
+and fill forms. Hiding the workspace keeps the browser connected. Closing the tab or disconnecting ends access
 and discards the browser session.
+
+The built-in agent receives a short update when Browser or Computer
+opens, sharing changes or a tab closes in its chat. It can tell which
+tool to use and whether a window or display is shared. The update
+omits page addresses, window titles, screenshots and permission details.
 
 The desktop app uses native file and folder pickers, a Save dialog for
 downloads, and the system clipboard for copy, cut and paste. The first
@@ -207,19 +249,93 @@ their own tools but cannot drive this tab.
 
 Use the `browser` tool's `read` action to read the current tab as Markdown
 without reloading it. Use `find`, `offset` and `limit` for numbered excerpts.
-Set `WINGMAN_DISABLE_WEBFETCH=1` to disable agent access to the shared tab.
+Set `WINGMAN_BROWSER=view` to let the agent only read, scroll and take
+screenshots of the tab, while you open pages, click and type. Set
+`WINGMAN_BROWSER=off` to remove the browser.
 
 The session list shows the sessions of every agent in the folder, with what
 needs you first. In the desktop app it holds the sessions of every project, and
 opening a session of another project moves the window there while all agents
 keep running; see [sessions and recovery](docs/sessions.md#resume-a-conversation).
 
-For access from a phone or another computer, see [remote web access](docs/remote-control.md).
+### Computer Use
+
+In the desktop app for macOS or Windows, choose **Computer** in the
+workspace or in **Search**, then **Choose window or display** and pick
+one from the previews. Sharing starts as soon as you pick. Give the chat a task, for
+example “Click the TextEdit document, type ‘Hello’ and leave it unsaved.”
+
+**Picking a window or display allows control.** Wingman can click, type
+and use shortcuts without asking again, which can send messages, delete
+files or change settings. A shared display includes other apps,
+notifications and Wingman itself. Screenshots go to the chat's model and
+stay in the chat history. **Stop**, closing the tab or disconnecting
+ends access for the chat. Hiding the workspace does not.
+
+The tab shows the latest screenshot the agent took, with the pointer and
+its numbered clicks, scrolls and drags drawn where they were aimed. The
+history lists every step in this chat with its screenshot, including
+keystrokes, app launches and failed steps. Select one to see what the agent
+acted on. The history is read from the saved session, so it is still there
+after you stop sharing or restart, and is deleted with the session. Typed
+text appears as a character count.
+
+Each batch of clicks and keystrokes goes to one visible window. Wingman
+brings it forward and checks its focus before typing. On a display,
+Wingman can open installed apps, and switching windows needs a new
+screenshot.
+
+On Windows, input moves the real pointer and goes to the window in front,
+so leave the mouse and keyboard alone while the agent works. Wingman
+checks the window before each step and stops if another one covers it or
+takes the focus. A shared window does not include its separate dialogs;
+share the display to use those. Windows blocks input to apps that run as
+administrator, so the picker leaves them out, as it does Wingman itself and
+minimized windows. No extra permission is needed.
+
+On macOS, the previews need **Screen & System Audio Recording** in
+**System Settings → Privacy & Security**. macOS asks the first time and may
+want to reopen the app. Without that permission, **Use the macOS picker**
+shares just the window or display you pick there.
+
+macOS must also allow Wingman Agent to control the target. If it does
+not, macOS asks after the pick and the Computer tab names the setting in
+**System Settings → Privacy & Security**: **System & App Protection
+Override** on macOS 27.3 and later, where **Choose Apps** selects the apps
+to control, otherwise **Device Control & Data Access** or
+**Accessibility**. Sharing starts when you return to Wingman. If macOS
+later blocks an app, that action fails and the chat says why.
+
+macOS ties these permissions to the app's signature. For builds from
+source, run `task setup:signing` once so they survive a rebuild; see
+[macOS signing](#macos-signing). Changing the signing identity may require
+a fresh grant even if the switch looks enabled. If access stops working,
+quit Wingman Agent, remove its stale entry in the affected privacy pane,
+add the exact copy you run and select the target again.
+
+The built-in agent uses the OpenAI Responses `computer` tool with the
+Wingman gateway or a compatible endpoint. No MCP server is required.
+Set `WINGMAN_COMPUTER_USE=function` for endpoints that support ordinary
+function tools with image results.
+
+Set `WINGMAN_COMPUTER=view` to let the agent take screenshots of what you
+share without clicking or typing, or `WINGMAN_COMPUTER=off` to remove the tab.
+View only needs no permission to control other apps. The tab shares only the
+screen of the computer in front of you, not one of your other devices.
+
+To test native input from a graphical session that already has permission,
+run `WINGMAN_TEST_MAC_INPUT=1 go test ./app -run TestMacComputerInput -count=1`.
+The test launches a temporary AppKit app, clicks a field in its second
+window and verifies typed text and a keypress. On an unlocked Windows
+desktop, set `WINGMAN_TEST_WINDOWS_INPUT=1` and run `TestWindowsComputerInput`.
 
 To use Wingman in VS Code's Agents window, connect to the server's
 [Agent Host Protocol endpoint](docs/ahp.md) at `ws://localhost:9000/ahp`, or run
 `wingman host` for a host without the web UI that opens any project in your home
 directory, at `ws://localhost:9100/ahp`.
+
+To run agents on another device, such as a computer or a container, from the app
+or the terminal, see [use Wingman on your other devices](docs/devices.md).
 
 ## Language servers
 
@@ -360,20 +476,28 @@ The built-in Wingman agent reads provider settings from environment variables:
 | `WINGMAN_EFFORT` | Reasoning effort; also selectable with `/model` |
 | `WINGMAN_MODEL_TRANSCRIBE` | Optional model for microphone dictation |
 | `WINGMAN_MODEL_REALTIME` | Optional Realtime API model for voice conversations |
-| `WINGMAN_DISABLE_VOICE` | Disable dictation and voice conversations |
+| `WINGMAN_SHELL` | `off`: do not let the built-in agent run commands |
+| `WINGMAN_VOICE` | `off`: disable dictation and voice conversations |
+| `WINGMAN_BROWSER` | `view`: agents see the browser tab but cannot open pages, click or type; `off`: no browser tab at all |
+| `WINGMAN_COMPUTER` | `view`: agents see a shared window or display but cannot click or type; `off`: no Computer tab at all |
+| `WINGMAN_RELAY` | `off`: do not let this device use [your other devices](docs/devices.md), or them use it |
 
 Provider priority is `WINGMAN_URL`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, then
 Ollama. With none set, Wingman uses `http://localhost:4242/v1`. A gateway must run
 separately; `wingman server` starts the web UI.
 
-Voice conversations use a separate speech model while the selected coding model
-continues handling files and tools. With an empty message, the send button in
-the web or desktop composer starts voice; in a local terminal, run `/voice`.
-Speak requests and corrections normally; corrections steer running work. Escape
-ends voice, and coding work continues unless you ask to cancel the task.
-Status questions use a read-only tool and do not add a coding-chat turn or steer work.
-While voice is connected, completed coding turns trigger a spoken summary,
-including work started in chat.
+Start voice with the send button in an empty web or desktop composer, or run
+`/voice` in a local terminal. A separate speech model passes tasks to the
+current chat agent, with the same tools, subagents and permissions as typed
+requests. Try “Ask a subagent to review my changes without editing.” With a
+[Browser tab](#use-the-browser-ui) open in that chat, ask “What's the headline
+on this page?” For [Computer Use](#computer-use), share a window or display
+and ask “What do you see?”
+
+Spoken corrections steer running work. Status questions use a read-only tool
+without adding a chat message or steering the task. While voice is connected,
+Wingman summarizes completed turns aloud, including work started in chat.
+Escape ends voice, and work continues unless you ask to cancel it.
 
 The provider must support the OpenAI Realtime API over WebSockets, including
 server VAD with `create_response: false` and per-response `tool_choice` and
@@ -390,7 +514,7 @@ Windows, or `pw-play`, `paplay`, or `aplay` on Linux. Microphone access is requi
 remote SSH terminals do not capture the remote machine's microphone.
 
 To route another coding CLI through your Wingman gateway, use
-`wingman run claude`, `wingman run codex`, or another supported target.
+`wingman run codex`, `wingman run pi`, or another target from `wingman run --help`.
 Run `wingman --help` for the full command list and `wingman <command> --help`
 for command options.
 
@@ -439,6 +563,12 @@ wingman mcp remove remote
 Add `--scope project` to save a server in the project's `mcp.json`. Personal
 servers are stored in `~/.wingman/mcp.json`. Servers that require OAuth open a
 browser for sign-in.
+
+In the web and desktop UI, **Settings → MCP** adds, edits, and removes servers,
+signs in to them, and switches them on or off for the current project. Changes
+apply right away, without a restart. After editing `mcp.json` yourself, select
+**Reload** there. These servers are for the Wingman agent; other agents use
+their own MCP settings.
 
 To see which servers are connected and the tools each one offers, run `/mcp`
 in the terminal UI. A server that failed to start is listed with its error.

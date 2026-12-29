@@ -59,6 +59,7 @@ export interface FileEntry {
 export interface FileContent {
 	path: string;
 	content?: string;
+	blob?: Blob;
 	language?: string;
 	revision: string;
 	binary?: boolean;

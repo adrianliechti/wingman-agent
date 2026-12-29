@@ -1,23 +1,19 @@
 import { Check, ChevronRight } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import {
 	changeFileSettings,
 	tabSizes,
 	useFileSettings,
 } from "../hooks/useFileSettings";
-import {
-	FloatingMenu,
-	menuClass,
-	MenuSeparator,
-	MoreMenu,
-} from "./ui/Floating";
+import { useSubmenu } from "../hooks/useSubmenu";
+import { menuClass, MenuSeparator, MoreMenu } from "./ui/Floating";
 
 interface Props {
 	position: "left" | "right";
 	showList: boolean;
 	onToggle?: () => void;
 	onMove: () => void;
-	onSearch: () => void;
+	onSearch?: () => void;
 	onCollapse: () => void;
 }
 
@@ -69,37 +65,14 @@ function Options({
 	close,
 }: Props & { close: () => void }) {
 	const settings = useFileSettings();
-	const [child, setChild] = useState<{
-		anchor: HTMLButtonElement;
-		label: Submenu;
-		focus: boolean;
-	}>();
+	const submenu = useSubmenu<Submenu>("left-start");
 	const run = (action: () => void) => () => {
 		close();
 		action();
 	};
 	function branch(label: Submenu, hint?: ReactNode) {
 		return (
-			<button
-				type="button"
-				role="menuitem"
-				aria-haspopup="menu"
-				aria-expanded={child?.label === label}
-				className={row}
-				onPointerEnter={(e) => {
-					if (e.pointerType === "mouse")
-						setChild({ anchor: e.currentTarget, label, focus: false });
-				}}
-				onClick={(e) =>
-					setChild({ anchor: e.currentTarget, label, focus: true })
-				}
-				onKeyDown={(e) => {
-					if (e.key === "ArrowRight") {
-						e.preventDefault();
-						setChild({ anchor: e.currentTarget, label, focus: true });
-					}
-				}}
-			>
+			<button className={row} {...submenu.row(label)}>
 				<span className="flex-1">{label}</span>
 				<span className="text-fg-dim">{hint}</span>
 				<ChevronRight size={14} className="text-fg-dim" />
@@ -107,32 +80,23 @@ function Options({
 		);
 	}
 	return (
-		<div
-			className="w-[228px]"
-			onPointerMove={(e) => {
-				if (
-					child &&
-					e.target instanceof Element &&
-					e.target
-						.closest('[role^="menuitem"]')
-						?.getAttribute("aria-haspopup") !== "menu" &&
-					e.currentTarget.contains(e.target)
-				)
-					setChild(undefined);
-			}}
-		>
-			<button
-				type="button"
-				className={row}
-				role="menuitem"
-				onClick={run(onSearch)}
-			>
-				<span className="flex-1">Go to file or search</span>
-				<span className="text-fg-dim">
-					{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘P" : "Ctrl+P"}
-				</span>
-			</button>
-			<MenuSeparator />
+		<div className="w-[228px]" {...submenu.area}>
+			{onSearch && (
+				<>
+					<button
+						type="button"
+						className={row}
+						role="menuitem"
+						onClick={run(onSearch)}
+					>
+						<span className="flex-1">Go to file or search</span>
+						<span className="text-fg-dim">
+							{/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘P" : "Ctrl+P"}
+						</span>
+					</button>
+					<MenuSeparator />
+				</>
+			)}
 			<Toggle
 				label="Show file tree"
 				checked={showList}
@@ -157,69 +121,46 @@ function Options({
 			/>
 			{branch("Tab size", settings.tabSize)}
 			{branch("More settings")}
-			{child && (
-				<FloatingMenu
-					open
-					reference={child.anchor}
-					placement="left-start"
-					gap={5}
-					label={child.label}
-					key={child.label + child.focus}
-					focusOnOpen={child.focus}
-					className={menuClass}
-					onOpenChange={(open) => {
-						if (!open) setChild(undefined);
-					}}
-				>
-					<div
-						onKeyDown={(event) => {
-							if (event.key === "ArrowLeft" || event.key === "Escape") {
-								event.preventDefault();
-								event.stopPropagation();
-								child.anchor.focus();
-								setChild(undefined);
-							}
-						}}
-					>
-						{child.label === "File tree position"
-							? (["left", "right"] as const).map((side) => (
+			{submenu.id &&
+				submenu.menu(
+					submenu.id,
+					menuClass,
+					submenu.id === "File tree position"
+						? (["left", "right"] as const).map((side) => (
+								<Toggle
+									key={side}
+									label={side === "left" ? "Left" : "Right"}
+									checked={position === side}
+									radio
+									onClick={run(() => {
+										if (side !== position) onMove();
+									})}
+								/>
+							))
+						: submenu.id === "Tab size"
+							? tabSizes.map((tabSize) => (
 									<Toggle
-										key={side}
-										label={side === "left" ? "Left" : "Right"}
-										checked={position === side}
+										key={tabSize}
+										label={String(tabSize)}
+										checked={tabSize === settings.tabSize}
 										radio
-										onClick={run(() => {
-											if (side !== position) onMove();
-										})}
+										onClick={() => {
+											changeFileSettings({ tabSize });
+											submenu.back();
+										}}
 									/>
 								))
-							: child.label === "Tab size"
-								? tabSizes.map((tabSize) => (
-										<Toggle
-											key={tabSize}
-											label={String(tabSize)}
-											checked={tabSize === settings.tabSize}
-											radio
-											onClick={() => {
-												changeFileSettings({ tabSize });
-												child.anchor.focus();
-												setChild(undefined);
-											}}
-										/>
-									))
-								: more.map(([key, label]) => (
-										<Toggle
-											key={key}
-											label={label}
-											checked={settings[key]}
-											onClick={() =>
-												changeFileSettings({ [key]: !settings[key] })
-											}
-										/>
-									))}
-					</div>
-				</FloatingMenu>
-			)}
+							: more.map(([key, label]) => (
+									<Toggle
+										key={key}
+										label={label}
+										checked={settings[key]}
+										onClick={() =>
+											changeFileSettings({ [key]: !settings[key] })
+										}
+									/>
+								)),
+				)}
 		</div>
 	);
 }
