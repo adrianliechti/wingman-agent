@@ -1,7 +1,3 @@
-import type { WorkspaceInfo } from "../api/workspace.ts";
-import { ChangesetClient } from "./changesetClient.ts";
-import { FileClient } from "./fileClient.ts";
-
 import {
 	MessageKind,
 	type ChatState,
@@ -11,6 +7,24 @@ import {
 	type MessageAttachment,
 	type ChatInputResponseKind,
 } from "@microsoft/agent-host-protocol";
+import { RpcError } from "@microsoft/agent-host-protocol/client";
+
+import {
+	APIError,
+	createWorkspaceHTTP,
+	setWorkspaceHTTP,
+} from "../api/http.ts";
+import type { WorkspaceInfo } from "../api/workspace.ts";
+import type { PromptReply, ServerMessage } from "../types/protocol.ts";
+import { errorText } from "../utils/errorText.ts";
+import { readStored, writeStored } from "../utils/storage.ts";
+import { chatUsageRows } from "../utils/usage.ts";
+import { AHPConnection } from "./ahpConnection.ts";
+import {
+	AHPSessionProjection,
+	inputAnswers,
+	inputRequest,
+} from "./ahpSession.ts";
 import {
 	ActionType,
 	ChatSourceKind,
@@ -19,22 +33,8 @@ import {
 	ToolCallCancellationReason,
 	ToolCallConfirmationReason,
 } from "./ahpValues.ts";
-import { RpcError } from "@microsoft/agent-host-protocol/client";
-import { chatUsageRows } from "../utils/usage.ts";
-import { errorText } from "../utils/errorText.ts";
-import { readStored, writeStored } from "../utils/storage.ts";
-import { AHPConnection } from "./ahpConnection.ts";
-import {
-	AHPSessionProjection,
-	inputAnswers,
-	inputRequest,
-} from "./ahpSession.ts";
-import {
-	APIError,
-	createWorkspaceHTTP,
-	setWorkspaceHTTP,
-} from "../api/http.ts";
-import type { PromptReply, ServerMessage } from "../types/protocol.ts";
+import { ChangesetClient } from "./changesetClient.ts";
+import { FileClient } from "./fileClient.ts";
 import { FleetViewStore } from "./fleet.ts";
 import { SessionCatalog } from "./sessionCatalog.ts";
 import {
@@ -58,6 +58,7 @@ export type Bootstrap = WorkspaceScope & {
 	designPreview?: string;
 	/** A shared host can support preview frames but predate the file API. */
 	designFiles?: boolean;
+	documentExtensions?: string[];
 };
 /** What the browser keeps of a project, so that no computer reads another's. */
 export function scopeStorage({ device, workspaceId }: Bootstrap): string {
@@ -185,7 +186,7 @@ export class WorkspaceClient {
 		{ uri: string; pending?: Promise<string> }
 	>();
 	constructor(scope: Bootstrap, ahp = new AHPConnection(scope)) {
-		this.files = new FileClient(ahp);
+		this.files = new FileClient(ahp, scope.documentExtensions);
 		this.changesets = new ChangesetClient(ahp, scope.namespace);
 		this.scope = scope;
 		this.ahp = ahp;

@@ -1,23 +1,3 @@
-import { earlierTurns, expectChatEnd } from "./chatFixture.ts";
-import { mockWorkspace } from "./workspaceFixture.ts";
-import { readSavedFile } from "./fileFixture.ts";
-import { loseFirstInputReceipt } from "./ahpFaults.ts";
-import { mockGit } from "./gitFixture.ts";
-import { ahpFixture, mockResource, waitResource } from "./ahpFixture.ts";
-import { canonicalChatURI, emptySession } from "../src/state/sessionStore.ts";
-import { readArtboard } from "../src/state/designSource.ts";
-import type {
-	ChatEntry,
-	PendingPrompt,
-	PendingTurnInput,
-} from "../src/types/session.ts";
-import {
-	expect,
-	test as base,
-	type Locator,
-	type Page,
-} from "@playwright/test";
-import AxeBuilder from "@axe-core/playwright";
 import {
 	mkdir,
 	mkdtemp,
@@ -30,6 +10,28 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+import AxeBuilder from "@axe-core/playwright";
+import {
+	expect,
+	test as base,
+	type Locator,
+	type Page,
+} from "@playwright/test";
+
+import { readArtboard } from "../src/state/designSource.ts";
+import { canonicalChatURI, emptySession } from "../src/state/sessionStore.ts";
+import type {
+	ChatEntry,
+	PendingPrompt,
+	PendingTurnInput,
+} from "../src/types/session.ts";
+import { loseFirstInputReceipt } from "./ahpFaults.ts";
+import { ahpFixture, mockResource, waitResource } from "./ahpFixture.ts";
+import { earlierTurns, expectChatEnd } from "./chatFixture.ts";
+import { readSavedFile } from "./fileFixture.ts";
+import { mockGit } from "./gitFixture.ts";
+import { mockWorkspace } from "./workspaceFixture.ts";
 
 // These tests share one Go host, even in separate browser contexts.
 const test = base.extend<{ settingsPage: Page }>({
@@ -5850,6 +5852,118 @@ test("previews raster images at their intrinsic size and renders SVG", async ({
 	await expect(svg).toHaveJSProperty("naturalWidth", 40);
 	await page.getByTitle("Show source").click();
 	await expect(page.locator("[data-source-view]")).toBeVisible();
+});
+
+test("opens Office and PDF documents in the file tab", async ({ page }) => {
+	await composer(page);
+	await openFiles(page);
+	const viewer = page.locator("[data-document-preview]");
+	for (const [ext, first, second, control] of [
+		["pptx", "Departures", "Arrivals", "Next slide"],
+		["xlsx", "Oslo", "Bern", "Next sheet"],
+		["docx", "Introduction", "Conclusion", "Next page"],
+		["pdf", "Boarding", "", ""],
+	]) {
+		await page
+			.getByRole("treeitem", { name: "preview." + ext, exact: true })
+			.click();
+		await expect(viewer).toContainText(first);
+		await expect(viewer.locator("img").first()).toHaveJSProperty(
+			"complete",
+			true,
+		);
+		if (control) {
+			await viewer.getByRole("button", { name: control }).click();
+			await expect(viewer).toContainText(second);
+			await expect(viewer).not.toContainText(first);
+		}
+	}
+	await page
+		.getByRole("treeitem", { name: "preview.rtf", exact: true })
+		.click();
+	await expect(page.getByText("Extracted text", { exact: true })).toBeVisible();
+	await expect(
+		page.getByText("Welcome to Wingman", { exact: true }),
+	).toBeVisible();
+});
+
+test("virtualizes Parquet, CSV and JSON records through the last row", async ({
+	page,
+}) => {
+	const files = new Map<string, string | Buffer>([
+		[
+			"large.parquet",
+			await readFile("../../internal/parquet/testdata/pages.parquet"),
+		],
+		[
+			"large.csv",
+			'name;remark\r\nfirst;"multiline\r\nwith a ;"\r\n' +
+				('middle;"' + "x".repeat(256) + '"\r\n').repeat(66000) +
+				"last;done",
+		],
+		[
+			"large.ndjson",
+			'{"name":"first"}\n' +
+				'{"name":"middle"}\n'.repeat(2200) +
+				'{"name":"last","extra":42}',
+		],
+		[
+			"large.json",
+			'[{"name":"first"},' +
+				'{"name":"middle"},'.repeat(1500) +
+				'{"name":"last"}]',
+		],
+	]);
+	try {
+		for (const [name, data] of files)
+			await writeFile(workspacePath(name), data);
+		await composer(page);
+		await openFiles(page);
+		const table = page.locator("[data-table-preview]");
+		for (const [name, rows, first, last] of [
+			["large.parquet", 336776, "alpha", "omega"],
+			["large.csv", 66002, "first", "last"],
+			["large.ndjson", 2202, "first", "last"],
+			["large.json", 1502, "first", "last"],
+		] as const) {
+			await page.getByRole("treeitem", { name, exact: true }).click();
+			if (name === "large.json")
+				await page.getByTitle("Show data preview").click();
+			await expect(table.getByRole("table")).toHaveAttribute(
+				"aria-rowcount",
+				String(rows + 1),
+			);
+			await expect(
+				table.getByRole("cell", { name: first, exact: true }),
+			).toBeVisible();
+			expect(await table.getByRole("row").count()).toBeLessThan(80);
+			if (name === "large.csv")
+				await expect(page.getByLabel("Separator")).toContainText(
+					"Auto (Semicolon)",
+				);
+			await table.evaluate((el) => (el.scrollTop = el.scrollHeight));
+			await expect(
+				table.getByRole("cell", { name: last, exact: true }),
+			).toBeVisible();
+			if (name === "large.ndjson")
+				await expect(table.getByRole("cell", { name: "42" })).toBeVisible();
+			await table.evaluate((el) => (el.scrollTop = 0));
+			await expect(
+				table.getByRole("cell", { name: first, exact: true }),
+			).toBeVisible();
+			if (name === "large.csv") {
+				await page.getByTitle("Show source").click();
+				await expect(page.locator("[data-source-view]")).toBeVisible();
+				await page.getByRole("button", { name: "Next source block" }).click();
+				await expect(
+					page.getByRole("button", { name: "Previous source block" }),
+				).toBeEnabled();
+			}
+		}
+	} finally {
+		for (const name of files.keys())
+			await unlink(workspacePath(name)).catch(() => {});
+	}
 });
 
 test("previews structured data and delimited tables", async ({ page }) => {

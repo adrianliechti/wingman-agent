@@ -1,7 +1,9 @@
 import { Check, ChevronRight, Copy } from "lucide-react";
 import { useMemo, useState } from "react";
+
 import {
 	collectionEntries,
+	collectionSize,
 	collectionSummary,
 	formatScalar,
 	scalarClass,
@@ -83,7 +85,7 @@ function buildNode(
 	budget: { nodes: number; truncated: boolean },
 ): GraphNode {
 	budget.nodes += 1;
-	const entries = collectionEntries(value);
+	const entries = collectionEntries(value, MAX_NODE_ROWS + 1);
 	const rows: GraphRow[] = [];
 	let hiddenRows = 0;
 
@@ -98,7 +100,7 @@ function buildNode(
 		const nextAncestors = [...ancestors, value as object];
 		for (const [key, child] of entries) {
 			if (rows.length >= MAX_NODE_ROWS) {
-				hiddenRows = entries.length - rows.length;
+				hiddenRows = collectionSize(value) - rows.length;
 				break;
 			}
 			if (child !== null && typeof child === "object") {
@@ -111,9 +113,9 @@ function buildNode(
 					});
 					continue;
 				}
-				const childEntries = collectionEntries(child);
-				if (childEntries.length > 0) {
-					if (budget.nodes >= MAX_GRAPH_NODES) {
+				const childCount = collectionSize(child);
+				if (childCount > 0) {
+					if (budget.nodes >= MAX_GRAPH_NODES || ancestors.length >= 100) {
 						budget.truncated = true;
 						rows.push({
 							kind: "scalar",
@@ -126,9 +128,7 @@ function buildNode(
 					rows.push({
 						kind: "child",
 						key,
-						badge: Array.isArray(child)
-							? `[${childEntries.length}]`
-							: `{${childEntries.length}}`,
+						badge: Array.isArray(child) ? `[${childCount}]` : `{${childCount}}`,
 						child: buildNode(
 							child,
 							`${id}/${encodeURIComponent(key)}`,

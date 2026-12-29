@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/adrianliechti/scout/browser"
 	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
@@ -297,6 +298,13 @@ func (s *Server) registerRoutes(r chi.Router) {
 		})
 		r.Get("/workspace/plugins", s.handlePlugins)
 		r.Get("/workspace/files", s.handleFileSearch)
+		r.Get("/workspace/document", s.handleDocument)
+		r.Get("/workspace/table-index", s.handleTableIndex)
+		r.Post("/workspace/table-index", s.handleTableIndex)
+		r.Get("/workspace/parquet", s.handleParquet)
+		r.Post("/workspace/parquet", s.handleParquet)
+		r.Get("/workspace/extract", s.handleExtractPreview)
+		r.Post("/workspace/extract", s.handleExtractPreview)
 		r.Get("/workspace/artboards", s.handleArtboards)
 		r.Post("/workspace/design-files", s.handleDesignFiles)
 		r.Post("/workspace/search", s.handleWorkspaceSearch)
@@ -348,42 +356,44 @@ func UIHandler() http.Handler {
 
 type workspaceResponse struct {
 	WorkspaceScope
-	Namespace       string           `json:"namespace"` // of the project's channels
-	Protocol        int              `json:"protocol"`
-	Host            string           `json:"host"`      // the host process the window connects to
-	Directory       string           `json:"directory"` // the project's file URI, where its sessions work
-	ProjectURI      string           `json:"project"`   // the project's URI as saved sessions name it, with its links resolved
-	Name            string           `json:"name"`
-	Path            string           `json:"path"`
-	Shells          []terminal.Shell `json:"shells"`
-	Platform        string           `json:"platform"`
-	SessionFolder   bool             `json:"sessionFolder,omitempty"`   // the working directory follows the session
-	Computer        bool             `json:"computer,omitempty"`        // the host can share a window or display
-	Relay           bool             `json:"relay,omitempty"`           // this computer can join the user's other devices
-	Browser         bool             `json:"browser"`                   // chats can open a browser tab
-	BrowserViewOnly bool             `json:"browserViewOnly,omitempty"` // agents read the tab but do not control it
-	DesignPreview   string           `json:"designPreview,omitempty"`   // the exact origin that can load a canvas-supplied document
-	DesignFiles     bool             `json:"designFiles,omitempty"`     // scoped file checks, artboard discovery and conditional deletion
+	Namespace          string           `json:"namespace"` // of the project's channels
+	Protocol           int              `json:"protocol"`
+	Host               string           `json:"host"`      // the host process the window connects to
+	Directory          string           `json:"directory"` // the project's file URI, where its sessions work
+	ProjectURI         string           `json:"project"`   // the project's URI as saved sessions name it, with its links resolved
+	Name               string           `json:"name"`
+	Path               string           `json:"path"`
+	Shells             []terminal.Shell `json:"shells"`
+	Platform           string           `json:"platform"`
+	SessionFolder      bool             `json:"sessionFolder,omitempty"`      // the working directory follows the session
+	Computer           bool             `json:"computer,omitempty"`           // the host can share a window or display
+	Relay              bool             `json:"relay,omitempty"`              // this computer can join the user's other devices
+	Browser            bool             `json:"browser"`                      // chats can open a browser tab
+	BrowserViewOnly    bool             `json:"browserViewOnly,omitempty"`    // agents read the tab but do not control it
+	DocumentExtensions []string         `json:"documentExtensions,omitempty"` // Scout file viewer
+	DesignPreview      string           `json:"designPreview,omitempty"`      // the exact origin that can load a canvas-supplied document
+	DesignFiles        bool             `json:"designFiles,omitempty"`        // scoped file checks, artboard discovery and conditional deletion
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	ws := s.Project.workspace
 	info := workspaceResponse{
-		WorkspaceScope:  s.Project.scope,
-		Namespace:       s.Project.namespace,
-		Protocol:        2,
-		Directory:       s.Project.directoryURI(),
-		ProjectURI:      projectInfo(s.Project.dir).Uri,
-		Name:            projectName(ws.RootPath),
-		Path:            ws.RootPath,
-		Shells:          append([]terminal.Shell{}, terminal.Shells()...),
-		Platform:        runtime.GOOS,
-		SessionFolder:   s.Project.sessionFolder != nil,
-		Computer:        s.sharesComputer(),
-		Relay:           s.frontServer().devices != nil && !feature.Disabled(feature.Relay),
-		Browser:         !feature.Disabled(feature.Browser),
-		BrowserViewOnly: !feature.BrowserInput(),
-		DesignFiles:     true,
+		WorkspaceScope:     s.Project.scope,
+		Namespace:          s.Project.namespace,
+		Protocol:           2,
+		Directory:          s.Project.directoryURI(),
+		ProjectURI:         projectInfo(s.Project.dir).Uri,
+		Name:               projectName(ws.RootPath),
+		Path:               ws.RootPath,
+		Shells:             append([]terminal.Shell{}, terminal.Shells()...),
+		Platform:           runtime.GOOS,
+		SessionFolder:      s.Project.sessionFolder != nil,
+		Computer:           s.sharesComputer(),
+		Relay:              s.frontServer().devices != nil && !feature.Disabled(feature.Relay),
+		Browser:            !feature.Disabled(feature.Browser),
+		BrowserViewOnly:    !feature.BrowserInput(),
+		DocumentExtensions: browser.DocumentExtensions(),
+		DesignFiles:        true,
 	}
 	if s.preview != nil {
 		info.DesignPreview = s.preview.origin(r.Host)

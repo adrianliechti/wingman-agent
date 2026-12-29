@@ -202,9 +202,28 @@ search file contents. For example, `? debug/elf` groups matching lines by
 file. Select a filename to open its first match, or a line to jump to that
 occurrence. Press Escape in the filter to return to the tree. Use `Ctrl+F`
 (`⌘F`) to find text in the open file. Markdown opens as a preview.
-Choose **Show source** to see numbered lines. The **File view settings**
-menu controls word wrap, tab size, preview tabs, indent guides, whitespace
-and scrolling past the end.
+Switch between **View** and **Code** to see rendered content or numbered
+source lines. The **File view settings** menu controls word wrap, tab size,
+preview tabs, indent guides, whitespace and scrolling past the end.
+
+- PDF, Word, Excel and PowerPoint files open in Scout with page, slide or
+  sheet navigation and zoom. Older DOC, XLS and PPT files need conversion.
+  OpenDocument, RTF, EPUB and email files have an extracted text view.
+- CSV, TSV and PSV tables detect commas, tabs, semicolons and pipes. You can
+  change the separator and choose whether the first record is a header.
+- JSON and JSONC have tree and graph views. Arrays and JSON Lines
+  (JSONL or NDJSON) also open as tables. Large JSON Lines files use a
+  sample for the tree and graph.
+- The file viewer and the agent’s `read` tool support flat Parquet files
+  with plain or dictionary values and uncompressed, Snappy, gzip or raw
+  LZ4 pages. Unsupported encodings or codecs show a warning. Nested and
+  encrypted files aren’t supported.
+
+Tables render visible rows and a small buffer. Large delimited and JSON
+Lines files are indexed on the host. Large tables load in file order,
+with navigation in blocks of 500,000 rows for very long files. Sorting
+is available when all rows fit in the preview. Tables show up to 100
+columns and shorten long cells.
 
 Drop files or folders on the tree to add them to the folder under the
 pointer, or on the open file to add them to the project root. A name that

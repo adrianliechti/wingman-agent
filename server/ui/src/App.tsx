@@ -1,34 +1,4 @@
-import { useFileSettings } from "./hooks/useFileSettings";
 import type { MessageAttachment } from "@microsoft/agent-host-protocol";
-import { gitStatusQuery } from "./api/git";
-import { useMobileLayout } from "./hooks/useMobileLayout.ts";
-import { useAgents } from "./hooks/useAgents.ts";
-import { useNarrowPanel } from "./hooks/useNarrowPanel";
-import { WorkspaceBody, type NavigatorView } from "./components/WorkspaceBody";
-import {
-	WorkspaceControls,
-	WorkspaceLauncher,
-	type WorkspaceAction,
-} from "./components/WorkspaceViews";
-import {
-	SettingsDialog,
-	type SettingsPage,
-} from "./components/settings/SettingsDialog";
-import { MobileNavigation } from "./components/MobileNavigation";
-import {
-	useWorkspace,
-	useSessionSettings,
-	draftSettingsKey,
-} from "./state/workspaceContext.ts";
-import { useSessionNavigation } from "./hooks/useSessionNavigation";
-import { sessionHistory, type SessionVisit } from "./state/sessionHistory";
-import { hasComposerContent } from "./state/composerDraft.ts";
-import { canonicalChatURI, draftKey, isDraft } from "./state/sessionStore.ts";
-import {
-	type ChangeProject,
-	hostProject,
-	workspaceClient,
-} from "./state/workspaceClient.ts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AppWindow,
@@ -37,8 +7,6 @@ import {
 	ChevronRight,
 	Compass,
 	CopyX,
-	Code2,
-	Eye,
 	FileText,
 	FoldVertical,
 	Folder,
@@ -88,7 +56,8 @@ import {
 	Separator,
 	usePanelRef,
 } from "react-resizable-panels";
-import { LineRequests } from "./components/LineForm";
+
+import { gitStatusQuery } from "./api/git";
 import { queryKeys } from "./api/query";
 import { deleteSession, forkSession } from "./api/sessions";
 import { listSchedules, listTasks } from "./api/tasks";
@@ -98,55 +67,56 @@ import {
 	TerminalLaunch,
 	terminalQueries,
 } from "./api/terminals";
-import { errorText } from "./utils/errorText.ts";
-import { readStored, writeStored } from "./utils/storage.ts";
 import { openNewWindow } from "./api/workspaces";
+import { BrowserView } from "./components/BrowserView";
 import { TurnChanges } from "./components/chat/TurnChanges";
-import { SessionChatPanel } from "./components/SessionChatPanel";
+import { ComputerUseView } from "./components/ComputerUseView";
+import type { DesignRequest } from "./components/design/DesignView";
+import { DeviceFolderDialog } from "./components/DeviceFolderDialog";
+import { DiffsPanel } from "./components/DiffsPanel";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ErrorPanel } from "./components/ErrorScreen";
+import { FileDropZone } from "./components/FileDropZone";
+import type { FileTreeHandle } from "./components/FileTree";
+import { LineRequests } from "./components/LineForm";
 import { MarkdownWorkspace } from "./components/markdownWorkspace";
-import { TabStrip } from "./components/TabStrip";
-import {
-	tabSession,
-	type WorkspaceTab,
-	type WorkspaceMode,
-	type SessionTarget,
-	draftSession,
-	moveTab,
-	placeWorkspaceTab,
-} from "./mainLayout";
-import { formatAgentName } from "./utils/agents";
+import { MobileNavigation } from "./components/MobileNavigation";
 import {
 	SearchDialog,
 	type SearchAction,
 	type SearchType,
 	type SearchSkill,
 } from "./components/SearchDialog";
-import { DeviceFolderDialog } from "./components/DeviceFolderDialog";
-import { DiffsPanel } from "./components/DiffsPanel";
-
-import { ErrorBoundary } from "./components/ErrorBoundary";
-import { ErrorPanel } from "./components/ErrorScreen";
+import { SessionChatPanel } from "./components/SessionChatPanel";
+import { SessionsPanel, SessionsToolbar } from "./components/SessionsPanel";
+import {
+	SettingsDialog,
+	type SettingsPage,
+} from "./components/settings/SettingsDialog";
+import { TabStrip } from "./components/TabStrip";
 import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
-import { WorktreesDialog } from "./components/WorktreesDialog";
-import { BrowserView } from "./components/BrowserView";
-import type { DesignRequest } from "./components/design/DesignView";
-import { ComputerUseView } from "./components/ComputerUseView";
-import type { FileTreeHandle } from "./components/FileTree";
-
+import { PanelEmptyState } from "./components/ui/EmptyState";
+import { Dialog, dialogButtonClass, useToast } from "./components/ui/Feedback";
+import { FloatingMenu, FloatingSurface } from "./components/ui/Floating";
+import { SquareDiff } from "./components/ui/icons";
+import { WorkspaceBody, type NavigatorView } from "./components/WorkspaceBody";
 import {
 	SessionFilesPanel,
 	WorkspaceFilesPanel,
 } from "./components/WorkspaceFilesPanel";
-import { FileDropZone } from "./components/FileDropZone";
+import {
+	WorkspaceControls,
+	WorkspaceLauncher,
+	type WorkspaceAction,
+} from "./components/WorkspaceViews";
+import { WorktreesDialog } from "./components/WorktreesDialog";
 import { useAddFiles } from "./hooks/useAddFiles";
-import { bringsFiles, droppedItems } from "./utils/fileDrag";
-import { Dialog, dialogButtonClass, useToast } from "./components/ui/Feedback";
-import { PanelEmptyState } from "./components/ui/EmptyState";
-import { FloatingMenu, FloatingSurface } from "./components/ui/Floating";
-import { SquareDiff } from "./components/ui/icons";
-import { useSessionsPreview } from "./hooks/useSessionsPreview";
-import { SessionsPanel, SessionsToolbar } from "./components/SessionsPanel";
+import { useAgents } from "./hooks/useAgents.ts";
+import { useAutoHidingScrollbars } from "./hooks/useAutoHidingScrollbars";
+import { useCanCompact } from "./hooks/useChatCommands";
+import { useColorScheme } from "./hooks/useColorScheme";
+import { useFileSettings } from "./hooks/useFileSettings";
 import {
 	currentFleet,
 	useFleet,
@@ -157,14 +127,36 @@ import {
 	useSessionTitle,
 	useTitleCount,
 } from "./hooks/useFleet.ts";
-import { nextAttention } from "./state/fleet.ts";
-import { useWorkspaceInfo } from "./hooks/useWorkspaceInfo";
-import { isAbsolutePath, workspaceFileTarget } from "./utils/workspacePath";
-import { useColorScheme } from "./hooks/useColorScheme";
-import { useAutoHidingScrollbars } from "./hooks/useAutoHidingScrollbars";
+import { useMobileLayout } from "./hooks/useMobileLayout.ts";
+import { useNarrowPanel } from "./hooks/useNarrowPanel";
 import { useServerQueryInvalidation } from "./hooks/useServerQueryInvalidation";
+import { useSessionNavigation } from "./hooks/useSessionNavigation";
 import { useSessions } from "./hooks/useSessions";
-import { useCanCompact } from "./hooks/useChatCommands";
+import { useSessionsPreview } from "./hooks/useSessionsPreview";
+import { useWorkspaceInfo } from "./hooks/useWorkspaceInfo";
+import {
+	tabSession,
+	type WorkspaceTab,
+	type WorkspaceMode,
+	type SessionTarget,
+	draftSession,
+	moveTab,
+	placeWorkspaceTab,
+} from "./mainLayout";
+import { hasComposerContent } from "./state/composerDraft.ts";
+import { nextAttention } from "./state/fleet.ts";
+import { sessionHistory, type SessionVisit } from "./state/sessionHistory";
+import { canonicalChatURI, draftKey, isDraft } from "./state/sessionStore.ts";
+import {
+	type ChangeProject,
+	hostProject,
+	workspaceClient,
+} from "./state/workspaceClient.ts";
+import {
+	useWorkspace,
+	useSessionSettings,
+	draftSettingsKey,
+} from "./state/workspaceContext.ts";
 import type {
 	CompareMode,
 	DiffLayer,
@@ -173,17 +165,23 @@ import type {
 	TurnInputIntent,
 } from "./types/protocol";
 import type { TabDisposition } from "./types/tabs";
+import { formatAgentName } from "./utils/agents";
+import { errorText } from "./utils/errorText.ts";
+import { bringsFiles, droppedItems } from "./utils/fileDrag";
 import {
 	defaultFileView,
+	previewLabel,
 	type FileView,
 	textPreviewKind,
 } from "./utils/filePreview";
+import { IS_MAC } from "./utils/platform";
+import { readStored, writeStored } from "./utils/storage.ts";
 import {
 	contextRemainingPercent,
 	formatTokens,
 	shouldShowContextIndicator,
 } from "./utils/usage";
-import { IS_MAC } from "./utils/platform";
+import { isAbsolutePath, workspaceFileTarget } from "./utils/workspacePath";
 const TerminalView = lazy(async () => ({
 	default: (await import("./components/TerminalView")).TerminalView,
 }));
@@ -560,18 +558,6 @@ export default function App({
 		activeTab?.type === "file" ? textPreviewKind(activeTab.path ?? "") : null;
 	const activeFileView =
 		fileViews[activeTab?.id ?? ""] ?? defaultFileView(activeTab?.path ?? "");
-	const previewToggleLabel =
-		activeFileView === "preview"
-			? "Show source"
-			: activePreviewKind === "html"
-				? "Show browser preview"
-				: activePreviewKind === "markdown"
-					? "Show Markdown preview"
-					: activePreviewKind === "svg"
-						? "Show image preview"
-						: activePreviewKind === "csv" || activePreviewKind === "tsv"
-							? "Show table preview"
-							: "Show data preview";
 	const phase = activeSession?.phase ?? "idle";
 	const usage = activeSession?.usage ?? EMPTY_USAGE;
 
@@ -1945,27 +1931,37 @@ export default function App({
 	const documentActions = activeTab?.type === "file" && (
 		<>
 			{activePreviewKind && (
-				<button
-					type="button"
-					className="toolbar-button"
-					onClick={() => {
-						keepTab(activeTab.id);
-						setFileViews((previous) => ({
-							...previous,
-							[activeTab.id]: activeFileView === "preview" ? "code" : "preview",
-						}));
-					}}
-					title={previewToggleLabel}
-					aria-label={previewToggleLabel}
+				<div
+					role="group"
+					aria-label="File view"
+					className="flex shrink-0 gap-0.5 rounded-md border border-border p-0.5 text-[11px]"
 				>
-					{activeFileView === "preview" ? (
-						<Code2 size={16} />
-					) : activePreviewKind === "html" ? (
-						<Globe size={16} />
-					) : (
-						<Eye size={16} />
-					)}
-				</button>
+					{(["preview", "code"] as const).map((view) => {
+						const label =
+							view === "preview"
+								? previewLabel(activePreviewKind)
+								: "Show source";
+						return (
+							<button
+								key={view}
+								type="button"
+								aria-pressed={activeFileView === view}
+								title={label}
+								aria-label={label}
+								className="rounded px-2 py-0.5 text-fg-dim hover:text-fg aria-pressed:bg-bg-active aria-pressed:text-fg"
+								onClick={() => {
+									keepTab(activeTab.id);
+									setFileViews((previous) => ({
+										...previous,
+										[activeTab.id]: view,
+									}));
+								}}
+							>
+								{view === "preview" ? "View" : "Code"}
+							</button>
+						);
+					})}
+				</div>
 			)}
 			<div ref={setFileTools} className="contents" />
 			<span className="toolbar-divider" />

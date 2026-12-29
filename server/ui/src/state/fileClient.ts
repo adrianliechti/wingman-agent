@@ -1,8 +1,14 @@
-import type { AHPConnection } from "./ahpConnection.ts";
-import { fetchJSON, fetchOK } from "../api/http.ts";
-
-import type { FileContent, FileEntry } from "../types/protocol.ts";
 import type { ContentEncoding } from "@microsoft/agent-host-protocol";
+import { normalizeLanguage } from "@tanstack/highlight";
+
+import { fetchJSON, fetchOK } from "../api/http.ts";
+import type { FileContent, FileEntry } from "../types/protocol.ts";
+import {
+	binaryPreviewKind,
+	isDelimited,
+	textPreviewKind,
+} from "../utils/filePreview.ts";
+import type { AHPConnection } from "./ahpConnection.ts";
 
 const rootChannel = "ahp-root://";
 const excludedDirs = new Set([
@@ -35,10 +41,31 @@ export async function contentRevision(text: string): Promise<string> {
 		x.toString(16).padStart(2, "0"),
 	).join("");
 }
+export async function readFileRange(
+	path: string,
+	start: number,
+	end: number,
+	signal?: AbortSignal,
+) {
+	if (end <= start) return "";
+	const response = await fetchOK("/content?" + new URLSearchParams({ path }), {
+		headers: { Range: `bytes=${start}-${end - 1}` },
+		signal,
+	});
+	if (response.status !== 206) {
+		await response.body?.cancel();
+		throw new Error("The host did not return a file range.");
+	}
+	return response.text();
+}
+
 export class FileClient {
 	readonly ahp: AHPConnection;
 
-	constructor(ahp: AHPConnection) {
+	readonly documentExtensions?: string[];
+
+	constructor(ahp: AHPConnection, documentExtensions?: string[]) {
+		this.documentExtensions = documentExtensions;
 		this.ahp = ahp;
 	}
 	async uri(path: string, directory?: string) {
@@ -95,6 +122,7 @@ export class FileClient {
 		signal?: AbortSignal,
 		previous?: FileContent,
 		directory?: string,
+		tablePreview = false,
 	): Promise<FileContent> {
 		signal?.throwIfAborted();
 		const uri = await this.uri(path, directory);
@@ -106,16 +134,41 @@ export class FileClient {
 		if (metadata.type !== "file") throw new Error("Resource is not a file");
 		if (directory && (metadata.size ?? 0) > 8 * 1024 * 1024)
 			throw new Error("Session previews are limited to 8 MB.");
+		const revision = metadata.etag ?? `${metadata.mtime}:${metadata.size}`;
 		if (
-			metadata.etag &&
 			previous?.path === path &&
-			previous.revision === metadata.etag
+			previous.revision === revision &&
+			(metadata.etag || metadata.mtime)
 		)
 			return previous;
 		const mime = metadata.contentType ?? "application/octet-stream";
+		const preview = binaryPreviewKind(path, mime, this.documentExtensions);
+		const kind = textPreviewKind(path);
 		if (
 			!directory &&
-			((metadata.size ?? 0) > 16 * 1024 * 1024 ||
+			(kind === "jsonl" || isDelimited(kind)) &&
+			metadata.size &&
+			metadata.size > (tablePreview ? 1024 * 1024 : 16 * 1024 * 1024)
+		) {
+			const content = await readFileRange(
+				path,
+				0,
+				tablePreview ? 96 * 1024 : 512 * 1024,
+				signal,
+			);
+			return {
+				path,
+				content,
+				partial: true,
+				size: metadata.size,
+				revision,
+				mime,
+			};
+		}
+		if (
+			!directory &&
+			(preview ||
+				(metadata.size ?? 0) > 16 * 1024 * 1024 ||
 				/^(image\/(?!svg)|audio\/|video\/|application\/(pdf|octet-stream))/.test(
 					mime,
 				))
@@ -125,7 +178,7 @@ export class FileClient {
 				binary: true,
 				mime,
 				size: metadata.size ?? 0,
-				revision: metadata.etag ?? "",
+				revision,
 			};
 		const result = await this.ahp.request("resourceRead", {
 			channel: rootChannel,
@@ -146,8 +199,12 @@ export class FileClient {
 					? { blob: decodeBinary(result.data, result.contentType) }
 					: {}),
 				size,
-				revision: metadata.etag ?? "",
+				revision,
 			};
+		}
+		if (preview && directory) {
+			const blob = new Blob([result.data], { type: mime });
+			return { path, binary: true, mime, blob, size: blob.size, revision };
 		}
 		return textFile(path, result.data);
 	}
@@ -272,76 +329,60 @@ async function textFile(path: string, content: string): Promise<FileContent> {
 	};
 }
 
-const languages: Record<string, string> = {
-	".go": "go",
-	".js": "javascript",
-	".ts": "typescript",
-	".tsx": "tsx",
-	".jsx": "jsx",
-	".py": "python",
-	".rs": "rust",
-	".java": "java",
-	".kt": "kotlin",
-	".rb": "ruby",
-	".php": "php",
-	".c": "c",
-	".cpp": "cpp",
-	".h": "c",
-	".hpp": "cpp",
-	".cs": "csharp",
-	".swift": "swift",
-	".sh": "shell",
-	".bash": "shell",
-	".zsh": "shell",
-	".ksh": "shell",
-	".yaml": "yaml",
-	".yml": "yaml",
-	".json": "json",
-	".csv": "plaintext",
-	".tsv": "plaintext",
-	".xml": "xml",
-	".svg": "xml",
-	".html": "html",
-	".htm": "html",
-	".css": "css",
-	".scss": "scss",
-	".sql": "sql",
-	".md": "markdown",
-	".markdown": "markdown",
-	".mmd": "mermaid",
-	".mermaid": "mermaid",
-	".toml": "toml",
-	".ini": "ini",
-	".cfg": "ini",
-	".dockerfile": "dockerfile",
-	".proto": "protobuf",
-	".lua": "lua",
-	".r": "r",
-	".dart": "dart",
-	".zig": "zig",
-	".ex": "elixir",
-	".exs": "elixir",
-	".erl": "erlang",
-	".hs": "haskell",
-	".ml": "ocaml",
-	".tf": "hcl",
-	".vue": "vue",
-	".svelte": "svelte",
-};
+// The bundled highlighter knows most language names and extension aliases.
+// Keep the public JS/TS names used by resource clients and fill in the gaps.
+const extensions = new Map<string, string>();
+for (const [lang, suffixes] of Object.entries({
+	javascript: "js mjs cjs",
+	typescript: "ts mts cts",
+	python: "pyi pyw pyx",
+	cpp: "hh hxx ipp tpp cu cuh",
+	objectivec: "m",
+	csharp: "csx",
+	fsharp: "fsi",
+	ruby: "rake gemspec ru",
+	perl: "pm t",
+	shell: "ksh fish bashrc bash_profile zshrc zprofile profile",
+	powershell: "psm1 psd1",
+	batch: "cmd",
+	erlang: "hrl",
+	haskell: "lhs",
+	ocaml: "mli",
+	clojure: "cljs cljc",
+	groovy: "gradle",
+	scala: "sbt",
+	fortran: "f for f77",
+	ada: "adb ads",
+	glsl: "frag vert geom comp tesc tese",
+	vhdl: "vhd",
+	x86asm: "s",
+	json: "ndjson ndjon jsonlines ipynb geojson topojson webmanifest har",
+	xml: "xml svg xsl xslt xsd wsdl plist pom csproj props targets xaml",
+	markdown: "mdx mdown mkd",
+	mermaid: "mmd",
+	ini: "conf editorconfig gitconfig",
+	sql: "psql ddl dml hql",
+	dockerfile: "containerfile",
+	http: "rest",
+	hcl: "tf tfvars hcl",
+	zig: "zig",
+})) {
+	for (const suffix of suffixes.split(" ")) extensions.set(suffix, lang);
+}
+
 export function languageForPath(path: string): string {
-	const name = path.split("/").at(-1)?.toLowerCase() ?? "";
-	return (
-		languages[name.slice(name.lastIndexOf("."))] ??
-		(
-			{
-				dockerfile: "dockerfile",
-				makefile: "makefile",
-				"cmakelists.txt": "cmake",
-				".bashrc": "shell",
-				".bash_profile": "shell",
-				".zshrc": "shell",
-			} as Record<string, string>
-		)[name] ??
-		"plaintext"
-	);
+	const name = path.split(/[\\/]/).at(-1)?.toLowerCase() ?? "";
+	if (/^(dockerfile|containerfile)(\.|$)/.test(name)) return "dockerfile";
+	if (/^\.env(\.|$)/.test(name)) return "env";
+	if (/^(gnu|bsd)?makefile(\.|$)/.test(name)) return "makefile";
+	if (/^(gemfile|rakefile|podfile|vagrantfile)$/.test(name)) return "ruby";
+	if (name === "cmakelists.txt") return "cmake";
+	if (name === "jenkinsfile") return "groovy";
+	if (name === "nginx.conf") return "nginx";
+	if (name === ".htaccess" || name === "httpd.conf") return "apache";
+	if (name === "go.mod" || name === "go.work") return "go";
+	const dot = name.lastIndexOf(".");
+	if (dot < 0) return "plaintext";
+	const ext = name.slice(dot + 1);
+	return extensions.get(ext) ?? normalizeLanguage(ext);
 }

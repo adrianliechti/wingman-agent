@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
+	"github.com/adrianliechti/wingman-agent/internal/parquet"
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
@@ -27,7 +29,7 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 		Name:   "read",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
 
-		Description: fmt.Sprintf("Numbered text (offset and limit in lines, starting at 1). PDF/Office/OpenDocument/RTF/EPUB/email as Markdown. Page at %d KiB via returned offset. Attach PNG/JPEG/GIF/WebP up to %d MB and 64 MP. Resized GIFs show frame one. Animated WebP must fit. SVG is text.", DefaultMaxBytes/1024, tool.MaxImageSourceBytes/(1024*1024)),
+		Description: fmt.Sprintf("Numbered text (offset and limit in lines, starting at 1). PDF/Office/OpenDocument/RTF/EPUB/email as Markdown. Flat Parquet as numbered rows. Page at %d KiB via returned offset. Attach PNG/JPEG/GIF/WebP up to %d MB and 64 MP. Resized GIFs show frame one. Animated WebP must fit. SVG is text.", DefaultMaxBytes/1024, tool.MaxImageSourceBytes/(1024*1024)),
 
 		Parameters: map[string]any{
 			"type": "object",
@@ -119,6 +121,13 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 				freshness.recordInfo(ctx, target, info)
 				return result, nil
 			}
+			if parquet.IsFile(pathArg) && bytes.HasPrefix(head, []byte("PAR1")) {
+				result, err := readParquet(ctx, pathArg, f, info.Size(), startLine, limit)
+				if err == nil {
+					freshness.recordInfo(ctx, target, info)
+				}
+				return result, err
+			}
 			documentHint := documentPath(pathArg) || documentData(head)
 			if documentHint && info.Size() > MaxDocumentBytes {
 				return tool.Result{}, fmt.Errorf("cannot read document: %q is %.1fMB (max %dMB)", pathArg, float64(info.Size())/(1024*1024), MaxDocumentBytes/(1024*1024))
@@ -174,6 +183,43 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 			return tool.Text(formatRead(content, startLine, limit)), nil
 		},
 	}
+}
+
+// Parquet offsets count data rows. Repeat the schema on every page and
+// quote cells so embedded tabs and newlines never change the row numbering.
+func readParquet(ctx context.Context, path string, r io.ReaderAt, size int64, offset, limit int) (tool.Result, error) {
+	if limit == 0 || limit > parquet.MaxRows {
+		limit = parquet.MaxRows
+	}
+	table, err := parquet.Read(ctx, r, size, int64(offset-1), limit)
+	if err != nil {
+		return tool.Result{}, fmt.Errorf("read Parquet %q: %w", path, err)
+	}
+	names, _ := json.Marshal(table.Columns)
+	var out strings.Builder
+	fmt.Fprintf(&out, "Parquet (%d rows)\nColumns\t%s", table.RowCount, names)
+	if table.Warning != "" {
+		fmt.Fprintf(&out, "\n%s", table.Warning)
+	}
+	next := table.Start + 1
+	for _, row := range table.Rows {
+		data, _ := json.Marshal(row)
+		if out.Len()+len(data)+32 > DefaultMaxBytes-readNoticeBytes && next > table.Start+1 {
+			break
+		}
+		fmt.Fprintf(&out, "\n%d\t%s", next, data)
+		next++
+	}
+	body, cut := truncateReadOutput(out.String(), DefaultMaxBytes)
+	if cut {
+		body += "\n[Row or schema truncated]"
+	}
+	if len(table.Rows) > 0 && next <= table.RowCount {
+		body += fmt.Sprintf("\n[Use offset=%d to continue]", next)
+	}
+	result := tool.Text(body)
+	result.Metadata = map[string]any{"file_path": path, "format": "parquet", "rows": table.RowCount}
+	return result, nil
 }
 
 func formatRead(content []byte, startLine, limit int) string {

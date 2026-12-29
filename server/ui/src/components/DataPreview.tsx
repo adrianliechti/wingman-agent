@@ -1,63 +1,49 @@
-import {
-	createColumnHelper,
-	createSortedRowModel,
-	rowSortingFeature,
-	sortFn_alphanumeric,
-	tableFeatures,
-	useTable,
-} from "@tanstack/react-table";
-import {
-	ArrowDown,
-	ArrowUp,
-	ChevronRight,
-	ChevronsUpDown,
-	ListTree,
-	Waypoints,
-} from "lucide-react";
+import { ChevronRight, ListTree, Table2, Waypoints } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
+
+import {
+	delimitedSource,
+	delimitedTable,
+	jsonLines,
+	parseJSONC,
+	separators,
+} from "../utils/dataTable";
 import {
 	collectionEntries,
+	collectionSize,
 	collectionSummary,
 	formatScalar,
 	scalarClass,
 } from "../utils/dataValue";
+import { isDelimited, type DataFormat } from "../utils/filePreview";
 import { DataGraph } from "./DataGraph";
+import { IndexedTable, RecordTable } from "./PagedTable";
+import { TablePreview } from "./TablePreview";
 
-type DataFormat = "json" | "yaml" | "toml" | "xml" | "csv" | "tsv";
-type StructuredView = "tree" | "graph";
-
-const MAX_TABLE_ROWS = 1_000;
-const MAX_TABLE_COLUMNS = 100;
+type StructuredView = "tree" | "graph" | "table";
 const MAX_TREE_CHILDREN = 500;
 
-const DATA_TABLE_FEATURES = tableFeatures({
-	rowSortingFeature,
-	sortedRowModel: createSortedRowModel(),
-	sortFns: { alphanumeric: sortFn_alphanumeric },
-});
-const dataColumnHelper = createColumnHelper<
-	typeof DATA_TABLE_FEATURES,
-	string[]
->();
-
-function parseData(text: string, format: DataFormat) {
+function parseData(
+	text: string,
+	format: DataFormat,
+	partial: boolean,
+): { value?: unknown; error?: string; truncated?: boolean } {
+	text = text.replace(/^\uFEFF/, "");
 	try {
-		if (format === "csv" || format === "tsv") {
-			return {
-				value: parseDelimited(text, format === "csv" ? "," : "\t"),
-			};
-		}
+		if (format === "jsonl") return jsonLines(text, partial);
 		return {
 			value:
 				format === "json"
 					? JSON.parse(text)
-					: format === "toml"
-						? parseToml(text)
-						: format === "xml"
-							? parseXml(text)
-							: parseYaml(text, { maxAliasCount: 100 }),
+					: format === "jsonc"
+						? parseJSONC(text)
+						: format === "toml"
+							? parseToml(text)
+							: format === "xml"
+								? parseXml(text)
+								: parseYaml(text, { maxAliasCount: 100 }),
 		};
 	} catch (error) {
 		return {
@@ -66,67 +52,177 @@ function parseData(text: string, format: DataFormat) {
 	}
 }
 
-export function DataPreview({
-	text,
-	format,
-	path,
-}: {
+interface DataProps {
 	text: string;
 	format: DataFormat;
 	path: string;
-}) {
-	const [view, setView] = useState<StructuredView>("tree");
-	const result = parseData(text, format);
+	partial?: boolean;
+	session?: boolean;
+	revision: string;
+}
 
-	if (result.error) {
-		return (
-			<div
-				role="alert"
-				className="m-6 rounded-md border border-danger/30 bg-danger/5 p-4 text-[12px] text-danger"
-			>
-				Could not preview {path}: {result.error}
+export function DataPreview(props: DataProps) {
+	if (isDelimited(props.format))
+		return <DelimitedPreview {...props} format={props.format} />;
+	return <StructuredPreview {...props} />;
+}
+
+function DataError({ message }: { message: string }) {
+	return (
+		<p
+			role="alert"
+			className="m-5 rounded-md border border-danger/30 bg-danger/5 p-4 text-[12px] text-danger"
+		>
+			{message} Switch to Code to inspect the source.
+		</p>
+	);
+}
+
+function DelimitedPreview({
+	text,
+	format,
+	path,
+	partial,
+	session,
+	revision,
+}: DataProps & { format: "csv" | "tsv" | "psv" }) {
+	const [override, setOverride] = useState("");
+	const [header, setHeader] = useState(true);
+	const source = useMemo(() => delimitedSource(text, format), [text, format]);
+	const selected = override || source.separator;
+	const result = useMemo(() => {
+		try {
+			return delimitedTable(source.text, selected, header, partial);
+		} catch (error) {
+			return (error as Error).message;
+		}
+	}, [source, selected, header, partial]);
+	return (
+		<div className="flex h-full min-h-0 flex-col">
+			<div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border-subtle px-3 py-1.5 text-[11px] text-fg-muted">
+				<label className="flex items-center gap-1.5">
+					Separator
+					<select
+						className="rounded bg-bg-surface px-1.5 py-1 text-fg"
+						value={override}
+						onChange={(event) => setOverride(event.target.value)}
+					>
+						<option value="">
+							Auto ({separators.find(([key]) => key === source.separator)?.[1]})
+						</option>
+						{separators.map(([key, label]) => (
+							<option key={key} value={key}>
+								{label}
+							</option>
+						))}
+					</select>
+				</label>
+				<label className="flex items-center gap-1.5">
+					<input
+						type="checkbox"
+						checked={header}
+						onChange={(event) => setHeader(event.target.checked)}
+						className="accent-accent"
+					/>
+					First row as header
+				</label>
 			</div>
-		);
-	}
+			<div className="min-h-0 flex-1">
+				{typeof result === "string" ? (
+					<DataError message={result} />
+				) : result.paged ? (
+					<IndexedTable
+						key={selected + header}
+						path={path}
+						revision={revision}
+						upload={session ? text : undefined}
+						separator={selected}
+						header={header}
+					/>
+				) : (
+					<TablePreview key={selected + header} data={result} path={path} />
+				)}
+			</div>
+		</div>
+	);
+}
 
-	if (format === "csv" || format === "tsv") {
-		return (
-			<TablePreview
-				rows={(result.value as DelimitedResult).rows}
-				truncated={(result.value as DelimitedResult).truncated}
-				path={path}
-			/>
-		);
-	}
-
+function StructuredPreview({
+	text,
+	format,
+	path,
+	partial = false,
+	session,
+	revision,
+}: DataProps) {
+	const [view, setView] = useState<StructuredView>();
+	const result = useMemo(
+		() => parseData(text, format, partial),
+		[text, format, partial],
+	);
+	if (result.error) return <DataError message={result.error} />;
+	const { value } = result;
+	const table =
+		Array.isArray(value) &&
+		(format === "jsonl" || format === "json" || format === "jsonc");
+	const active = table
+		? (view ?? "table")
+		: view === "graph"
+			? "graph"
+			: "tree";
 	return (
 		<div
-			aria-label={`Preview of ${path}`}
-			className="relative h-full min-h-0 overflow-hidden"
+			aria-label={active === "table" ? undefined : `Preview of ${path}`}
+			className="flex h-full min-h-0 flex-col overflow-hidden"
 		>
-			{view === "graph" ? (
-				<DataGraph value={result.value} />
-			) : (
-				<div
-					data-structured-preview
-					className="h-full overflow-auto px-5 py-4 font-mono text-[12px] select-text"
-				>
-					<DataNode value={result.value} depth={0} ancestors={[]} />
-				</div>
-			)}
-			<div className="absolute bottom-3 left-3 z-10 flex gap-0.5 rounded-md border border-border bg-bg-elevated/95 p-0.5 shadow-sm">
+			<div className="flex shrink-0 items-center gap-0.5 overflow-auto border-b border-border-subtle px-2 py-1.5">
+				{table && (
+					<ViewToggleButton
+						label="Table"
+						icon={<Table2 size={12} />}
+						active={active === "table"}
+						onClick={() => setView("table")}
+					/>
+				)}
 				<ViewToggleButton
 					label="Tree"
 					icon={<ListTree size={12} />}
-					active={view === "tree"}
+					active={active === "tree"}
 					onClick={() => setView("tree")}
 				/>
 				<ViewToggleButton
 					label="Graph"
 					icon={<Waypoints size={12} />}
-					active={view === "graph"}
+					active={active === "graph"}
 					onClick={() => setView("graph")}
 				/>
+				{active !== "table" && result.truncated && Array.isArray(value) && (
+					<span className="ml-2 text-[11px] text-warning">
+						Showing the first {value.length.toLocaleString()} records
+					</span>
+				)}
+			</div>
+			<div className="relative min-h-0 flex-1">
+				{active === "graph" ? (
+					<DataGraph value={value} />
+				) : active === "table" && Array.isArray(value) ? (
+					result.truncated ? (
+						<IndexedTable
+							path={path}
+							revision={revision}
+							upload={session ? text : undefined}
+						/>
+					) : (
+						<RecordTable value={value} path={path} revision={revision} />
+					)
+				) : (
+					<div
+						data-structured-preview
+						className="h-full overflow-auto px-5 py-4 font-mono text-[12px] select-text"
+					>
+						<DataNode value={value} depth={0} ancestors={[]} />
+					</div>
+				)}
 			</div>
 		</div>
 	);
@@ -216,10 +312,11 @@ function DataNode({
 	ancestors: object[];
 }) {
 	const [open, setOpen] = useState(depth < 2);
+	const [limit, setLimit] = useState(MAX_TREE_CHILDREN);
 	const collection = value !== null && typeof value === "object";
 	const circular = collection && ancestors.includes(value);
-	const entries = circular ? [] : collectionEntries(value);
-	const expandable = entries.length > 0;
+	const size = circular ? 0 : collectionSize(value);
+	const expandable = size > 0;
 	const paddingLeft = depth * 16;
 
 	if (!expandable) {
@@ -236,7 +333,7 @@ function DataNode({
 		);
 	}
 
-	const visibleEntries = entries.slice(0, MAX_TREE_CHILDREN);
+	const visibleEntries = open ? collectionEntries(value, limit) : [];
 	const nextAncestors = collection ? [...ancestors, value] : ancestors;
 	return (
 		<div>
@@ -265,13 +362,16 @@ function DataNode({
 							ancestors={nextAncestors}
 						/>
 					))}
-					{entries.length > visibleEntries.length && (
-						<div
-							className="py-1 text-fg-dim"
+					{size > visibleEntries.length && (
+						<button
+							type="button"
+							onClick={() => setLimit(limit + MAX_TREE_CHILDREN)}
+							className="py-1 text-fg-dim hover:text-fg"
 							style={{ paddingLeft: (depth + 1) * 16 }}
 						>
-							… {entries.length - visibleEntries.length} more entries
-						</div>
+							Show {Math.min(size - visibleEntries.length, MAX_TREE_CHILDREN)}{" "}
+							more entries
+						</button>
 					)}
 				</div>
 			)}
@@ -281,171 +381,4 @@ function DataNode({
 
 function DataKey({ name }: { name: string }) {
 	return <span className="shrink-0 text-accent">{name}:</span>;
-}
-
-interface DelimitedResult {
-	rows: string[][];
-	truncated: boolean;
-}
-
-function parseDelimited(text: string, delimiter: string): DelimitedResult {
-	if (!text) return { rows: [], truncated: false };
-
-	const rows: string[][] = [];
-	let row: string[] = [];
-	let field = "";
-	let quoted = false;
-	let truncated = false;
-
-	const finishRow = () => {
-		row.push(field);
-		if (rows.length < MAX_TABLE_ROWS) rows.push(row);
-		else truncated = true;
-		row = [];
-		field = "";
-	};
-
-	for (let index = 0; index < text.length; index += 1) {
-		const character = text[index];
-		if (quoted) {
-			if (character === '"' && text[index + 1] === '"') {
-				field += '"';
-				index += 1;
-			} else if (character === '"') {
-				quoted = false;
-			} else {
-				field += character;
-			}
-			continue;
-		}
-		if (character === '"' && field === "") {
-			quoted = true;
-		} else if (character === delimiter) {
-			row.push(field);
-			field = "";
-		} else if (character === "\n") {
-			finishRow();
-		} else if (character !== "\r") {
-			field += character;
-		}
-	}
-
-	if (field !== "" || row.length > 0) finishRow();
-	return { rows, truncated };
-}
-
-function TablePreview({
-	rows,
-	truncated,
-	path,
-}: {
-	rows: string[][];
-	truncated: boolean;
-	path: string;
-}) {
-	const headers = useMemo(() => {
-		if (rows.length === 0) return [];
-		const columnCount = Math.min(
-			MAX_TABLE_COLUMNS,
-			Math.max(...rows.map((row) => row.length)),
-		);
-		return Array.from(
-			{ length: columnCount },
-			(_, index) => rows[0][index] || `Column ${index + 1}`,
-		);
-	}, [rows]);
-	const data = rows.slice(1);
-	const columns = dataColumnHelper.columns(
-		headers.map((header, index) =>
-			dataColumnHelper.accessor((row) => row[index] ?? "", {
-				id: String(index),
-				header,
-				sortFn: "alphanumeric",
-			}),
-		),
-	);
-	const table = useTable({
-		features: DATA_TABLE_FEATURES,
-		data,
-		columns,
-	});
-
-	if (rows.length === 0) {
-		return (
-			<div className="flex h-full items-center justify-center text-[12px] text-fg-dim">
-				Empty table
-			</div>
-		);
-	}
-
-	return (
-		<div
-			data-table-preview
-			aria-label={`Preview of ${path}`}
-			className="h-full overflow-auto select-text"
-		>
-			<table className="min-w-full border-separate border-spacing-0 font-mono text-[12px]">
-				<thead className="sticky top-0 z-10 bg-bg-surface text-fg">
-					{table.getHeaderGroups().map((headerGroup) => (
-						<tr key={headerGroup.id}>
-							{headerGroup.headers.map((header) => (
-								<th
-									key={header.id}
-									className="whitespace-nowrap border-r border-b border-border px-3 py-2 text-left font-semibold"
-									aria-sort={
-										header.column.getIsSorted() === "asc"
-											? "ascending"
-											: header.column.getIsSorted() === "desc"
-												? "descending"
-												: "none"
-									}
-								>
-									{!header.isPlaceholder && (
-										<button
-											type="button"
-											onClick={header.column.getToggleSortingHandler()}
-											className="flex w-full items-center gap-1.5 rounded text-left hover:text-fg"
-										>
-											<table.FlexRender header={header} />
-											{header.column.getIsSorted() === "asc" ? (
-												<ArrowUp size={11} aria-hidden="true" />
-											) : header.column.getIsSorted() === "desc" ? (
-												<ArrowDown size={11} aria-hidden="true" />
-											) : (
-												<ChevronsUpDown
-													size={11}
-													aria-hidden="true"
-													className="text-fg-dim"
-												/>
-											)}
-										</button>
-									)}
-								</th>
-							))}
-						</tr>
-					))}
-				</thead>
-				<tbody className="text-fg-muted">
-					{table.getRowModel().rows.map((row) => (
-						<tr key={row.id} className="odd:bg-bg-surface/30">
-							{row.getAllCells().map((cell) => (
-								<td
-									key={cell.id}
-									className="max-w-96 whitespace-pre-wrap border-r border-b border-border-subtle px-3 py-1.5 align-top"
-								>
-									<table.FlexRender cell={cell} />
-								</td>
-							))}
-						</tr>
-					))}
-				</tbody>
-			</table>
-			{(truncated || rows.some((row) => row.length > MAX_TABLE_COLUMNS)) && (
-				<div className="sticky bottom-0 border-t border-warning/30 bg-bg-surface px-3 py-2 text-[11px] text-warning">
-					Preview limited to {MAX_TABLE_ROWS.toLocaleString()} rows and{" "}
-					{MAX_TABLE_COLUMNS} columns.
-				</div>
-			)}
-		</div>
-	);
 }

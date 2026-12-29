@@ -1,24 +1,32 @@
-import { createPortal } from "react-dom";
-import { CopyFileButton } from "./WorkspaceViews";
 import { useQuery } from "@tanstack/react-query";
-import { FileDigit, Loader2 } from "lucide-react";
+import { Download, FileDigit, Loader2 } from "lucide-react";
+import { createPortal } from "react-dom";
+
 import {
 	workspaceFileDownloadURL,
 	workspaceFilePreviewURL,
 } from "../api/files";
 import { queryKeys } from "../api/query";
-import { workspaceClient } from "../state/workspaceClient";
+import { useBlobURL } from "../hooks/useBlobURL";
 import { useColorScheme } from "../hooks/useColorScheme";
-import { textPreviewKind, type FileView } from "../utils/filePreview";
+import { workspaceClient } from "../state/workspaceClient";
+import { beginFileDrag } from "../utils/fileDrag";
+import {
+	binaryPreviewKind,
+	isDelimited,
+	textPreviewKind,
+	type FileView,
+} from "../utils/filePreview";
+import { svgURL } from "../utils/sessionFiles";
 import { DataPreview } from "./DataPreview";
+import { DocumentPreview, ExtractedPreview } from "./DocumentPreview";
 import { MarkdownContent } from "./MarkdownContent";
 import { MarkdownDocumentPath } from "./markdownWorkspace";
+import { LargeSource, ParquetPreview } from "./PagedTable";
+import { SessionHTML } from "./SessionHTML";
 import { SourceView, type SourceLocation } from "./SourceView";
 import { PanelEmptyState } from "./ui/EmptyState";
-import { beginFileDrag } from "../utils/fileDrag";
-import { SessionHTML } from "./SessionHTML";
-import { svgURL } from "../utils/sessionFiles";
-import { useBlobURL } from "../hooks/useBlobURL";
+import { CopyFileButton } from "./WorkspaceViews";
 
 export function FileTab({
 	path,
@@ -33,14 +41,21 @@ export function FileTab({
 	toolbar: HTMLDivElement | null;
 }) {
 	const scheme = useColorScheme();
+	const previewKind = textPreviewKind(path);
+	const tablePreview =
+		!sessionDirectory &&
+		view === "preview" &&
+		(isDelimited(previewKind) || previewKind === "jsonl");
+	const key = queryKeys.files.content(path, sessionDirectory);
 	const query = useQuery({
-		queryKey: queryKeys.files.content(path, sessionDirectory),
+		queryKey: tablePreview ? [...key, "table"] : key,
 		queryFn: ({ signal, client, queryKey }) =>
 			workspaceClient().files.read(
 				path,
 				signal,
 				client.getQueryData(queryKey),
 				sessionDirectory,
+				tablePreview,
 			),
 		staleTime: 0,
 		gcTime: sessionDirectory ? 0 : 30_000,
@@ -74,18 +89,9 @@ export function FileTab({
 		);
 	}
 
-	if (file.binary) return <BinaryPreview file={file} />;
+	if (file.binary)
+		return <BinaryPreview key={file.revision} file={file} toolbar={toolbar} />;
 
-	const previewKind = textPreviewKind(file.path);
-	const dataFormat =
-		previewKind === "json" ||
-		previewKind === "yaml" ||
-		previewKind === "toml" ||
-		previewKind === "xml" ||
-		previewKind === "csv" ||
-		previewKind === "tsv"
-			? previewKind
-			: null;
 	const previewSrc = sessionDirectory
 		? previewKind === "svg" && view === "preview"
 			? svgURL(file)
@@ -95,7 +101,17 @@ export function FileTab({
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			{toolbar &&
-				createPortal(<CopyFileButton text={file.content ?? ""} />, toolbar)}
+				createPortal(
+					file.partial ? (
+						<DownloadFile
+							src={workspaceFileDownloadURL(file.path)}
+							path={file.path}
+						/>
+					) : (
+						<CopyFileButton text={file.content ?? ""} />
+					),
+					toolbar,
+				)}
 			<div className="min-h-0 flex-1">
 				{previewKind === "html" && view === "preview" && sessionDirectory ? (
 					<SessionHTML directory={sessionDirectory} file={file} />
@@ -129,12 +145,22 @@ export function FileTab({
 							</MarkdownDocumentPath>
 						</article>
 					</div>
-				) : dataFormat && view === "preview" ? (
+				) : view === "preview" &&
+				  previewKind &&
+				  previewKind !== "markdown" &&
+				  previewKind !== "svg" &&
+				  previewKind !== "html" ? (
 					<DataPreview
+						key={file.revision}
+						revision={file.revision}
+						session={!!sessionDirectory}
+						partial={file.partial}
 						text={file.content ?? ""}
-						format={dataFormat}
+						format={previewKind}
 						path={file.path}
 					/>
+				) : file.partial ? (
+					<LargeSource file={file} />
 				) : (
 					<SourceView
 						key={location.navigationKey}
@@ -148,15 +174,51 @@ export function FileTab({
 	);
 }
 
+function DownloadFile({ path, src }: { path: string; src: string }) {
+	return (
+		<a
+			className="rounded p-1 text-fg-muted hover:bg-bg-hover hover:text-fg"
+			href={src}
+			download={path.split("/").at(-1)}
+			title="Download file"
+			aria-label="Download file"
+		>
+			<Download size={15} />
+		</a>
+	);
+}
+
 function BinaryPreview({
 	file,
+	toolbar,
 }: {
+	toolbar: HTMLDivElement | null;
 	file: import("../types/protocol").FileContent;
 }) {
 	const mime = file.blob?.type ?? file.mime ?? "application/octet-stream";
 	const objectURL = useBlobURL(file.blob);
 	const src = file.blob ? objectURL : workspaceFileDownloadURL(file.path);
 	if (!src) return null;
+	const kind = binaryPreviewKind(
+		file.path,
+		mime,
+		workspaceClient().scope.documentExtensions,
+	);
+	if (kind) {
+		return (
+			<>
+				{toolbar &&
+					createPortal(<DownloadFile path={file.path} src={src} />, toolbar)}
+				{kind === "parquet" ? (
+					<ParquetPreview file={file} />
+				) : kind === "document" ? (
+					<DocumentPreview file={file} />
+				) : (
+					<ExtractedPreview file={file} />
+				)}
+			</>
+		);
+	}
 	return (
 		<div className="h-full w-full overflow-auto bg-bg">
 			<PreviewBody mime={mime} src={src} name={file.path} />

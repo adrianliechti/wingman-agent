@@ -61,6 +61,8 @@ export interface FileContent {
 	path: string;
 	content?: string;
 	blob?: Blob;
+	/** Only the prefix of a large text file is in content. */
+	partial?: boolean;
 	language?: string;
 	revision: string;
 	binary?: boolean;

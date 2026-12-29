@@ -280,3 +280,26 @@ func buildTestPDF(text string) []byte {
 	fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
 	return pdf.Bytes()
 }
+
+func TestReadParquetWindow(t *testing.T) {
+	data, err := os.ReadFile("../../../../internal/parquet/testdata/pages.parquet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "departures.parquet"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	result, err := ReadTool(root).Execute(t.Context(), map[string]any{"file_path": "departures.parquet", "offset": 336776, "limit": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := result.Content.Text(); !strings.Contains(got, "336776\t[\"omega\"") || !strings.Contains(got, "marker") || result.Metadata["format"] != "parquet" {
+		t.Fatalf("unexpected Parquet result: %s", got)
+	}
+}

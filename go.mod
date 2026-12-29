@@ -6,7 +6,7 @@ require (
 	github.com/adrianliechti/go-cli v0.2.0
 	github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d
 	github.com/adrianliechti/go-shell v0.1.13-0.20261229190258-630fce16249d
-	github.com/adrianliechti/scout v0.3.5
+	github.com/adrianliechti/scout v0.3.6
 	github.com/adrianliechti/terminal v0.0.0-20261229082907-d3c5075afb8d
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bmatcuk/doublestar/v4 v4.10.8

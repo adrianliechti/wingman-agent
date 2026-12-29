@@ -587,6 +587,11 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	previewFiles := map[string]string{
+		"preview.pptx":      string(previewOffice(t, "pptx")),
+		"preview.docx":      string(previewOffice(t, "docx")),
+		"preview.xlsx":      string(previewOffice(t, "xlsx")),
+		"preview.pdf":       string(previewPDF("Boarding")),
+		"preview.rtf":       `{\rtf1\ansi Welcome to Wingman}`,
 		"data-preview.json": `{ "project": "wingman", "features": ["preview", "edit"] }`,
 		"data-preview.yaml": "project: wingman\nfeatures:\n  - preview\n  - edit\n",
 		"data-preview.toml": "project = \"wingman\"\nfeatures = [\"preview\", \"edit\"]\n[server]\nport = 8080\n",

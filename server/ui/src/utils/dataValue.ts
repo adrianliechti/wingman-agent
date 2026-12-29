@@ -1,9 +1,21 @@
-export function collectionEntries(value: unknown): [string, unknown][] {
+export function collectionSize(value: unknown) {
+	if (Array.isArray(value)) return value.length;
+	if (value && typeof value === "object" && !(value instanceof Date))
+		return Object.keys(value).length;
+	return 0;
+}
+
+export function collectionEntries(
+	value: unknown,
+	limit = Infinity,
+): [string, unknown][] {
 	if (Array.isArray(value)) {
-		return value.map((child, index) => [String(index), child]);
+		return value.slice(0, limit).map((child, index) => [String(index), child]);
 	}
 	if (value !== null && typeof value === "object" && !(value instanceof Date)) {
-		return Object.entries(value);
+		return Object.keys(value)
+			.slice(0, limit)
+			.map((key) => [key, (value as Record<string, unknown>)[key]]);
 	}
 	return [];
 }
