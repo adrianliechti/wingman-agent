@@ -1,41 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { PendingPrompt } from "../../types/session";
-import type { PromptField, PromptReply } from "../../types/protocol";
-
-function ownValue<T>(values: Record<string, T>, key: string): T | undefined {
-	return Object.hasOwn(values, key) ? values[key] : undefined;
-}
-
-function promptFieldValue(
-	field: PromptField,
-	selections: Record<string, string[]>,
-	others: Record<string, string>,
-): string[] {
-	const other = (ownValue(others, field.name) ?? "").trim();
-	const picked = ownValue(selections, field.name) ?? [];
-	if (field.multiple) {
-		return other ? [...picked, other] : picked;
-	}
-	return other ? [other] : picked;
-}
-
-function coercePromptValue(field: PromptField, value: string): unknown {
-	if (field.type === "boolean") return value === "true";
-	if (field.type === "number" || field.type === "integer") {
-		const number = Number(value);
-		return Number.isFinite(number) ? number : value;
-	}
-	return value;
-}
+import type { PromptReply } from "../../types/protocol";
+import { QuestionCard } from "./QuestionCard";
 
 export function PromptBar({
 	prompt,
 	onReply,
 	available = true,
+	voiceBackend,
 }: {
 	prompt: PendingPrompt;
 	onReply: (reply: PromptReply) => void;
 	available?: boolean;
+	voiceBackend?: string;
 }) {
 	const root = useRef<HTMLFieldSetElement>(null);
 	useEffect(() => {
@@ -43,10 +20,13 @@ export function PromptBar({
 		const element = root.current;
 		const focus = (event: KeyboardEvent) => {
 			if (
+				!event.defaultPrevented &&
+				!event.isComposing &&
 				event.altKey &&
 				!event.ctrlKey &&
 				!event.metaKey &&
-				event.key.toLowerCase() === "a"
+				(event.code === "KeyA" || event.key.toLowerCase() === "a") &&
+				!document.querySelector('[aria-modal="true"]')
 			) {
 				event.preventDefault();
 				element?.focus();
@@ -59,137 +39,20 @@ export function PromptBar({
 				previous.focus();
 		};
 	}, []);
-	const fields = useMemo(
-		() => (prompt.kind === "ask" ? (prompt.fields ?? []) : []),
-		[prompt.kind, prompt.fields],
-	);
-	const [selections, setSelections] = useState<Record<string, string[]>>(() => {
-		const init: Record<string, string[]> = Object.create(null);
-		for (const f of fields) {
-			const defaults = (
-				Array.isArray(f.default)
-					? f.default
-					: f.default != null
-						? [f.default]
-						: []
-			)
-				.map(String)
-				.filter((d) => f.enum?.includes(d));
-			if (defaults.length)
-				init[f.name] = f.multiple ? defaults : defaults.slice(0, 1);
-		}
-		return init;
-	});
-	const [others, setOthers] = useState<Record<string, string>>(() => {
-		const init: Record<string, string> = Object.create(null);
-		for (const f of fields) {
-			if (f.default != null && !f.enum?.length) {
-				init[f.name] = String(f.default);
-			}
-		}
-		return init;
-	});
 
+	if (prompt.kind === "ask") {
+		return (
+			<QuestionCard
+				ref={root}
+				prompt={prompt}
+				available={available}
+				voiceBackend={voiceBackend}
+				onReply={onReply}
+			/>
+		);
+	}
 	const approvals = (prompt.options ?? []).filter((o) => o.kind === "approve");
 	const denials = (prompt.options ?? []).filter((o) => o.kind === "deny");
-
-	const accept = (content: Record<string, unknown>) => {
-		onReply({ action: "accept", content });
-	};
-
-	const decline = () => {
-		onReply({ action: "decline" });
-	};
-
-	// A lone single-select question submits on click, like a menu.
-	const instant =
-		fields.length === 1 &&
-		(fields[0].enum?.length ?? 0) > 0 &&
-		!fields[0].multiple;
-
-	const complete =
-		fields.length > 0 &&
-		fields.every(
-			(f) => !f.required || promptFieldValue(f, selections, others).length > 0,
-		);
-
-	const submit = () => {
-		const content: Record<string, unknown> = Object.create(null);
-		for (const f of fields) {
-			const value = promptFieldValue(f, selections, others);
-			if (value.length === 0) continue;
-			content[f.name] = f.multiple ? value : coercePromptValue(f, value[0]);
-		}
-		accept(content);
-	};
-
-	const [activeIdx, setActiveIdx] = useState(0);
-
-	const advanceFrom = (
-		fromIdx: number,
-		sel: Record<string, string[]>,
-		oth: Record<string, string>,
-	) => {
-		for (let step = 1; step < fields.length; step++) {
-			const i = (fromIdx + step) % fields.length;
-			if (promptFieldValue(fields[i], sel, oth).length === 0) {
-				setActiveIdx(i);
-				return;
-			}
-		}
-	};
-
-	const toggleOption = (field: PromptField, option: string) => {
-		if (instant) {
-			accept({ [field.name]: option });
-			return;
-		}
-		const current = ownValue(selections, field.name) ?? [];
-		let next: string[];
-		let nextOthers = others;
-		if (field.multiple) {
-			next = current.includes(option)
-				? current.filter((o) => o !== option)
-				: [...current, option];
-		} else {
-			next = current[0] === option ? [] : [option];
-			// Picking an option supersedes an abandoned free-text draft;
-			// otherwise the stale draft would silently win on submit.
-			if ((ownValue(others, field.name) ?? "") !== "") {
-				nextOthers = { ...others, [field.name]: "" };
-				setOthers(nextOthers);
-			}
-		}
-		const nextSelections = { ...selections, [field.name]: next };
-		setSelections(nextSelections);
-
-		if (!field.multiple && next.length > 0 && fields.length > 1) {
-			const idx = fields.findIndex((f) => f.name === field.name);
-			advanceFrom(idx, nextSelections, nextOthers);
-		}
-	};
-
-	// Instant mode's free-text path, shared by the Enter key and the Send button.
-	const submitOther = () => {
-		const f = fields[0];
-		if (!f) return;
-		const value = (ownValue(others, f.name) ?? "").trim();
-		if (!value) return;
-		accept({ [f.name]: coercePromptValue(f, value) });
-	};
-
-	const declineButton = (
-		<button
-			type="button"
-			className="px-3 h-7 flex items-center justify-center rounded text-[11px] text-fg-dim hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors"
-			onClick={decline}
-		>
-			Decline
-		</button>
-	);
-
-	const tabbed = prompt.kind === "ask" && fields.length > 1;
-	const visibleFields = tabbed ? [fields[activeIdx]] : fields;
 
 	return (
 		<fieldset
@@ -197,16 +60,11 @@ export function PromptBar({
 			disabled={!available}
 			data-prompt
 			role="group"
-			aria-label={
-				prompt.kind === "ask"
-					? "Question · Alt+A to focus"
-					: "Approval required · Alt+A to focus"
-			}
+			aria-label="Approval required · Alt+A to focus"
 			tabIndex={-1}
 			onKeyDown={(event) => {
 				if (
 					!available ||
-					prompt.kind === "ask" ||
 					event.altKey ||
 					event.ctrlKey ||
 					event.metaKey ||
@@ -227,31 +85,7 @@ export function PromptBar({
 			}}
 			className="relative mb-2 min-w-0 rounded-lg border border-warning bg-bg-surface/60 flex flex-col focus-visible:outline-2 focus-visible:outline-warning"
 		>
-			{tabbed ? (
-				<div className="flex items-center gap-1 flex-wrap px-2 pt-2">
-					{fields.map((f, i) => {
-						const answered = promptFieldValue(f, selections, others).length > 0;
-						return (
-							<button
-								key={f.name}
-								type="button"
-								className={`px-2 h-6 flex items-center rounded border text-[10px] font-mono uppercase tracking-wide cursor-pointer transition-colors ${
-									i === activeIdx
-										? "border-warning text-fg bg-bg-hover"
-										: answered
-											? "border-border text-success hover:text-fg"
-											: "border-border text-fg-muted hover:text-fg"
-								}`}
-								onClick={() => setActiveIdx(i)}
-							>
-								{answered ? "✓ " : ""}
-								{f.title || `Q${i + 1}`}
-							</button>
-						);
-					})}
-				</div>
-			) : null}
-			<div className="min-h-0 max-h-[50vh] overflow-y-auto overscroll-contain">
+			<div className="min-h-0 max-h-[50vh] overflow-y-auto overscroll-contain wrap-anywhere">
 				{prompt.message ? (
 					<div className="px-3 pt-2 pb-1 flex items-start gap-2">
 						<span className="text-warning font-mono text-[12px] leading-[1.7] shrink-0">
@@ -262,228 +96,48 @@ export function PromptBar({
 						</span>
 					</div>
 				) : null}
-				{prompt.kind === "ask" && fields.length > 0 ? (
-					<div className="px-3 pt-1 pb-1 flex flex-col gap-3">
-						{visibleFields.map((f) => (
-							<PromptQuestion
-								key={f.name}
-								field={f}
-								hideTitle={tabbed}
-								selected={ownValue(selections, f.name) ?? []}
-								other={ownValue(others, f.name) ?? ""}
-								onToggle={(option) => toggleOption(f, option)}
-								onOther={(v) => setOthers((prev) => ({ ...prev, [f.name]: v }))}
-								onSubmit={
-									instant
-										? submitOther
-										: () => {
-												if (complete) {
-													submit();
-												} else if (tabbed) {
-													advanceFrom(activeIdx, selections, others);
-												}
-											}
-								}
-							/>
-						))}
-					</div>
-				) : null}
 			</div>
-			{prompt.kind !== "ask" ? (
-				<div className="flex items-center justify-end gap-1 px-1.5 pb-1.5 pt-1">
-					{(denials.length ? denials : [undefined]).map((option) => (
-						<button
-							key={option?.id ?? "deny"}
-							type="button"
-							className="px-3 h-7 flex items-center justify-center rounded text-[11px] text-fg-muted hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors"
-							onClick={() =>
-								onReply({
-									action: "decline",
-									...(option ? { option: option.id } : {}),
-								})
-							}
-						>
-							{option?.label ?? "Deny"}
-						</button>
-					))}
-					{(approvals.length ? approvals : [undefined]).map((option, index) => (
-						<button
-							key={option?.id ?? "approve"}
-							type="button"
-							className={`px-3 h-7 flex items-center justify-center rounded text-[11px] cursor-pointer transition-opacity ${
-								index === 0
-									? "text-bg bg-success hover:opacity-90"
-									: "text-fg-muted hover:text-fg hover:bg-bg-hover"
-							}`}
-							title={
-								index === 0
-									? `${option?.label ?? "Approve"} (Y when approval has focus)`
-									: undefined
-							}
-							onClick={() =>
-								onReply({
-									action: "accept",
-									...(option ? { option: option.id } : {}),
-								})
-							}
-						>
-							{option?.label ?? "Approve"}
-						</button>
-					))}
-				</div>
-			) : fields.length === 0 ? (
-				<div className="flex items-center justify-end gap-1 px-1.5 pb-1.5 pt-1">
-					{declineButton}
+			<div className="flex items-center justify-end gap-1 px-1.5 pb-1.5 pt-1">
+				{(denials.length ? denials : [undefined]).map((option) => (
 					<button
+						key={option?.id ?? "deny"}
 						type="button"
-						className="px-3 h-7 flex items-center justify-center rounded text-[11px] text-bg bg-success hover:opacity-90 cursor-pointer transition-opacity"
-						onClick={() => accept({})}
+						className="px-3 h-7 flex items-center justify-center rounded text-[11px] text-fg-muted hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors"
+						onClick={() =>
+							onReply({
+								action: "decline",
+								...(option ? { option: option.id } : {}),
+							})
+						}
 					>
-						Accept
+						{option?.label ?? "Deny"}
 					</button>
-				</div>
-			) : (
-				<div className="flex items-center justify-end gap-1 px-1.5 pb-1.5 pt-1 border-t border-border/60">
-					{declineButton}
-					{instant ? (
-						<button
-							type="button"
-							className="px-3 h-7 flex items-center justify-center rounded text-[11px] text-fg-muted hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-							onClick={submitOther}
-							disabled={(ownValue(others, fields[0].name) ?? "").trim() === ""}
-							title="Submit (Enter)"
-						>
-							Send
-						</button>
-					) : (
-						<button
-							type="button"
-							className="px-3 h-7 flex items-center justify-center rounded text-[11px] text-fg-muted hover:text-fg hover:bg-bg-hover cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-							onClick={submit}
-							disabled={!complete}
-						>
-							Submit
-						</button>
-					)}
-				</div>
-			)}
+				))}
+				{(approvals.length ? approvals : [undefined]).map((option, index) => (
+					<button
+						key={option?.id ?? "approve"}
+						type="button"
+						className={`px-3 h-7 flex items-center justify-center rounded text-[11px] cursor-pointer transition-opacity ${
+							index === 0
+								? "text-bg bg-success hover:opacity-90"
+								: "text-fg-muted hover:text-fg hover:bg-bg-hover"
+						}`}
+						title={
+							index === 0
+								? `${option?.label ?? "Approve"} (Y when approval has focus)`
+								: undefined
+						}
+						onClick={() =>
+							onReply({
+								action: "accept",
+								...(option ? { option: option.id } : {}),
+							})
+						}
+					>
+						{option?.label ?? "Approve"}
+					</button>
+				))}
+			</div>
 		</fieldset>
-	);
-}
-
-function PromptQuestion({
-	field,
-	hideTitle,
-	selected,
-	other,
-	onToggle,
-	onOther,
-	onSubmit,
-}: {
-	field: PromptField;
-	hideTitle?: boolean;
-	selected: string[];
-	other: string;
-	onToggle: (option: string) => void;
-	onOther: (value: string) => void;
-	onSubmit?: () => void;
-}) {
-	const options = field.enum ?? [];
-	const hasOptions = options.length > 0;
-
-	const inputClass =
-		"w-full bg-bg border border-border rounded px-2 py-1 text-fg text-[12px] font-mono outline-none focus:border-warning transition-colors placeholder:text-fg-dim";
-
-	const handleKeyDown = (e: React.KeyboardEvent) => {
-		if (e.nativeEvent.isComposing) return;
-		if (e.key === "Enter" && !e.shiftKey && onSubmit) {
-			e.preventDefault();
-			onSubmit();
-		}
-	};
-
-	return (
-		<div className="flex flex-col gap-1">
-			{(!hideTitle && field.title) || field.description ? (
-				<div className="flex items-baseline gap-2">
-					{!hideTitle && field.title ? (
-						<span className="shrink-0 px-1.5 py-0.5 rounded bg-bg-hover text-fg-muted text-[10px] font-mono uppercase tracking-wide">
-							{field.title}
-						</span>
-					) : null}
-					{field.description ? (
-						<span className="text-fg font-mono text-[12px] leading-[1.6] whitespace-pre-wrap break-words">
-							{field.description}
-						</span>
-					) : null}
-				</div>
-			) : null}
-			{hasOptions ? (
-				<>
-					<div className="flex flex-col gap-1">
-						{options.map((option, i) => {
-							const isSelected = selected.includes(option);
-							return (
-								<button
-									key={`${i}-${option}`}
-									type="button"
-									className={`text-left px-2.5 py-1.5 rounded border cursor-pointer transition-colors ${
-										isSelected
-											? "border-warning bg-bg-hover"
-											: "border-border hover:border-warning hover:bg-bg-hover"
-									}`}
-									onClick={() => onToggle(option)}
-								>
-									<span className="text-fg text-[12px] font-mono">
-										{field.multiple ? (isSelected ? "☑ " : "☐ ") : ""}
-										{field.enum_labels?.[i] || option}
-									</span>
-									{field.enum_descriptions?.[i] ? (
-										<span className="block text-fg-dim text-[11px] leading-snug">
-											{field.enum_descriptions[i]}
-										</span>
-									) : null}
-								</button>
-							);
-						})}
-					</div>
-					{field.strict ? null : (
-						<input
-							autoFocus
-							className={inputClass}
-							type="text"
-							value={other}
-							onChange={(e) => onOther(e.target.value)}
-							onKeyDown={handleKeyDown}
-							placeholder="Other…"
-						/>
-					)}
-				</>
-			) : field.type === "boolean" ? (
-				<select
-					className={inputClass}
-					value={other}
-					onChange={(e) => onOther(e.target.value)}
-				>
-					<option value="">—</option>
-					<option value="true">Yes</option>
-					<option value="false">No</option>
-				</select>
-			) : (
-				<input
-					autoFocus
-					className={inputClass}
-					type={
-						field.type === "number" || field.type === "integer"
-							? "number"
-							: "text"
-					}
-					value={other}
-					onChange={(e) => onOther(e.target.value)}
-					onKeyDown={handleKeyDown}
-					placeholder="Type your answer…"
-				/>
-			)}
-		</div>
 	);
 }

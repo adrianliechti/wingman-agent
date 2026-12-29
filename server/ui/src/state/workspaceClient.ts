@@ -72,11 +72,12 @@ export function windowProject(): string | null {
 	return new URLSearchParams(location.search).get("project");
 }
 export type ProjectChat = { backend: string; id: string };
+export class SessionGoneError extends Error {}
 export type ChangeProject = (
 	project: string,
 	chat: ProjectChat | undefined,
 	signal: AbortSignal,
-	confirm: () => Promise<boolean>,
+	confirm: (resolvedId: string) => Promise<boolean>,
 ) => Promise<void>;
 /** The address of a project's window, opening a chat there when one is given. */
 export function projectHref(project: string, chat?: ProjectChat): string {
@@ -153,6 +154,12 @@ function aliasOf(error: unknown): string | undefined {
 export class WorkspaceClient {
 	readonly store = new SessionStore();
 	readonly scope: Bootstrap;
+	get projectURI() {
+		return hostProject(
+			this.scope,
+			this.scope.project ?? this.scope.directory ?? "",
+		);
+	}
 	readonly http: ReturnType<typeof createWorkspaceHTTP>;
 	readonly ahp: AHPConnection;
 
@@ -284,7 +291,9 @@ export class WorkspaceClient {
 					if (alias) resolve(alias);
 					else if (view?.status === "ready") resolve(key);
 					else if (view?.status === "deleted")
-						reject(new Error("This session is no longer available."));
+						reject(
+							new SessionGoneError("This session is no longer available."),
+						);
 					else if (view?.status === "error")
 						reject(new Error(view.error || "Could not load the session."));
 					else if (!this.getConnected())

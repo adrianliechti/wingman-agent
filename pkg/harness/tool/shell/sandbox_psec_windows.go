@@ -5,6 +5,7 @@ package shell
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,6 +17,8 @@ import (
 
 	flatbuffers "github.com/google/flatbuffers/go"
 	"golang.org/x/sys/windows"
+
+	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 )
 
 var (
@@ -66,96 +69,212 @@ type nativeFilesystemPolicy struct {
 	Network   bool
 }
 
+// A profile or volume can contain thousands of hardlinks. Resolve conflicts
+// by path, retaining the original spelling for PSEC and stable cache keys.
+type nativePathSet map[string]string
+
+func (paths nativePathSet) add(path string) {
+	paths[strings.ToUpper(path)] = path
+}
+
+func (paths nativePathSet) contains(path string) bool {
+	_, ok := paths[strings.ToUpper(path)]
+	return ok
+}
+
 func nativeSandboxPolicy(policy sandboxPolicy) (nativeFilesystemPolicy, error) {
-	result := nativeFilesystemPolicy{Network: policy.Network}
-	addCanonical := func(paths *[]string, path string) {
-		for _, existing := range *paths {
-			if strings.EqualFold(path, existing) {
-				return
-			}
-		}
-		*paths = append(*paths, path)
-	}
-	add := func(paths *[]string, path string) { addCanonical(paths, canonicalPath(path)) }
-	for _, path := range policy.WritableRoots {
-		if !strings.EqualFold(canonicalPath(path), canonicalPath(os.TempDir())) {
-			add(&result.ReadWrite, path)
-		}
-	}
+	writes, reads, denied := nativePathSet{}, nativePathSet{}, nativePathSet{}
 	for _, path := range policy.DenyRead {
-		add(&result.Deny, path)
+		denied.add(canonicalPath(path))
 	}
-	// PSEC resolves junctions, but an existing hardlink can give a writable
-	// pathname to an outside (or credential) file. The API blocks creation of
-	// new outside links, not writes through links already in the workspace.
-	// Deny multiply linked files in writable trees before the workload runs.
-	// This conservative rule avoids granting a credential read via an alias
-	// without scanning other volumes or modifying the underlying file.
-	for _, root := range result.ReadWrite {
-		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
-				return nil
-			}
-			h, err := openSandboxPolicyPath(path)
-			if err != nil {
-				return err
-			}
-			var info windows.ByHandleFileInformation
-			err = windows.GetFileInformationByHandle(h, &info)
-			windows.CloseHandle(h)
-			if err != nil {
-				return err
-			}
-			if info.NumberOfLinks > 1 {
-				add(&result.Deny, path)
-			}
-			return nil
-		}); err != nil {
-			return result, fmt.Errorf("check sandbox hardlinks beneath %q: %w", root, err)
-		}
+	for _, path := range policy.ReadOnly {
+		reads.add(canonicalPath(path))
 	}
 	for _, root := range sandboxProtectedRoots(policy) {
 		for _, path := range existingProtectedPaths(root) {
-			add(&result.ReadOnly, path)
+			reads.add(canonicalPath(path))
 		}
 	}
-	carveouts := append([]string(nil), result.ReadOnly...)
-
-	volumeReads, err := sandboxVolumeReads()
-	if err != nil {
-		return result, err
+	sharedTemp := canonicalPath(os.TempDir())
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = canonicalPath(home)
 	}
-	for _, path := range volumeReads {
-		addCanonical(&result.ReadOnly, path)
-	}
-	// Resolve equal-path access modes before serializing. Narrower read-only
-	// and deny paths remain carveouts beneath writable roots.
-	contains := func(paths []string, path string) bool {
-		for _, other := range paths {
-			if strings.EqualFold(other, path) {
-				return true
+	var volume string
+	var skip []string
+	for _, path := range policy.WritableRoots {
+		root := canonicalPath(path)
+		if strings.EqualFold(root, sharedTemp) || reads.contains(root) || denied.contains(root) {
+			continue
+		}
+		writes.add(root)
+		if isWindowsDriveRoot(root) {
+			volume = root
+			children, err := sandboxVolumeWrites(root)
+			if err != nil {
+				return nativeFilesystemPolicy{}, err
+			}
+			for _, child := range children {
+				writes.add(child)
 			}
 		}
-		return false
-	}
-	var writes []string
-	for _, path := range result.ReadWrite {
-		if !contains(carveouts, path) && !contains(result.Deny, path) {
-			writes = append(writes, path)
+		if strings.EqualFold(root, home) {
+			// The live application profile contains locked files and caches,
+			// including other processes' temporary files.
+			appData := filepath.Join(root, "AppData")
+			if info, err := os.Stat(appData); err == nil && info.IsDir() {
+				skip = append(skip, canonicalPath(appData))
+			}
+		}
+		if pathWithin(root, sharedTemp) {
+			skip = append(skip, sharedTemp)
 		}
 	}
-	result.ReadWrite = writes
-	var reads []string
-	for _, path := range result.ReadOnly {
-		if !contains(result.ReadWrite, path) && !contains(result.Deny, path) {
-			reads = append(reads, path)
+	for _, path := range skip {
+		reads.add(path)
+	}
+
+	// Explicit protections win over writes. Default volume reads have the
+	// lowest priority. Narrower grants remain carveouts inside their parents.
+	for key := range reads {
+		delete(writes, key)
+	}
+	for key := range denied {
+		delete(writes, key)
+	}
+	for _, root := range writes {
+		// Drive grants are nonrecursive. Each eligible child is a separate
+		// grant and gets its own hardlink check.
+		if root == volume {
+			continue
+		}
+		broad := strings.EqualFold(root, home) || filepath.Dir(root) == volume
+		if err := denySandboxHardlinks(root, skip, broad, denied); err != nil {
+			return nativeFilesystemPolicy{}, fmt.Errorf("check sandbox hardlinks beneath %q: %w", root, err)
 		}
 	}
-	result.ReadOnly = reads
-	return result, nil
+	volumeReads, err := sandboxVolumeReads()
+	if err != nil {
+		return nativeFilesystemPolicy{}, err
+	}
+	for _, path := range volumeReads {
+		if !writes.contains(path) {
+			reads.add(path)
+		}
+	}
+	for key := range denied {
+		delete(writes, key)
+		delete(reads, key)
+	}
+	return nativeFilesystemPolicy{
+		ReadWrite: slices.Sorted(maps.Values(writes)),
+		ReadOnly:  slices.Sorted(maps.Values(reads)),
+		Deny:      slices.Sorted(maps.Values(denied)),
+		Network:   policy.Network,
+	}, nil
+}
+
+// PSEC resolves junctions and blocks creation of outside hardlinks, but an
+// existing hardlink can give a writable pathname to an outside or credential
+// file. Deny multiply linked files in writable trees before the workload runs.
+func denySandboxHardlinks(root string, skip []string, broad bool, denied nativePathSet) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.IsDir() {
+			if slices.ContainsFunc(skip, func(dir string) bool { return strings.EqualFold(dir, path) }) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if err == nil && entry.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		var linked bool
+		if err == nil {
+			linked, err = sandboxHasHardlinks(path)
+		}
+		// Profiles and drives can contain locked or inaccessible subtrees.
+		// Deny the entire unchecked entry instead of allowing it uninspected.
+		if err != nil && !broad {
+			return err
+		}
+		if linked || err != nil {
+			denied.add(path)
+			if entry != nil && entry.IsDir() {
+				return fs.SkipDir
+			}
+		}
+		return nil
+	})
+}
+
+func sandboxHasHardlinks(path string) (bool, error) {
+	h, err := openSandboxPolicyPath(path, windows.FILE_READ_ATTRIBUTES)
+	if err != nil {
+		return false, err
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return false, err
+	}
+	return info.NumberOfLinks > 1, nil
+}
+
+// A PSEC write grant for a drive root does not cover its children. Enumerate
+// fresh entries for writes, never promote the cached read grants: they include
+// resolved junctions which can point outside the selected drive.
+func sandboxVolumeWrites(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, fmt.Errorf("enumerate sandbox write volume %q: %w", root, err)
+	}
+	// Do not turn a drive grant into a recursive grant for the operating
+	// system, installed applications or all users' profiles.
+	system := nativePathSet{}
+	exclude := func(path string) {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return
+		}
+		first, _, _ := strings.Cut(rel, `\`)
+		if first != "." && first != ".." {
+			system.add(filepath.Join(root, first))
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		exclude(canonicalPath(home))
+	}
+	for _, folder := range []*windows.KNOWNFOLDERID{
+		windows.FOLDERID_Windows, windows.FOLDERID_ProgramData, windows.FOLDERID_ProgramFiles,
+		windows.FOLDERID_ProgramFilesX86, windows.FOLDERID_UserProfiles,
+	} {
+		if path, err := windows.KnownFolderPath(folder, windows.KF_FLAG_DONT_VERIFY); err == nil {
+			exclude(path)
+		}
+	}
+	var paths []string
+	for _, entry := range entries {
+		if !entry.IsDir() && !entry.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(root, entry.Name())
+		if system.contains(path) {
+			continue
+		}
+		resolved, err := pathutil.Resolve(path)
+		if err != nil || !strings.EqualFold(resolved, path) {
+			continue
+		}
+		// Only expand entries the user can write. FILE_WRITE_DATA on a
+		// directory is FILE_ADD_FILE. OPEN_EXISTING never creates a file.
+		h, err := openSandboxPolicyPath(path, windows.FILE_READ_ATTRIBUTES|windows.FILE_WRITE_DATA)
+		if err != nil {
+			continue
+		}
+		windows.CloseHandle(h)
+		paths = append(paths, path)
+	}
+	return paths, nil
 }
 
 // Listing mapped network drives can take seconds, or tens of seconds when
@@ -196,7 +315,7 @@ func sandboxVolumeReads() ([]string, error) {
 			path := filepath.Join(root, entry.Name())
 			// The OS rejects grants for inaccessible objects. Only implicit read
 			// grants may be skipped; explicit writes and denies fail at creation.
-			h, err := openSandboxPolicyPath(path)
+			h, err := openSandboxPolicyPath(path, windows.FILE_READ_ATTRIBUTES)
 			if err != nil {
 				continue
 			}
@@ -219,12 +338,12 @@ func invalidateSandboxVolumeReads() bool {
 	return cached
 }
 
-func openSandboxPolicyPath(path string) (windows.Handle, error) {
+func openSandboxPolicyPath(path string, access uint32) (windows.Handle, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
 	}
-	return windows.CreateFile(p, windows.FILE_READ_ATTRIBUTES, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	return windows.CreateFile(p, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
 }
 
 func createNativeSandboxEnvironment(policy nativeFilesystemPolicy) (windows.Handle, error) {

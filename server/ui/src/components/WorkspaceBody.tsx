@@ -28,24 +28,20 @@ function navigatorFor(tab?: WorkspaceTab): NavigatorView | undefined {
  */
 export function WorkspaceBody({
 	tab,
-	position,
 	files,
 	changes,
 	children,
 	documentActions,
 	onSearch,
-	onMove,
 	onBrowse,
 	onCollapseFolders,
 }: {
 	tab?: WorkspaceTab;
-	position: "left" | "right";
 	files: ReactNode;
 	changes: ReactNode;
 	children: ReactNode;
 	documentActions?: ReactNode;
 	onSearch?: () => void;
-	onMove: () => void;
 	onBrowse: (view: NavigatorView) => void;
 	onCollapseFolders: () => void;
 }) {
@@ -63,7 +59,6 @@ export function WorkspaceBody({
 	const showList = browsing || alongside;
 	const listName = view === "files" ? "file tree" : "change list";
 	const toggleLabel = `${alongside ? "Hide" : "Show"} ${listName}`;
-	const left = position === "left";
 	const toggle =
 		view && !browsing && tab?.type !== "files"
 			? () => {
@@ -86,15 +81,15 @@ export function WorkspaceBody({
 	const list = (
 		<Panel
 			key="navigator"
-			id={`navigator-${position}`}
+			id="navigator-right"
 			data-workspace-list={view}
-			data-panel-side={position}
+			data-panel-side="right"
 			data-pane-visible={showList}
 			minSize="190px"
 			maxSize="55%"
 			defaultSize="232px"
 			groupResizeBehavior="preserve-pixel-size"
-			className={`overflow-hidden ${alongside ? (left ? "border-r border-border-subtle" : "border-l border-border-subtle") : ""}`}
+			className={`overflow-hidden ${alongside ? "border-l border-border-subtle" : ""}`}
 		>
 			<Activity mode={showList && view === "files" ? "visible" : "hidden"}>
 				{files}
@@ -150,7 +145,8 @@ export function WorkspaceBody({
 					)}
 					{listToggle}
 					<FileViewMenu
-						{...{ position, showList, onSearch, onMove }}
+						showList={showList}
+						onSearch={onSearch}
 						onToggle={toggle}
 						onCollapse={onCollapseFolders}
 					/>
@@ -163,7 +159,9 @@ export function WorkspaceBody({
 				data-split={alongside}
 				disabled={!alongside}
 			>
-				{left ? [list, divider, content] : [content, divider, list]}
+				{content}
+				{divider}
+				{list}
 			</Group>
 		</div>
 	);

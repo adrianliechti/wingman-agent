@@ -39,8 +39,7 @@ func (a *approver) askAsyncQuestions(cc *codexClient, turnID, itemID string, que
 			form[i].Options = append(form[i].Options, userInputOption{Label: option})
 		}
 	}
-	schema := userInputSchema(form)
-	schema.Required = nil // Each question can be answered independently.
+	schema := userInputSchema(form, true)
 	ctx := acp.WithBackgroundInteraction(a.ctx)
 	response, err := callClient(ctx, a.conn, func() (acp.CreateElicitationResponse, error) {
 		return a.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{

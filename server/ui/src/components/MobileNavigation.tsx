@@ -2,7 +2,7 @@ import {
 	ArrowLeft,
 	Loader2,
 	Menu,
-	Plus,
+	PanelRightOpen,
 	Settings,
 	SquarePen,
 	X,
@@ -18,7 +18,7 @@ import { Dialog } from "./ui/Feedback";
 interface Props {
 	title?: string;
 	connected: boolean;
-	running: boolean;
+	activity: "idle" | "working" | "waiting";
 	currentSessionId: string;
 	opening?: string;
 	/** Sessions that wait for the user, counted on the menu button. */
@@ -126,7 +126,7 @@ export function MobileNavigation(props: Props) {
 								aria-label="Open workspace"
 								onClick={props.onOpenWorkspace}
 							>
-								<Plus size={22} />
+								<PanelRightOpen size={22} />
 							</button>
 						</div>
 						<div className="flex min-w-0 items-center gap-2 px-3 pb-2 text-xs text-fg-dim">
@@ -137,13 +137,15 @@ export function MobileNavigation(props: Props) {
 							)}
 							<span
 								role="status"
-								className={`ml-auto ${props.connected ? "text-fg-muted" : "text-warning"}`}
+								className={`ml-auto shrink-0 ${props.connected && props.activity !== "waiting" ? "text-fg-muted" : "text-warning"}`}
 							>
 								{!props.connected
 									? "Reconnecting…"
-									: props.running
-										? "Working…"
-										: "Ready"}
+									: props.activity === "waiting"
+										? "Needs you"
+										: props.activity === "working"
+											? "Working…"
+											: "Ready"}
 							</span>
 						</div>
 					</>

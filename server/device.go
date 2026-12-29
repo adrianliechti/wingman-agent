@@ -49,7 +49,6 @@ type Folders struct {
 // proves who they are. It needs neither a token nor a loopback host.
 func (h *Host) DeviceHandler() http.Handler {
 	front := &Server{host: h, noBrowser: true}
-	front.loadPreferences()
 	return front.deviceHandler()
 }
 
@@ -135,8 +134,8 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if preferences, err := settings.Load(); err == nil {
-		result.Recent = append(result.Recent, preferences.Workspaces...)
+	if config, err := settings.Load(); err == nil {
+		result.Recent = append(result.Recent, config.Workspaces...)
 	}
 	writeJSON(w, result)
 }

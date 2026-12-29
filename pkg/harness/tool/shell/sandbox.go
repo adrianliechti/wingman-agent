@@ -26,6 +26,8 @@ type sandboxPolicy struct {
 	TempDir string
 	// ProtectedRoot keeps editor and agent configuration read-only beneath the workspace.
 	ProtectedRoot string
+	// ReadOnly keeps readable credential stores inside writable roots immutable.
+	ReadOnly []string
 	// DenyRead hides existing credential paths.
 	DenyRead []string
 	Network  bool
@@ -88,14 +90,48 @@ func CheckSandbox(workspace string) error {
 	if !workspaceSandboxEnabled(nil) {
 		return nil
 	}
-	if err := validateWritableRoot(canonicalPath(workspace)); err != nil {
+	workspace = canonicalPath(workspace)
+	if err := validateWritableRoot(workspace, true); err != nil {
 		return err
 	}
 	return platformSandboxCheck(workspace, sandboxPolicy{WritableRoots: []string{workspace}, ProtectedRoot: workspace})
 }
 
+// Only the workspace selected by the user may be home or a Windows drive.
+// A command cannot request either as an additional write grant.
+func validateWritableRoot(root string, isWorkspace bool) error {
+	if !filepath.IsAbs(root) {
+		return fmt.Errorf("sandbox writable root %q must be absolute", root)
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = canonicalPath(home)
+	}
+	switch {
+	case sandboxpolicy.SamePath(root, canonicalPath(os.TempDir())),
+		runtime.GOOS != "windows" && sandboxpolicy.SamePath(root, canonicalPath("/tmp")):
+		// Shared temporary storage has a separate host setting.
+	case filepath.Dir(root) == root:
+		if isWorkspace && isWindowsDriveRoot(root) {
+			return nil
+		}
+	case home != "" && sandboxpolicy.SpelledWithin(root, home):
+		if isWorkspace && sandboxpolicy.SamePath(root, home) {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return fmt.Errorf("refusing broad writable root %q; choose a project or dedicated temporary directory", root)
+}
+
+func isWindowsDriveRoot(path string) bool {
+	return runtime.GOOS == "windows" && len(path) == 3 && path[1:] == `:\` &&
+		(('A' <= path[0] && path[0] <= 'Z') || ('a' <= path[0] && path[0] <= 'z'))
+}
+
 // credentialPaths returns the existing credential stores sandboxed commands
-// must not read. File tools refuse the same list through sandboxpolicy.CheckRead.
+// must keep read-only or hidden, depending on the host's credential setting.
 func credentialPaths() []string {
 	return sandboxpolicy.CredentialPaths()
 }
@@ -168,15 +204,21 @@ func buildSandboxedCommand(ctx context.Context, shell, command, workingDir strin
 		Loopback:      !opts.DisableLoopback,
 		SharedTemp:    sharedTemp,
 	}
-	if !opts.ReadCredentials {
-		policy.DenyRead = credentialPaths()
-	}
 	for _, root := range policy.WritableRoots {
-		if tempDir != "" && (root == tempDir || strings.EqualFold(root, tempDir)) {
+		if root != workspaceDir && tempDir != "" && strings.EqualFold(root, tempDir) {
 			continue
 		}
-		if err := validateWritableRoot(root); err != nil {
+		if err := validateWritableRoot(root, root == workspaceDir); err != nil {
 			return nil, err
+		}
+	}
+	if !opts.ReadCredentials {
+		policy.DenyRead = credentialPaths()
+	} else {
+		for _, path := range credentialPaths() {
+			if slices.ContainsFunc(roots, func(root string) bool { return sandboxpolicy.SpelledWithin(root, path) }) {
+				policy.ReadOnly = append(policy.ReadOnly, path)
+			}
 		}
 	}
 	path, args, err := platformSandboxCommand(shell, command, workingDir, policy)

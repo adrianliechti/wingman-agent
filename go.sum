@@ -10,8 +10,8 @@ github.com/adrianliechti/go-cli v0.2.0 h1:kOvYSd45NAGPNk3kI7AChcjq8O5Xo25fq31HuJ
 github.com/adrianliechti/go-cli v0.2.0/go.mod h1:yUc+Nguq7Wsn+DbY+b2pxF9NbW95o7fvcsGHDxahECQ=
 github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d h1:gbLDqwohC0PwDo8Cjo35un3hTgbiavoFKALNZk5wyNM=
 github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d/go.mod h1:DgBGm0+OlEie7bQKx9V0/MHjGgeBhtlnbfgFlkJ94U4=
-github.com/adrianliechti/go-shell v0.1.13-0.20261226225245-c05ffba3e232 h1:ZRD6ufex9sbRw2XuVAJfsTzdwRtO+DEUOlsUSh9drZs=
-github.com/adrianliechti/go-shell v0.1.13-0.20261226225245-c05ffba3e232/go.mod h1:S3kSSQpozLZJR+dsS8ceVEgr4vXWTLG1+5PXPrUz8YU=
+github.com/adrianliechti/go-shell v0.1.13-0.20261229190258-630fce16249d h1:Ui7CRZur5QiJY3iUvQtl6xiE+jayPC+bTDCS5XSX6TA=
+github.com/adrianliechti/go-shell v0.1.13-0.20261229190258-630fce16249d/go.mod h1:S3kSSQpozLZJR+dsS8ceVEgr4vXWTLG1+5PXPrUz8YU=
 github.com/adrianliechti/scout v0.3.5 h1:y9Ns4j/i2epMwpEnlGLv4SE00vQztWG1r8ytTUnCN3M=
 github.com/adrianliechti/scout v0.3.5/go.mod h1:aBjDSOF9N5mJA/gD5mQZWjoNUyvv5R1mdfV75l+bqRo=
 github.com/adrianliechti/terminal v0.0.0-20261229082907-d3c5075afb8d h1:aiizdPxu2KYFyM1edRuS8ShF1ezfoNDqGJ13h4XtZSs=

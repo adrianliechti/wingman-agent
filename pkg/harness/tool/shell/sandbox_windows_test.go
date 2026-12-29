@@ -19,14 +19,109 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/adrianliechti/wingman-agent/internal/testenv"
 )
 
-func TestWindowsSandboxRejectsBroadWritableRoots(t *testing.T) {
-	home := sandboxTestHome(t)
-	for _, root := range []string{`C:\`, `\\server\share`, `\\server\share\`, home} {
-		if err := validateSandboxWritableRoot(root); err == nil || !strings.Contains(err.Error(), "refusing to make") {
-			t.Errorf("broad writable root %q: %v", root, err)
+func TestWindowsSandboxDriveBoundaries(t *testing.T) {
+	for _, root := range []string{`C:`, `1:\`, `relative`, `\\server\share`, `\\server\share\`} {
+		if err := validateWritableRoot(root, true); err == nil {
+			t.Errorf("allowed workspace %q", root)
 		}
+	}
+	for _, root := range []string{`C:\`, `D:\`} {
+		if err := validateWritableRoot(root, true); err != nil {
+			t.Errorf("drive workspace %q: %v", root, err)
+		}
+		if err := validateWritableRoot(root, false); err == nil {
+			t.Errorf("allowed additional drive %q", root)
+		}
+	}
+}
+
+func TestWindowsSandboxVolumeWrites(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "profiles", "tester")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("USERPROFILE", home)
+	dir, file := filepath.Join(root, "dir"), filepath.Join(root, "file")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "junction")
+	testenv.DirLink(t, "junction", t.TempDir(), link)
+	t.Cleanup(func() { os.Remove(link) })
+	got, err := sandboxVolumeWrites(root)
+	if err != nil || !slices.Equal(got, []string{dir, file}) {
+		t.Fatalf("volume write grants = %q, %v", got, err)
+	}
+}
+
+func TestWindowsSandboxHomePolicy(t *testing.T) {
+	home := sandboxTestHome(t)
+	appData, locked := filepath.Join(home, "AppData"), filepath.Join(home, "locked")
+	for _, path := range []string{appData, locked} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("icacls.exe", locked, "/deny", "*S-1-1-0:(F)").CombinedOutput(); err != nil {
+		t.Fatalf("lock fixture: %v %s", err, out)
+	}
+	t.Cleanup(func() {
+		if err := exec.Command("icacls.exe", locked, "/remove:d", "*S-1-1-0").Run(); err != nil {
+			t.Error(err)
+		}
+	})
+	policy, err := nativeSandboxPolicy(sandboxPolicy{WritableRoots: []string{home}, ProtectedRoot: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(policy.ReadWrite, home) || !slices.Contains(policy.ReadOnly, appData) || !slices.Contains(policy.Deny, locked) {
+		t.Fatalf("unexpected home policy: %+v", policy)
+	}
+	if err := denySandboxHardlinks(home, nil, false, nativePathSet{}); err == nil {
+		t.Error("ordinary project allowed an incomplete hardlink scan")
+	}
+}
+
+func TestWindowsSandboxDriveWorkspace(t *testing.T) {
+	t.Setenv(workspaceSandboxActiveEnv, "")
+	root := filepath.VolumeName(t.TempDir()) + `\`
+	if err := CheckSandbox(root); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := ToolCommand(t.Context(), `if ($env:WINGMAN_SANDBOX_ACTIVE -ne '1') { exit 1 }; (Get-Location).Path`, root, root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.EqualFold(strings.TrimSpace(string(out)), root) {
+		t.Fatalf("launch in %s: %v\n%s", root, err, out)
+	}
+}
+
+func TestWindowsSandboxDoesNotRunFromFallbackDirectory(t *testing.T) {
+	t.Setenv(workspaceSandboxActiveEnv, "")
+	home := sandboxTestHome(t)
+	hidden := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(hidden, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(home, "ran.txt")
+	cmd, err := ToolCommand(t.Context(), touchCommand(marker), home, hidden, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "wingman sandbox:") {
+		t.Fatalf("inaccessible workdir: %v %s", err, out)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("command ran in a different directory: %v", err)
 	}
 }
 

@@ -6,7 +6,6 @@ import { queryKeys } from "./query.ts";
 export interface WorkspaceInfo extends Bootstrap {
 	name: string;
 	path: string;
-	"window.sidebar.position": "left" | "right";
 	platform: string;
 	/** A private working directory that is saved and deleted with its session. */
 	sessionFolder?: boolean;

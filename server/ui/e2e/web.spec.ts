@@ -11,7 +11,12 @@ import type {
 	PendingPrompt,
 	PendingTurnInput,
 } from "../src/types/session.ts";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import {
+	expect,
+	test as base,
+	type Locator,
+	type Page,
+} from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import {
 	mkdir,
@@ -25,6 +30,18 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
+
+// These tests share one Go host, even in separate browser contexts.
+const test = base.extend<{ settingsPage: Page }>({
+	settingsPage: async ({ page }, run) => {
+		await run(page);
+		const reset = await page.request.patch("/api/settings", {
+			headers: { "X-Wingman-Instance": process.env.E2E_INSTANCE! },
+			data: { sessions: null },
+		});
+		expect(reset.ok()).toBe(true);
+	},
+});
 
 test.use({
 	extraHTTPHeaders: { "X-Wingman-Instance": process.env.E2E_INSTANCE ?? "" },
@@ -225,7 +242,9 @@ test("Codex replies show workspace screenshots and open local HTML galleries", a
 	for (let pass = 0; pass < 2; pass++) {
 		if (pass) await page.reload();
 		await expect(image).toHaveJSProperty("naturalWidth", width);
-		const src = new URL(await image.evaluate((img) => img.src));
+		const src = new URL(
+			await image.evaluate((img: HTMLImageElement) => img.src),
+		);
 		expect(src.pathname).toBe("/content");
 		expect(src.searchParams.get("path")).toBe(`${folder}/ready screen.png`);
 		expect(src.searchParams.get("instance")).toBe(process.env.E2E_INSTANCE);
@@ -253,6 +272,34 @@ test("Codex replies show workspace screenshots and open local HTML galleries", a
 	await expect(page.getByTitle("Preview of theme-preview.html")).toBeVisible();
 	await expect(viewer).toBeHidden();
 	expect(rawRequests).toEqual([]);
+});
+
+test("temporary screenshots and file links work in live and restored replies", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await input.fill("show the temporary screenshot");
+	await input.press("Enter");
+	const history = page.getByLabel("Chat history");
+	const image = history.getByRole("img", { name: "Sidebar" });
+	const link = history.getByRole("link", { name: "Open full size" });
+	for (let pass = 0; pass < 2; pass++) {
+		if (pass) await page.reload();
+		await expect(image).toHaveJSProperty("naturalWidth", 1);
+		const source = new URL(
+			await image.evaluate((el: HTMLImageElement) => el.src),
+		);
+		expect(source.pathname).toMatch(/^\/api\/v2\/chats\/.*\/image$/);
+		expect(source.searchParams.get("instance")).toBe(process.env.E2E_INSTANCE);
+		expect(source.searchParams.get("src")).toContain("session screenshot.png");
+		for (const target of [image, link]) {
+			await target.click();
+			const viewer = page.locator("[data-image-viewer]");
+			await expect(viewer.locator("img")).toHaveJSProperty("naturalWidth", 1);
+			await page.keyboard.press("Escape");
+			await expect(viewer).toBeHidden();
+		}
+	}
 });
 
 test("Markdown files resolve their own images, source lines and downloads within the workspace", async ({
@@ -882,8 +929,8 @@ test("keeps the active tab visible as the tab strip fills", async ({
 	for (let index = 0; index < 6; index++) {
 		await openNewTerminal(page);
 		await expect(tabs).toHaveCount(initialCount + index + 1);
-		// A new tab appears before the shell is ready. The app deliberately
-		// ignores another launch until the first shell title arrives.
+		// The host supplies the shell title when the terminal is ready.
+		// Until then the workspace ignores a second launch.
 		await expect(tabs.last()).not.toHaveAttribute("title", "Terminal");
 	}
 
@@ -944,7 +991,7 @@ test("the session is always present and workspace tabs close independently", asy
 	await expect(tabs.getByRole("tab")).toHaveCount(1);
 	await file.press("Delete");
 	await expect(tabs).toHaveCount(0);
-	await expect(page.locator("[data-workspace-launcher]")).toBeVisible();
+	await expect(workspacePanel(page)).toBeHidden();
 	await expect(input).toHaveValue("Preserve this draft");
 });
 test("reuses and promotes preview tabs while browsing files", async ({
@@ -1065,6 +1112,62 @@ test("switches a single session from the list while keeping the workspace", asyn
 	await expect(page.locator("[data-session-title]")).toHaveCount(0);
 	await expect(page.getByRole("tab")).toHaveCount(1);
 });
+test("session history follows visits and drafts in this window without adding browser entries", async ({
+	page,
+}) => {
+	await mockSavedSessions(
+		page,
+		["one", "two", "three"].map((id, index) => ({
+			id,
+			title: "Session " + id,
+			updated_at: new Date(2026, 7, 14, 11, 58 - index).toISOString(),
+		})),
+	);
+	const input = await composer(page);
+	const back = page.getByRole("button", { name: "Back to previous session" });
+	const forward = page.getByRole("button", { name: "Forward to next session" });
+	await expect(back).toBeDisabled();
+	await expect(forward).toBeDisabled();
+	const entries = await page.evaluate(() => window.history.length);
+	await input.fill("Unsent at startup");
+	await openSessions(page);
+	for (const id of ["two", "one", "three", "three"]) {
+		await sessionRow(page, id).click();
+		await expectSession(page, id);
+	}
+	await expect(forward).toBeDisabled();
+	await page.getByRole("button", { name: "Hide sessions" }).click();
+	await back.click();
+	await expectSession(page, "one");
+	await back.click();
+	await expectSession(page, "two");
+	await back.click();
+	await expect(input).toHaveValue("Unsent at startup");
+	await expect(back).toBeDisabled();
+	await forward.click();
+	await expectSession(page, "two");
+	await forward.click();
+	await expectSession(page, "one");
+	await expect(forward).toBeEnabled();
+	// A new choice from the hover preview replaces the forward branch.
+	await page.getByRole("button", { name: "Show sessions" }).hover();
+	await expect(page.locator("[data-session-title]")).toHaveText("Session one");
+	await expect(page.locator("[data-session-title]")).toBeVisible();
+	await sessionRow(page, "two").click();
+	await expectSession(page, "two");
+	await expect(forward).toBeDisabled();
+	await expect(sessionsPanel(page)).toBeHidden();
+	await back.click();
+	await expectSession(page, "one");
+	await forward.click();
+	await expectSession(page, "two");
+	expect(await page.evaluate(() => window.history.length)).toBe(entries);
+	await page.reload();
+	await expectSession(page, "two");
+	await expect(back).toBeDisabled();
+	await expect(forward).toBeDisabled();
+});
+
 test("a slow session switch keeps the current chat and a later choice wins", async ({
 	page,
 }) => {
@@ -1112,7 +1215,10 @@ test("a slow session switch keeps the current chat and a later choice wins", asy
 		gate.resolve();
 	}
 	await expectSession(page, "fast");
-	await sessionRow(page, "current").click();
+	const back = page.getByRole("button", { name: "Back to previous session" });
+	await back.click();
+	await expectSession(page, "current");
+	await expect(back).toBeDisabled();
 	await expect(input).toHaveValue("Unsent while switching");
 });
 
@@ -1373,6 +1479,86 @@ test("composer harness switching preserves existing conversations and their draf
 	).toBeVisible();
 });
 
+test("Windows File menu groups session, folder and native window commands", async ({
+	page,
+}) => {
+	await page.addInitScript(() => {
+		Object.defineProperty(window, "shell", { value: { platform: "windows" } });
+		window.addEventListener("shell:command", (event) => {
+			document.documentElement.dataset.command = (event as CustomEvent).detail;
+		});
+	});
+	await page.route("**/app/workspaces/new", (route) =>
+		route.fulfill({ json: { path: workspacePath(".") } }),
+	);
+	await page.route("**/app/window", (route) => route.fulfill({ status: 204 }));
+	await page.route("**/app/folder", (route) =>
+		route.fulfill({ json: { path: "" } }),
+	);
+	const input = await composer(page);
+	await page.evaluate(() => {
+		document.documentElement.dataset.windowChrome = "windows-overlay";
+	});
+	await openSessions(page);
+	const toggle = page.getByRole("button", { name: "File menu" });
+	const menu = page.getByRole("menu", { name: "File", exact: true });
+	const choose = async (name: string) => {
+		await toggle.click();
+		await menu.getByRole("menuitem", { name, exact: true }).click();
+		await expect(menu).toBeHidden();
+	};
+	await input.fill("Keep this draft");
+	await toggle.click();
+	await expect(
+		menu.locator('[role="menuitem"], [role="separator"]'),
+	).toHaveText([
+		"New SessionCtrl+N",
+		"New WindowCtrl+Shift+N",
+		"",
+		"Open Folder…Ctrl+O",
+		"Settings…Ctrl+,",
+		"",
+		"Close WindowCtrl+Shift+W",
+		"Close All",
+	]);
+	await menu.getByRole("menuitem", { name: "New Session" }).click();
+	await expect(input).toHaveValue("");
+	await expect(
+		sessionsPanel(page).getByRole("button", { name: "Keep this draft" }),
+	).toBeVisible();
+	await Promise.all([
+		page.waitForRequest("**/app/window"),
+		choose("New Window"),
+	]);
+	await Promise.all([
+		page.waitForRequest("**/app/folder"),
+		choose("Open Folder…"),
+	]);
+	await choose("Settings…");
+	const settings = page.getByRole("dialog", { name: "Settings" });
+	await expect(settings).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(settings).toBeHidden();
+	const root = page.locator("html");
+	await choose("Close Window");
+	await expect(root).toHaveAttribute("data-command", "close-window");
+	await choose("Close All");
+	await expect(root).toHaveAttribute("data-command", "close-all");
+	await input.fill("Another draft");
+	await input.press("Control+n");
+	await expect(input).toHaveValue("");
+	await Promise.all([
+		page.waitForRequest("**/app/window"),
+		input.press("Control+Shift+n"),
+	]);
+	await Promise.all([
+		page.waitForRequest("**/app/folder"),
+		input.press("Control+o"),
+	]);
+	await input.press("Control+Shift+w");
+	await expect(root).toHaveAttribute("data-command", "close-window");
+});
+
 test.describe("desktop windows", () => {
 	// The window chooses its project and receives its own instance from the host.
 	test.use({ extraHTTPHeaders: {} });
@@ -1513,7 +1699,11 @@ test.describe("desktop windows", () => {
 		await expect(
 			page.getByRole("button", { name: "Browse files in Session files" }),
 		).toBeVisible();
-		await openNewChat(page);
+		await page.evaluate(() => {
+			window.dispatchEvent(
+				new CustomEvent("shell:command", { detail: "new-session" }),
+			);
+		});
 		await expect
 			.poll(() => new URL(page.url()).searchParams.get("project"))
 			.toBe(folders[1]);
@@ -3852,15 +4042,22 @@ test("a session opens a resizable workspace, enters fullscreen, and restores its
 	const choices = workspace.getByRole("group", {
 		name: "Open a workspace view",
 	});
-	await expect(choices.getByRole("button")).toHaveText([
+	const viewOrder = [
+		/^Files/,
 		/^Changes/,
+		/^Terminal/,
 		/^Browser/,
 		/^Computer/,
-		/^Files/,
 		/^Design/,
-		/^Terminal/,
 		/^Background tasks/,
-	]);
+	];
+	await expect(choices.getByRole("button")).toHaveText(viewOrder);
+	await expect(
+		page.getByRole("button", { name: "Enter fullscreen" }),
+	).toHaveCount(0);
+	const menu = await openWorkspaceMenuViews(page);
+	await expect(menu.getByRole("menuitem")).toHaveText(viewOrder);
+	await menu.getByRole("menuitem", { name: "Files", exact: true }).click();
 	await expect
 		.poll(async () => (await workspace.boundingBox())!.width / width)
 		.toBeCloseTo(0.58, 2);
@@ -3905,6 +4102,34 @@ test("a session opens a resizable workspace, enters fullscreen, and restores its
 	await expect
 		.poll(async () => (await workspace.boundingBox())!.width)
 		.toBeCloseTo(resized, 0);
+});
+
+test("closing the last workspace tab returns to the session, including in fullscreen", async ({
+	page,
+}) => {
+	const input = await composer(page);
+	await input.fill("Draft behind the workspace");
+	await openView(page, "Files");
+	await openView(page, "Changes");
+	await page.getByRole("tab", { name: /^Changes/ }).press("Delete");
+	await expect(workspacePanel(page)).toBeVisible();
+	const files = page.getByRole("tab", { name: /^Files/ });
+	await expect(files).toBeVisible();
+	await files.press("Delete");
+	await expect(workspacePanel(page)).toBeHidden();
+	await openView(page, "Files");
+	await page.getByRole("button", { name: "Enter fullscreen" }).click();
+	await expect(input).toBeHidden();
+	await files.press("Delete");
+	await expect(workspacePanel(page)).toBeHidden();
+	await expect(input).toHaveValue("Draft behind the workspace");
+	await openWorkspace(page);
+	await expect(
+		page.getByRole("group", { name: "Open a workspace view" }),
+	).toBeVisible();
+	await expect(page.getByRole("button", { name: /fullscreen/i })).toHaveCount(
+		0,
+	);
 });
 
 test("keeps the open file and the file tree while searching and switching workspace views", async ({
@@ -4189,7 +4414,7 @@ test("runs a coding tool and renders its result", async ({ page }) => {
 	await expect(history.locator("[data-chat-working]")).toHaveCount(0);
 	// Exercise the actual server turn with two model calls and no Desktop
 	// counters. Input uses the final request, output accumulates both calls.
-	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.keyboard.press("ControlOrMeta+,");
 	const settings = page.getByRole("dialog", { name: "Settings" });
 	await settings.getByRole("button", { name: "Usage", exact: true }).click();
 	await expect(settings.getByLabel("Usage source")).toHaveValue("chat");
@@ -4445,6 +4670,58 @@ test("renders an elicitation form and returns the chosen option", async ({
 	).toBeVisible();
 });
 
+test("long question titles wrap once on wide and narrow screens", async ({
+	page,
+}) => {
+	const title =
+		"Should this change apply to the current workspace or to every project on this computer? " +
+		"Existing sessions will keep their folders and unsent messages. " +
+		"workspace".repeat(16);
+	await reviewActive(page, undefined, [
+		{
+			id: "wide-title",
+			kind: "ask",
+			message: "Choose where to apply the change.",
+			fields: [
+				{
+					name: "project",
+					title,
+					description: title,
+					type: "string",
+					enum: ["This workspace", "All projects"],
+				},
+				{ name: "note", title: "Additional answer or note", type: "string" },
+			],
+		},
+	]);
+	const prompt = page.locator("[data-prompt]");
+	const first = prompt.getByRole("heading", { name: /^Should this change/i });
+	await expect(prompt.getByText(title, { exact: true })).toHaveCount(1);
+	const second = prompt.getByRole("heading", {
+		name: /Additional answer or note/i,
+	});
+	for (const width of [1280, 375]) {
+		await page.setViewportSize({ width, height: 800 });
+		await expect(first).toBeVisible();
+		expect(
+			await first.evaluate(
+				(heading) =>
+					heading.scrollHeight <= heading.clientHeight &&
+					heading.scrollWidth <= heading.clientWidth,
+			),
+		).toBe(true);
+		expect(
+			await prompt.evaluate((node) => node.scrollWidth <= node.clientWidth),
+		).toBe(true);
+		const next = prompt.getByRole("button", { name: "Next question" });
+		await expect(next).toBeInViewport();
+		await next.click();
+		await expect(second).toBeInViewport();
+		await prompt.getByRole("button", { name: "Previous question" }).click();
+		await expect(first).toBeInViewport();
+	}
+});
+
 test("elicitation preserves multi-select and Other with object-property field names", async ({
 	page,
 }) => {
@@ -4473,10 +4750,21 @@ test("elicitation preserves multi-select and Other with object-property field na
 	]);
 	const prompt = page.locator("[data-prompt]");
 	await expect(prompt).toBeVisible();
-	await prompt.getByRole("button", { name: /API/ }).click();
-	await prompt.getByPlaceholder("Other…").fill("docs, tests");
-	await prompt.getByRole("button", { name: "Details", exact: true }).click();
-	await prompt.getByPlaceholder("Type your answer…").fill("Custom details");
+	const api = prompt.getByRole("button", { name: /API/ });
+	const custom = prompt.getByPlaceholder("Something else");
+	const details = prompt.getByPlaceholder("Type your answer…");
+	const next = prompt.getByRole("button", { name: "Next", exact: true });
+	await expect(next).toBeDisabled();
+	await api.click();
+	await custom.fill("docs, tests");
+	await next.click();
+	await expect(prompt.getByRole("button", { name: "Submit" })).toBeDisabled();
+	await details.fill("Custom details");
+	await prompt.getByRole("button", { name: "Previous question" }).click();
+	await expect(api).toHaveAttribute("aria-pressed", "true");
+	await expect(custom).toHaveValue("docs, tests");
+	await prompt.getByRole("button", { name: "Next question" }).click();
+	await expect(details).toHaveValue("Custom details");
 	await prompt.getByRole("button", { name: /Submit/ }).click();
 	await expect.poll(() => replies.length).toBe(1);
 	expect(replies[0]).toMatchObject({
@@ -4487,6 +4775,157 @@ test("elicitation preserves multi-select and Other with object-property field na
 			'{"constructor":["API","docs, tests"],"__proto__":"Custom details"}',
 		),
 	});
+});
+
+test("question card shortcuts stay focused and send option IDs and typed values", async ({
+	page,
+}) => {
+	const replies: unknown[] = [];
+	const fixture = await ahpFixture(page);
+	fixture.onCommand = async (body) => {
+		replies.push(body);
+	};
+	const { input } = await reviewActive(page, undefined, [
+		{
+			id: "configuration",
+			kind: "ask",
+			message: "Configure the build",
+			fields: [
+				{
+					name: "target",
+					title: "Target",
+					required: true,
+					strict: true,
+					enum: ["darwin", "win32"],
+					enum_labels: ["Mac", "Windows"],
+					default: "darwin",
+				},
+				{
+					name: "jobs",
+					title: "Parallel jobs",
+					type: "integer",
+					required: true,
+				},
+				{
+					name: "report",
+					title: "Create a report?",
+					type: "boolean",
+					default: false,
+				},
+			],
+		},
+	]);
+	const card = page.locator("[data-prompt]");
+	await expect(card.getByPlaceholder("Something else")).toHaveCount(0);
+	await expect(card.getByRole("button", { name: "Mac" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await input.fill("Draft ");
+	await input.press("b");
+	await expect(input).toHaveValue("Draft b");
+	await page.keyboard.press("Alt+a");
+	await expect(card).toBeFocused();
+	await page.keyboard.press("b");
+	await expect(card.getByText("2 of 3")).toBeVisible();
+	await page.keyboard.press("ArrowLeft");
+	await expect(card.getByRole("button", { name: "Windows" })).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await page.keyboard.press("ArrowRight");
+	const jobs = card.getByRole("spinbutton");
+	await jobs.fill("1.5");
+	await expect(card.getByText("Enter a whole number.")).toBeVisible();
+	await jobs.press("Enter");
+	await expect(jobs).toBeVisible();
+	await jobs.fill("3");
+	await jobs.press("Enter");
+	await expect(card.getByRole("combobox")).toHaveValue("false");
+	expect(replies).toHaveLength(0);
+	await card.getByRole("button", { name: "Submit" }).click();
+	await expect
+		.poll(() => replies)
+		.toMatchObject([
+			{
+				type: "prompt_response",
+				action: "accept",
+				content: { target: "win32", jobs: 3, report: false },
+			},
+		]);
+	await expect(input).toHaveValue("Draft b");
+});
+
+test("question card supports a custom answer without changing the composer", async ({
+	page,
+}) => {
+	const replies: unknown[] = [];
+	const fixture = await ahpFixture(page);
+	fixture.onCommand = async (body) => {
+		replies.push(body);
+	};
+	const { input } = await reviewActive(page, undefined, [
+		{
+			id: "pick-one",
+			kind: "ask",
+			message: "Which platform?",
+			fields: [
+				{
+					name: "platform",
+					description: "Which platform?",
+					enum: ["Mac", "Windows"],
+				},
+			],
+		},
+	]);
+	const card = page.locator("[data-prompt]");
+	await expect(card.getByText("Which platform?")).toHaveCount(1);
+	await input.fill("Keep my draft");
+	await page.keyboard.press("Alt+a");
+	await page.keyboard.press("c");
+	const other = card.getByPlaceholder("Something else");
+	await expect(other).toBeFocused();
+	await other.pressSequentially("Debian");
+	await card.getByRole("button", { name: "Send answer" }).click();
+	await expect
+		.poll(() => replies)
+		.toMatchObject([{ action: "accept", content: { platform: "Debian" } }]);
+	await expect(input).toHaveValue("Keep my draft");
+});
+
+test("dictating an answer appends to the question and waits for explicit submission", async ({
+	page,
+	browserName,
+}) => {
+	test.skip(browserName !== "chromium", "Uses Chromium's synthetic microphone");
+	const replies: unknown[] = [];
+	const fixture = await ahpFixture(page);
+	fixture.onCommand = async (body) => {
+		replies.push(body);
+	};
+	const { input } = await reviewActive(page, undefined, [
+		{
+			id: "voice",
+			kind: "ask",
+			message: "What should I change?",
+			fields: [{ name: "changes", title: "Changes", required: true }],
+		},
+	]);
+	const card = page.locator("[data-prompt]");
+	await input.fill("My draft");
+	const answer = card.getByRole("textbox");
+	await answer.fill("Test");
+	await card.getByRole("button", { name: "Dictate answer" }).click();
+	await expect(card.getByRole("button", { name: "Submit" })).toBeDisabled();
+	await page.waitForTimeout(900);
+	await card.getByRole("button", { name: "Stop dictating answer" }).click();
+	await expect(answer).toHaveValue("Test dictated by voice");
+	await expect(input).toHaveValue("My draft");
+	expect(replies).toHaveLength(0);
+	await card.getByRole("button", { name: "Skip" }).click();
+	await expect
+		.poll(() => replies)
+		.toMatchObject([{ action: "decline", promptId: "voice" }]);
 });
 
 test("cancels an active coding turn", async ({ page, request }) => {
@@ -5402,15 +5841,13 @@ test("previews raster images at their intrinsic size and renders SVG", async ({
 	await page.getByRole("treeitem", { name: /pixel\.png/ }).click();
 	const pixel = page.getByRole("img", { name: "pixel.png" });
 	await expect(pixel).toBeVisible();
-	await expect
-		.poll(() => pixel.evaluate((image) => image.naturalWidth))
-		.toBe(1);
+	await expect(pixel).toHaveJSProperty("naturalWidth", 1);
 	await expect.poll(() => pixel.evaluate((image) => image.clientWidth)).toBe(1);
 
 	await page.getByRole("treeitem", { name: /logo-preview\.svg/ }).click();
 	const svg = page.getByRole("img", { name: "logo-preview.svg" });
 	await expect(svg).toBeVisible();
-	await expect.poll(() => svg.evaluate((image) => image.naturalWidth)).toBe(40);
+	await expect(svg).toHaveJSProperty("naturalWidth", 40);
 	await page.getByTitle("Show source").click();
 	await expect(page.locator("[data-source-view]")).toBeVisible();
 });
@@ -5486,9 +5923,7 @@ test("uses accessible desktop panels and command navigation", async ({
 	await expect(
 		palette.getByText("Open workspace", { exact: true }),
 	).toBeVisible();
-	await expect(
-		palette.getByText("Move file and change lists left", { exact: true }),
-	).toBeVisible();
+	await expect(palette.getByText(/Move file and change lists/)).toHaveCount(0);
 	await expect(
 		palette.getByText(/^New Terminal(?: \(.+\))?$/).first(),
 	).toBeVisible();
@@ -5626,6 +6061,52 @@ test.describe("phone navigation", () => {
 		viewport: { width: 390, height: 700 },
 		hasTouch: true,
 		isMobile: true,
+	});
+
+	test("section options open above the sessions dialog and use phone pickers", async ({
+		settingsPage: page,
+	}) => {
+		await mockSavedSessions(page, [
+			{
+				id: "phone-filter",
+				title: "Phone session",
+				updated_at: new Date().toISOString(),
+			},
+		]);
+		await composer(page);
+		await page
+			.getByRole("button", { name: "Show sessions", exact: true })
+			.tap();
+		const dialog = page.getByRole("dialog", {
+			name: "Sessions",
+			exact: true,
+		});
+		const button = dialog.getByRole("button", {
+			name: "Filter and sort Today",
+		});
+		await expect(button).toHaveCSS("opacity", "1");
+		await button.tap();
+		const menu = page.getByRole("menu", { name: "Filter and sort Today" });
+		await expectFloatingInViewport(page, menu);
+		const picker = menu.getByRole("combobox", { name: "Group by" });
+		// A native menu behind the modal backdrop is present but cannot be tapped.
+		await picker.tap({ trial: true, timeout: 2000 });
+		await picker.selectOption("none");
+		await expect(menu).toBeHidden();
+		await expect(
+			dialog.getByRole("button", { name: "Filter and sort Sessions" }),
+		).toBeVisible();
+		await expect(dialog.getByText("Phone session")).toBeVisible();
+		await expect(
+			dialog.getByRole("button", { name: "Filter sessions" }),
+		).toHaveCount(0);
+		await dialog
+			.getByRole("button", { name: "Filter and sort Sessions" })
+			.tap();
+		await page.getByRole("menuitem", { name: "View archived" }).tap();
+		await expect(dialog.getByText("No archived sessions")).toBeVisible();
+		await dialog.getByRole("button", { name: "Show all sessions" }).tap();
+		await expect(dialog.getByText("Phone session")).toBeVisible();
 	});
 
 	test("opens workspace views with a single way back to the session on phones", async ({
@@ -5985,9 +6466,9 @@ test("recovery: file viewing never loads editor workers", async ({ page }) => {
 	// Network idleness proves preload did not just lag behind the first paint.
 	await page.waitForLoadState("networkidle");
 	expect(runtimes).toHaveLength(0);
-	expect(await page.evaluate(() => typeof window.MonacoEnvironment)).toBe(
-		"undefined",
-	);
+	expect(
+		await page.evaluate(() => typeof Reflect.get(window, "MonacoEnvironment")),
+	).toBe("undefined");
 	await openFiles(page);
 	await page.getByRole("treeitem", { name: /editable\.txt/ }).click();
 	await expect(page.locator("[data-source-view]").first()).toBeVisible();
@@ -6283,6 +6764,44 @@ test.describe("recovery: touch approvals", () => {
 		viewport: { width: 390, height: 700 },
 		hasTouch: true,
 		isMobile: true,
+	});
+	test("question card keeps navigation and the composer visible on a phone", async ({
+		page,
+	}) => {
+		const { input } = await reviewActive(page, undefined, [
+			{
+				id: "touch",
+				kind: "ask",
+				message: "Choose an option",
+				fields: [
+					{
+						name: "choice",
+						title: "What should I work on?",
+						enum: Array.from({ length: 12 }, (_, i) => "Task " + (i + 1)),
+					},
+					{ name: "note", title: "Any other details?" },
+				],
+			},
+		]);
+		const card = page.locator("[data-prompt]");
+		await expect(
+			page.locator("[data-mobile-navigation]").getByRole("status"),
+		).toHaveText("Needs you");
+		await expect(page.locator("[data-chat-working]")).toBeHidden();
+		await expect(
+			card.getByRole("button", { name: "Skip all" }),
+		).toBeInViewport();
+		await expect(input).toBeInViewport();
+		await card.getByRole("button", { name: "Task 12" }).tap();
+		await expect(
+			card.getByRole("heading", { name: "Any other details?" }),
+		).toBeInViewport();
+		await card.getByRole("button", { name: "Previous question" }).tap();
+		await expect(card.getByRole("button", { name: "Task 12" })).toHaveAttribute(
+			"aria-pressed",
+			"true",
+		);
+		await expect(card.getByRole("heading")).toBeInViewport();
 	});
 	test("keep approval targets at least 44 pixels tall", async ({ page }) => {
 		await reviewActive(page, undefined, [
@@ -6742,7 +7261,48 @@ test.describe("session list", () => {
 		return { fixture, dispatched, commands, waiting, finished, old };
 	}
 
-	test("shows what needs the user first and answers an approval in place", async ({
+	test("sidebar shortcuts keep drafts below live sessions and expose row actions", async ({
+		page,
+	}) => {
+		await fleet(page);
+		const panel = sessionsPanel(page);
+		const input = page
+			.getByPlaceholder("Message Wingman…")
+			.filter({ visible: true });
+		await input.fill("An unfinished thought");
+		await panel.getByRole("button", { name: "New session" }).click();
+		await expect(input).toHaveValue("");
+		await expect(panel.getByRole("heading")).toHaveText([
+			/^Needs you\s*1$/,
+			/^Working\s*1$/,
+			"Drafts",
+			"Today",
+			"Older",
+		]);
+		await panel.getByRole("button", { name: "An unfinished thought" }).click();
+		await expect(input).toHaveValue("An unfinished thought");
+		await expect(
+			panel.getByRole("button", { name: "More commands" }),
+		).toHaveCount(0);
+		const search = panel.getByRole("button", { name: "Search sessions" });
+		await search.click();
+		const dialog = page.getByRole("dialog", { name: "Search" });
+		await expect(dialog.getByRole("tab", { name: "Sessions" })).toHaveAttribute(
+			"aria-selected",
+			"true",
+		);
+		await page.keyboard.press("Escape");
+		await expect(search).toBeFocused();
+		const old = sessionRow(page, "fleet-old");
+		await old.hover();
+		await old.getByRole("button", { name: "Actions for Old session" }).click();
+		await expect(
+			page.getByRole("menuitem", { name: "Archive", exact: true }),
+		).toBeVisible();
+		await expect(input).toHaveValue("An unfinished thought");
+	});
+
+	test("status icons keep session rows to one line and approvals stay in the chat", async ({
 		page,
 	}) => {
 		const { commands } = await fleet(page);
@@ -6753,21 +7313,179 @@ test.describe("session list", () => {
 			"Today",
 			"Older",
 		]);
-		await expect(sessionRow(page, "fleet-working")).toContainText(
-			"Run command: go test ./...",
-		);
+		const working = sessionRow(page, "fleet-working");
+		const waiting = sessionRow(page, "fleet-waiting");
+		await expect(working.getByRole("img", { name: "Working" })).toBeVisible();
+		await expect(
+			waiting.getByRole("img", { name: "Needs input" }),
+		).toBeVisible();
+		await expect(panel).not.toContainText("Run command: go test ./...");
+		await expect(panel).not.toContainText("Push to origin?");
+		await expect(waiting.getByRole("button")).toHaveCount(1);
 		const finished = sessionRow(page, "fleet-finished");
 		await expect(finished.getByRole("img", { name: "Unread" })).toBeVisible();
-		await expect(finished).toContainText("+12");
-		await expect(finished).toContainText("−3");
-		const request = panel.locator("[data-session-request]");
-		await expect(request).toContainText("Push to origin?");
-		await request.getByRole("button", { name: "Allow", exact: true }).click();
+		await expect(finished).not.toContainText("+12");
+		await expect(finished).not.toContainText("−3");
+		for (const row of [working, waiting])
+			expect((await row.boundingBox())!.height).toBe(
+				(await finished.boundingBox())!.height,
+			);
+		await waiting.click();
+		await expectSession(page, "fleet-waiting");
+		const approval = page.getByRole("group", { name: /^Approval required/ });
+		await expect(approval).toContainText("Push to origin?");
+		await expect(waiting.getByRole("button")).toHaveCount(1);
+		await approval.getByRole("button", { name: "Allow", exact: true }).click();
 		await expect
 			.poll(() =>
 				commands.find((command) => command.type === "prompt_response"),
 			)
 			.toMatchObject({ action: "accept", promptId: "push" });
+	});
+
+	test("session list settings follow the user to a fresh browser and survive a failed save", async ({
+		settingsPage: page,
+		browser,
+		baseURL,
+	}) => {
+		const openList = async (window: Page) => {
+			const fixture = await ahpFixture(window);
+			for (const [title, minutes, status] of [
+				["Zebra", 1, IDLE],
+				["Alpha", 2, IDLE],
+				["Beta", 3, IDLE | READ],
+				["Older chat", 14 * 24 * 60, IDLE],
+			] as const) {
+				fixture.add("wingman", {
+					id: title.toLowerCase().replace(" ", "-"),
+					title,
+					updated_at: ago(minutes),
+				}).listed = { status };
+			}
+			await composer(window);
+			await openSessions(window);
+			return sessionsPanel(window).locator("[data-session-row]");
+		};
+		const choose = async (window: Page, option: string, value: string) => {
+			await sessionsPanel(window)
+				.getByRole("button", { name: /^Filter and sort / })
+				.first()
+				.click();
+			await window
+				.getByRole("menuitem", { name: new RegExp("^" + option) })
+				.click();
+			await window
+				.getByRole("menuitemradio", { name: value, exact: true })
+				.click();
+		};
+		const rows = await openList(page);
+		await choose(page, "Group by", "None");
+		await expect(sessionsPanel(page).getByRole("heading")).toHaveText([
+			"Sessions",
+		]);
+		await choose(page, "Sort by", "Title");
+		await expect(rows).toHaveText([/^Alpha/, /^Beta/, /^Older chat/, /^Zebra/]);
+		await choose(page, "Last activity", "Last 7 days");
+		await expect(rows).toHaveText([/^Alpha/, /^Beta/, /^Zebra/]);
+		await choose(page, "Show", "Unread");
+		await expect(rows).toHaveText([/^Alpha/, /^Zebra/]);
+		const stored = await page.evaluate(() =>
+			sessionStorage.getItem("wingman.fleetView"),
+		);
+		expect(stored ?? "").not.toMatch(/groupBy|sections|sortBy/);
+
+		const fresh = await browser.newPage({ baseURL });
+		try {
+			const restored = await openList(fresh);
+			await expect(sessionsPanel(fresh).getByRole("heading")).toHaveText([
+				"Sessions",
+			]);
+			await expect(restored).toHaveText([/^Alpha/, /^Zebra/]);
+			await fresh.route("**/api/settings", (route) =>
+				route.request().method() === "PATCH"
+					? route.fulfill({ status: 500, body: "Could not write config" })
+					: route.continue(),
+			);
+			await choose(fresh, "Sort by", "Last updated");
+			await expect(fresh.getByText("Could not save settings")).toBeVisible();
+			await expect(restored).toHaveText([/^Alpha/, /^Zebra/]);
+			await fresh.unroute("**/api/settings");
+			await sessionsPanel(fresh)
+				.getByRole("button", { name: "Filter and sort Sessions" })
+				.click();
+			await fresh.getByRole("menuitem", { name: "Reset to defaults" }).click();
+			await expect(restored).toHaveText([
+				/^Zebra/,
+				/^Alpha/,
+				/^Beta/,
+				/^Older chat/,
+			]);
+			await page.reload();
+			await expect(rows).toHaveText([
+				/^Zebra/,
+				/^Alpha/,
+				/^Beta/,
+				/^Older chat/,
+			]);
+		} finally {
+			await fresh.close();
+		}
+	});
+
+	test("section menus regroup history from the keyboard without moving live work", async ({
+		settingsPage: page,
+	}) => {
+		await fleet(page);
+		const panel = sessionsPanel(page);
+		const button = panel.getByRole("button", {
+			name: "Filter and sort Older",
+		});
+		await button.focus();
+		await expect(button).toHaveCSS("opacity", "1");
+		await button.press("Enter");
+		const branch = page.getByRole("menuitem", { name: /^Group by/ });
+		await expect(branch).toBeFocused();
+		await branch.press("ArrowRight");
+		const choices = page.getByRole("menu", { name: "Group by", exact: true });
+		await expectFloatingInViewport(page, choices);
+		const automatic = choices.getByRole("menuitemradio", {
+			name: "Automatic",
+		});
+		await expect(automatic).toBeFocused();
+		await expect(automatic).toBeChecked();
+		await page.keyboard.press("Escape");
+		await expect(choices).toBeHidden();
+		await expect(branch).toBeFocused();
+		await page.keyboard.press("ArrowRight");
+		await expect(automatic).toBeFocused();
+		await page.keyboard.press("End");
+		await expect(
+			choices.getByRole("menuitemradio", { name: "None" }),
+		).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(panel.getByRole("heading")).toHaveText([
+			/^Needs you/,
+			/^Working/,
+			"Sessions",
+		]);
+		await expect(sessionRow(page, "fleet-old")).toBeVisible();
+		await expect(sessionRow(page, "fleet-finished")).toBeVisible();
+		await page.reload();
+		const options = panel.getByRole("button", {
+			name: "Filter and sort Sessions",
+		});
+		await options.click();
+		await branch.hover();
+		await expect(
+			choices.getByRole("menuitemradio", { name: "None" }),
+		).toBeChecked();
+		await choices.getByRole("menuitemradio", { name: "Agent" }).click();
+		await expect(panel.getByRole("heading")).toHaveText([
+			/^Needs you/,
+			/^Working/,
+			"Wingman",
+		]);
+		await expect(panel.getByRole("img", { name: "Needs input" })).toBeVisible();
 	});
 
 	test("opening an unseen session reads it, and next goes to what waits", async ({
@@ -6875,6 +7593,38 @@ test.describe("session list", () => {
 		expect(started).toBe(true);
 	});
 
+	test("a new list has no archive action until there are archived sessions", async ({
+		page,
+	}) => {
+		await ahpFixture(page);
+		await composer(page);
+		await openSessions(page);
+		const panel = sessionsPanel(page);
+		await expect(panel.getByText("No sessions yet")).toBeVisible();
+		await expect(
+			panel.getByRole("button", { name: "View archived" }),
+		).toHaveCount(0);
+	});
+
+	test("the archive remains reachable when there are no other sessions", async ({
+		page,
+	}) => {
+		const fixture = await ahpFixture(page);
+		fixture.add("wingman", {
+			id: "archived-only",
+			title: "Archived session",
+			updated_at: ago(2),
+		}).listed = { status: IDLE | READ | ARCHIVED };
+		await composer(page);
+		await openSessions(page);
+		const panel = sessionsPanel(page);
+		await expect(panel.getByText("No active sessions")).toBeVisible();
+		await panel.getByRole("button", { name: "View archived" }).click();
+		await expect(sessionRow(page, "archived-only")).toBeVisible();
+		await panel.getByRole("button", { name: "Show all sessions" }).click();
+		await expect(panel.getByText("No active sessions")).toBeVisible();
+	});
+
 	test("archives a session out of the list and filters it back in", async ({
 		page,
 	}) => {
@@ -6898,16 +7648,21 @@ test.describe("session list", () => {
 			changes: { status: IDLE | READ | ARCHIVED },
 		});
 		await expect(sessionRow(page, "fleet-old")).toHaveCount(0);
-		await page.getByRole("button", { name: "Filter sessions" }).click();
-		await page.getByRole("menuitemradio", { name: "Archived" }).click();
+		await expect(
+			page.getByRole("button", { name: "Filter sessions" }),
+		).toHaveCount(0);
+		await sessionsPanel(page)
+			.getByRole("button", { name: "Filter and sort Working" })
+			.click();
+		await page.getByRole("menuitem", { name: "View archived" }).click();
 		await expect(sessionRow(page, "fleet-old")).toBeVisible();
 		await expect(sessionRow(page, "fleet-finished")).toHaveCount(0);
-		// The list follows the chat it opens, with its filter.
+		// Opening a session keeps the archive view.
 		await sessionRow(page, "fleet-old").click();
 		await expectSession(page, "fleet-old");
 		await expect(
 			sessionsPanel(page).getByRole("button", {
-				name: "Clear filter Archived",
+				name: "Show all sessions",
 			}),
 		).toBeVisible();
 	});
@@ -6917,9 +7672,142 @@ test.describe("session list across projects", () => {
 	// Real windows send their own instance; the suite's would name the start folder.
 	test.use({ extraHTTPHeaders: {} });
 	const IDLE = 1,
-		READ = 32;
+		READ = 32,
+		ARCHIVED = 64;
 	const ago = (minutes: number) =>
 		new Date(Date.now() - minutes * 60_000).toISOString();
+
+	test("section menus filter and sort one folder independently across project switches", async ({
+		settingsPage: page,
+	}) => {
+		const fixture = await ahpFixture(page);
+		const main = {
+			uri: pathToFileURL(await realpath(workspacePath("."))).href,
+			displayName: "Desk",
+		};
+		const other = {
+			uri: pathToFileURL(await realpath(process.env.E2E_OTHER_PROJECT!)).href,
+			displayName: "Studio",
+		};
+		fixture.add("wingman", {
+			id: "z",
+			title: "Zebra",
+			updated_at: ago(1),
+		}).listed = { project: main, status: IDLE | READ };
+		fixture.add("wingman", {
+			id: "a",
+			title: "Alpha",
+			updated_at: ago(60 * 24 * 14),
+		}).listed = { project: main, status: IDLE };
+		fixture.add("wingman", {
+			id: "remote",
+			title: "Studio chat",
+			updated_at: ago(60 * 24 * 20),
+		}).listed = { project: other, status: IDLE | READ };
+		fixture.add("wingman", {
+			id: "archive",
+			title: "Archived chat",
+			updated_at: ago(2),
+		}).listed = { project: main, status: IDLE | ARCHIVED };
+		await composer(page);
+		await openSessions(page);
+		const panel = sessionsPanel(page);
+		const desk = panel.getByRole("region", { name: "Desk", exact: true });
+		const rows = desk.locator("[data-session-row]");
+		const filter = desk.getByRole("button", { name: "Filter and sort Desk" });
+		const choose = async (label: string, value: string) => {
+			await filter.click();
+			await page
+				.getByRole("menuitem", { name: new RegExp("^" + label) })
+				.click();
+			await page
+				.getByRole("menuitemradio", { name: value, exact: true })
+				.click();
+			await expect(
+				page.getByRole("menu", { name: "Filter and sort Desk" }),
+			).toBeHidden();
+		};
+		await panel.getByRole("button", { name: /^Studio\b/ }).click();
+		await expect(rows).toHaveText([/^Zebra/, /^Alpha/]);
+		await choose("Sort by", "Title");
+		await expect(rows).toHaveText([/^Alpha/, /^Zebra/]);
+		await choose("Last activity", "Last 7 days");
+		await expect(rows).toHaveText([/^Zebra/]);
+		await choose("Show", "Unread");
+		await expect(desk.getByText("No matches.", { exact: false })).toBeVisible();
+		await expect(sessionRow(page, "remote")).toBeVisible();
+		await desk.getByRole("button", { name: "Clear filters" }).click();
+		await expect(rows).toHaveText([/^Alpha/, /^Zebra/]);
+		await choose("Show", "Unread");
+		await expect(rows).toHaveText([/^Alpha/]);
+		await sessionRow(page, "remote").click();
+		await expectSession(page, "remote");
+		await expect(rows).toHaveText([/^Alpha/]);
+		await filter.click();
+		await page.getByRole("menuitem", { name: "Reset to defaults" }).click();
+		await expect(rows).toHaveText([/^Zebra/, /^Alpha/]);
+		await filter.click();
+		await page.getByRole("menuitem", { name: "View archived" }).click();
+		await expect(rows).toHaveText([/^Archived chat/]);
+		await filter.click();
+		await page.getByRole("menuitem", { name: "View all" }).click();
+		await expect(rows).toHaveText([/^Zebra/, /^Alpha/]);
+		await choose("Group by", "Date");
+		const zebra = sessionRow(page, "z");
+		await expect(zebra).not.toContainText("Desk");
+		await expect(zebra.getByRole("button").first()).toHaveAttribute(
+			"title",
+			/ · Desk$/,
+		);
+		await expect(sessionRow(page, "remote")).not.toContainText(" · Studio");
+	});
+
+	test("session history can retry a project switch, recover an unsent draft and skip a missing folder", async ({
+		page,
+	}) => {
+		const other = await realpath(process.env.E2E_OTHER_PROJECT!);
+		const fixture = await ahpFixture(page);
+		fixture.add("wingman", {
+			id: "away",
+			title: "Another folder",
+			updated_at: ago(1),
+		}).listed = {
+			sessionFolder: true,
+			project: { uri: pathToFileURL(other).href, displayName: "Session files" },
+		};
+		const input = await composer(page);
+		await input.fill("Unsent in the first project");
+		await openSessions(page);
+		await sessionRow(page, "away").click();
+		await expectSession(page, "away");
+		const back = page.getByRole("button", { name: "Back to previous session" });
+		const forward = page.getByRole("button", {
+			name: "Forward to next session",
+		});
+		const failOnce = (status: number) =>
+			page.route(
+				/\/api\/workspace\?project=/,
+				(route) =>
+					route.fulfill({
+						status,
+						body: "Connection interrupted",
+					}),
+				{ times: 1 },
+			);
+		await failOnce(503);
+		await back.click();
+		await expect(page.getByText("Connection interrupted")).toBeVisible();
+		await expectSession(page, "away");
+		await expect(forward).toBeDisabled();
+		await back.click();
+		await expect(input).toHaveValue("Unsent in the first project");
+		await expect(back).toBeDisabled();
+		await failOnce(404);
+		await forward.click();
+		await expect(page.getByText("Its folder no longer exists.")).toBeVisible();
+		await expect(input).toHaveValue("Unsent in the first project");
+		await expect(forward).toBeDisabled();
+	});
 
 	test("a long session list keeps its place and drafts across session folders", async ({
 		page,
@@ -6992,6 +7880,17 @@ test.describe("session list across projects", () => {
 		expect(await next.boundingBox()).toEqual(bounds);
 		await expect(input).toHaveValue("");
 		await input.fill("Only in chat 23");
+		const back = page.getByRole("button", { name: "Back to previous session" });
+		const forward = page.getByRole("button", {
+			name: "Forward to next session",
+		});
+		await back.click();
+		await expectSession(page, "saved-22");
+		await expect(input).toHaveValue("Only in chat 22");
+		await forward.click();
+		await expectSession(page, "saved-23");
+		await expect(input).toHaveValue("Only in chat 23");
+		await expect(forward).toBeDisabled();
 		await first.click();
 		await expect(input).toHaveValue("Only in chat 22");
 		expect(await next.boundingBox()).toEqual(bounds);
@@ -7135,7 +8034,7 @@ test.describe("session list across projects", () => {
 		await expect(sessionRow(page, "fleet-here")).toBeVisible();
 	});
 
-	test("a busy session names its project, and one that cannot open leaves the window here", async ({
+	test("a busy session keeps its project in the tooltip and a failed switch leaves the window here", async ({
 		page,
 	}) => {
 		const fixture = await ahpFixture(page);
@@ -7154,11 +8053,12 @@ test.describe("session list across projects", () => {
 		};
 		await composer(page);
 		await openSessions(page);
-		// What it does shows beside where it does it.
 		const row = sessionRow(page, "fleet-gone");
-		await expect(row).toContainText("Working…");
-		await expect(row.locator("[data-session-origin]")).toHaveText(
-			"removed-project",
+		await expect(row.getByRole("img", { name: "Working" })).toBeVisible();
+		await expect(row).not.toContainText("removed-project");
+		await expect(row.getByRole("button").first()).toHaveAttribute(
+			"title",
+			/ · removed-project$/,
 		);
 		await row.click();
 		await expect(
@@ -7603,7 +8503,7 @@ test("shows Mermaid source without fetching a diagram renderer", async ({
 });
 
 test("hovering Sessions previews the list and clicking pins it", async ({
-	page,
+	settingsPage: page,
 }) => {
 	await mockSavedSessions(
 		page,
@@ -7620,10 +8520,37 @@ test("hovering Sessions previews the list and clicking pins it", async ({
 	await input.fill("A draft");
 	const show = page.getByRole("button", { name: "Show sessions" });
 	const preview = page.locator("[data-sessions-preview]");
+	const idleBackground = await show.evaluate(
+		(button) => getComputedStyle(button).backgroundColor,
+	);
+	const settings = page.getByRole("button", { name: "Settings", exact: true });
+	await expect(settings).toHaveCount(0);
 	const center = page.locator('[data-layout-panel="center"]');
 	const before = await center.boundingBox();
 	await show.hover();
 	await expect(preview).toBeVisible();
+	await expect(settings).toBeVisible();
+	const settingsLeft = (await settings.boundingBox())!.x;
+	const header = page.locator("[data-sessions-toolbar]");
+	const sidebar = preview.locator("[data-sessions-panel]");
+	const sidebarColor = await sidebar.evaluate(
+		(panel) => getComputedStyle(panel).backgroundColor,
+	);
+	await expect(header).toHaveCSS("background-color", sidebarColor);
+	expect((await header.boundingBox())!.width).toBe(
+		(await sidebar.boundingBox())!.width,
+	);
+	await header.hover({
+		position: { x: (await header.boundingBox())!.width - 60, y: 20 },
+	});
+	await page.waitForTimeout(240);
+	await expect(preview).toBeVisible();
+	await expect(preview.getByText("Sessions", { exact: true })).toHaveCount(0);
+	const newSession = sessionsPanel(page).getByRole("button", {
+		name: "New session",
+		exact: true,
+	});
+	const previewTop = (await newSession.boundingBox())!.y;
 	await expect(center).toHaveJSProperty(
 		"clientWidth",
 		Math.round(before!.width),
@@ -7631,6 +8558,17 @@ test("hovering Sessions previews the list and clicking pins it", async ({
 	await expect(input).toBeFocused();
 	await sessionRow(page, "hover-example").hover();
 	await expect(preview).toBeVisible();
+	await expect(show).toHaveCSS("background-color", idleBackground);
+	await preview.getByRole("button", { name: /^Filter and sort / }).click();
+	await page.getByRole("menuitem", { name: /^Group by/ }).hover();
+	const none = page.getByRole("menuitemradio", { name: "None", exact: true });
+	await none.hover();
+	// Menu portals extend past the preview's normal 180 ms leave delay.
+	await page.waitForTimeout(250);
+	await none.click();
+	await expect(
+		preview.getByRole("heading", { name: "Sessions" }),
+	).toBeVisible();
 	await page.screenshot({
 		path: test.info().outputPath("session-preview.png"),
 	});
@@ -7640,6 +8578,9 @@ test("hovering Sessions previews the list and clicking pins it", async ({
 	await expect(preview).toBeVisible();
 	await page.keyboard.press("Escape");
 	await expect(preview).toBeHidden();
+	await page.mouse.move(650, 350);
+	await show.hover();
+	await expect(preview).toBeVisible();
 	await show.click();
 	await expect(
 		page.getByRole("button", { name: "Hide sessions" }),
@@ -7647,7 +8588,152 @@ test("hovering Sessions previews the list and clicking pins it", async ({
 	await page.mouse.move(650, 350);
 	await expect(preview).toBeHidden();
 	await expect(sessionRow(page, "hover-example")).toBeVisible();
+	await expect(page.getByRole("button", { name: "Hide sessions" })).toHaveCSS(
+		"background-color",
+		idleBackground,
+	);
+	expect((await newSession.boundingBox())!.y).toBe(previewTop);
+	expect((await settings.boundingBox())!.x).toBe(settingsLeft);
+	await settings.click();
+	await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+	await page.keyboard.press("Escape");
 	await expect(input).toHaveValue("A draft");
+});
+
+test("Settings stays beside the progress indicator in a narrow Mac sidebar", async ({
+	page,
+}) => {
+	await page.addInitScript(() => {
+		Object.defineProperty(window, "shell", { value: { platform: "macos" } });
+		localStorage.setItem(
+			"wingman.sessions",
+			JSON.stringify({ open: false, width: 200 }),
+		);
+	});
+	await page.route("**/app/workspaces/new", (route) =>
+		route.fulfill({ json: { path: workspacePath(".") } }),
+	);
+	const listing = Promise.withResolvers<void>();
+	await mockResource(page, "resolveSessionConfig", async (route) => {
+		if (route.params._meta?.["wingman.listing"]) await listing.promise;
+		await route.continue();
+	});
+	await composer(page);
+	await page.evaluate(() => {
+		document.documentElement.style.setProperty(
+			"--shell-titlebar-inset-left",
+			"80px",
+		);
+		window.dispatchEvent(
+			new CustomEvent("shell:command", { detail: "settings" }),
+		);
+	});
+	const dialog = page.getByRole("dialog", { name: "Settings" });
+	await expect(dialog).toBeVisible();
+	await page.keyboard.press("Escape");
+	await openSessions(page);
+	const header = page.locator("[data-sessions-toolbar]");
+	const settings = header.getByRole("button", { name: "Settings" });
+	const loader = header.getByRole("status", { name: /Listing sessions/ });
+	let gear;
+	try {
+		await expect(loader).toBeVisible();
+		await expect(header).toHaveCSS("width", "200px");
+		gear = (await settings.boundingBox())!;
+		const next = (await page
+			.getByRole("button", { name: "Forward to next session" })
+			.boundingBox())!;
+		const spinner = (await loader.boundingBox())!;
+		expect(next.x + next.width).toBeLessThanOrEqual(spinner.x);
+		expect(spinner.x + spinner.width).toBeLessThanOrEqual(gear.x);
+		await settings.click();
+		await expect(dialog).toBeVisible();
+	} finally {
+		listing.resolve();
+	}
+	await page.keyboard.press("Escape");
+	await expect(loader).toBeHidden();
+	expect(await settings.boundingBox()).toEqual(gear);
+});
+
+test("session rows share their right margin with a scrollbar", async ({
+	page,
+}) => {
+	await mockSavedSessions(
+		page,
+		Array.from({ length: 18 }, (_, i) => ({
+			id: "balance-" + i,
+			title: "A long title that uses every available pixel " + i,
+			updated_at: new Date(Date.now() - i * 86400000).toISOString(),
+		})),
+	);
+	await composer(page);
+	await openSessions(page);
+	const panel = sessionsPanel(page);
+	const list = panel.locator(".overflow-y-auto");
+	const row = sessionRow(page, "balance-0");
+	await expect(row).toBeVisible();
+	const bounds = (await panel.boundingBox())!;
+	const before = (await row.boundingBox())!;
+	expect(before.x - bounds.x).toBe(8);
+	expect(bounds.x + bounds.width - before.x - before.width).toBe(8);
+	// Simulate the gutter on test runners that only have overlay scrollbars.
+	await list.evaluate((node: HTMLElement) => {
+		if (node.offsetWidth === node.clientWidth) node.style.paddingRight = "8px";
+	});
+	await row.hover();
+	expect(await row.boundingBox()).toEqual(before);
+	expect(
+		await list.evaluate((node) => node.scrollWidth - node.clientWidth),
+	).toBe(0);
+});
+
+test("a narrow window keeps the session title clear of navigation when the sidebar collapses", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1240, height: 840 });
+	await reviewActive(page);
+	await expect(sessionsPanel(page)).toBeVisible();
+	await page.setViewportSize({ width: 390, height: 800 });
+	await expect(sessionsPanel(page)).toBeHidden();
+	const forward = page.getByRole("button", { name: "Forward to next session" });
+	const title = page.locator("[data-session-title]");
+	await expect(title).toBeVisible();
+	const box = (await forward.boundingBox())!;
+	expect(box.x + box.width).toBeLessThanOrEqual((await title.boundingBox())!.x);
+	const width = await page.evaluate(
+		() => JSON.parse(localStorage.getItem("wingman.sessions")!).width,
+	);
+	expect(width).toBeGreaterThanOrEqual(200);
+});
+
+test("pinning a scrolled sidebar keeps the same rows in place", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1120, height: 630 });
+	await mockSavedSessions(
+		page,
+		Array.from({ length: 40 }, (_, i) => ({
+			id: "hover-" + i,
+			title: "Hover chat " + i,
+			updated_at: new Date(2026, 7, 14, 11, 59 - i).toISOString(),
+		})),
+	);
+	await composer(page);
+	const show = page.getByRole("button", { name: "Show sessions" });
+	await show.hover();
+	await sessionsPanel(page)
+		.getByRole("button", { name: /^Show 25 more/ })
+		.click();
+	const row = sessionRow(page, "hover-22");
+	await row.evaluate((node) => node.scrollIntoView({ block: "center" }));
+	const bounds = await row.boundingBox();
+	await show.click();
+	await expect(page.locator("[data-sessions-preview]")).toBeHidden();
+	await expect(row).toBeInViewport();
+	expect(await row.boundingBox()).toEqual(bounds);
+	await page.getByRole("button", { name: "Hide sessions" }).click();
+	await expect(sessionsPanel(page)).toBeHidden();
 });
 
 test("unified search switches types, handles file filters and jumps to a code hit", async ({
@@ -7815,6 +8901,9 @@ test("file view settings apply to code, preserve copied text and survive reloads
 	const button = page.getByRole("button", { name: "File view settings" });
 	await button.click();
 	const menu = page.getByRole("menu", { name: "File view settings" });
+	await expect(
+		menu.getByRole("menuitem", { name: /File tree position/ }),
+	).toHaveCount(0);
 	const wrap = menu.getByRole("menuitemcheckbox", { name: "Word wrap" });
 	await wrap.click();
 	await expect(wrap).toHaveAttribute("aria-checked", "false");

@@ -24,6 +24,7 @@ import { visibleAttachments } from "../../api/chatCommands";
 import type { ChatEntry } from "../../types/session";
 import type { ToolLocation } from "../../types/protocol";
 import { MarkdownContent } from "../MarkdownContent";
+import { MarkdownReply } from "../markdownWorkspace";
 import { ImageViewer } from "../ui/ImageViewer";
 import { looksLikeDiffPath, shouldRenderDiff } from "./diffOutput";
 import { summarizeTools, type ToolBucket, toolBucket } from "./stepSummary";
@@ -99,7 +100,9 @@ export const EntryView = memo(function EntryView({
 			data-entry-id={entry.id}
 			className="chat-prose mb-5 min-w-0 select-text break-words"
 		>
-			<MarkdownContent text={entry.content} streaming={isStreaming} />
+			<MarkdownReply value={entry.id}>
+				<MarkdownContent text={entry.content} streaming={isStreaming} />
+			</MarkdownReply>
 			<EntryImages entry={entry} spaced={!!entry.content} />
 		</div>
 	);

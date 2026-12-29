@@ -34,6 +34,7 @@ export type ServerMessage = {
 		| "diffs_changed"
 		| "git_index_changed"
 		| "workspace_changed"
+		| "settings_changed"
 		| "tasks_changed"
 		| "terminals_changed"
 		| "skills_changed"

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $name = 'Wingman-Lab-Shell-' + [guid]::NewGuid()
 $log = Join-Path $PSScriptRoot "$name.log"
 $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\wingman" -LogonType Interactive -RunLevel Limited
-$pattern = '^TestWindowsSandbox(LaunchesWithNetworkOff|PowerShellStartup|PreservesUserStderrAndExitCode)$'
+$pattern = '^Test(Sandbox(HomeWorkspace|WorkspaceRootBoundaries)|WindowsSandbox(DriveBoundaries|VolumeWrites|HomePolicy|DriveWorkspace|DoesNotRunFromFallbackDirectory|LaunchesWithNetworkOff|PowerShellStartup|PreservesUserStderrAndExitCode))$'
 $argsLine = "/d /c shell.test.exe -test.v -test.timeout 2m -test.run `"$pattern`" > `"$log`" 2>&1"
 $action = New-ScheduledTaskAction -Execute $env:ComSpec -WorkingDirectory $PSScriptRoot -Argument $argsLine
 

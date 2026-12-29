@@ -17,7 +17,7 @@ func TestUserInputFormSchemaAndAnswers(t *testing.T) {
 		{ID: "name", Header: "Name only"},
 		{ID: "done", Question: "Already offers other", IsOther: true, Options: []userInputOption{{Label: userInputOtherOption}}},
 	}
-	schema := userInputSchema(questions)
+	schema := userInputSchema(questions, false)
 	if !reflect.DeepEqual(schema.Required, []string{"color", "color_note", "name", "done"}) {
 		t.Fatalf("required = %v", schema.Required)
 	}

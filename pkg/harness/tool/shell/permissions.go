@@ -54,7 +54,7 @@ func executionOptions(workspace string, args map[string]any, base *Options) (*Op
 				return nil, "", fmt.Errorf("cannot grant a protected configuration directory %q; request explicit escalation", path)
 			}
 			path = canonicalPath(path)
-			if err := validateWritableRoot(path); err != nil {
+			if err := validateWritableRoot(path, false); err != nil {
 				return nil, "", err
 			}
 			if err := sandboxpolicy.CheckWrite(workspace, path); err != nil {
@@ -80,15 +80,6 @@ func executionOptions(workspace string, args map[string]any, base *Options) (*Op
 	opts.Network = opts.Network || network
 	opts.ExtraWritableRoots = append(opts.ExtraWritableRoots, roots...)
 	return opts, mode, nil
-}
-
-func validateWritableRoot(root string) error {
-	home, _ := os.UserHomeDir()
-	sharedTemp := root == canonicalPath(os.TempDir()) || (runtime.GOOS != "windows" && root == canonicalPath("/tmp"))
-	if filepath.Dir(root) == root || (home != "" && pathWithin(root, home)) || sharedTemp {
-		return fmt.Errorf("refusing broad writable root %q; choose a project or dedicated temporary directory", root)
-	}
-	return nil
 }
 
 // approvalScope says how an approval relates to the automatic re-run that

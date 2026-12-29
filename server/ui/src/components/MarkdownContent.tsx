@@ -208,8 +208,11 @@ function MarkdownLink({
 	children,
 	...props
 }: MarkdownComponentProps<"a">) {
-	const { file, open, sessionDirectory } = useMarkdownFile(href ?? "");
-	if (file === null)
+	const { file, open, sessionDirectory, chatImage } = useMarkdownFile(
+		href ?? "",
+	);
+	const [viewing, setViewing] = useState(false);
+	if (file === null && !chatImage)
 		return <span title="File unavailable in this workspace">{children}</span>;
 	const internal = href?.startsWith("#");
 	const url =
@@ -219,32 +222,46 @@ function MarkdownLink({
 				? textPreviewKind(file.path) === "html"
 					? workspaceFilePreviewURL(file.path)
 					: workspaceFileDownloadURL(file.path)
-				: href;
+				: (chatImage ?? href);
 	return (
-		<a
-			{...props}
-			href={url}
-			target={internal ? undefined : "_blank"}
-			rel={internal ? undefined : "noopener noreferrer"}
-			title={props.title ?? file?.path}
-			onClick={
-				file && open
-					? (event) => {
-							event.preventDefault();
-							open(file);
-						}
-					: undefined
-			}
-			className="text-accent hover:text-accent-hover underline decoration-border-strong underline-offset-2"
-		>
-			<InsideLink value>{children}</InsideLink>
-		</a>
+		<>
+			<a
+				{...props}
+				href={url}
+				target={internal ? undefined : "_blank"}
+				rel={internal ? undefined : "noopener noreferrer"}
+				title={props.title ?? file?.path ?? (chatImage ? href : undefined)}
+				onClick={
+					chatImage
+						? (event) => {
+								event.preventDefault();
+								setViewing(true);
+							}
+						: file && open
+							? (event) => {
+									event.preventDefault();
+									open(file);
+								}
+							: undefined
+				}
+				className="text-accent hover:text-accent-hover underline decoration-border-strong underline-offset-2"
+			>
+				<InsideLink value>{children}</InsideLink>
+			</a>
+			{viewing && chatImage && (
+				<ImageViewer
+					src={chatImage}
+					alt={nodeText(children) || "Image"}
+					onClose={() => setViewing(false)}
+				/>
+			)}
+		</>
 	);
 }
 
 function MarkdownImage({ src, alt, ...props }: MarkdownComponentProps<"img">) {
 	const url = typeof src === "string" ? src : "";
-	const { file, sessionDirectory } = useMarkdownFile(url);
+	const { file, sessionDirectory, chatImage } = useMarkdownFile(url);
 	if (file && sessionDirectory)
 		return (
 			<SessionImage
@@ -259,7 +276,11 @@ function MarkdownImage({ src, alt, ...props }: MarkdownComponentProps<"img">) {
 			{...props}
 			alt={alt}
 			source={
-				file === null ? "" : file ? workspaceFileDownloadURL(file.path) : url
+				file === null
+					? (chatImage ?? "")
+					: file
+						? workspaceFileDownloadURL(file.path)
+						: url
 			}
 		/>
 	);

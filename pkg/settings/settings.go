@@ -1,4 +1,4 @@
-// Package settings stores user preferences and desktop launcher state.
+// Package settings stores user choices and desktop launcher state.
 package settings
 
 import (
@@ -15,21 +15,12 @@ import (
 
 const MaxWorkspaces = 3
 
-type WindowSidebarPosition string
-
-const (
-	WindowSidebarPositionLeft  WindowSidebarPosition = "left"
-	WindowSidebarPositionRight WindowSidebarPosition = "right"
-)
-
-func (position WindowSidebarPosition) Valid() bool {
-	return position == WindowSidebarPositionLeft || position == WindowSidebarPositionRight
-}
-
 type Settings struct {
-	TUIDiffPanelHidden    bool                  `json:"tui.diffPanel.hidden,omitempty"`
-	WindowSidebarPosition WindowSidebarPosition `json:"window.sidebar.position"`
-	Workspaces            []string              `json:"workspaces,omitempty"`
+	TUIDiffPanelHidden bool     `json:"tui.diffPanel.hidden,omitempty"`
+	Workspaces         []string `json:"workspaces,omitempty"`
+
+	// Only UI is exposed through /api/settings. All windows share its values.
+	UI map[string]any `json:"ui,omitempty"`
 
 	// ReviewExtraPolicy adds the user's own rules, such as trusted destinations,
 	// to the automatic approval reviewer's policy.
@@ -76,7 +67,7 @@ func Load() (Settings, error) {
 	return load()
 }
 
-// Update serializes launcher read-modify-write operations within the process.
+// Update serializes configuration read-modify-write operations within the process.
 func Update(update func(*Settings)) (Settings, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
@@ -93,9 +84,7 @@ func Update(update func(*Settings)) (Settings, error) {
 }
 
 func load() (Settings, error) {
-	value := Settings{
-		WindowSidebarPosition: WindowSidebarPositionRight,
-	}
+	var value Settings
 	path, err := path()
 	if err != nil {
 		return Settings{}, err
@@ -109,9 +98,6 @@ func load() (Settings, error) {
 	}
 	if err := json.Unmarshal(data, &value); err != nil {
 		return Settings{}, err
-	}
-	if !value.WindowSidebarPosition.Valid() {
-		value.WindowSidebarPosition = WindowSidebarPositionRight
 	}
 	return value, nil
 }

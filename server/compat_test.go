@@ -186,6 +186,18 @@ func TestAHPPendingMessagesPreserveKindsAndLegacySnapshots(test *testing.T) {
 	}
 }
 
+func TestAHPNumericQuestionsKeepTheirType(t *testing.T) {
+	request := promptRequest(&prompt{view: PromptView{Kind: PromptKindAsk, Fields: []tool.ElicitField{
+		{Name: "jobs", Type: "integer"},
+		{Name: "ratio", Type: "number"},
+	}}})
+	for i, kind := range []types.ChatInputQuestionKind{types.ChatInputQuestionKindInteger, types.ChatInputQuestionKindNumber} {
+		if q, ok := request.Questions[i].Value.(*types.ChatInputNumberQuestion); !ok || q.Kind != kind {
+			t.Errorf("question %d = %+v, want %s", i, request.Questions[i], kind)
+		}
+	}
+}
+
 func TestAHPFreeformAnswerReachesItsCompanionField(test *testing.T) {
 	view := PromptView{ID: "ask", Kind: PromptKindAsk, Fields: []tool.ElicitField{
 		{Name: "choice", Enum: []string{"a", "b"}, Strict: true, Default: "b"},

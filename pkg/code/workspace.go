@@ -1101,6 +1101,11 @@ func projectKey(workingDir string) string {
 
 	if vol := filepath.VolumeName(sanitized); vol != "" {
 		sanitized = strings.TrimPrefix(sanitized, vol)
+		// A drive root has no remaining directory name. An empty key would
+		// put every drive's sessions, memory and trust in projects/ itself.
+		if len(vol) == 2 && sanitized == string(filepath.Separator) {
+			return "drive-" + strings.ToLower(vol[:1])
+		}
 	}
 
 	sanitized = strings.TrimPrefix(sanitized, string(filepath.Separator))

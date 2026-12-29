@@ -878,6 +878,9 @@ func promptPart(p *prompt) types.ResponsePart {
 			q.Value = question
 		} else if f.Type == "number" || f.Type == "integer" {
 			question := &types.ChatInputNumberQuestion{Id: f.Name, Title: &f.Title, Message: message, Required: &f.Required, Kind: types.ChatInputQuestionKindNumber}
+			if f.Type == "integer" {
+				question.Kind = types.ChatInputQuestionKindInteger
+			}
 			if value, ok := f.Default.(float64); ok {
 				question.DefaultValue = &value
 			}

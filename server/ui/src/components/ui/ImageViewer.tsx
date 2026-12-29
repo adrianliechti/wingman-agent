@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 // Keep attachments and workspace images in the app, including data URLs
@@ -14,6 +14,7 @@ export function ImageViewer({
 	onClose: () => void;
 }) {
 	const closeRef = useRef<HTMLButtonElement>(null);
+	const [failed, setFailed] = useState<string>();
 	const handleClose = useEffectEvent(onClose);
 
 	useEffect(() => {
@@ -44,11 +45,18 @@ export function ImageViewer({
 				if (event.target === event.currentTarget) onClose();
 			}}
 		>
-			<img
-				src={src}
-				alt={alt}
-				className="block max-h-full max-w-full rounded object-contain shadow-2xl"
-			/>
+			{failed === src ? (
+				<p role="status" className="text-fg">
+					Image unavailable
+				</p>
+			) : (
+				<img
+					src={src}
+					alt={alt}
+					onError={() => setFailed(src)}
+					className="block max-h-full max-w-full rounded object-contain shadow-2xl"
+				/>
+			)}
 			<button
 				ref={closeRef}
 				type="button"

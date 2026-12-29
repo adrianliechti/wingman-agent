@@ -240,6 +240,19 @@ select,
 	max-height: 75%;
 	padding-bottom: 10px;
 }
+.question-card {
+	/* Match the left edge of messages on wide screens. */
+	--question-inset: clamp(0px, 7cqw - 32px, 16px);
+	margin: 6px 0 clamp(12px, 3cqh, 28px) var(--question-inset);
+	width: min(31rem, 100% - var(--question-inset));
+	font-size: var(--chat-size, 15px);
+	line-height: 1.45;
+}
+.question-body {
+	/* Keep the navigation and composer within reach on short screens. */
+	max-height: clamp(88px, 75cqh - 220px, 54cqh);
+	scrollbar-color: var(--color-scrollbar-thumb-hover) transparent;
+}
 [data-session-start] .chat-dock {
 	display: flex;
 	flex: 1;
@@ -384,6 +397,20 @@ select,
 	}
 }
 
+/* Use the 8px thumb track above. WebKit's "thin" reserves 13px on macOS
+   even when the thumb is transparent. */
+@supports selector(::-webkit-scrollbar) {
+	.session-scroll {
+		scrollbar-color: auto;
+		scrollbar-width: auto;
+	}
+}
+/* Subtract any space the scrollbar takes from the section's end margin.
+   With overlay scrollbars the scrollport and the navigation are equally wide. */
+.session-scroll > section {
+	margin-inline: 0.5rem max(0px, 0.5rem + 100% - 100cqw);
+}
+
 /* The primary toolbar doubles as desktop window chrome. Electron and recent
    WebView2 builds understand app-region directly; AppKit uses the equivalent
    native full-size-content window configured by go-shell.
@@ -457,12 +484,31 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 		background-color 120ms ease,
 		color 120ms ease;
 }
+.toolbar-button.session-history {
+	width: 28px;
+}
+/* Leave room for progress and Settings even beside the Mac window controls
+   at the narrowest sidebar width. Keep navigation still on hover. */
+.session-navigation {
+	max-width: max(
+		60px,
+		var(--sessions-panel-width) - var(--window-controls-inset) -
+			var(--window-menu-inset) - 52px
+	);
+}
+.session-navigation .toolbar-button {
+	flex-shrink: 1;
+}
 .toolbar-button:disabled {
 	opacity: 0.35;
 	cursor: default;
 }
+/* Panel toggles use the direction of their chevron to show the open state. */
 .toolbar-button:hover:not(:disabled),
-.toolbar-button[aria-expanded="true"] {
+.toolbar-button:not(.panel-toggle):is(
+		[aria-expanded="true"],
+		[aria-pressed="true"]
+	) {
 	background-color: var(--color-bg-hover);
 	color: var(--color-fg);
 }
@@ -481,10 +527,6 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 [data-compare-file] .toolbar-button {
 	width: 28px;
 	height: 28px;
-}
-.toolbar-button[aria-pressed="true"] {
-	background-color: var(--color-bg-hover);
-	color: var(--color-fg);
 }
 .toolbar-divider {
 	width: 1px;
@@ -888,8 +930,21 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 	}
 }
 @media (pointer: coarse) and (max-width: 1024px) {
-	.chat-composer-textarea {
+	.chat-composer-textarea,
+	.question-card :is(input, select) {
 		font-size: max(16px, var(--chat-size, 15px));
+	}
+	.chat-dock:has(.question-card) {
+		max-height: 85%;
+	}
+	.question-card {
+		margin-bottom: 12px;
+	}
+	.question-body {
+		max-height: clamp(88px, 85cqh - 220px, 60cqh);
+	}
+	.question-card .chat-detail {
+		line-height: 1.35;
 	}
 	[data-chat-composer] button {
 		min-height: 44px;
@@ -911,7 +966,8 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 
 @media (pointer: coarse) {
 	[data-prompt] button,
-	[data-prompt] input {
+	[data-prompt] input,
+	[data-prompt] select {
 		min-height: 44px;
 	}
 	[data-prompt] button {

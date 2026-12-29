@@ -21,17 +21,22 @@ import {
 	draftSettingsKey,
 } from "./state/workspaceContext.ts";
 import { useSessionNavigation } from "./hooks/useSessionNavigation";
+import { sessionHistory, type SessionVisit } from "./state/sessionHistory";
 import { hasComposerContent } from "./state/composerDraft.ts";
 import { canonicalChatURI, draftKey, isDraft } from "./state/sessionStore.ts";
 import {
 	type ChangeProject,
+	hostProject,
 	workspaceClient,
 } from "./state/workspaceClient.ts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AppWindow,
 	Bot,
+	ChevronLeft,
+	ChevronRight,
 	Compass,
+	CopyX,
 	Code2,
 	Eye,
 	FileText,
@@ -53,13 +58,14 @@ import {
 	Menu as MenuIcon,
 	PanelLeftClose,
 	PanelLeftOpen,
+	PanelRightClose,
 	PanelRightOpen,
-	Plus,
 	Search,
 	Settings,
 	ChartNoAxesColumn,
 	Terminal,
 	Wrench,
+	X,
 } from "lucide-react";
 import {
 	Activity,
@@ -85,7 +91,6 @@ import {
 import { LineRequests } from "./components/LineForm";
 import { queryKeys } from "./api/query";
 import { deleteSession, forkSession } from "./api/sessions";
-import { setWindowSidebarPosition } from "./api/settings";
 import { listSchedules, listTasks } from "./api/tasks";
 import {
 	deleteTerminal,
@@ -295,6 +300,11 @@ export default function App({
 		composerDrafts,
 	} = useWorkspace();
 	const [client] = useState(workspaceClient);
+	const project = client.projectURI;
+	const { back, forward } = useSyncExternalStore(
+		sessionHistory.subscribe,
+		sessionHistory.getSnapshot,
+	);
 	const agents = useAgents();
 	const draftStorageError = useSyncExternalStore(
 		composerDrafts.subscribe,
@@ -311,7 +321,11 @@ export default function App({
 				: canonicalChatURI(agentId, sid);
 			return composerDrafts.forSession(key, agentId);
 		}
-		return composerDrafts.openDrafts()[0] ?? draftSession(agentId);
+		return (
+			sessionHistory.draftFor(project) ??
+			composerDrafts.openDrafts()[0] ??
+			draftSession(agentId)
+		);
 	});
 
 	const { connected, sessions, sendChat, act, dismissError, subscribe } =
@@ -323,8 +337,6 @@ export default function App({
 	const fileTree = useRef<FileTreeHandle>(null);
 	const addFiles = useAddFiles();
 	const [fileTools, setFileTools] = useState<HTMLDivElement | null>(null);
-	const sidebarPosition = workspace?.["window.sidebar.position"] ?? "right";
-	const sidebarOnRight = sidebarPosition === "right";
 	const [splitRef, narrowCenter] = useNarrowPanel(660);
 	const [initialWidth] = useState(readWorkspaceWidth);
 	const compact = mobile || narrowCenter;
@@ -350,6 +362,14 @@ export default function App({
 	const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("closed");
 	const activeTab = tabs.find((tab) => tab.id === selectedId) ?? tabs[0];
 	const activeTabId = activeTab?.id ?? "";
+	// Only an explicit Open workspace should show the empty launcher. Tabs
+	// can also disappear asynchronously, e.g. when a terminal exits.
+	if (
+		!activeTab &&
+		(workspaceMode === "split" || workspaceMode === "fullscreen")
+	)
+		setWorkspaceMode("closed");
+	if (activeTab && workspaceMode === "launcher") setWorkspaceMode("split");
 	const activateTabId = (id: string) => {
 		setSelectedId(id);
 		setWorkspaceMode((current) => (current === "closed" ? "split" : current));
@@ -361,8 +381,10 @@ export default function App({
 	const fullscreen = workspaceMode === "fullscreen";
 	const split = workspaceOpen && !fullscreen && !compact;
 	const sessionVisible = !workspaceOpen || split;
-	const showWorkspace = () => setWorkspaceMode("split");
+	const showWorkspace = () =>
+		setWorkspaceMode(activeTab ? "split" : "launcher");
 	const hideWorkspace = () => setWorkspaceMode("closed");
+	const canFullscreen = workspaceOpen && !!activeTab && !compact;
 	const toggleFullscreen = () =>
 		setWorkspaceMode(fullscreen ? "split" : "fullscreen");
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
@@ -402,6 +424,7 @@ export default function App({
 		requestFolderChange,
 		switchProject,
 		switchChat,
+		followHistory,
 	} = useSessionNavigation(changeProject);
 
 	const [choosingFolder, setChoosingFolder] = useState(false);
@@ -786,37 +809,6 @@ export default function App({
 		return true;
 	};
 
-	useEffect(() => {
-		window.dispatchEvent(
-			new CustomEvent("shell:command-state", {
-				detail: { command: "open-folder", enabled: !workspaceSwitching },
-			}),
-		);
-	}, [workspaceSwitching]);
-
-	const handleShellCommand = useEffectEvent((event: Event) => {
-		const command = (event as CustomEvent<unknown>).detail;
-		switch (command) {
-			case "open-folder":
-				changeFolder();
-				break;
-			case "new-window":
-				openNewWindow().catch((error: unknown) =>
-					toast({
-						title: "Window did not open",
-						description: error instanceof Error ? error.message : String(error),
-						tone: "error",
-					}),
-				);
-				break;
-		}
-	});
-	useEffect(() => {
-		const onShellCommand = (event: Event) => handleShellCommand(event);
-		window.addEventListener("shell:command", onShellCommand);
-		return () => window.removeEventListener("shell:command", onShellCommand);
-	}, []);
-
 	const requestCloseTab = async (id: string) => {
 		if (closeRequest) return false;
 		const tab = tabs.find((item) => item.id === id);
@@ -889,6 +881,8 @@ export default function App({
 			workspaceOpen &&
 			event.metaKey &&
 			!event.ctrlKey &&
+			!event.altKey &&
+			!event.shiftKey &&
 			event.key.toLowerCase() === "w"
 		) {
 			event.preventDefault();
@@ -900,40 +894,6 @@ export default function App({
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
 	}, []);
-
-	// Windows owns its app menu in the web title bar, so implement the same
-	// primary-modifier commands that the native macOS File menu dispatches. Use
-	useEffect(() => {
-		const onKey = (event: KeyboardEvent) => {
-			if (window.shell?.platform === "macos") return;
-			const primary = IS_MAC
-				? event.metaKey && !event.ctrlKey
-				: event.ctrlKey && !event.metaKey;
-			if (!primary || event.altKey) return;
-
-			const key = event.key.toLowerCase();
-			let command: "new-window" | "open-folder" | null = null;
-			let enabled = true;
-
-			if (key === "n" && event.shiftKey) {
-				command = "new-window";
-			} else if (key === "o" && !event.shiftKey) {
-				command = "open-folder";
-				enabled = !workspaceSwitching;
-			}
-
-			if (!command) return;
-			event.preventDefault();
-			event.stopPropagation();
-			if (enabled) {
-				window.dispatchEvent(
-					new CustomEvent("shell:command", { detail: command }),
-				);
-			}
-		};
-		window.addEventListener("keydown", onKey, true);
-		return () => window.removeEventListener("keydown", onKey, true);
-	}, [workspaceSwitching]);
 
 	const terminateTerminal = async () => {
 		if (closeRequest?.terminalId) await closeTerminal(closeRequest);
@@ -964,7 +924,13 @@ export default function App({
 		setSession(target);
 		showSession();
 	};
+	const revisit = (visit?: SessionVisit) => {
+		if (!visit) return;
+		preview.close();
+		void followHistory(visit, selectSession);
+	};
 	const handleNewSession = (requestedBackend?: string) => {
+		preview.close();
 		const backend = requestedBackend ?? client.backendOf(sessionId);
 		if (window.shell && workspace?.sessionFolder) {
 			requestFolderChange(null, backend);
@@ -972,6 +938,44 @@ export default function App({
 		}
 		selectSession(draftSession(backend));
 	};
+
+	useEffect(() => {
+		window.dispatchEvent(
+			new CustomEvent("shell:command-state", {
+				detail: { command: "open-folder", enabled: !workspaceSwitching },
+			}),
+		);
+	}, [workspaceSwitching]);
+
+	const handleShellCommand = useEffectEvent((event: Event) => {
+		const command = (event as CustomEvent<unknown>).detail;
+		switch (command) {
+			case "new-session":
+				handleNewSession();
+				break;
+			case "open-folder":
+				changeFolder();
+				break;
+			case "settings":
+				if (!document.querySelector('[aria-modal="true"]')) openSettings();
+				break;
+			case "new-window":
+				openNewWindow().catch((error: unknown) =>
+					toast({
+						title: "Window did not open",
+						description: error instanceof Error ? error.message : String(error),
+						tone: "error",
+					}),
+				);
+				break;
+		}
+	});
+	useEffect(() => {
+		const onShellCommand = (event: Event) => handleShellCommand(event);
+		window.addEventListener("shell:command", onShellCommand);
+		return () => window.removeEventListener("shell:command", onShellCommand);
+	}, []);
+
 	const device = client.scope.device;
 	const handleBackendSelect = (backend: string, on = device?.id ?? "") => {
 		if (on !== (device?.id ?? "")) {
@@ -1024,6 +1028,13 @@ export default function App({
 			setSessionDeleting(false);
 		}
 		const id = sessionDelete.id;
+		sessionHistory.forget(
+			entry?.project ? hostProject(client.scope, entry.project.uri) : project,
+			[
+				id,
+				...(!deletingFork && entry ? entry.forks.map((fork) => fork.id) : []),
+			],
+		);
 		setSessionDelete(null);
 		if (deletingCurrent && window.shell && workspace?.sessionFolder) {
 			// A fork shares the original folder. Disposing the whole session
@@ -1109,6 +1120,7 @@ export default function App({
 					await client.configure(id, settings);
 				// A late response must not take the user away from a newer session.
 				composerDrafts.attach(session, id);
+				sessionHistory.attach(project, session, id);
 				setSession((current) =>
 					current.id === draftID &&
 					!current.sessionId &&
@@ -1148,6 +1160,7 @@ export default function App({
 	}, [session, agentId, connected]);
 	const noticeGone = useEffectEvent(() => {
 		if (sessionDeleting) return;
+		sessionHistory.forget(project, [sessionId]);
 		if (window.shell && workspace?.sessionFolder) {
 			window.location.replace("/");
 			return;
@@ -1305,12 +1318,13 @@ export default function App({
 	// The list's width follows a drag without rendering the app again.
 	const handleSessionsResize = ({ inPixels }: PanelSize) => {
 		const open = inPixels >= 1;
-		// A closed list keeps the width it had.
+		// Resizing the window can report an intermediate width below the
+		// panel minimum just before it collapses. Keep the last usable width.
 		const width = open ? Math.round(inPixels) : sessionsLayoutRef.current.width;
-		if (open)
-			appRef.current?.style.setProperty("--sessions-panel-width", `${width}px`);
+		appRef.current?.style.setProperty("--sessions-panel-width", `${width}px`);
 		setSessionsOpen(open);
-		saveSessionsLayout({ open, width });
+		if (width >= SESSIONS_PANEL_MIN_SIZE && width <= SESSIONS_PANEL_MAX_SIZE)
+			saveSessionsLayout({ open, width });
 	};
 	/** Remembers the list for the next load; a drag reports many sizes. */
 	const saveSessionsLayout = (layout: SessionsLayout) => {
@@ -1330,21 +1344,6 @@ export default function App({
 		setSessionsOpen(open);
 		// A resize has reported the width the panel took.
 		saveSessionsLayout({ open, width: sessionsLayoutRef.current.width });
-	};
-	const toggleSidebarPlacement = async () => {
-		const position = sidebarOnRight ? "left" : "right";
-		try {
-			await setWindowSidebarPosition(position);
-			void queryClient.invalidateQueries({
-				queryKey: queryKeys.workspace,
-			});
-		} catch (error) {
-			toast({
-				title: "Could not move the file or change list",
-				description: String(error),
-				tone: "error",
-			});
-		}
 	};
 	// One Changes tab holds the working tree or a turn's recorded edits.
 	const showNavigator = (
@@ -1373,10 +1372,22 @@ export default function App({
 	const shortcut = (key: string) => (IS_MAC ? "⌃⌥" + key : "Ctrl+Alt+" + key);
 	const workspaceActions: WorkspaceAction[] = [
 		{
+			label: "Files",
+			icon: Folder,
+			shortcut: shortcut("F"),
+			run: () => showNavigator("files"),
+		},
+		{
 			label: "Changes",
 			icon: SquareDiff,
 			shortcut: shortcut("D"),
 			run: () => showNavigator("changes"),
+		},
+		{
+			label: "Terminal",
+			icon: Terminal,
+			shortcut: TERMINAL_SHORTCUT,
+			run: createTerminal,
 		},
 		...(browserOff
 			? []
@@ -1397,12 +1408,6 @@ export default function App({
 					},
 				]
 			: []),
-		{
-			label: "Files",
-			icon: Folder,
-			shortcut: shortcut("F"),
-			run: () => showNavigator("files"),
-		},
 		...(canDesign
 			? [
 					{
@@ -1416,12 +1421,6 @@ export default function App({
 					},
 				]
 			: []),
-		{
-			label: "Terminal",
-			icon: Terminal,
-			shortcut: TERMINAL_SHORTCUT,
-			run: createTerminal,
-		},
 		{ label: "Background tasks", icon: Bot, run: showTasks },
 	];
 	const handleShortcutKey = useEffectEvent((e: KeyboardEvent) => {
@@ -1430,6 +1429,7 @@ export default function App({
 			const key = e.key.toLowerCase();
 			if (
 				key === "," &&
+				!e.defaultPrevented &&
 				!e.shiftKey &&
 				!document.querySelector('[aria-modal="true"]')
 			) {
@@ -1564,11 +1564,15 @@ export default function App({
 		{
 			id: "workspace",
 			label: workspaceOpen ? "Hide workspace" : "Open workspace",
-			icon: <PanelRightOpen size={12} />,
+			icon: workspaceOpen ? (
+				<PanelRightClose size={12} />
+			) : (
+				<PanelRightOpen size={12} />
+			),
 			hint: shortcut("W"),
 			run: workspaceOpen ? hideWorkspace : showWorkspace,
 		},
-		...(workspaceOpen && !compact
+		...(canFullscreen
 			? [
 					{
 						id: "fullscreen",
@@ -1587,18 +1591,6 @@ export default function App({
 			label: "Show background tasks",
 			icon: <Bot size={12} />,
 			run: showTasks,
-		},
-		{
-			id: "window.sidebar.position",
-			label: sidebarOnRight
-				? "Move file and change lists left"
-				: "Move file and change lists right",
-			icon: sidebarOnRight ? (
-				<PanelLeftOpen size={12} className="text-fg-dim shrink-0" />
-			) : (
-				<PanelRightOpen size={12} className="text-fg-dim shrink-0" />
-			),
-			run: () => void toggleSidebarPlacement(),
 		},
 		{
 			id: "show-changes",
@@ -1690,6 +1682,9 @@ export default function App({
 	const hasDraft = useSyncExternalStore(composer.subscribe, () =>
 		hasComposerContent(composer.getSnapshot()),
 	);
+	useLayoutEffect(() => {
+		sessionHistory.visit(project, session, hasDraft);
+	}, [project, session, hasDraft]);
 	const deleteEntry = sessionDelete
 		? listedSession(sessionDelete.id)
 		: undefined;
@@ -2069,12 +2064,10 @@ export default function App({
 					>
 						<WorkspaceBody
 							tab={activeTab}
-							position={sidebarPosition}
 							files={filesPanel}
 							changes={changesPanel}
 							documentActions={documentActions}
 							onSearch={sessionFiles ? undefined : () => setSearchType("Files")}
-							onMove={toggleSidebarPlacement}
 							onBrowse={showNavigator}
 							onCollapseFolders={() => fileTree.current?.collapseAll()}
 						>
@@ -2090,10 +2083,9 @@ export default function App({
 		<button
 			type="button"
 			data-window-interactive
-			className="toolbar-button relative"
+			className="toolbar-button panel-toggle relative"
 			onClick={toggleSessions}
 			onPointerEnter={preview.enter}
-			onPointerLeave={preview.visible ? preview.leave : undefined}
 			aria-expanded={sessionsDocked || preview.visible}
 			aria-pressed={sessionsDocked}
 			aria-busy={(!!opening && !sessionsDocked) || undefined}
@@ -2126,33 +2118,66 @@ export default function App({
 	);
 	const sessionsTitlebar = mobile ? null : (
 		<div
-			data-window-interactive
 			data-titlebar-sessions
-			className={`relative z-20 flex shrink-0 items-center overflow-hidden pl-1 ${sessionsDocked ? "pr-2" : "pr-1"}`}
+			className={`relative z-20 flex ${sessionsDocked ? "shrink-0" : ""}`}
 			style={{
-				width: sessionsDocked
-					? "calc(var(--sessions-panel-width) - var(--window-controls-inset) - var(--window-menu-inset))"
-					: "44px",
+				// The preview can borrow space from the title, never the workspace tabs.
+				width:
+					sessionsDocked || (preview.visible && sessionVisible)
+						? "var(--sessions-panel-width)"
+						: undefined,
 			}}
+			onPointerEnter={preview.visible ? preview.cancel : undefined}
+			onPointerLeave={preview.visible ? preview.leave : undefined}
 		>
-			{sessionsToggle}
-			{sessionsDocked && (
-				<>
-					<div className="min-w-0 flex-1" />
-					<SessionsToolbar onSearch={searchSessions} />
-				</>
+			<div
+				className="window-titlebar-controls-spacer shrink-0"
+				aria-hidden="true"
+			/>
+			<AppMenu canOpenFolder={!workspaceSwitching} />
+			<div
+				data-window-interactive
+				className="session-navigation relative flex shrink-0 items-center px-1"
+			>
+				{sessionsToggle}
+				<button
+					type="button"
+					className="toolbar-button session-history"
+					title="Back to previous session"
+					aria-label="Back to previous session"
+					disabled={!back}
+					onClick={() => revisit(back)}
+				>
+					<ChevronLeft size={17} />
+				</button>
+				<button
+					type="button"
+					className="toolbar-button session-history"
+					title="Forward to next session"
+					aria-label="Forward to next session"
+					disabled={!forward}
+					onClick={() => revisit(forward)}
+				>
+					<ChevronRight size={17} />
+				</button>
+			</div>
+			{(sessionsDocked || preview.visible) && (
+				<div
+					data-sessions-toolbar
+					data-window-interactive
+					className="absolute inset-y-0 left-0 -z-10 flex w-(--sessions-panel-width) items-center justify-end border-r border-border bg-bg-surface pr-1.5"
+				>
+					<SessionsToolbar onSettings={openSettings} />
+				</div>
 			)}
 		</div>
 	);
 	const sessionToolbar = (
-		<div
-			data-titlebar-session
-			className="flex min-w-0 flex-1 items-center gap-1 px-2"
-		>
+		<div data-titlebar-session className="flex flex-1 items-center gap-1 px-2">
 			{sessionTitle ? (
 				<h1
 					data-session-title
-					className="min-w-0 flex-1 truncate px-2 text-sm font-medium text-fg"
+					className="w-0 flex-1 truncate px-2 text-sm font-medium text-fg"
 				>
 					{sessionTitle}
 				</h1>
@@ -2186,17 +2211,7 @@ export default function App({
 						/>
 					</button>
 				)}
-				<button
-					type="button"
-					className="toolbar-button"
-					title={IS_MAC ? "Settings (⌘,)" : "Settings (Ctrl+,)"}
-					aria-label="Settings"
-					aria-haspopup="dialog"
-					onClick={openSettings}
-				>
-					<Settings size={16} />
-				</button>
-				{showNewSession && (
+				{showNewSession && !sessionsDocked && (
 					<button
 						type="button"
 						className="toolbar-button"
@@ -2212,12 +2227,12 @@ export default function App({
 						type="button"
 						aria-controls="workspace"
 						aria-expanded={false}
-						className="toolbar-button"
+						className="toolbar-button panel-toggle"
 						title={"Open workspace · " + shortcut("W")}
 						aria-label="Open workspace"
 						onClick={showWorkspace}
 					>
-						<Plus size={18} />
+						<PanelRightOpen size={17} />
 					</button>
 				)}
 			</div>
@@ -2257,7 +2272,7 @@ export default function App({
 			<WorkspaceControls
 				actions={workspaceActions}
 				fullscreen={fullscreen}
-				onFullscreen={compact ? undefined : toggleFullscreen}
+				onFullscreen={canFullscreen ? toggleFullscreen : undefined}
 				onHide={mobile ? undefined : hideWorkspace}
 			/>
 		</div>
@@ -2289,6 +2304,9 @@ export default function App({
 					preview={preview.visible}
 					currentSessionId={sessionId}
 					opening={opening}
+					onNewSession={() => handleNewSession()}
+					onSearch={searchSessions}
+					onOpenFolder={window.shell ? () => changeFolder() : undefined}
 					onSessionSelect={(id) => {
 						preview.close();
 						openSession(id);
@@ -2344,6 +2362,7 @@ export default function App({
 			<MarkdownWorkspace
 				value={{
 					root: workspace?.path ?? "",
+					chat: sessionFiles ? undefined : sessionId,
 					sessionDirectory,
 					open: ({ path, line, column }) => {
 						// An HTML link in a reply is meant to be viewed. The file
@@ -2399,7 +2418,13 @@ export default function App({
 							selectSession(target);
 						}}
 						connected={connected}
-						running={phase !== "idle"}
+						activity={
+							activeSession?.needsInput
+								? "waiting"
+								: phase !== "idle"
+									? "working"
+									: "idle"
+						}
 						currentSessionId={sessionId}
 						needsInput={needsInput}
 						onSelectBackend={handleBackendSelect}
@@ -2419,18 +2444,6 @@ export default function App({
 						className="window-titlebar relative z-10 flex shrink-0 items-stretch overflow-hidden border-b border-border bg-bg"
 						aria-label="Window toolbar"
 					>
-						{sessionsDocked && (
-							<div
-								aria-hidden
-								className="pointer-events-none absolute inset-y-0 left-0 border-r border-border bg-bg-surface"
-								style={{ width: "var(--sessions-panel-width)" }}
-							/>
-						)}
-						<div
-							className="window-titlebar-controls-spacer shrink-0"
-							aria-hidden="true"
-						/>
-						<AppMenu canOpenFolder={!workspaceSwitching} />
 						{sessionsTitlebar}
 						{sessionVisible && sessionToolbar}
 						{workspaceToolbar}
@@ -2473,14 +2486,10 @@ export default function App({
 						data-sessions-preview
 						onPointerEnter={preview.cancel}
 						onPointerLeave={preview.leave}
-						className="absolute bottom-0 left-0 z-40 flex w-(--sessions-panel-width) max-w-full flex-col overflow-hidden rounded-br-xl bg-bg-surface shadow-2xl"
+						className="absolute bottom-0 left-0 z-40 w-(--sessions-panel-width) max-w-full overflow-hidden rounded-br-xl bg-bg-surface shadow-2xl"
 						style={{ top: "var(--shell-titlebar-height, 48px)" }}
 					>
-						<div className="flex h-10 shrink-0 items-center gap-1 border-r border-border pr-2 pl-4 text-[13px] font-medium">
-							<span className="flex-1">Sessions</span>
-							<SessionsToolbar onSearch={searchSessions} />
-						</div>
-						<div className="min-h-0 flex-1">{sessionsList}</div>
+						{sessionsList}
 					</div>
 				)}
 				{settingsPage !== null && (
@@ -2726,14 +2735,75 @@ function TabContextMenu({
 	);
 }
 
+// Windows renders the File menu in the title bar. AppKit owns the macOS
+// commands and their shortcuts (see app/main.go).
+const fileMenu = [
+	{
+		command: "new-session",
+		label: "New Session",
+		icon: SquarePen,
+		shortcut: "Ctrl+N",
+	},
+	{
+		command: "new-window",
+		label: "New Window",
+		icon: AppWindow,
+		shortcut: "Ctrl+Shift+N",
+	},
+	null,
+	{
+		command: "open-folder",
+		label: "Open Folder…",
+		icon: FolderOpen,
+		shortcut: "Ctrl+O",
+	},
+	{
+		command: "settings",
+		label: "Settings…",
+		icon: Settings,
+		shortcut: "Ctrl+,",
+	},
+	null,
+	{
+		command: "close-window",
+		label: "Close Window",
+		icon: X,
+		shortcut: "Ctrl+Shift+W",
+	},
+	{ command: "close-all", label: "Close All", icon: CopyX, shortcut: "" },
+];
+
 function AppMenu({ canOpenFolder }: { canOpenFolder: boolean }) {
 	const [open, setOpen] = useState(false);
 	const [button, setButton] = useState<HTMLButtonElement | null>(null);
 
 	const run = (command: string) => {
+		if (command === "open-folder" && !canOpenFolder) return;
 		setOpen(false);
 		window.dispatchEvent(new CustomEvent("shell:command", { detail: command }));
 	};
+	const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
+		if (
+			event.defaultPrevented ||
+			event.isComposing ||
+			!event.ctrlKey ||
+			event.metaKey ||
+			event.altKey
+		)
+			return;
+		const shortcut = `Ctrl+${event.shiftKey ? "Shift+" : ""}${event.key.toUpperCase()}`;
+		const item = fileMenu.find((entry) => entry?.shortcut === shortcut);
+		if (!item) return;
+		event.preventDefault();
+		event.stopPropagation();
+		if (!event.repeat) run(item.command);
+	});
+	useEffect(() => {
+		if (window.shell?.platform !== "windows") return;
+		const onKey = (event: KeyboardEvent) => handleShortcut(event);
+		window.addEventListener("keydown", onKey, true);
+		return () => window.removeEventListener("keydown", onKey, true);
+	}, []);
 
 	return (
 		<div className="window-app-menu relative shrink-0 items-center justify-center">
@@ -2758,51 +2828,40 @@ function AppMenu({ canOpenFolder }: { canOpenFolder: boolean }) {
 				label="File"
 				className="z-[140] min-w-[190px] rounded-md border border-border-subtle bg-bg-elevated py-1 text-[12px] shadow-2xl"
 			>
-				<AppMenuItem
-					icon={<AppWindow size={12} />}
-					label="New Window"
-					shortcut="Ctrl+Shift+N"
-					onClick={() => run("new-window")}
-				/>
-				<AppMenuItem
-					icon={<FolderOpen size={12} />}
-					label="Open Folder…"
-					shortcut="Ctrl+O"
-					disabled={!canOpenFolder}
-					onClick={() => run("open-folder")}
-				/>
+				{fileMenu.map((item, index) => {
+					if (!item)
+						return (
+							<div
+								key={index}
+								role="separator"
+								className="my-1 border-t border-border"
+							/>
+						);
+					const { command, label, icon: Icon, shortcut } = item;
+					return (
+						<button
+							key={command}
+							type="button"
+							role="menuitem"
+							disabled={command === "open-folder" && !canOpenFolder}
+							className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-fg-muted transition-colors enabled:hover:bg-bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-40"
+							onClick={() => run(command)}
+						>
+							<Icon size={13} className="shrink-0 text-fg-dim" />
+							<span className="min-w-0 flex-1">{label}</span>
+							{shortcut && (
+								<span
+									aria-hidden="true"
+									className="ml-4 text-[10px] text-fg-dim"
+								>
+									{shortcut}
+								</span>
+							)}
+						</button>
+					);
+				})}
 			</FloatingMenu>
 		</div>
-	);
-}
-
-function AppMenuItem({
-	icon,
-	label,
-	shortcut,
-	disabled,
-	onClick,
-}: {
-	icon: ReactNode;
-	label: string;
-	shortcut: string;
-	disabled?: boolean;
-	onClick: () => void;
-}) {
-	return (
-		<button
-			type="button"
-			role="menuitem"
-			disabled={disabled}
-			className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-fg-muted transition-colors enabled:hover:bg-bg-hover enabled:hover:text-fg disabled:cursor-default disabled:opacity-40"
-			onClick={onClick}
-		>
-			<span className="flex w-3.5 shrink-0 items-center justify-center text-fg-dim">
-				{icon}
-			</span>
-			<span className="min-w-0 flex-1">{label}</span>
-			<span className="ml-4 text-[10px] text-fg-dim">{shortcut}</span>
-		</button>
 	);
 }
 

@@ -14,13 +14,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/feature"
-	"github.com/adrianliechti/wingman-agent/pkg/settings"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	"github.com/go-chi/chi/v5"
@@ -62,11 +60,9 @@ type Server struct {
 	mux             chi.Router
 	handler         http.Handler
 	preview         *filePreviewServer
-	settingsMu      sync.Mutex
-	sidebarPosition atomic.Value
 
 	host    *Host    // of a front, which serves the windows of any project
-	front   *Server  // the server whose host and preferences a window server shares
+	front   *Server  // the server whose host and devices a window server shares
 	devices *devices // the user's other computers, whose projects windows can show
 }
 
@@ -107,19 +103,11 @@ func New(ctx context.Context, workDir string, opts *ServerOptions) (*Server, err
 
 // startWeb adds what only the web UI uses; a host's projects go without it.
 func (s *Server) startWeb(opts *ServerOptions) (err error) {
-	s.loadPreferences()
 	if err := s.startWindow(); err != nil {
 		return err
 	}
 	s.handler = LocalHostOnly(http.NewCrossOriginProtection().Handler(http.HandlerFunc(s.routeWindow)))
 	return nil
-}
-
-func (s *Server) loadPreferences() {
-	s.sidebarPosition.Store(settings.WindowSidebarPositionRight)
-	if userSettings, err := settings.Load(); err == nil {
-		s.sidebarPosition.Store(userSettings.WindowSidebarPosition)
-	}
 }
 
 // startWindow starts what a browser window of the server's project uses.
@@ -295,7 +283,8 @@ func (s *Server) registerRoutes(r chi.Router) {
 
 		s.registerSessionRoutes(r)
 
-		r.Post("/settings/window.sidebar.position", s.handleWindowSidebarSettings)
+		r.Get("/settings", s.handleSettings)
+		r.Patch("/settings", s.handleSettings)
 		r.Get("/usage", ServeDesktopUsage)
 		r.Get("/workspace/skills", s.handleSkills)
 		r.Route("/workspace/mcp", func(r chi.Router) {
@@ -357,43 +346,41 @@ func UIHandler() http.Handler {
 
 type workspaceResponse struct {
 	WorkspaceScope
-	Namespace             string                         `json:"namespace"` // of the project's channels
-	Protocol              int                            `json:"protocol"`
-	Host                  string                         `json:"host"`      // the host process the window connects to
-	Directory             string                         `json:"directory"` // the project's file URI, where its sessions work
-	ProjectURI            string                         `json:"project"`   // the project's URI as saved sessions name it, with its links resolved
-	Name                  string                         `json:"name"`
-	Path                  string                         `json:"path"`
-	Shells                []terminal.Shell               `json:"shells"`
-	WindowSidebarPosition settings.WindowSidebarPosition `json:"window.sidebar.position"`
-	Platform              string                         `json:"platform"`
-	SessionFolder         bool                           `json:"sessionFolder,omitempty"`   // the working directory follows the session
-	Computer              bool                           `json:"computer,omitempty"`        // the host can share a window or display
-	Relay                 bool                           `json:"relay,omitempty"`           // this computer can join the user's other devices
-	Browser               bool                           `json:"browser"`                   // chats can open a browser tab
-	BrowserViewOnly       bool                           `json:"browserViewOnly,omitempty"` // agents read the tab but do not control it
-	DesignPreview         bool                           `json:"designPreview,omitempty"`   // the preview server can load a canvas-supplied document
+	Namespace       string           `json:"namespace"` // of the project's channels
+	Protocol        int              `json:"protocol"`
+	Host            string           `json:"host"`      // the host process the window connects to
+	Directory       string           `json:"directory"` // the project's file URI, where its sessions work
+	ProjectURI      string           `json:"project"`   // the project's URI as saved sessions name it, with its links resolved
+	Name            string           `json:"name"`
+	Path            string           `json:"path"`
+	Shells          []terminal.Shell `json:"shells"`
+	Platform        string           `json:"platform"`
+	SessionFolder   bool             `json:"sessionFolder,omitempty"`   // the working directory follows the session
+	Computer        bool             `json:"computer,omitempty"`        // the host can share a window or display
+	Relay           bool             `json:"relay,omitempty"`           // this computer can join the user's other devices
+	Browser         bool             `json:"browser"`                   // chats can open a browser tab
+	BrowserViewOnly bool             `json:"browserViewOnly,omitempty"` // agents read the tab but do not control it
+	DesignPreview   bool             `json:"designPreview,omitempty"`   // the preview server can load a canvas-supplied document
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	ws := s.Project.workspace
 	info := workspaceResponse{
-		WorkspaceScope:        s.Project.scope,
-		Namespace:             s.Project.namespace,
-		Protocol:              2,
-		Directory:             s.Project.directoryURI(),
-		ProjectURI:            projectInfo(s.Project.dir).Uri,
-		Name:                  projectName(ws.RootPath),
-		Path:                  ws.RootPath,
-		Shells:                append([]terminal.Shell{}, terminal.Shells()...),
-		WindowSidebarPosition: s.windowSidebarPosition(),
-		Platform:              runtime.GOOS,
-		SessionFolder:         s.Project.sessionFolder != nil,
-		Computer:              s.sharesComputer(),
-		Relay:                 s.preferences().devices != nil && !feature.Disabled(feature.Relay),
-		Browser:               !feature.Disabled(feature.Browser),
-		BrowserViewOnly:       !feature.BrowserInput(),
-		DesignPreview:         s.preview != nil,
+		WorkspaceScope:  s.Project.scope,
+		Namespace:       s.Project.namespace,
+		Protocol:        2,
+		Directory:       s.Project.directoryURI(),
+		ProjectURI:      projectInfo(s.Project.dir).Uri,
+		Name:            projectName(ws.RootPath),
+		Path:            ws.RootPath,
+		Shells:          append([]terminal.Shell{}, terminal.Shells()...),
+		Platform:        runtime.GOOS,
+		SessionFolder:   s.Project.sessionFolder != nil,
+		Computer:        s.sharesComputer(),
+		Relay:           s.frontServer().devices != nil && !feature.Disabled(feature.Relay),
+		Browser:         !feature.Disabled(feature.Browser),
+		BrowserViewOnly: !feature.BrowserInput(),
+		DesignPreview:   s.preview != nil,
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id
@@ -401,18 +388,10 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, info)
 }
 
-// preferences is the server that holds the browser preferences all windows share.
-func (s *Server) preferences() *Server {
+// frontServer owns the host and device connections all windows share.
+func (s *Server) frontServer() *Server {
 	if s.front != nil {
 		return s.front
 	}
 	return s
-}
-
-func (s *Server) windowSidebarPosition() settings.WindowSidebarPosition {
-	position, ok := s.preferences().sidebarPosition.Load().(settings.WindowSidebarPosition)
-	if !ok || !position.Valid() {
-		return settings.WindowSidebarPositionRight
-	}
-	return position
 }

@@ -15,9 +15,14 @@ wingman --agent codex --continue
 
 In the browser, select a conversation in the list on the left. If the list is
 hidden, hover over **Show sessions** to preview it or click to keep it open.
-Each window shows one session at a time. Switching
-sessions in the same project keeps your workspace tabs open. You can drag the
-list's edge to resize it. The window remembers its width and whether it was open.
+Drag the list's edge to resize it. The window remembers its width and whether
+it was open.
+
+Use **‹** and **›** beside the sidebar button to go back and forward through
+sessions and drafts you opened in this window. The arrows follow your visits
+across projects, independent of the list's sort order. Switching sessions in
+the same project keeps your workspace tabs open. Reloading clears this visit
+history.
 
 The list holds sessions from every agent, including
 those made in an agent's own CLI: opening the list starts each installed agent
@@ -32,19 +37,38 @@ exists is not listed, since it could not be opened. Deleting, archiving or
 marking a session does not open it. An agent
 you have not logged in to says how to log in, such as Copilot's `copilot login`.
 
-- **Needs you** comes first: sessions that wait for an approval or an answer.
-  An approval can be allowed or denied right in the list; a question opens its
-  session.
-- **Working** lists the sessions that run a turn, with what each does now, such
-  as the command it runs. A session of another project names that project
-  beside it, so an approval is given knowing where it applies.
-- The rest follow by day. A blue dot marks a session that finished or failed
-  since you last looked at it, and `+12 −3` shows the lines its turns changed.
-  A session at rest takes one line, with its agent's icon when you use several.
+- **Needs you** comes first. A question mark identifies chats waiting for an
+  approval or an answer. Open the chat to review the request and respond.
+- **Working** lists running sessions with a spinner.
+- **Drafts** keeps unsent messages you can return to.
+- The rest follow by day or folder by default. A blue dot marks a session
+  that finished or failed since you last looked at it. Hover over a session
+  title to see its project when it has one.
 
-A group shows its eight latest sessions; **Show more** lists the rest, and the
-session you have open always shows. Headings stay in view while you scroll
-through their group.
+Hover over a section heading or focus it with the keyboard to reveal the
+filter button. On phones the button is always visible.
+
+- **Group by** organizes the whole history by **Folder**, **Date** or
+  **Agent**. Choose **None** for one list. **Automatic** uses dates for one
+  folder and folders for multiple projects. Live work and drafts stay at
+  the top.
+- **Sort by**, **Last activity** and **Show** affect just that section.
+  For example, you can sort one folder by title and show only unread sessions
+  in another. Use **Show › With changes** to find sessions with file edits.
+  **Reset to defaults** restores the section's original order
+  and clears its filters.
+- **View archived** switches the list to archived sessions. **View all**
+  returns to the regular list. If every session is archived, **View archived**
+  appears in the empty list.
+
+Wingman saves grouping, sorting and section filters on this computer.
+They follow you across windows and restarts, including when you open a
+project on another computer. The archive view and expanded sections stay
+with each window.
+
+Each history section shows its first eight matches and the open session
+if it matches. **Show more** lists the rest. Headings stay in view while
+you scroll through their sections.
 
 When you select a session, the current chat stays visible until the next one
 is ready. If it takes a moment, a spinner appears beside the session you
@@ -53,34 +77,44 @@ picked. Choosing another session cancels the pending switch.
 `wingman server` shows the folder it started in: its list holds that folder's
 sessions and its window opens no other folder. The desktop app shows every
 project. Its list holds the sessions of all of them, in any folder on any
-drive. With more than one, the rest
-group by project: the window's own first, open, and the others closed, with
-a folder icon, which appears on its heading, to show that project in the window.
+drive. In folder view the window's project appears first and starts expanded.
+Use **+** on its heading to start another session there. Other projects start
+collapsed. Use the folder icon on a heading to open that project in the window.
 The eight projects used last are listed; **Show more projects** lists the
 others, and a search looks through all of them. Opening a session of another
-project moves the window there, with its files, changes and terminals; the
-agents of both projects keep running, and approvals in the list work for any
-project. The list keeps its filter, expanded groups and scroll position
-through the move. The project you left stays open in it. If a folder is gone,
-the window stays where it is and tells you why.
+project moves the window there, with its files, changes and terminals. Agents
+in both projects keep running. The list keeps its grouping, filters, sorting,
+expanded sections and scroll position. If a folder is gone, the window stays
+where it is and tells you why.
 
-Choose **Search** in the session list to search titles, projects and agents.
-The **Sessions** tab includes forks and can find archived conversations.
-Use **All** to search sessions, files, code and actions together.
+At the top of the desktop sidebar, **New** starts a session and **Search**
+finds titles, projects and agents. The **Sessions** tab includes forks and
+can find archived conversations. Use **All** to search sessions, files, code
+and actions together, or **Actions** for commands. Right-click any session for
+its actions. Sessions that need your input keep just the question mark. Other
+rows also show an **…** button on hover or keyboard focus.
 
-A window shows one project at a time, named in its address; **Open Folder**
-moves it to any folder.
+Questions appear above the message box. Choose a lettered answer or type
+your own under **Something else** when available. A single choice answers
+immediately if there's only one question. For a set of questions, use the
+arrows to review answers before you select **Submit**. **Skip all** declines
+the whole set. Press `Alt+A` to focus the card, then use the letters to
+choose an answer or the arrow keys to move between questions.
 
-All desktop app windows share one Wingman that runs in the background, so a
-session started in one window shows up in the lists of all, and closing a
-window stops no agent. Once the last window is closed, Wingman lets running
-turns and commands finish and stops a minute later.
+Use **File › New Session** (`⌘N`, `Ctrl+N` on Windows) to start a chat in this
+window. **New Window** (`⇧⌘N`, `Ctrl+Shift+N`) starts a chat in another window.
+Each window shows one project at a time. **Open Folder…** (`⌘O`, `Ctrl+O`)
+changes that window’s project.
 
-Each desktop window starts in a new session, including windows opened
-with **File › New Window** (`⇧⌘N`, `Ctrl+Shift+N` on Windows). Before sending
-your first message, choose **Open a folder** below the composer to browse or
-pick a recent folder. Once the chat is underway, the folder button opens its
-files. Use the session list to return to another chat.
+**Close Window** (`⇧⌘W`, `Ctrl+Shift+W`) closes the current window. **Close All**
+(`⌥⌘W` on macOS) closes all Wingman windows. The windows share a background
+process, so a session started in one appears in all of them. After the last
+window closes, Wingman lets running turns and commands finish and stops a
+minute later.
+
+Before sending your first message, choose **Open a folder** below the composer
+to browse or pick a recent folder. Once the chat is underway, the folder
+button opens its files. Use the session list to return to another chat.
 
 If you skip the folder picker, Wingman saves your files with the session in
 its own directory under `~/.wingman/chats` (or `$WINGMAN_HOME/chats`). Reopen
@@ -92,9 +126,9 @@ Deleting the session removes its private folder when no other session uses it.
 Wingman leaves folders you opened yourself untouched.
 
 Right-click a session to mark it read or unread, archive it, fork it or delete
-it. Archived sessions leave the list until they need you again; the filter
-button shows them, or only one agent's sessions. Opening a session marks it
-read for every browser and for VS Code.
+it. Archived sessions leave the regular list until they need you again.
+To find them, choose **View archived** from a section menu. Opening a session
+marks it read for every browser and for VS Code.
 
 The list's button and the page title count the sessions that need you. Press
 `Ctrl+Alt+N` (`⌃⌥N` on macOS), or search for **Go to next session that needs
@@ -230,8 +264,8 @@ actions.
 
 Wingman also asks you when the reviewer fails, and for trust prompts such as
 running hooks from a cloned repository. Answer the prompt shown for the
-relevant session. In the browser, `Alt+A`
-focuses a prompt; `Y` or `N` then allows or declines that action. An approval
+relevant session. In the browser, press `Alt+A` to focus the approval,
+then `Y` or `N` to allow or decline that action. An approval
 does not disable later reviews. Each risky command, scheduled script execution,
 or permission expansion is evaluated against the current authorization.
 Saving a schedule does not cache the verdict. After leaving Unattended mode,
@@ -262,6 +296,13 @@ change. The command runs after the edits as a shell command of its own, with
 the same approval, sandbox, and hooks, and the turn review records it as a
 validation command. The edits stay applied when the command fails. Subagents
 keep the plain `edit`.
+
+You can start Wingman in your home directory or at the root of a Windows
+drive such as `D:\`. This makes ordinary files there writable by sandboxed
+commands. Open a project folder for a narrower write boundary. Commands
+cannot request your home directory or a whole drive as an extra write grant.
+The Unix filesystem root and Windows network share roots remain unavailable
+as workspaces.
 
 - Commands can read your files, including credentials such as `~/.ssh` and
   `~/.aws`, and keep authentication environment variables such as GitHub and
@@ -341,12 +382,19 @@ does not provision sandbox users or require elevation.
   capabilities before launching. Unsupported hosts fail without an ACL fallback.
 - Windows supplies private temporary storage for each environment and sets its
   `TEMP` and `TMP`. The host's shared temporary directory is not writable.
+- In a home workspace, `AppData` stays read-only. At a drive root, Wingman
+  checks the drive's immediate children before each command and grants writes
+  to ordinary files and folders you can write. It skips links, Windows system
+  and application directories, and the directory containing user profiles.
+  If Windows hides the drive from the sandbox, the command stops before
+  running in a different directory.
 - Existing protected editor and agent paths are read-only. Paths that do not
   exist when the command starts are not covered.
 - Existing files with multiple hardlinks beneath writable roots are denied
   conservatively, because another link may point outside the workspace or to a
-  credential file. Wingman checks writable trees before each launch; large
-  workspaces can take longer to start.
+  credential file. Wingman checks writable trees before each launch, so large
+  workspaces can take longer to start. In home and drive workspaces, entries
+  that cannot be checked are blocked.
 - Network access is blocked through native policy unless explicitly enabled.
 - The command and all its descendants are stopped before policy is released.
   Killing the helper also kills the process tree through a kill-on-close job.
@@ -354,7 +402,6 @@ does not provision sandbox users or require elevation.
   A command that explicitly changes the workspace ACL can persist that change;
   native policy continues to block protected-path and outside writes. The
   sandbox itself performs no ACL or label changes.
-- The workspace cannot be a drive root, share root, or your home directory.
 
 Switching to PSEC does not undo ACLs or labels applied by earlier Wingman
 versions. Those versions did not retain original descriptors, so exact automatic

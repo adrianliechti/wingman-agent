@@ -82,7 +82,7 @@ func (e *CredentialError) Error() string {
 // spellings that only the filesystem considers equal, and hard links to a
 // credential file.
 func (s credentialStore) matches(path string, info os.FileInfo) bool {
-	return samePath(s.path, path) || (info != nil && s.info != nil && os.SameFile(s.info, info))
+	return SamePath(s.path, path) || (info != nil && s.info != nil && os.SameFile(s.info, info))
 }
 
 // CredentialGuard checks paths against one snapshot of the credential stores.
@@ -122,7 +122,7 @@ func NewCredentialGuard(workspace string) CredentialGuard {
 		return guard
 	}
 	for i, store := range guard.stores {
-		if !spelledWithin(store.name, spelled) && !spelledWithin(store.path, spelled) {
+		if !SpelledWithin(store.name, spelled) && !SpelledWithin(store.path, spelled) {
 			continue
 		}
 		own := credentialStore{path: Canonical(spelled)}
@@ -182,8 +182,8 @@ func (g CredentialGuard) CheckOpened(file *os.File, info os.FileInfo) error {
 		if store.matches(path, info) {
 			return &CredentialError{Path: file.Name(), Store: store.path}
 		}
-		if spelledWithin(store.path, path) {
-			if g.workspace != nil && spelledWithin(store.path, g.workspace.path) && spelledWithin(g.workspace.path, path) {
+		if SpelledWithin(store.path, path) {
+			if g.workspace != nil && SpelledWithin(store.path, g.workspace.path) && SpelledWithin(g.workspace.path, path) {
 				continue
 			}
 			return &CredentialError{Path: file.Name(), Store: store.path}
@@ -209,7 +209,7 @@ func (g CredentialGuard) Hides(path string, info func() (os.FileInfo, error)) bo
 		if !strings.EqualFold(name, filepath.Base(store.path)) {
 			continue
 		}
-		if samePath(store.path, path) {
+		if SamePath(store.path, path) {
 			return true
 		}
 		if info == nil || store.info == nil {
@@ -228,8 +228,9 @@ func CheckRead(workspace, path string) error {
 	return NewCredentialGuard(workspace).Check(path)
 }
 
-// spelledWithin compares the paths as written, without resolving links.
-func spelledWithin(root, path string) bool {
+// SpelledWithin compares path names without following links. For exclusions,
+// fold case on platforms that commonly use case-insensitive filesystems.
+func SpelledWithin(root, path string) bool {
 	root, path = filepath.Clean(root), filepath.Clean(path)
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		root, path = strings.ToLower(root), strings.ToLower(path)
@@ -238,7 +239,8 @@ func spelledWithin(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func samePath(a, b string) bool {
+// SamePath compares two path names with the same case rules as SpelledWithin.
+func SamePath(a, b string) bool {
 	a, b = filepath.Clean(a), filepath.Clean(b)
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		return strings.EqualFold(a, b)
