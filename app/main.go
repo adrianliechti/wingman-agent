@@ -104,6 +104,8 @@ func newApp() *App {
 	mux := http.NewServeMux()
 	mux.Handle("/app/", http.NotFoundHandler())
 	mux.HandleFunc("GET /app/browser/{chat}", a.handleBrowser)
+	mux.Handle("GET /app/terminal", a.terminalViews())
+	mux.Handle("GET /app/terminal/pane.js", a.terminalViews())
 	mux.HandleFunc("GET /app/usage", server.ServeDesktopUsage)
 	mux.HandleFunc("GET /app/workspaces", a.handleWorkspaces)
 	mux.HandleFunc("POST /app/workspaces/remove", a.handleRemoveWorkspace)

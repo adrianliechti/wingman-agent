@@ -180,6 +180,12 @@ conversation. Choose **Files**, **Changes**, **Terminal**, **Browser** or
 **Background tasks**. The macOS app also has [Computer](#computer-use). The
 **+** beside the tabs opens another view. Each terminal opens in its own tab.
 
+In a terminal, double-click selects a word and triple-click a line; hold Alt
+to select a block. Right-click to copy, paste, find or clear. Use
+`Ctrl+Shift+C` and `Ctrl+Shift+V` (`⌘C` and `⌘V` on macOS, also `Ctrl+V` on
+Windows) for the clipboard and `⌘F` on macOS to find text in the scrollback.
+Terminals show pictures of the kitty protocol, sixel and Powerline symbols.
+
 Drag the divider to resize the split, or choose **Enter fullscreen** to hide
 the conversation. **Hide workspace** keeps the tabs open. On phones, use
 **Back to session** to return to the conversation.

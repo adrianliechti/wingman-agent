@@ -290,6 +290,7 @@ func (s *Server) registerRoutes(r chi.Router) {
 	r.Get("/content", s.handleFileDownload)
 	r.Post("/content", s.handleFileUpload)
 	r.Get("/preview", s.handleFilePreview)
+	terminalViews := TerminalViews(TerminalWindow{})
 	r.Route("/api", func(r chi.Router) {
 
 		s.registerSessionRoutes(r)
@@ -310,6 +311,8 @@ func (s *Server) registerRoutes(r chi.Router) {
 		r.Post("/workspace/search", s.handleWorkspaceSearch)
 		r.Post("/workspace/reveal", s.handleReveal)
 		r.Get("/workspace/terminals", s.handleTerminals)
+		r.Handle("/terminal", terminalViews)
+		r.Handle("/terminal/pane.js", terminalViews)
 		r.Get("/workspace/terminals/{terminal}/status", s.handleTerminalStatus)
 		r.Get("/workspace", s.handleWorkspace)
 		r.Route("/workspace/worktrees", func(r chi.Router) {

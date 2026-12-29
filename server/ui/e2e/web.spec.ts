@@ -4589,12 +4589,12 @@ test("chat scroll: wheel input over the workspace terminal and browser leaves ch
 	await expect(history).toContainText("Before opening workspace.");
 	await expectChatEnd(history);
 	await openNewTerminal(page);
-	const screen = workspacePanel(page).locator(".xterm-screen:visible");
+	const screen = workspacePanel(page).locator("[data-terminal]:visible");
 	try {
 		await screen.click();
 		await page.keyboard.type('seq 1 200; echo scroll""-ready');
 		await page.keyboard.press("Enter");
-		const rows = screen.locator(".xterm-rows");
+		const rows = screen.locator("pre");
 		await expect(rows).toContainText("scroll-ready");
 		await screen.hover();
 		// The terminal schedules its scroll range update after painting the
@@ -5021,14 +5021,14 @@ test("runs a command in a terminal tab", async ({ page }) => {
 
 	await openNewTerminal(page);
 
-	const screen = page.locator(".xterm-screen");
+	const screen = page.locator("[data-terminal]");
 	await expect(screen).toBeVisible();
 	await screen.click();
 
 	await page.keyboard.type('echo term""-e2e-ok');
 	await page.keyboard.press("Enter");
 
-	await expect(page.locator(".xterm-rows").first()).toContainText(
+	await expect(page.locator("[data-terminal] pre").first()).toContainText(
 		"term-e2e-ok",
 		{ timeout: 15_000 },
 	);
@@ -5038,12 +5038,12 @@ test("runs a command in a terminal tab", async ({ page }) => {
 		page.getByRole("region", { name: "Session", exact: true }),
 	).toBeHidden();
 	await expect(screen).toBeVisible();
-	await expect(page.locator(".xterm-helper-textarea").first()).toBeFocused();
+	await expect(page.locator("[data-terminal] textarea").first()).toBeFocused();
 	await page.getByRole("button", { name: "Exit fullscreen" }).click();
 	await page.getByRole("button", { name: "Hide workspace" }).click();
 	await expect(screen).toBeHidden();
 	await openWorkspace(page);
-	await expect(page.locator(".xterm-rows").first()).toContainText(
+	await expect(page.locator("[data-terminal] pre").first()).toContainText(
 		"term-e2e-ok",
 	);
 	await screen.click();
@@ -5059,7 +5059,7 @@ test("runs a command in a terminal tab", async ({ page }) => {
 	await screen.click();
 	await page.keyboard.type("echo terminal-close-$((20+22))");
 	await page.keyboard.press("Enter");
-	await expect(page.locator(".xterm-rows").first()).toContainText(
+	await expect(page.locator("[data-terminal] pre").first()).toContainText(
 		"terminal-close-42",
 	);
 	await terminalTab.press("Delete");
@@ -5093,11 +5093,11 @@ test("terminal reconnect restores scrollback and accepts new input", async ({
 	});
 	await composer(page);
 	await openNewTerminal(page);
-	const screen = page.locator(".xterm-screen:visible");
+	const screen = page.locator("[data-terminal]:visible");
 	await screen.click();
 	await page.keyboard.type('echo reconnect""-before');
 	await page.keyboard.press("Enter");
-	const rows = page.locator(".xterm-rows:visible");
+	const rows = page.locator("[data-terminal] pre:visible");
 	await expect(rows).toContainText("reconnect-before");
 	const initialConnections = connections;
 	expect(initialConnections).toBeGreaterThan(0);
@@ -5133,10 +5133,10 @@ test("terminals share the workspace tab strip and keep independent scrollback", 
 	const tabs = page
 		.getByRole("tablist", { name: "Workspace tabs" })
 		.locator('[data-center-tab^="terminal:"]');
-	const visible = workspacePanel(page).locator(".xterm-rows:visible");
+	const visible = workspacePanel(page).locator("[data-terminal] pre:visible");
 	await expect(tabs).toHaveCount(1);
 	await expect(visible).toHaveCount(1);
-	await expect(page.locator(".xterm-helper-textarea:visible")).toBeFocused();
+	await expect(page.locator("[data-terminal] textarea:visible")).toBeFocused();
 	await page.keyboard.type("echo answer-$((6*7))");
 	await page.keyboard.press("Enter");
 	await expect(visible).toContainText("answer-42");
@@ -5150,6 +5150,68 @@ test("terminals share the workspace tab strip and keep independent scrollback", 
 	await expect(tabs).toHaveCount(1);
 	await tabs.first().press("Delete");
 	await expect(tabs).toHaveCount(0);
+});
+
+test("finds, selects and copies in a terminal", async ({ page, context }) => {
+	const browser = context.browser()!.browserType().name();
+	if (browser === "chromium")
+		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+	await page.emulateMedia({ colorScheme: "dark" });
+	await composer(page);
+	// A server of one project refuses requests that do not name its instance.
+	const view = page.waitForEvent("websocket", (socket) =>
+		/\/api\/terminal\?instance=./.test(socket.url()),
+	);
+	const module = page.waitForRequest(/\/api\/terminal\/pane\.js\?instance=./);
+	await openNewTerminal(page);
+	await Promise.all([view, module]);
+	const screen = page.locator("[data-terminal]:visible");
+	const rows = screen.locator("pre");
+	await expect(screen).toHaveCSS("background-color", "rgb(25, 25, 25)");
+	await page.emulateMedia({ colorScheme: "light" });
+	await expect(screen).toHaveCSS("background-color", "rgb(255, 255, 255)");
+	// Keys that come before the shell's output do not get lost.
+	await page.keyboard.type("clear; seq 1 300 | sed 's/^/needle-/'");
+	await page.keyboard.press("Enter");
+	await expect(rows).toContainText("needle-300");
+	await expect(rows).not.toContainText("needle-123");
+
+	const menu = page.getByRole("menu", { name: "Terminal" });
+	await screen.click({ button: "right" });
+	await expect(menu.getByRole("menuitem", { name: /^Copy/ })).toBeDisabled();
+	await menu.getByRole("menuitem", { name: /^Find/ }).click();
+	const find = page.getByRole("search");
+	const query = find.getByRole("textbox", { name: "Find in terminal" });
+	await expect(query).toBeFocused();
+	await query.fill("needle-12\\d$");
+	await expect(find.getByRole("status")).toHaveText("0 of 0");
+	await find.getByRole("button", { name: "Use regular expression" }).click();
+	await expect(find.getByRole("status")).toHaveText("10 of 10");
+	await expect(rows).toContainText("needle-129");
+	await query.press("Enter");
+	await expect(find.getByRole("status")).toHaveText("9 of 10");
+	await query.fill("(");
+	await expect(find.getByRole("status")).toHaveText("Invalid");
+	await query.press("Escape");
+	await expect(find).toHaveCount(0);
+	await expect(screen.locator("textarea")).toBeFocused();
+
+	// A double click selects a word.
+	await page.keyboard.type("clear; printf 'copied-%s\\n' word");
+	await page.keyboard.press("Enter");
+	await expect(rows).toContainText("copied-word");
+	await screen.dblclick({ position: { x: 30, y: 18 } });
+	await screen.click({ button: "right", position: { x: 30, y: 18 } });
+	await menu.getByRole("menuitem", { name: /^Copy/ }).click();
+	await expect(menu).toHaveCount(0);
+	if (browser === "chromium")
+		await expect
+			.poll(() => page.evaluate(() => navigator.clipboard.readText()))
+			.toBe("copied-word");
+	await page
+		.locator('[data-center-tab^="terminal:"][aria-selected="true"]')
+		.press("Delete");
+	await expect(page.locator('[data-center-tab^="terminal:"]')).toHaveCount(0);
 });
 
 test("follows the system theme in browser previews", async ({ page }) => {
