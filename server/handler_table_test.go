@@ -53,7 +53,7 @@ func TestWorkspaceTableFiles(t *testing.T) {
 			name, body = "unmounted.parquet", string(data)
 		}
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(method, "/api/workspace/parquet?path="+name+"&start=336775", strings.NewReader(body))
+		req := httptest.NewRequest(method, "http://localhost/api/workspace/parquet?path="+name+"&start=336775", strings.NewReader(body))
 		serveTestHTTP(app, rec, req)
 		var page struct {
 			Rows     [][]*string
@@ -66,7 +66,7 @@ func TestWorkspaceTableFiles(t *testing.T) {
 	}
 	for _, path := range []string{"parquet?path=../outside&start=0", "table-index?path=../outside", "parquet?path=table.parquet&start=-1", "table-index?path=table.parquet&separator=xx", "extract?path=../outside.rtf"} {
 		rec := httptest.NewRecorder()
-		serveTestHTTP(app, rec, httptest.NewRequest("GET", "/api/workspace/"+path, nil))
+		serveTestHTTP(app, rec, httptest.NewRequest("GET", "http://localhost/api/workspace/"+path, nil))
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: %d", path, rec.Code)
 		}
