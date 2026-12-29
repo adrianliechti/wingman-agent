@@ -36,6 +36,11 @@ func TestAsyncQuestionSteersIntoItsOriginalTurn(t *testing.T) {
 			if json.Unmarshal(frame.Params, &request) != nil || request.Form == nil || len(request.Form.RequestedSchema.Required) != 0 || request.SessionId() != "thread-1" {
 				t.Fatalf("async form = %s", frame.Params)
 			}
+			fields := request.Form.RequestedSchema.Properties
+			choice, note := fields["question_0"].String, fields["question_0_note"].String
+			if choice == nil || len(choice.OneOf) != 2 || note == nil || note.Meta[acp.MetaKey("customAnswerFor")] != "question_0" {
+				t.Fatalf("expected two choices with an inline text alternative: %s", frame.Params)
+			}
 			peer.reply(t, frame.ID, `{"action":"accept","content":{"question_0":"Staging"}}`)
 		}
 		if string(frame.ID) == `"prompt"` && frame.Error != nil {

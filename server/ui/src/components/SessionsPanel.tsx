@@ -1,8 +1,3 @@
-import type {
-	SessionChatInputRequest,
-	SessionInputRequest,
-	SessionToolConfirmationRequest,
-} from "@microsoft/agent-host-protocol";
 import {
 	Archive,
 	ArchiveRestore,
@@ -21,6 +16,7 @@ import {
 	MoreHorizontal,
 	Plus,
 	Search,
+	Settings,
 	Trash2,
 	X,
 } from "lucide-react";
@@ -46,14 +42,11 @@ import {
 	useNow,
 	useFleetSettings,
 	type SessionListSettings,
-	useSessionInputNeeded,
 } from "../hooks/useFleet.ts";
 import { useSessionAction } from "../hooks/useSessions.ts";
 import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo.ts";
-import { display } from "../state/ahpSession.ts";
 import {
 	activityStart,
-	type FleetChanges,
 	type FleetChat,
 	type FleetGroup,
 	type FleetSession,
@@ -70,6 +63,7 @@ import { useWorkspace } from "../state/workspaceContext.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
 import type { SessionTarget } from "../mainLayout";
 import { formatAgentName } from "../utils/agents";
+import { IS_MAC } from "../utils/platform";
 import { AgentIcon } from "./AgentIcon";
 import { SessionSectionMenu } from "./SessionSectionMenu";
 import { useToast } from "./ui/Feedback";
@@ -116,30 +110,37 @@ function useAgentName(agents: ReturnType<typeof useAgents>) {
 	}, [agents]);
 }
 
-/** Listing progress and notifications. On phones, search lives here too. */
+/** The sidebar's trailing controls. Phones have a labeled Settings action below the list. */
 export function SessionsToolbar({
 	touch = false,
 	onSearch,
+	onSettings,
 }: {
 	touch?: boolean;
 	onSearch?: () => void;
+	onSettings?: () => void;
 }) {
 	const toast = useToast();
 	const agents = useAgents();
 	const agentName = useAgentName(agents);
-	const { loaded, starting } = useFleet();
+	const { loaded, starting, error } = useFleet();
 	const notifications = useNotificationSetting();
 	const iconButton = `flex shrink-0 items-center justify-center rounded text-fg-dim transition-colors hover:bg-bg-hover hover:text-fg ${touch ? "size-11" : "size-7"}`;
 
 	return (
 		<>
-			{loaded && starting.length > 0 && (
-				<Loader2
-					size={11}
-					className="mr-1.5 shrink-0 animate-spin text-fg-dim"
+			{((!loaded && !error) || starting.length > 0) && (
+				<span
+					className="mr-1 shrink-0 text-fg-dim"
 					role="status"
-					aria-label={`Listing sessions of ${starting.map(agentName).join(", ")}`}
-				/>
+					aria-label={
+						starting.length > 0
+							? `Listing sessions of ${starting.map(agentName).join(", ")}`
+							: "Loading sessions"
+					}
+				>
+					<Loader2 size={13} className="animate-spin" />
+				</span>
 			)}
 			{onSearch && (
 				<button
@@ -185,6 +186,18 @@ export function SessionsToolbar({
 					) : (
 						<BellOff size={touch ? 18 : 14} />
 					)}
+				</button>
+			)}
+			{onSettings && (
+				<button
+					type="button"
+					className={iconButton}
+					title={IS_MAC ? "Settings (⌘,)" : "Settings (Ctrl+,)"}
+					aria-label="Settings"
+					aria-haspopup="dialog"
+					onClick={onSettings}
+				>
+					<Settings size={16} />
 				</button>
 			)}
 		</>
@@ -284,10 +297,6 @@ export function SessionsPanel({
 			}),
 		[sessions, archived, groupBy, agentName, here, client, ownName, now],
 	);
-	const otherProject = (session: FleetSession) =>
-		here(session) || session.sessionFolder
-			? undefined
-			: session.project?.displayName;
 	const expanded = (group: FleetGroup) =>
 		LIVE_GROUPS.has(group.id) ||
 		(view.expanded[group.id] ?? group.project?.here ?? true);
@@ -349,7 +358,7 @@ export function SessionsPanel({
 		sections.splice(lastLive + 1, 0, "drafts");
 	}
 	const noMatches = (id: string) => (
-		<div className="px-4.5 py-1.5 text-xs text-fg-dim">
+		<div className="px-2.5 py-1.5 text-xs text-fg-dim">
 			No matches.{" "}
 			<button
 				type="button"
@@ -364,7 +373,10 @@ export function SessionsPanel({
 	);
 
 	return (
-		<nav className="flex h-full w-full flex-col" aria-label="Sessions">
+		<nav
+			className="@container flex h-full w-full flex-col"
+			aria-label="Sessions"
+		>
 			{touch ? (
 				<div className="flex min-h-12 shrink-0 items-center justify-end gap-1 px-2 pb-1.5">
 					<SessionsToolbar touch onSearch={onSearch} />
@@ -394,12 +406,10 @@ export function SessionsPanel({
 					</button>
 				</div>
 			)}
-			<div ref={list} className="min-h-0 flex-1 overflow-y-auto pb-2">
-				{!loaded && !error && (
-					<div className="flex h-full items-center justify-center">
-						<Loader2 size={14} className="animate-spin text-fg-dim" />
-					</div>
-				)}
+			<div
+				ref={list}
+				className="session-scroll min-h-0 flex-1 overflow-y-auto pb-2"
+			>
 				{error && !loaded && (
 					<div
 						role="alert"
@@ -439,7 +449,7 @@ export function SessionsPanel({
 							<section key="drafts" aria-label="Drafts" className="mb-4">
 								<SectionHeading touch={touch} settings={settings} />
 								{draftRows.length === 0 && noMatches("drafts")}
-								<div className="px-2">
+								<div>
 									{draftRows.map(({ tab, preview }) => (
 										<button
 											key={tab.id}
@@ -506,8 +516,6 @@ export function SessionsPanel({
 											? agentName(session.provider)
 											: undefined
 									}
-									// A project's group names it already.
-									project={group.project ? undefined : otherProject(session)}
 									onOpen={openChat}
 									onMenu={openMenu}
 								/>
@@ -515,7 +523,7 @@ export function SessionsPanel({
 							{open && hidden > 0 && (
 								<button
 									type="button"
-									className={`${moreButton} ml-2`}
+									className={moreButton}
 									onClick={() =>
 										setMore({
 											...more,
@@ -653,7 +661,7 @@ function SectionHeading({
 		? `New session in ${label}`
 		: `Open project ${label}`;
 	return (
-		<div className="sticky top-0 z-[1] bg-bg-surface px-2">
+		<div className="sticky top-0 z-[1] bg-bg-surface">
 			<div className="group/heading flex min-h-8 items-center gap-0.5 rounded-lg pr-1 pl-2.5 text-fg-dim hover:bg-bg-hover hover:text-fg focus-within:bg-bg-hover has-[[aria-haspopup=menu][aria-expanded=true]]:bg-bg-hover has-[[aria-haspopup=menu][aria-expanded=true]]:text-fg">
 				{group && !live ? (
 					<h3 className="min-w-0 flex-1">
@@ -757,6 +765,7 @@ function StatusIcon({
 				<CircleHelp
 					size={12}
 					className="shrink-0 text-warning"
+					role="img"
 					aria-label="Needs input"
 				/>
 			);
@@ -765,6 +774,7 @@ function StatusIcon({
 				<Loader2
 					size={12}
 					className="shrink-0 animate-spin text-accent"
+					role="img"
 					aria-label="Working"
 				/>
 			);
@@ -773,6 +783,7 @@ function StatusIcon({
 				<CircleAlert
 					size={12}
 					className={`shrink-0 ${unread ? "text-danger" : "text-danger/60"}`}
+					role="img"
 					aria-label="Failed"
 				/>
 			);
@@ -793,19 +804,6 @@ function StatusIcon({
 	) : null;
 }
 
-function ChangeCount({ changes }: { changes?: FleetChanges }) {
-	if (!changes || (!changes.additions && !changes.deletions)) return null;
-	return (
-		<span
-			className="shrink-0 tabular-nums"
-			title={`${changes.files} ${changes.files === 1 ? "file" : "files"} changed`}
-		>
-			<span className="text-success">+{changes.additions}</span>{" "}
-			<span className="text-danger">−{changes.deletions}</span>
-		</span>
-	);
-}
-
 // Changing the active or loading chat should only rerender its own row.
 function rowChat(session: FleetSession, id?: string) {
 	return id &&
@@ -823,7 +821,6 @@ const SessionRow = memo(function SessionRow({
 	touch,
 	now,
 	agent,
-	project,
 	onOpen,
 	onMenu,
 }: {
@@ -833,7 +830,6 @@ const SessionRow = memo(function SessionRow({
 	touch: boolean;
 	now: Date;
 	agent?: string;
-	project?: string;
 	onOpen: (id: string) => void;
 	onMenu: (
 		event: { clientX: number; clientY: number },
@@ -841,17 +837,9 @@ const SessionRow = memo(function SessionRow({
 		chat: FleetChat,
 	) => void;
 }) {
-	const busy = session.state === "working" || session.state === "needs-input";
-	const detail = busy
-		? session.activity ||
-			(session.state === "needs-input" ? "Needs your input" : "Working…")
-		: session.state === "failed"
-			? "Failed"
-			: undefined;
-	const origin = [agent, project].filter(Boolean).join(" · ");
 	return (
 		<div
-			className="mx-2 mb-0.5"
+			className="mb-0.5"
 			data-session-row={session.session}
 			data-session-state={session.sessionState}
 		>
@@ -865,55 +853,7 @@ const SessionRow = memo(function SessionRow({
 				touch={touch}
 				onOpen={onOpen}
 				onMenu={onMenu}
-			>
-				<div className="flex min-w-0 items-baseline gap-2">
-					<span
-						className={`min-w-0 flex-1 truncate text-sm ${session.unread && !busy ? "font-medium" : ""}`}
-					>
-						{session.title}
-					</span>
-					{agent && <span className="sr-only">, {agent}</span>}
-					{!busy && session.changes && (
-						<span className="shrink-0 text-[11px]">
-							<ChangeCount changes={session.changes} />
-						</span>
-					)}
-				</div>
-				{!detail && project && (
-					<div
-						className="truncate text-[11px] text-fg-dim"
-						title={origin}
-						data-session-origin
-					>
-						{project}
-					</div>
-				)}
-				{detail && (
-					<div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-fg-dim">
-						<span
-							className={`min-w-0 truncate ${session.state === "needs-input" ? "text-warning" : session.state === "failed" ? "text-danger" : ""}`}
-							title={detail}
-						>
-							{detail}
-						</span>
-						<span className="flex-1" />
-						{/* What a session does must not hide where it does it: an
-						    approval in the list is given for a project. */}
-						{origin && (
-							<span
-								className="max-w-[45%] shrink-0 truncate"
-								title={origin}
-								data-session-origin
-							>
-								{project ?? agent}
-							</span>
-						)}
-					</div>
-				)}
-			</ChatRow>
-			{session.sessionState === "needs-input" && (
-				<SessionRequests session={session} onOpen={onOpen} />
-			)}
+			/>
 			{session.forks.map((fork) => (
 				<ChatRow
 					key={fork.id}
@@ -925,18 +865,7 @@ const SessionRow = memo(function SessionRow({
 					touch={touch}
 					onOpen={onOpen}
 					onMenu={onMenu}
-				>
-					<div className="flex min-w-0 items-center gap-2">
-						<span
-							className={`min-w-0 flex-1 truncate text-sm ${fork.unread && fork.state === "idle" ? "font-medium" : ""}`}
-						>
-							{fork.title}
-						</span>
-						<span className="text-[11px] text-fg-dim">
-							<ChangeCount changes={fork.changes} />
-						</span>
-					</div>
-				</ChatRow>
+				/>
 			))}
 		</div>
 	);
@@ -953,7 +882,6 @@ function ChatRow({
 	touch,
 	onOpen,
 	onMenu,
-	children,
 }: {
 	chat: FleetChat;
 	session: FleetSession;
@@ -969,7 +897,6 @@ function ChatRow({
 		session: FleetSession,
 		chat: FleetChat,
 	) => void;
-	children: ReactNode;
 }) {
 	return (
 		<div
@@ -983,7 +910,7 @@ function ChatRow({
 		>
 			<button
 				type="button"
-				className={`flex min-w-0 flex-1 items-start gap-2 rounded-lg px-2.5 text-left ${touch ? "min-h-11 py-3" : "min-h-8 py-1.5"}`}
+				className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 text-left ${touch ? "min-h-11 py-3" : "min-h-8 py-1.5"}`}
 				onClick={() => onOpen(chat.id)}
 				onKeyDown={(event) => {
 					if (
@@ -999,11 +926,17 @@ function ChatRow({
 						);
 					}
 				}}
-				title={agent ? `${chat.title} · ${agent.name}` : chat.title}
+				title={[
+					chat.title,
+					agent?.name,
+					!session.sessionFolder && session.project?.displayName,
+				]
+					.filter(Boolean)
+					.join(" · ")}
 				aria-current={active ? "page" : undefined}
 				aria-busy={opening || undefined}
 			>
-				<span className="mt-1 flex empty:hidden">
+				<span className="flex empty:hidden">
 					{opening ? (
 						<span role="status">
 							<Loader2 size={12} className="animate-spin" aria-hidden="true" />
@@ -1020,9 +953,14 @@ function ChatRow({
 						/>
 					)}
 				</span>
-				<div className="min-w-0 flex-1">{children}</div>
 				<span
-					className={`flex h-5 min-w-4 shrink-0 items-center justify-end text-[11px] text-fg-dim tabular-nums ${touch ? "" : active ? "opacity-0" : "group-focus-within:opacity-0 group-hover:opacity-0"}`}
+					className={`min-w-0 flex-1 truncate text-sm ${chat.unread && (chat.state === "idle" || chat.state === "failed") ? "font-medium" : ""}`}
+				>
+					{chat.title}
+				</span>
+				{agent && <span className="sr-only">{agent.name}</span>}
+				<span
+					className={`flex h-5 min-w-4 shrink-0 items-center justify-end text-[11px] text-fg-dim tabular-nums ${touch || chat.state === "needs-input" ? "" : active ? "opacity-0" : "group-focus-within:opacity-0 group-hover:opacity-0"}`}
 				>
 					{chat.unread && chat.state === "idle" ? (
 						<span
@@ -1035,119 +973,20 @@ function ChatRow({
 					)}
 				</span>
 			</button>
-			<button
-				type="button"
-				className={`flex shrink-0 items-center justify-center rounded-md text-fg-muted hover:text-fg ${touch ? "min-h-11 w-11 active:bg-bg-hover" : "absolute top-0 right-0.5 size-8"} ${touch || active ? "" : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"}`}
-				aria-label={`Actions for ${chat.title}`}
-				aria-haspopup="menu"
-				onClick={(event) => {
-					const box = event.currentTarget.getBoundingClientRect();
-					onMenu({ clientX: box.left, clientY: box.bottom }, session, chat);
-				}}
-			>
-				<MoreHorizontal size={touch ? 18 : 16} />
-			</button>
-		</div>
-	);
-}
-
-type Answerable = SessionToolConfirmationRequest | SessionChatInputRequest;
-/** Approvals and questions; tool runs and sign-ins are not the user's to answer here. */
-const answerable = (request: SessionInputRequest): request is Answerable =>
-	request.kind === "toolConfirmation" || request.kind === "chatInput";
-
-/** The approval or question a session waits on, answerable in the list when it is a yes or no. */
-function SessionRequests({
-	session,
-	onOpen,
-}: {
-	session: FleetSession;
-	onOpen: (id: string) => void;
-}) {
-	const act = useSessionAction();
-	const requests = useSessionInputNeeded(session.session).filter(answerable);
-	const [busy, setBusy] = useState(false);
-	const request = requests[0];
-	if (!request) return null;
-	const message =
-		request.kind === "toolConfirmation"
-			? display(request.toolCall.invocationMessage) ||
-				request.toolCall.displayName
-			: (request.request.message ?? "");
-	const options =
-		request.kind === "toolConfirmation" && "options" in request.toolCall
-			? (request.toolCall.options ?? [])
-			: [];
-	const yesNo =
-		request.kind === "toolConfirmation" || !request.request.questions?.length;
-	// The client answers with the first option of the reply's kind.
-	const answer = async (approve: boolean) => {
-		setBusy(true);
-		await act(
-			(client) =>
-				client.respond(request.chat, request.id, {
-					action: approve ? "accept" : "decline",
-				}),
-			"The answer was not delivered",
-		);
-		setBusy(false);
-	};
-	const button =
-		"min-h-6 rounded border px-2 text-[11px] transition-colors disabled:cursor-wait disabled:opacity-60";
-	return (
-		<div
-			className="mr-1 mb-1 ml-6 rounded-md border border-warning/30 bg-warning/5 px-2 py-1.5"
-			data-session-request={request.id}
-		>
-			{message && (
-				<p
-					className="line-clamp-3 text-[11px] break-words whitespace-pre-wrap text-fg-muted"
-					title={message}
+			{chat.state !== "needs-input" && (
+				<button
+					type="button"
+					className={`flex shrink-0 items-center justify-center rounded-md text-fg-muted hover:text-fg ${touch ? "min-h-11 w-11 active:bg-bg-hover" : "absolute top-0 right-0.5 size-8"} ${touch || active ? "" : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"}`}
+					aria-label={`Actions for ${chat.title}`}
+					aria-haspopup="menu"
+					onClick={(event) => {
+						const box = event.currentTarget.getBoundingClientRect();
+						onMenu({ clientX: box.left, clientY: box.bottom }, session, chat);
+					}}
 				>
-					{message}
-				</p>
+					<MoreHorizontal size={touch ? 18 : 16} />
+				</button>
 			)}
-			<div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-				{yesNo ? (
-					<>
-						<button
-							type="button"
-							disabled={busy}
-							className={`${button} border-button-primary-border bg-button-primary text-button-primary-fg hover:bg-button-primary-hover`}
-							onClick={() => void answer(true)}
-						>
-							{options.find((option) => option.kind === "approve")?.label ??
-								"Allow"}
-						</button>
-						<button
-							type="button"
-							disabled={busy}
-							className={`${button} border-border text-fg-muted hover:bg-bg-hover hover:text-fg`}
-							onClick={() => void answer(false)}
-						>
-							{options.find((option) => option.kind === "deny")?.label ??
-								"Deny"}
-						</button>
-					</>
-				) : (
-					<button
-						type="button"
-						className={`${button} border-border text-fg-muted hover:bg-bg-hover hover:text-fg`}
-						onClick={() => onOpen(request.chat)}
-					>
-						Answer…
-					</button>
-				)}
-				{requests.length > 1 && (
-					<button
-						type="button"
-						className="text-[11px] text-fg-dim hover:text-fg"
-						onClick={() => onOpen(request.chat)}
-					>
-						+{requests.length - 1} more
-					</button>
-				)}
-			</div>
 		</div>
 	);
 }

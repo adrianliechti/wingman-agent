@@ -3,7 +3,7 @@ import {
 	Copy,
 	Maximize2,
 	Minimize2,
-	PanelRight,
+	PanelRightClose,
 	Plus,
 	type LucideIcon,
 } from "lucide-react";
@@ -121,10 +121,12 @@ export function WorkspaceControls({
 					type="button"
 					title="Hide workspace"
 					aria-label="Hide workspace"
-					className="toolbar-button"
+					aria-controls="workspace"
+					aria-expanded={true}
+					className="toolbar-button panel-toggle"
 					onClick={onHide}
 				>
-					<PanelRight size={17} />
+					<PanelRightClose size={17} />
 				</button>
 			)}
 		</>

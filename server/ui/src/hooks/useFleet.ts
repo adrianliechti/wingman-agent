@@ -1,7 +1,3 @@
-import type {
-	SessionInputRequest,
-	SessionState,
-} from "@microsoft/agent-host-protocol";
 import {
 	useEffect,
 	useMemo,
@@ -118,31 +114,6 @@ export function useHere(): (session: FleetSession) => boolean {
 		return (session: FleetSession) =>
 			!uris.size || !session.project || uris.has(session.project.uri);
 	}, [directory, project]);
-}
-
-const NO_REQUESTS: readonly SessionInputRequest[] = [];
-
-/** The requests a session waits on. */
-export function useSessionInputNeeded(session: string) {
-	const client = workspaceClient();
-	const [requests, setRequests] = useState({
-		session: "",
-		items: NO_REQUESTS,
-	});
-	useEffect(
-		() =>
-			client.ahp.watch(
-				session,
-				(update) =>
-					setRequests({
-						session,
-						items: (update.state as SessionState).inputNeeded ?? NO_REQUESTS,
-					}),
-				() => setRequests({ session, items: NO_REQUESTS }),
-			),
-		[client, session],
-	);
-	return requests.session === session ? requests.items : NO_REQUESTS;
 }
 
 export function useNow(interval = 60_000) {

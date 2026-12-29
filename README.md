@@ -153,16 +153,20 @@ the earlier headings. Messages you send during a reply appear with their
 attachments where they joined the conversation.
 
 Images from your workspace appear inline in replies. Click an image to enlarge
-it, or follow a file link to open it in the workspace. HTML links open an
-interactive preview. Links to a line of code open the source at that line.
-Web links open in your browser.
+it, or follow a file link to open it in the workspace. If an agent links a
+PNG, JPEG, GIF or WebP screenshot in a temporary folder, you can view it in
+the chat while the file exists. HTML files open in an interactive preview.
+Links to a line of code open the source at that line. Web links open in your
+browser.
 
-Open **Settings** with the gear in the header or `Ctrl+,` (`⌘,` on macOS).
-On phones, open **Show sessions** first. In **Appearance**, adjust the theme
-and chat and code fonts, or turn off **Scroll to the bottom on send** to
-keep your place. Turn off **Virtualize long chats** to make the entire
-transcript available to browser search and screen readers. These preferences
-are saved in your browser.
+Open **Settings** with the gear at the top right of the sidebar or press
+`Ctrl+,` (`⌘,` on macOS). It's also in the application menu on macOS and the
+**File** menu on Windows. On phones, open **Show sessions** first.
+In **Appearance**, choose a theme and fonts for chat and code. Turn off
+**Scroll to the bottom on send** to keep your place, or turn off **Virtualize
+long chats** to make the entire transcript available to browser search and
+screen readers. Your browser saves these appearance settings. Wingman saves
+sidebar grouping, sorting and filters across windows on this computer.
 
 **Usage** shows daily activity and tokens by model. **Total** counts requests
 from all apps using the local Wingman gateway. It reads the daily counters in
@@ -175,10 +179,10 @@ and actions. Use `Ctrl+P` (`⌘P`) to search filenames or `Ctrl+Shift+F`
 (`⇧⌘F`) to search file contents. Use the arrow keys to pick a result and
 Enter to open it.
 
-Select **+** in the session header to open the **Workspace** alongside your
-conversation. Choose **Files**, **Changes**, **Terminal**, **Browser** or
-**Background tasks**. The macOS app also has [Computer](#computer-use). The
-**+** beside the tabs opens another view. Each terminal opens in its own tab.
+Use the panel button at the top right to open or hide the **Workspace**.
+Choose **Files**, **Changes**, **Terminal**, **Browser** or **Background tasks**.
+The macOS app also has [Computer](#computer-use). The **+** beside the tabs
+opens another view. Each terminal opens in its own tab.
 
 In a terminal, double-click to select a word, triple-click to select a line
 or hold Alt to select a block. Right-click to copy, paste, find or clear. Use
@@ -188,9 +192,10 @@ Windows) for the clipboard. On macOS, press `⌘F` to search the scrollback,
 Find to return to the shell.
 Terminals show pictures of the kitty protocol, sixel and Powerline symbols.
 
-Drag the divider to resize the split, or choose **Enter fullscreen** to hide
-the conversation. **Hide workspace** keeps the tabs open. On phones, use
-**Back to session** to return to the conversation.
+Drag the divider to resize the split. With a tab open, **Enter fullscreen**
+hides the conversation. **Hide workspace** keeps the tabs open. Closing the
+last tab also closes the workspace panel. On phones, use **Back to session**
+to return to the conversation.
 
 In **Files**, type a filename in the tree filter, or start with `?` to
 search file contents. For example, `? debug/elf` groups matching lines by

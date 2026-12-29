@@ -122,7 +122,7 @@ const changeProject: ChangeProject = async (project, chat, signal, confirm) => {
 		]);
 		signal.throwIfAborted();
 		const show = async (id: string) => {
-			if (!(await confirm())) return;
+			if (!(await confirm(id))) return;
 			signal.throwIfAborted();
 			history.replaceState(
 				null,

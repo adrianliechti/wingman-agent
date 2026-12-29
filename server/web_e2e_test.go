@@ -21,13 +21,15 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
 
 type webE2EModel struct {
-	filePath string
+	filePath  string
+	imagePath string
 
 	requests      atomic.Int32
 	voiceActive   atomic.Int32
@@ -432,6 +434,10 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 			m.handleElicit(w, body)
 		case strings.Contains(string(body), "explain this selected line") && strings.Contains(string(body), "editable.txt:1") && strings.Contains(string(body), "original"):
 			emitE2ETextResponse(w, "msg_line", "Received line context.")
+		case strings.Contains(string(body), "show the temporary screenshot"):
+			emitE2ETextResponse(w, "msg_screenshot", fmt.Sprintf(
+				"| Preview |\n| --- |\n| ![Sidebar](<%s>) |\n\n[Open full size](%s)",
+				filepath.ToSlash(m.imagePath), fileuri.FromPath(m.imagePath)))
 		case strings.Contains(string(body), "render markdown"):
 			emitE2ETextResponse(w, "msg_markdown", "# Migration result\n\n- [x] Streaming\n\n| Language | Status |\n| --- | --- |\n| Go | ready |\n\n```go\npackage main\n\nfunc main() { println(\"ok\") }\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\n```mermaid\nC4Context\n    Person(dev, \"Developer\", \"Uses the app\")\n    System(app, \"Application\", \"Does useful work\")\n    Rel(dev, app, \"Uses\")\n```\n\nMath stays literal: $x^2$.\n\n[Documentation](https://example.com/docs)")
 		default:
@@ -627,9 +633,13 @@ func TestWebUIE2ECodingAgentWorkflows(t *testing.T) {
 	}
 	model := &webE2EModel{
 		filePath:       filepath.Join(workDir, "e2e-result.txt"),
+		imagePath:      filepath.Join(t.TempDir(), "session screenshot.png"),
 		steerStarted:   make(chan struct{}),
 		steerRelease:   make(chan struct{}),
 		cancelObserved: make(chan struct{}),
+	}
+	if err := os.WriteFile(model.imagePath, pixelPNG, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	modelServer := httptest.NewServer(http.HandlerFunc(model.handler))
 	defer modelServer.Close()

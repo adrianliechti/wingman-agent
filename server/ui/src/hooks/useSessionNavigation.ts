@@ -6,15 +6,18 @@ import {
 	openWorkspace,
 } from "../api/workspaces";
 import { openDeviceFolder } from "../api/devices";
+import { APIError } from "../api/http";
 import { useToast } from "../components/ui/Feedback";
 import { useWorkspace } from "../state/workspaceContext";
 import {
 	hostProject,
+	SessionGoneError,
 	workspaceClient,
 	type ChangeProject,
 	type ProjectChat,
 } from "../state/workspaceClient";
 import type { SessionTarget } from "../mainLayout";
+import { sessionHistory, type SessionVisit } from "../state/sessionHistory";
 import { errorText } from "../utils/errorText";
 
 // Keep one navigation in flight for the window. A session, a project heading
@@ -36,7 +39,12 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 	};
 
 	const navigate = async (
-		destination: { id?: string; name?: string; error: string },
+		destination: {
+			id?: string;
+			name?: string;
+			project?: string;
+			error: string;
+		},
 		open: (signal: AbortSignal) => Promise<void>,
 	) => {
 		if (client !== workspaceClient()) return;
@@ -53,12 +61,23 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 		try {
 			await open(attempt.signal);
 		} catch (error) {
-			if (!attempt.signal.aborted)
+			if (!attempt.signal.aborted) {
+				if (error instanceof SessionGoneError && destination.id)
+					sessionHistory.forget(destination.project ?? client.projectURI, [
+						destination.id,
+					]);
+				else if (
+					error instanceof APIError &&
+					error.status === 404 &&
+					destination.project
+				)
+					sessionHistory.forget(destination.project);
 				toast({
 					title: destination.error,
 					description: errorText(error),
 					tone: "error",
 				});
+			}
 		} finally {
 			clearTimeout(slow);
 			if (current.current === attempt && !attempt.signal.aborted) {
@@ -78,14 +97,14 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 		return true;
 	};
 
-	const switchProject = (project: string, name: string, chat?: ProjectChat) =>
-		navigate(
-			{ id: chat?.id, name, error: `Could not open ${name}` },
+	const switchProject = (uri: string, name: string, chat?: ProjectChat) => {
+		const project = hostProject(client.scope, uri);
+		return navigate(
+			{ id: chat?.id, name, project, error: `Could not open ${name}` },
 			(signal) =>
-				changeProject(hostProject(client.scope, project), chat, signal, () =>
-					confirmSwitch(signal),
-				),
+				changeProject(project, chat, signal, () => confirmSwitch(signal)),
 		);
+	};
 
 	/** Moves the window to a folder: null is a new one for a session, none lets
 	 * the user choose. The device is the computer it is on, "" for this one. */
@@ -134,6 +153,32 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 			}),
 		);
 
+	const followHistory = (
+		visit: SessionVisit,
+		select: (target: SessionTarget) => void,
+	) => {
+		const { project, session } = visit;
+		const id = session.sessionId;
+		if (project !== client.projectURI) {
+			const chat = { backend: session.backendId ?? backend, id: id ?? "" };
+			return navigate(
+				{ id, project, error: "Could not open session" },
+				(signal) =>
+					changeProject(project, chat, signal, async (resolvedId) => {
+						await confirmSwitch(signal);
+						sessionHistory.moveTo(visit, resolvedId);
+						return true;
+					}),
+			);
+		}
+		const show = (target: SessionTarget) => {
+			sessionHistory.moveTo(visit, target.sessionId);
+			select(target);
+		};
+		if (id) return switchChat(id, show);
+		show(session);
+	};
+
 	return {
 		opening,
 		workspaceSwitching,
@@ -142,5 +187,6 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 		requestFolderChange,
 		switchProject,
 		switchChat,
+		followHistory,
 	};
 }

@@ -36,7 +36,7 @@ func (a *approver) handleUserInput(p userInputParams) userInputResponse {
 			Form: &acp.CreateElicitationForm{
 				Session: &acp.ElicitationSessionScope{SessionId: a.sessionID, ToolCallId: new(acp.ToolCallId(p.ItemID))}, Meta: acpjson.Metadata(meta),
 				Message:         "Codex needs your input to continue.",
-				RequestedSchema: userInputSchema(p.Questions),
+				RequestedSchema: userInputSchema(p.Questions, false),
 			},
 		})
 	})
@@ -46,7 +46,7 @@ func (a *approver) handleUserInput(p userInputParams) userInputResponse {
 	return userInputAnswers(p.Questions, acpjson.Object(resp.Accept.Content))
 }
 
-func userInputSchema(questions []userInputQuestion) acp.ElicitationSchema {
+func userInputSchema(questions []userInputQuestion, async bool) acp.ElicitationSchema {
 	ids := questionIDs(questions)
 	properties := map[string]acp.ElicitationPropertySchema{}
 	required := make([]string, 0, len(questions))
@@ -70,12 +70,22 @@ func userInputSchema(questions []userInputQuestion) acp.ElicitationSchema {
 			field.OneOf = append(field.OneOf, opt)
 		}
 		properties[q.ID] = acp.ElicitationPropertySchema{String: field}
-		required = append(required, q.ID)
+		if !async {
+			required = append(required, q.ID)
+		}
 		if q.IsOther && len(q.Options) > 0 {
-			if !slices.ContainsFunc(q.Options, func(o userInputOption) bool { return o.Label == userInputOtherOption }) {
+			note := &acp.ElicitationPropertySchemaString{
+				Title: new("Additional answer or note"),
+				Meta:  acpjson.Metadata(map[string]any{"codex": map[string]any{"questionId": q.ID, "role": "user_note", "isSecret": q.IsSecret}}),
+			}
+			if async {
+				// A quick question accepts one reply, either a suggestion or
+				// free text. Keep a separate note on forms that accept both.
+				note.Meta[acp.MetaKey("customAnswerFor")] = q.ID
+			} else if !slices.ContainsFunc(q.Options, func(o userInputOption) bool { return o.Label == userInputOtherOption }) {
 				field.OneOf = append(field.OneOf, acp.EnumOption{Const: userInputOtherOption, Title: userInputOtherOption, Description: new("Provide a different answer in the note field.")})
 			}
-			properties[userInputNoteFieldID(q.ID, ids)] = acp.ElicitationPropertySchema{String: &acp.ElicitationPropertySchemaString{Title: new("Additional answer or note"), Meta: acpjson.Metadata(map[string]any{"codex": map[string]any{"questionId": q.ID, "role": "user_note", "isSecret": q.IsSecret}})}}
+			properties[userInputNoteFieldID(q.ID, ids)] = acp.ElicitationPropertySchema{String: note}
 		}
 	}
 

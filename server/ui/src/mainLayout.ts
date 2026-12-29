@@ -47,7 +47,7 @@ export function tabSession(tab: WorkspaceTab) {
 	return tab.changes?.sessionId ?? tab.sessionId;
 }
 
-export type WorkspaceMode = "closed" | "split" | "fullscreen";
+export type WorkspaceMode = "closed" | "launcher" | "split" | "fullscreen";
 
 // Keep the original draft record shape and IDs for existing IndexedDB entries.
 // The composer keeps this identity when the server allocates a session ID.

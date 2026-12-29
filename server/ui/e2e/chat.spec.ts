@@ -256,6 +256,7 @@ for (const count of [20, 250]) {
 		await click("Open workspace");
 		await append("While split");
 		await expectChatEnd(history);
+		await click("Files");
 		await click("Enter fullscreen");
 		await expect(history).toBeHidden();
 		await click("Exit fullscreen");
@@ -1107,6 +1108,9 @@ test("chat settings: change text and code live, remember values, and restore the
 	await page.reload();
 	await checkFonts(18, 16);
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+	await page
+		.getByRole("button", { name: "Show sessions", exact: true })
+		.hover();
 	await page.getByRole("button", { name: "Settings", exact: true }).click();
 	await dialog.getByRole("button", { name: "Restore defaults" }).click();
 	await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
@@ -1130,7 +1134,7 @@ test("chat settings: resizing and disabling virtualization preserve the visible 
 	await expect(jump).toBeVisible();
 	const check = await rememberReadingPosition(history);
 	const dialog = page.getByRole("dialog", { name: "Settings" });
-	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.keyboard.press("ControlOrMeta+,");
 	await dialog.getByLabel("Chat font size").selectOption("18");
 	await check();
 	const virtualize = dialog.getByRole("switch", {
@@ -1181,7 +1185,7 @@ test("chat settings: a new native window shows local totals without a chat switc
 	);
 	await page.goto("/wingman");
 	await expect(page.getByPlaceholder("Message Wingman…")).toBeEnabled();
-	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.keyboard.press("ControlOrMeta+,");
 	const dialog = page.getByRole("dialog", { name: "Settings" });
 	await dialog.getByRole("button", { name: "Usage", exact: true }).click();
 	await expect(dialog).toContainText("260 tokens, 3 requests");
@@ -1201,7 +1205,7 @@ test("chat settings: a failed Usage module leaves the draft and live chat intact
 	);
 	const { input, append } = await scrollingChat(page, 0);
 	await input.fill("Keep this draft");
-	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.keyboard.press("ControlOrMeta+,");
 	const dialog = page.getByRole("dialog", { name: "Settings" });
 	await dialog.getByRole("button", { name: "Usage", exact: true }).click();
 	await expect(dialog.getByRole("alert")).toContainText("Couldn’t open Usage");
@@ -1216,7 +1220,7 @@ test("chat settings: add, edit and remove an MCP server without a restart", asyn
 	page,
 }) => {
 	await scrollingChat(page, 0);
-	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.keyboard.press("ControlOrMeta+,");
 	const dialog = page.getByRole("dialog", { name: "Settings" });
 	await dialog.getByRole("button", { name: "MCP", exact: true }).click();
 	await dialog.getByRole("button", { name: "Add server" }).click();
@@ -1299,7 +1303,7 @@ test("chat settings: separate Desktop requests from dated chat usage, including 
 			cacheReadTokens: 32,
 		},
 	});
-	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await page.keyboard.press("ControlOrMeta+,");
 	const dialog = page.getByRole("dialog", { name: "Settings" });
 	await dialog.getByRole("button", { name: "Usage", exact: true }).click();
 	const source = dialog.getByLabel("Usage source");

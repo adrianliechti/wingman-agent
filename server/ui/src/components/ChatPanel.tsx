@@ -877,7 +877,12 @@ export function ChatPanel({
 								scroll={scroll}
 								onOpenFile={onOpenFile}
 							/>
-							{isActive && <PhaseIndicator key={turns.at(-1)?.key} />}
+							{isActive && (
+								<PhaseIndicator
+									key={turns.at(-1)?.key}
+									waiting={prompts.length > 0}
+								/>
+							)}
 						</div>
 					)}
 				</div>
@@ -967,6 +972,13 @@ export function ChatPanel({
 									key={prompt.id}
 									prompt={prompt}
 									available={available}
+									voiceBackend={
+										voiceAvailable &&
+										voice.phase === "idle" &&
+										!conversationActive
+											? voiceBackend
+											: undefined
+									}
 									onReply={(reply) => onPromptReply(prompt.id, reply)}
 								/>
 							))}
@@ -1356,7 +1368,7 @@ export function ChatPanel({
 }
 
 // One indicator per turn, independent of the last response part or its disclosure.
-function PhaseIndicator() {
+function PhaseIndicator({ waiting }: { waiting: boolean }) {
 	const [verb] = useState(sampleSpinnerVerb);
 
 	const [clock, setClock] = useState(() => {
@@ -1370,6 +1382,9 @@ function PhaseIndicator() {
 		return () => clearInterval(id);
 	}, []);
 
+	// The question or approval card explains what happens next. Keep the
+	// timer mounted so answering does not reset the turn's elapsed time.
+	if (waiting) return null;
 	const elapsed = Math.max(0, Math.floor((clock.now - clock.startedAt) / 1000));
 
 	return (

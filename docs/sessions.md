@@ -15,9 +15,14 @@ wingman --agent codex --continue
 
 In the browser, select a conversation in the list on the left. If the list is
 hidden, hover over **Show sessions** to preview it or click to keep it open.
-Each window shows one session at a time. Switching
-sessions in the same project keeps your workspace tabs open. You can drag the
-list's edge to resize it. The window remembers its width and whether it was open.
+Drag the list's edge to resize it. The window remembers its width and whether
+it was open.
+
+Use **‹** and **›** beside the sidebar button to go back and forward through
+sessions and drafts you opened in this window. The arrows follow your visits
+across projects, independent of the list's sort order. Switching sessions in
+the same project keeps your workspace tabs open. Reloading clears this visit
+history.
 
 The list holds sessions from every agent, including
 those made in an agent's own CLI: opening the list starts each installed agent
@@ -32,17 +37,13 @@ exists is not listed, since it could not be opened. Deleting, archiving or
 marking a session does not open it. An agent
 you have not logged in to says how to log in, such as Copilot's `copilot login`.
 
-- **Needs you** comes first: sessions that wait for an approval or an answer.
-  An approval can be allowed or denied right in the list; a question opens its
-  session.
-- **Working** lists the sessions that run a turn, with what each does now, such
-  as the command it runs. A session of another project names that project
-  beside it, so an approval is given knowing where it applies.
+- **Needs you** comes first. A question mark identifies chats waiting for an
+  approval or an answer. Open the chat to review the request and respond.
+- **Working** lists running sessions with a spinner.
 - **Drafts** keeps unsent messages you can return to.
 - The rest follow by day or folder by default. A blue dot marks a session
-  that finished or failed since you last looked at it, and `+12 −3` shows
-  the lines its turns changed. In a section that mixes folders, sessions
-  from other projects show their folder names.
+  that finished or failed since you last looked at it. Hover over a session
+  title to see its project when it has one.
 
 Hover over a section heading or focus it with the keyboard to reveal the
 filter button. On phones the button is always visible.
@@ -53,7 +54,8 @@ filter button. On phones the button is always visible.
   the top.
 - **Sort by**, **Last activity** and **Show** affect just that section.
   For example, you can sort one folder by title and show only unread sessions
-  in another. **Reset to defaults** restores the section's original order
+  in another. Use **Show › With changes** to find sessions with file edits.
+  **Reset to defaults** restores the section's original order
   and clears its filters.
 - **View archived** switches the list to archived sessions. **View all**
   returns to the regular list. If every session is archived, **View archived**
@@ -80,31 +82,39 @@ Use **+** on its heading to start another session there. Other projects start
 collapsed. Use the folder icon on a heading to open that project in the window.
 The eight projects used last are listed; **Show more projects** lists the
 others, and a search looks through all of them. Opening a session of another
-project moves the window there, with its files, changes and terminals; the
-agents of both projects keep running, and approvals in the list work for any
-project. The list keeps its grouping, filters, sorting, expanded sections
-and scroll position through the move. The project you left stays open in
-it. If a folder is gone, the window stays where it is and tells you why.
+project moves the window there, with its files, changes and terminals. Agents
+in both projects keep running. The list keeps its grouping, filters, sorting,
+expanded sections and scroll position. If a folder is gone, the window stays
+where it is and tells you why.
 
 At the top of the desktop sidebar, **New** starts a session and **Search**
 finds titles, projects and agents. The **Sessions** tab includes forks and
 can find archived conversations. Use **All** to search sessions, files, code
-and actions together, or **Actions** for commands. To manage a session,
-hover over it or use the keyboard to reach its **…** button.
+and actions together, or **Actions** for commands. Right-click any session for
+its actions. Sessions that need your input keep just the question mark. Other
+rows also show an **…** button on hover or keyboard focus.
 
-A window shows one project at a time, named in its address; **Open Folder**
-moves it to any folder.
+Questions appear above the message box. Choose a lettered answer or type
+your own under **Something else** when available. A single choice answers
+immediately if there's only one question. For a set of questions, use the
+arrows to review answers before you select **Submit**. **Skip all** declines
+the whole set. Press `Alt+A` to focus the card, then use the letters to
+choose an answer or the arrow keys to move between questions.
 
-All desktop app windows share one Wingman that runs in the background, so a
-session started in one window shows up in the lists of all, and closing a
-window stops no agent. Once the last window is closed, Wingman lets running
-turns and commands finish and stops a minute later.
+Use **File › New Session** (`⌘N`, `Ctrl+N` on Windows) to start a chat in this
+window. **New Window** (`⇧⌘N`, `Ctrl+Shift+N`) starts a chat in another window.
+Each window shows one project at a time. **Open Folder…** (`⌘O`, `Ctrl+O`)
+changes that window’s project.
 
-Each desktop window starts in a new session, including windows opened
-with **File › New Window** (`⇧⌘N`, `Ctrl+Shift+N` on Windows). Before sending
-your first message, choose **Open a folder** below the composer to browse or
-pick a recent folder. Once the chat is underway, the folder button opens its
-files. Use the session list to return to another chat.
+**Close Window** (`⇧⌘W`, `Ctrl+Shift+W`) closes the current window. **Close All**
+(`⌥⌘W` on macOS) closes all Wingman windows. The windows share a background
+process, so a session started in one appears in all of them. After the last
+window closes, Wingman lets running turns and commands finish and stops a
+minute later.
+
+Before sending your first message, choose **Open a folder** below the composer
+to browse or pick a recent folder. Once the chat is underway, the folder
+button opens its files. Use the session list to return to another chat.
 
 If you skip the folder picker, Wingman saves your files with the session in
 its own directory under `~/.wingman/chats` (or `$WINGMAN_HOME/chats`). Reopen
@@ -254,8 +264,8 @@ actions.
 
 Wingman also asks you when the reviewer fails, and for trust prompts such as
 running hooks from a cloned repository. Answer the prompt shown for the
-relevant session. In the browser, `Alt+A`
-focuses a prompt; `Y` or `N` then allows or declines that action. An approval
+relevant session. In the browser, press `Alt+A` to focus the approval,
+then `Y` or `N` to allow or decline that action. An approval
 does not disable later reviews. Each risky command, scheduled script execution,
 or permission expansion is evaluated against the current authorization.
 Saving a schedule does not cache the verdict. After leaving Unattended mode,
