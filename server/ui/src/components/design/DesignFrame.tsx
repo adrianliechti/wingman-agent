@@ -39,10 +39,6 @@ async function embeddedPage(path: string, html: string) {
 	return { html: addToHead(page, offline), problems: [...problems] };
 }
 
-// Only the local preview server can request the HTML. The embedded fallback
-// receives it directly via srcDoc and never shares the application's origin.
-const previewOrigin = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+$/;
-
 export function DesignFrame({
 	path,
 	html,
@@ -59,8 +55,11 @@ export function DesignFrame({
 	ref?: Ref<DesignFrameHandle>;
 }) {
 	const frame = useRef<HTMLIFrameElement>(null);
-	const hosted = workspaceClient().scope.designPreview;
-	const origin = useRef<string | undefined>(undefined);
+	// Only this workspace's isolated preview origin may request the HTML.
+	// Older hosts without an origin use the offline sandbox.
+	const origin = workspaceClient().scope.designPreview;
+	const hosted =
+		typeof origin === "string" && !!origin && origin !== location.origin;
 	const [page, setPage] = useState<{ html: string; problems: string[] }>();
 	useEffect(() => {
 		if (hosted) return;
@@ -86,14 +85,11 @@ export function DesignFrame({
 		const target = frame.current?.contentWindow;
 		if (!target || event.source !== target || !event.data) return;
 		if (hosted) {
-			if (event.origin === location.origin || !previewOrigin.test(event.origin))
-				return;
+			if (event.origin !== origin) return;
 			if (event.data.type === "load") {
-				origin.current = event.origin;
-				target.postMessage({ html }, event.origin);
+				target.postMessage({ html }, origin);
 				return;
 			}
-			if (event.origin !== origin.current) return;
 		} else if (event.origin !== "null") return;
 		onMessage?.(event, page?.problems ?? []);
 	});
@@ -108,13 +104,12 @@ export function DesignFrame({
 			focus: () => frame.current?.focus(),
 			post: (message) => {
 				const target = frame.current?.contentWindow;
-				const to = hosted ? origin.current : "*";
-				if (!target || !to) return false;
-				target.postMessage(message, to);
+				if (!target) return false;
+				target.postMessage(message, hosted ? origin : "*");
 				return true;
 			},
 		}),
-		[hosted],
+		[hosted, origin],
 	);
 
 	if (!hosted && !page) return null;

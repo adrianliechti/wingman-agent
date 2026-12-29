@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { arrange, boardFrom } from "../src/state/designFolder.ts";
+import {
+	arrange,
+	boardFrom,
+	findDesigns,
+	loadDesign,
+	withFile,
+} from "../src/state/designFolder.ts";
+import {
+	setWorkspaceClient,
+	type WorkspaceClient,
+} from "../src/state/workspaceClient.ts";
 
 const board = (name: string, meta = "") =>
 	boardFrom(
@@ -43,4 +53,79 @@ test("a deck wraps into rows until its artboards have positions", () => {
 		).at(-1),
 		["05-e", 880, 0],
 	);
+});
+
+test("a revert before the next refresh replaces a saved artboard and stylesheet", async (t) => {
+	const path = "designs/demo";
+	const original = board("home");
+	const tokens = {
+		path: path + "/tokens.css",
+		revision: "2",
+		content: ":root {}",
+	};
+	const disk = [original, tokens];
+	// The older desktop host returns content revisions for change detection.
+	const previous = setWorkspaceClient({
+		scope: {},
+		files: {
+			list: async () => [{ name: "home.html" }, { name: "tokens.css" }],
+			revision: async (file: string) =>
+				disk.find((f) => f.path === file)?.revision ?? "",
+			read: async (file: string) => disk.find((f) => f.path === file),
+		},
+	} as unknown as WorkspaceClient);
+	t.after(() => {
+		if (previous) setWorkspaceClient(previous);
+	});
+	const initial = await loadDesign(path, undefined);
+	const saved = disk.reduce(
+		(design, file) =>
+			withFile(design, { ...file, revision: "3", content: "Edited" }, true),
+		initial,
+	);
+	const reverted = await loadDesign(path, saved);
+	assert.equal(reverted.boards[0].content, original.content);
+	assert.equal(reverted.tokens?.content, tokens.content);
+});
+
+test("legacy discovery stops follow-up reads at its deadline and respects workspace cancellation", async (t) => {
+	const timeout = new AbortController();
+	t.mock.method(AbortSignal, "timeout", (ms: number) => {
+		assert.equal(ms, 5000);
+		return timeout.signal;
+	});
+	const reads: string[] = [];
+	const previous = setWorkspaceClient({
+		scope: {},
+		http: {
+			fetchOK: async (_url: string, { signal }: { signal: AbortSignal }) => {
+				signal.throwIfAborted();
+				return new Response(
+					["docs/a.htm", "docs/b.htm", "docs/c.htm"]
+						.map((path) => JSON.stringify({ type: "file", file: { path } }))
+						.concat('{"type":"done","truncated":false}')
+						.join("\n"),
+				);
+			},
+		},
+		files: {
+			read: async (path: string, signal: AbortSignal) => {
+				reads.push(path);
+				if (reads.length === 2) timeout.abort();
+				signal.throwIfAborted();
+				return { content: "<p>artboard</p>" };
+			},
+		},
+	} as unknown as WorkspaceClient);
+	t.after(() => {
+		if (previous) setWorkspaceClient(previous);
+	});
+	await assert.rejects(findDesigns(AbortSignal.abort()), {
+		name: "AbortError",
+	});
+	assert.deepEqual(await findDesigns(new AbortController().signal), {
+		folders: [],
+		truncated: true,
+	});
+	assert.deepEqual(reads, ["docs/a.htm", "docs/b.htm"]);
 });

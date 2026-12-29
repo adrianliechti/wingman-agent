@@ -47,8 +47,8 @@ export const queryKeys = {
 		designs: ["server", "files", "designs"] as const,
 		design: (path: string) => ["server", "files", "design", path] as const,
 	},
-	/** Kept out of `files`, because every file change would restart the scan. */
-	taggedDesigns: ["server", "tagged-designs"] as const,
+	/** Project scans are refreshed explicitly, never by file events or reconnects. */
+	taggedDesigns: ["tagged-designs"] as const,
 	computer: (sessionId: string) => ["server", "computer", sessionId] as const,
 	tasks: {
 		all: ["server", "tasks"] as const,

@@ -144,6 +144,13 @@ func TestAHPResourcesPreserveFileSemantics(test *testing.T) {
 	movedURI := h.fileURI("moved.txt")
 	must("resourceMove", map[string]any{"source": copyURI, "destination": movedURI, "failIfExists": true})
 	code("resourceRead", map[string]any{"uri": copyURI}, -32008)
+	deleteVersion := func(uri, version string) map[string]any {
+		return map[string]any{"uri": uri, "_meta": map[string]string{"wingman.ifMatch": version}}
+	}
+	code("resourceDelete", deleteVersion(movedURI, *info.Etag), -32011)
+	code("resourceDelete", deleteVersion(dir, *info.Etag), -32011)
+	must("resourceDelete", deleteVersion(movedURI, fileRevision([]byte(content.Data))))
+	code("resourceRead", map[string]any{"uri": movedURI}, -32008)
 	binaryURI := h.fileURI("binary.bin")
 	must("resourceWrite", map[string]any{"uri": binaryURI, "data": "AP8BAg==", "encoding": "base64"})
 	binary := must("resourceRead", map[string]any{"uri": binaryURI, "encoding": "utf-8"}).(types.ResourceReadResult)

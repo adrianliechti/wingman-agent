@@ -13,6 +13,7 @@ import {
 	DESIGNS,
 	fileName,
 	hasDesignSystem,
+	pageNames,
 	parentFolder,
 	systemTokens,
 	unusedName,
@@ -49,11 +50,13 @@ const designAttachment = (path: string): SimpleMessageAttachment => ({
 });
 
 export function DesignView({
+	visible,
 	path,
 	onPath,
 	onAsk,
 	onOpenFile,
 }: {
+	visible: boolean;
 	path?: string;
 	onPath: (path?: string) => void;
 	onAsk: (request: DesignRequest) => void;
@@ -99,7 +102,7 @@ export function DesignView({
 					`${target}/tokens.css`,
 					(await systemTokens()) ?? starterTokens,
 				);
-			const names = design?.boards.map((board) => board.name) ?? [];
+			const names = design ? pageNames(design) : [];
 			// Slides are shown in the order of their numbers.
 			const last = Math.max(
 				0,
@@ -174,6 +177,7 @@ export function DesignView({
 			{path ? (
 				<DesignCanvas
 					key={path}
+					visible={visible}
 					path={path}
 					onHome={() => onPath(undefined)}
 					onRename={(value) =>
@@ -201,7 +205,7 @@ export function DesignView({
 					onImport={() => picker.current?.click()}
 					onOpenFile={onOpenFile}
 				/>
-			) : (
+			) : visible ? (
 				<DesignStart
 					onOpen={onPath}
 					onArtboard={(kind, format) => void addArtboard(format, kind)}
@@ -215,7 +219,7 @@ export function DesignView({
 					onSystem={() => void openSystem()}
 					onImport={() => picker.current?.click()}
 				/>
-			)}
+			) : null}
 		</div>
 	);
 }

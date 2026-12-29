@@ -22,7 +22,7 @@ interface EditOptions {
 }
 
 /** One design folder, kept current while the user and the agent both edit it. */
-export function useDesign(path: string) {
+export function useDesign(path: string, visible: boolean) {
 	const client = useQueryClient();
 	const files = workspaceClient().files;
 	const toast = useToast();
@@ -30,6 +30,7 @@ export function useDesign(path: string) {
 	const snapshot = () => client.getQueryData<Design>(queryKey);
 	const query = useQuery({
 		queryKey,
+		enabled: visible,
 		queryFn: ({ signal }) => loadDesign(path, snapshot(), signal),
 		staleTime: 0,
 		refetchInterval: 1500,
@@ -90,16 +91,19 @@ export function useDesign(path: string) {
 				live &&
 				(!("version" in current) ||
 					structure(content) === structure(current.content));
-			client.setQueryData<Design>(
-				queryKey,
-				(latest) =>
-					latest &&
-					withFile(
-						latest,
-						{ path: file, content, revision: saved.revision },
-						keepFrame,
-					),
-			);
+			// A completed refresh may have already seen this write, or even a
+			// subsequent agent edit. Keep its content and file stamps together.
+			if (fileAt(file)?.revision === current.revision)
+				client.setQueryData<Design>(
+					queryKey,
+					(latest) =>
+						latest &&
+						withFile(
+							latest,
+							{ path: file, content, revision: saved.revision },
+							keepFrame,
+						),
+				);
 			if (mode === "edit") {
 				history.current.done.push({
 					path: file,

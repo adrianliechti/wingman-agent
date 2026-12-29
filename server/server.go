@@ -297,6 +297,8 @@ func (s *Server) registerRoutes(r chi.Router) {
 		})
 		r.Get("/workspace/plugins", s.handlePlugins)
 		r.Get("/workspace/files", s.handleFileSearch)
+		r.Get("/workspace/artboards", s.handleArtboards)
+		r.Post("/workspace/design-files", s.handleDesignFiles)
 		r.Post("/workspace/search", s.handleWorkspaceSearch)
 		r.Post("/workspace/reveal", s.handleReveal)
 		r.Get("/workspace/terminals", s.handleTerminals)
@@ -360,7 +362,8 @@ type workspaceResponse struct {
 	Relay           bool             `json:"relay,omitempty"`           // this computer can join the user's other devices
 	Browser         bool             `json:"browser"`                   // chats can open a browser tab
 	BrowserViewOnly bool             `json:"browserViewOnly,omitempty"` // agents read the tab but do not control it
-	DesignPreview   bool             `json:"designPreview,omitempty"`   // the preview server can load a canvas-supplied document
+	DesignPreview   string           `json:"designPreview,omitempty"`   // the exact origin that can load a canvas-supplied document
+	DesignFiles     bool             `json:"designFiles,omitempty"`     // scoped file checks, artboard discovery and conditional deletion
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -380,7 +383,10 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		Relay:           s.frontServer().devices != nil && !feature.Disabled(feature.Relay),
 		Browser:         !feature.Disabled(feature.Browser),
 		BrowserViewOnly: !feature.BrowserInput(),
-		DesignPreview:   s.preview != nil,
+		DesignFiles:     true,
+	}
+	if s.preview != nil {
+		info.DesignPreview = s.preview.origin(r.Host)
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id

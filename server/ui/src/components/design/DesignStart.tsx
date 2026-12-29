@@ -1,9 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
 	ChartColumn,
 	Folder,
 	Palette,
 	Presentation,
+	RefreshCw,
 	SwatchBook,
 	Upload,
 	type LucideIcon,
@@ -88,7 +89,7 @@ export function DesignStart({
 	onImport: () => void;
 }) {
 	const [kind, setKind] = useState<DesignKind>("design");
-	const { data: project } = useQuery({
+	const project = useQuery({
 		queryKey: queryKeys.files.designs,
 		queryFn: async ({ signal }) => {
 			const [designs, system] = await Promise.all([
@@ -98,22 +99,20 @@ export function DesignStart({
 			return { designs, system };
 		},
 		staleTime: 0,
-		refetchInterval: 3000,
 	});
-	const client = useQueryClient();
-	const { data: tagged = [] } = useQuery({
+	// Opening a folder unmounts this screen. Reuse a completed search on
+	// return, and cancel an unfinished one as soon as the screen is hidden.
+	const tagged = useQuery({
 		queryKey: queryKeys.taggedDesigns,
-		queryFn: ({ signal }) =>
-			findDesigns(
-				(path) =>
-					client.setQueryData<string[]>(queryKeys.taggedDesigns, (known = []) =>
-						known.includes(path) ? known : [...known, path],
-					),
-				signal,
-			),
-		staleTime: 0,
-		refetchInterval: 30_000,
+		queryFn: ({ signal }) => findDesigns(signal),
+		staleTime: 5 * 60_000,
+		refetchOnWindowFocus: false,
+		refetchOnReconnect: false,
 	});
+	const folders = new Set([
+		...(project.data?.designs ?? []),
+		...(tagged.data?.folders ?? []),
+	]);
 	return (
 		<div className="flex h-full overflow-y-auto p-6">
 			<div className="m-auto w-full max-w-[600px] text-center">
@@ -182,12 +181,35 @@ export function DesignStart({
 						/>
 					)}
 				</div>
-				{project && (
+				{(project.data || tagged.data || project.error || tagged.error) && (
 					<section className="mx-auto mt-9 max-w-[360px] text-left">
-						<h2 className="px-2.5 text-[12.5px] text-fg-dim">
-							In this project
-						</h2>
-						{[...new Set([...project.designs, ...tagged])]
+						<div className="flex items-center justify-between px-2.5 text-[12.5px] text-fg-dim">
+							<h2>In this project</h2>
+							<button
+								type="button"
+								className="toolbar-button"
+								aria-label="Refresh designs"
+								title="Refresh designs"
+								disabled={tagged.isFetching}
+								onClick={() => {
+									void project.refetch();
+									void tagged.refetch();
+								}}
+							>
+								<RefreshCw
+									size={14}
+									className={tagged.isFetching ? "animate-spin" : undefined}
+								/>
+							</button>
+						</div>
+						{(tagged.error || project.error || tagged.data?.truncated) && (
+							<p role="status" className="px-2.5 py-1 text-xs text-fg-dim">
+								{tagged.error || project.error
+									? "Could not list all designs. Refresh to try again."
+									: "The search stopped early. Some folders may be missing."}
+							</p>
+						)}
+						{[...folders]
 							.filter((path) => path !== DESIGN_SYSTEM)
 							.map((path) => (
 								<button
@@ -207,7 +229,9 @@ export function DesignStart({
 							))}
 						<button type="button" className={row} onClick={onSystem}>
 							<SwatchBook size={15} className="shrink-0 text-fg-dim" />
-							{project.system ? "Design system" : "Create a design system"}
+							{project.data?.system
+								? "Design system"
+								: "Create a design system"}
 						</button>
 					</section>
 				)}

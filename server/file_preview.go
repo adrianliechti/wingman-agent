@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -25,40 +26,40 @@ const designCookieName = "wingman_design_root"
 const designPrefix = "/__design/"
 
 type filePreviewServer struct {
-	root     *os.Root
-	secret   []byte
-	listener net.Listener
-	server   *http.Server
-	done     chan struct{}
+	root   *os.Root
+	secret []byte
+	addr   *net.TCPAddr
+	cancel context.CancelFunc
+	done   chan struct{}
 }
 
 func newFilePreviewServer(root *os.Root) (*filePreviewServer, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return nil, err
+	}
+	// The preview cookie must stay on the window's host, including ::1.
+	listeners, err := listenLoopback(0)
 	if err != nil {
 		return nil, err
 	}
-	secret := make([]byte, 32)
-	if _, err := rand.Read(secret); err != nil {
-		listener.Close()
-		return nil, err
-	}
-
+	ctx, cancel := context.WithCancel(context.Background())
 	p := &filePreviewServer{
-		root:     root,
-		secret:   secret,
-		listener: listener,
-		done:     make(chan struct{}),
+		root:   root,
+		secret: secret,
+		addr:   listeners[0].Addr().(*net.TCPAddr),
+		cancel: cancel,
+		done:   make(chan struct{}),
 	}
-	p.server = &http.Server{Handler: p}
 	go func() {
-		_ = p.server.Serve(listener)
+		_ = serveLocal(p, listeners, ctx)
 		close(p.done)
 	}()
 	return p, nil
 }
 
 func (p *filePreviewServer) URL() string {
-	return "http://" + p.listener.Addr().String()
+	return "http://" + p.addr.String()
 }
 
 func (p *filePreviewServer) startURL(file, requestHost string, design bool) string {
@@ -69,21 +70,24 @@ func (p *filePreviewServer) startURL(file, requestHost string, design bool) stri
 	if design {
 		query.Set("design", p.sign("design", "http://"+requestHost))
 	}
+	return p.origin(requestHost) + "/__start?" + query.Encode()
+}
+
+func (p *filePreviewServer) origin(requestHost string) string {
 	host := requestHost
 	if parsed, _, err := net.SplitHostPort(requestHost); err == nil {
 		host = parsed
 	}
 	switch strings.ToLower(host) {
-	case "localhost", "127.0.0.1", "::1":
+	case "localhost", "localhost.", "127.0.0.1", "::1":
 	default:
-		host = "127.0.0.1"
+		return p.URL()
 	}
-	port := strconv.Itoa(p.listener.Addr().(*net.TCPAddr).Port)
-	return "http://" + net.JoinHostPort(host, port) + "/__start?" + query.Encode()
+	return "http://" + net.JoinHostPort(strings.ToLower(host), strconv.Itoa(p.addr.Port))
 }
 
 func (p *filePreviewServer) Close() {
-	_ = p.server.Close()
+	p.cancel()
 	<-p.done
 }
 

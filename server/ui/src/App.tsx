@@ -1840,6 +1840,7 @@ export default function App({
 				);
 			return (
 				<DesignView
+					visible={workspaceOpen}
 					path={tab.path}
 					onPath={showDesign}
 					onAsk={askForDesign}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -45,6 +46,27 @@ func TestFilePreviewConcurrentClose(t *testing.T) {
 	if response, err := client.Get(preview.URL()); err == nil {
 		_ = response.Body.Close()
 		t.Fatal("preview still accepted a connection after Close")
+	}
+}
+
+func TestFilePreviewDesignIPv6(t *testing.T) {
+	probe, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("IPv6 loopback unavailable")
+	}
+	probe.Close()
+	app, _ := newWorkspaceTestApp(t, map[string]string{"home.html": "<p>Hello</p>"})
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	res, err := client.Get(app.preview.startURL("home.html", "[::1]:4242", true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if res.Request.URL.Hostname() != "::1" || !strings.Contains(string(body), "http://[::1]:4242") {
+		t.Fatalf("preview from %s: %s", res.Request.URL.Host, body)
 	}
 }
 

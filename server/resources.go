@@ -296,7 +296,26 @@ func (p *Project) mutateResource(req ahp.Request) (any, error) {
 			err = root.MkdirAll(rel, 0755)
 		}
 	case "resourceDelete":
-		if _, err = root.Lstat(rel); err == nil {
+		var info fs.FileInfo
+		if info, err = root.Lstat(rel); err == nil {
+			// AHP has ifMatch on writes only. A canvas delete confirms one
+			// specific version of a file, even if the dialog stays open.
+			if raw, ok := params.Meta["wingman.ifMatch"]; ok {
+				var expected string
+				if params.Recursive || json.Unmarshal(raw, &expected) != nil || expected == "" {
+					return nil, ahp.InvalidParams("expected a file revision and non-recursive delete")
+				}
+				if !info.Mode().IsRegular() {
+					return nil, &ahp.Error{Code: -32011, Message: "file changed on disk"}
+				}
+				data, readErr := p.readResourceFile(rel)
+				if readErr != nil {
+					return nil, readErr
+				}
+				if expected != fileRevision(data) {
+					return nil, &ahp.Error{Code: -32011, Message: "file changed on disk"}
+				}
+			}
 			if params.Recursive {
 				err = root.RemoveAll(rel)
 			} else {

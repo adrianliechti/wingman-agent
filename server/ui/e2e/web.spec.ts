@@ -9135,6 +9135,7 @@ test("design updates replace the visible starter even when an older desktop host
 		const response = await route.fetch();
 		const workspace = await response.json();
 		delete workspace.designPreview;
+		delete workspace.designFiles;
 		await route.fulfill({ response, json: workspace });
 	});
 	await page.route("**/preview?**", (route) => {
@@ -9436,6 +9437,52 @@ test("design text edits keep line breaks and respect an intervening agent edit",
 	);
 });
 
+test("design rename and delete preserve intervening edits", async ({
+	page,
+}) => {
+	const { source, write } = await openDesign(page, "edit-conflict", {
+		"page.html": "<title>Original</title><h1>Before</h1>",
+	});
+	await page.getByRole("button", { name: "Original actions" }).click();
+	await page.getByRole("menuitem", { name: "Rename" }).click();
+	const name = page.getByRole("textbox", { name: "Artboard name" });
+	await name.fill("User title");
+	const edited = "<title>New title</title><h1>After</h1>";
+	await write("page.html", edited);
+	await expect(
+		page.getByRole("button", { name: "New title actions" }),
+	).toBeVisible();
+	await name.press("Enter");
+	await expect(
+		page.getByText(/just changed, so your edit was not saved/),
+	).toBeVisible();
+	expect(await source("page.html")).toBe(edited);
+
+	const openDelete = async () => {
+		await page.getByRole("button", { name: "New title actions" }).click();
+		await page.getByRole("menuitem", { name: /Delete/ }).click();
+		return page
+			.getByRole("dialog", { name: "Delete artboard?" })
+			.getByRole("button", { name: "Delete" });
+	};
+	const confirm = await openDelete();
+	const latest = edited + "<p>New paragraph</p>";
+	await write("page.html", latest);
+	await confirm.click();
+	await expect(page.getByText(/artboard was not deleted/)).toBeVisible();
+	expect(await source("page.html")).toBe(latest);
+	await expect(
+		page
+			.locator("[data-artboard] iframe")
+			.last()
+			.contentFrame()
+			.getByText("New paragraph"),
+	).toBeVisible();
+	await (await openDelete()).click();
+	await expect(page.getByText("Nothing here yet")).toBeVisible();
+	await expect(source("page.html")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 test("design movement, undo and duplicate keep artboards separate and in view", async ({
 	page,
 }) => {
@@ -9629,7 +9676,7 @@ test("designs are found by their tag without delaying the start screen", async (
 	let release = () => {};
 	const held = new Promise<void>((resolve) => (release = resolve));
 	let scans = 0;
-	await page.route("**/api/workspace/search", async (route) => {
+	await page.route("**/api/workspace/artboards", async (route) => {
 		scans++;
 		await held;
 		await route.continue();
@@ -9648,6 +9695,7 @@ test("designs are found by their tag without delaying the start screen", async (
 		page.getByRole("button", { name: "found-at-once", exact: true }),
 	).toBeVisible();
 	await expect(start).toHaveCount(0);
+	await expect.poll(() => scans).toBe(2);
 	release();
 	await expect(start).toBeVisible();
 	for (const name of [
@@ -9674,4 +9722,114 @@ test("designs are found by their tag without delaying the start screen", async (
 		page.getByRole("menuitem", { name: "All designs" }),
 	).toBeVisible();
 	await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
+	await page.getByRole("menuitem", { name: "All designs" }).click();
+	await expect(start).toBeVisible();
+	expect(scans).toBe(2);
+	await writeFile(join(workspace, "docs/mockups/checkout.html"), "<p>Done</p>");
+	await page.getByRole("button", { name: "Refresh designs" }).click();
+	await expect(start).toHaveCount(0);
+	expect(scans).toBe(3);
+});
+
+test("Design scans only while open and checks unchanged files without reading them", async ({
+	page,
+}) => {
+	const folder = join(process.env.E2E_WORKSPACE!, "guide", "examples");
+	await mkdir(folder, { recursive: true });
+	const board = '<META NAME="Artboard"><h1>Example</h1>';
+	await writeFile(join(folder, "article.HTM"), board);
+	await writeFile(join(folder, "other.html"), "<h1>Other</h1>");
+	await writeFile(join(folder, "article-2.html"), "Existing page");
+	const reads: string[] = [];
+	page.on("websocket", (socket) => {
+		if (!/\/ahp\?/.test(socket.url())) return;
+		socket.on("framesent", ({ payload }) => {
+			const { method, params } = JSON.parse(payload.toString());
+			if (
+				["resourceRead", "resourceResolve"].includes(method) &&
+				params.uri.includes("/guide/examples/")
+			)
+				reads.push(method + " " + params.uri.split("/").pop());
+		});
+	});
+	let scans = 0,
+		checks = 0,
+		searches = 0;
+	page.on("request", (request) => {
+		const path = new URL(request.url()).pathname;
+		if (path === "/api/workspace/artboards") scans++;
+		if (path === "/api/workspace/design-files") checks++;
+		if (path === "/api/workspace/search") searches++;
+	});
+	await page.clock.install();
+	await composer(page);
+	await openWorkspace(page);
+	expect(scans).toBe(0);
+	await openView(page, "Design");
+	const examples = page.getByRole("button", { name: "examples guide" });
+	await expect(examples).toBeVisible();
+	await page.clock.fastForward(61_000);
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	await openWorkspace(page);
+	await expect(examples).toBeVisible();
+	await examples.click();
+	await expect(
+		page.locator("[data-artboard] iframe").contentFrame().getByRole("heading"),
+	).toHaveText("Example");
+	await page.clock.fastForward(2_000);
+	await expect.poll(() => checks).toBeGreaterThan(1);
+	expect(reads).toEqual([
+		"resourceResolve article.HTM",
+		"resourceRead article.HTM",
+	]);
+	await page.getByRole("button", { name: "Hide workspace" }).click();
+	const hidden = checks;
+	await writeFile(join(folder, "other.html"), board);
+	await page.clock.fastForward(61_000);
+	expect(checks).toBe(hidden);
+	await openWorkspace(page);
+	await expect(page.locator("[data-artboard]")).toHaveCount(2);
+	await page.getByRole("button", { name: "article actions" }).click();
+	await page.getByRole("menuitem", { name: "Duplicate" }).click();
+	await expect(page.locator('[data-artboard="article-3"]')).toBeVisible();
+	expect(await readFile(join(folder, "article-2.html"), "utf8")).toBe(
+		"Existing page",
+	);
+	expect(scans).toBe(1);
+	expect(searches).toBe(0);
+});
+
+test("design slides copy project tokens and present in file order", async ({
+	page,
+}) => {
+	const workspace = process.env.E2E_WORKSPACE!;
+	const system = join(workspace, "designs/design-system");
+	const slides = join(workspace, "designs/slides");
+	const tokens = ":root { --text: #305070; }";
+	await mkdir(system, { recursive: true });
+	await writeFile(join(system, "tokens.css"), tokens);
+	await writeFile(join(workspace, "DESIGN.md"), "Use the project colors.");
+	await composer(page);
+	await openView(page, "Design");
+	await expect(
+		page.getByRole("button", { name: "Design system", exact: true }),
+	).toBeVisible();
+	await page.getByRole("button", { name: "Slides", exact: true }).click();
+	await page.getByRole("button", { name: "Widescreen" }).click();
+	const first = page.locator('[data-artboard="01-slide"] iframe').last();
+	await expect(first.contentFrame().getByRole("heading")).toHaveCSS(
+		"color",
+		"rgb(48, 80, 112)",
+	);
+	expect(await readFile(join(slides, "tokens.css"), "utf8")).toBe(tokens);
+	await page.getByRole("button", { name: "Add artboard" }).click();
+	await page.getByRole("menuitem", { name: /Classic/ }).click();
+	await expect(page.locator('[data-artboard="02-slide"]')).toBeVisible();
+	await page.getByRole("button", { name: "Present Widescreen" }).click();
+	await expect(page.getByText("1 / 2", { exact: true })).toBeVisible();
+	await page.keyboard.press("ArrowRight");
+	await expect(page.locator('iframe[title="Classic"]')).toBeVisible();
+	await expect(page.getByText("2 / 2", { exact: true })).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(page.locator("[data-artboard]")).toHaveCount(2);
 });

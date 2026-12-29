@@ -33,6 +33,12 @@ mockups in a folder such as `docs/mockups/` show up too. There, the canvas shows
 only the pages with the tag. The search skips hidden and ignored files, build
 output and pages directly in the project root.
 
+The project search runs when you open the Design start screen and reuses its
+results for five minutes. Choose **Refresh designs** to find new folders sooner.
+If a large project takes more than five seconds to search, the list shows the
+folders found so far. An open canvas checks just its folder and assets for
+changes. Hiding the workspace pauses these checks.
+
 ## Edit
 
 - Choose **Layers** or press `L` to focus the active artboard and see its HTML

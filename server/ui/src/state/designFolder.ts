@@ -6,7 +6,7 @@ import {
 } from "./designSource.ts";
 import { workspaceClient } from "./workspaceClient.ts";
 import { addWorkspaceFile, workspaceFileDownloadURL } from "../api/files.ts";
-import { fetchOK } from "../api/http.ts";
+import { fetchJSON, fetchOK } from "../api/http.ts";
 import { streamWorkspaceSearch } from "../api/search.ts";
 
 export const DESIGNS = "designs";
@@ -27,8 +27,8 @@ export type PlacedBoard = Board & { x: number; y: number };
 export interface Design {
 	path: string;
 	boards: Board[];
-	/** Ordinary HTML beside the artboards of a folder outside `designs/`. */
-	otherPages: TextFile[];
+	/** Last check of each page and tokens.css, including pages we skipped. */
+	stamps: Record<string, string>;
 	/** Binary or oversized pages must never become empty, editable artboards. */
 	unreadable: string[];
 	tokens?: TextFile;
@@ -71,6 +71,25 @@ export const parentFolder = (path: string) =>
 /** Whether the folder is only for designs. Elsewhere it can hold other files. */
 export const inDesigns = (path: string) => parentFolder(path) === DESIGNS;
 
+/** Avoid queueing a request per file on the shared agent connection. */
+async function mapFiles<T, U>(
+	items: T[],
+	signal: AbortSignal | undefined,
+	load: (item: T) => Promise<U>,
+): Promise<U[]> {
+	const result: U[] = [];
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			signal?.throwIfAborted();
+			const index = next++;
+			result[index] = await load(items[index]);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
+	return result;
+}
+
 /** Every folder in `designs/`, also those without a design. */
 export async function designFolders(signal?: AbortSignal): Promise<string[]> {
 	const entries = await list(DESIGNS, signal);
@@ -79,62 +98,75 @@ export async function designFolders(signal?: AbortSignal): Promise<string[]> {
 /** The folders in `designs/` that hold pages or data. */
 export async function listDesigns(signal?: AbortSignal): Promise<string[]> {
 	const folders = await designFolders(signal);
-	const shown = await Promise.all(
-		folders.map(async (path) => {
-			const entries = await list(path, signal);
-			if (entries.some(isPage)) return true;
-			const data = entries.find(
-				({ name, is_dir }) => is_dir && name === "data",
-			);
-			return !!data && (await list(data.path, signal)).length > 0;
-		}),
-	);
+	const shown = await mapFiles(folders, signal, async (path) => {
+		const entries = await list(path, signal);
+		if (entries.some(isPage)) return true;
+		const data = entries.find(({ name, is_dir }) => is_dir && name === "data");
+		return !!data && (await list(data.path, signal)).length > 0;
+	});
 	return folders.filter((_, index) => shown[index]);
 }
-/** Searches the whole project for pages with the artboard tag and reports each
- * folder as soon as it is found. */
-export async function findDesigns(
-	onFound: (path: string) => void,
-	signal?: AbortSignal,
-): Promise<string[]> {
-	const found = new Set<string>();
-	const checking = new Map<string, Promise<void>>();
+interface DesignSearch {
+	folders: string[];
+	truncated?: boolean;
+}
+
+export async function findDesigns(signal?: AbortSignal): Promise<DesignSearch> {
+	if (workspaceClient().scope.designFiles)
+		return fetchJSON<DesignSearch>("/api/workspace/artboards", { signal });
+
+	// Older shared hosts only have text search, which can run for a minute.
+	// Bound both the scan and its follow-up reads to the same five seconds.
+	const timeout = AbortSignal.timeout(5_000);
+	const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
+	const folders: string[] = [];
+	try {
+		const truncated = await searchLegacyDesigns(folders, bounded);
+		return { folders, truncated };
+	} catch (error) {
+		if (signal?.aborted || !timeout.aborted) throw error;
+		return { folders, truncated: true };
+	}
+}
+
+async function searchLegacyDesigns(folders: string[], signal: AbortSignal) {
+	const candidates = new Map<string, string[]>();
 	const project = files();
-	await streamWorkspaceSearch(
+	const { truncated } = await streamWorkspaceSearch(
 		{
 			query: String.raw`\bartboard\b`,
 			regex: true,
 			case_sensitive: false,
 			whole_word: false,
-			include: "*.html,*.htm",
-			exclude: "**/.*/**",
+			include: "*.[hH][tT][mM][lL],*.[hH][tT][mM]",
+			exclude: "**/.*/**,.*,designs/*/*.[hH][tT][mM]*",
 		},
 		(file) => {
 			const folder = parentFolder(file.path);
-			if (!folder || found.has(folder) || inDesigns(folder)) return;
-			// A match might be a comment, an input or text in a script. Read
-			// candidates in each folder only up to the first real artboard.
-			const previous = checking.get(folder) ?? Promise.resolve();
-			checking.set(
-				folder,
-				previous.then(async () => {
-					if (found.has(folder)) return;
-					try {
-						const page = await project.read(file.path, signal);
-						if (!page.content || !hasArtboard(page.content)) return;
-						found.add(folder);
-						onFound(folder);
-					} catch {
-						// A disappeared or unreadable page should not stop discovery.
-					}
-				}),
-			);
+			if (!folder || inDesigns(folder)) return;
+			const paths = candidates.get(folder) ?? [];
+			paths.push(file.path);
+			candidates.set(folder, paths);
 		},
 		signal,
 	);
-	await Promise.all(checking.values());
-	signal?.throwIfAborted();
-	return [...found];
+	await mapFiles([...candidates], signal, async ([folder, paths]) => {
+		for (const path of paths) {
+			signal.throwIfAborted();
+			try {
+				const page = await project.read(path, signal);
+				if (page.content && hasArtboard(page.content)) {
+					folders.push(folder);
+					return;
+				}
+			} catch {
+				// A disappeared or unreadable page should not stop discovery.
+				signal.throwIfAborted();
+			}
+		}
+	});
+	folders.sort();
+	return truncated;
 }
 export const hasDesignSystem = async (signal?: AbortSignal) =>
 	!!(await revision("DESIGN.md", signal));
@@ -148,10 +180,10 @@ export const fileName = (name: string) =>
 		.replace(/^[-.]+|[-.]+$/g, "");
 
 export function unusedName(name: string, taken: string[]) {
-	const used = new Set(taken);
+	const used = new Set(taken.map((name) => name.toLowerCase()));
 	for (let n = 1; ; n++) {
 		const candidate = n === 1 ? name : `${name}-${n}`;
-		if (!used.has(candidate)) return candidate;
+		if (!used.has(candidate.toLowerCase())) return candidate;
 	}
 }
 
@@ -196,6 +228,13 @@ const boardName = (path: string) =>
 		.pop()!
 		.replace(/\.html?$/i, "");
 
+/** Include unreadable and untagged pages when choosing a new file name. */
+export function pageNames(design: Design) {
+	return Object.keys(design.stamps)
+		.filter((name) => isPage({ name }))
+		.map(boardName);
+}
+
 export function boardFrom(
 	{ path, content, revision }: TextFile,
 	version: number,
@@ -209,10 +248,15 @@ export function boardFrom(
  * visible in the loaded artboards. */
 export function withFile(design: Design, file: TextFile, live: boolean) {
 	const step = live ? 0 : 1;
+	// The old stamp belongs to the pre-save contents. A quick revert could
+	// otherwise look unchanged. Older hosts use the revision as their stamp.
+	const name = file.path.slice(design.path.length + 1);
+	const stamps = { ...design.stamps, [name]: file.revision };
 	return file.path === design.tokens?.path
-		? { ...design, tokens: file, assets: design.assets + step }
+		? { ...design, stamps, tokens: file, assets: design.assets + step }
 		: {
 				...design,
+				stamps,
 				boards: design.boards.map((board) =>
 					board.path === file.path
 						? boardFrom(file, board.version + step)
@@ -221,99 +265,128 @@ export function withFile(design: Design, file: TextFile, live: boolean) {
 			};
 }
 
+interface DesignEntry {
+	name: string;
+	is_dir?: boolean;
+	stamp?: string;
+	untagged?: boolean;
+}
+
+/** Only the older desktop host needs per-file revision requests. */
+async function designEntries(
+	path: string,
+	signal?: AbortSignal,
+	pages?: Record<string, string>,
+): Promise<{ entries: DesignEntry[]; system?: boolean }> {
+	if (!workspaceClient().scope.designFiles)
+		return { entries: await list(path, signal) };
+	return fetchJSON("/api/workspace/design-files", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ path, pages }),
+		signal,
+	});
+}
+
 export async function loadDesign(
 	path: string,
 	previous: Design | undefined,
 	signal?: AbortSignal,
 ): Promise<Design> {
-	const [entries, system] = await Promise.all([
-		list(path, signal),
-		revision("DESIGN.md", signal),
-	]);
+	const own = inDesigns(path);
+	const { entries, system } = await designEntries(
+		path,
+		signal,
+		own ? undefined : (previous?.stamps ?? {}),
+	);
+	const stamps: Record<string, string> = {};
 	const unreadable: string[] = [];
-	const read = async (file: string, known?: TextFile) => {
-		if (known && (await revision(file, signal)) === known.revision)
+	const read = async (entry: DesignEntry, known?: TextFile) => {
+		const file = path + "/" + entry.name;
+		const stamp = entry.stamp ?? (await revision(file, signal));
+		stamps[entry.name] = stamp;
+		if (entry.untagged) return;
+		if (stamp && previous?.stamps[entry.name] === stamp) {
+			if (!known && previous.unreadable.includes(file)) unreadable.push(file);
 			return known;
+		}
 		const { content, revision: loaded } = await files().read(file, signal);
 		if (content === undefined) {
 			unreadable.push(file);
 			return;
 		}
+		// A local save has already updated the cached source and live frame.
+		if (known?.revision === loaded) return known;
 		return { path: file, content, revision: loaded };
 	};
 	const knownBoards = new Map(
 		previous?.boards.map((page) => [page.path, page]),
 	);
-	const knownOthers = new Map(
-		previous?.otherPages.map((page) => [page.path, page]),
+	const stylesheet = entries.find(
+		(entry) => !entry.is_dir && entry.name === "tokens.css",
 	);
 	const [pages, tokens] = await Promise.all([
-		Promise.all(
-			entries
-				.filter(isPage)
-				.map(({ path }) =>
-					read(path, knownBoards.get(path) ?? knownOthers.get(path)),
-				),
+		mapFiles(entries.filter(isPage), signal, (entry) =>
+			read(entry, knownBoards.get(path + "/" + entry.name)),
 		),
-		entries.some((entry) => entry.name === "tokens.css")
-			? read(`${path}/tokens.css`, previous?.tokens)
-			: undefined,
+		stylesheet && read(stylesheet, previous?.tokens),
 	]);
-	const own = inDesigns(path);
 	const boards: Board[] = [];
-	const otherPages: TextFile[] = [];
 	for (const page of pages) {
 		if (!page) continue;
 		const board = knownBoards.get(page.path);
 		if (page === board) boards.push(board);
-		else if (page === knownOthers.get(page.path)) otherPages.push(page);
 		else if (own || hasArtboard(page.content))
 			boards.push(boardFrom(page, (board?.version ?? 0) + 1));
-		else otherPages.push(page);
 	}
 	const sources = [...boards, ...(tokens ? [tokens] : [])];
 	const used = (name: string) =>
 		own || sources.some(({ content }) => content.includes(name));
-	const nested = await Promise.all(
+	const folders = entries.filter(
+		({ name, is_dir }) =>
+			is_dir && (["data", "images"].includes(name) || used(name + "/")),
+	);
+	const assetsIn = (folder: string, entries: DesignEntry[]) =>
 		entries
 			.filter(
-				({ name, is_dir }) =>
-					is_dir && (["data", "images"].includes(name) || used(`${name}/`)),
+				(entry) =>
+					!entry.is_dir &&
+					!isPage(entry) &&
+					(folder !== path ||
+						(entry.name !== "tokens.css" && used(entry.name))),
 			)
-			.map((entry) => list(entry.path, signal)),
-	);
-	const others = [
-		...entries.filter((entry) => used(entry.name)),
-		...nested.flat(),
-	].filter(
-		(entry) => !entry.is_dir && !isPage(entry) && entry.path !== tokens?.path,
-	);
-	const shared = await Promise.all(
-		others.map(async (entry) => ({
+			.map((entry) => ({ ...entry, path: folder + "/" + entry.name }));
+	const nested = await mapFiles(folders, signal, async ({ name }) => {
+		const folder = path + "/" + name;
+		return assetsIn(folder, (await designEntries(folder, signal)).entries);
+	});
+	const shared = await mapFiles(
+		[...assetsIn(path, entries), ...nested.flat()],
+		signal,
+		async (entry) => ({
 			path: entry.path,
 			name: entry.name,
-			revision: await revision(entry.path, signal),
-		})),
+			revision: entry.stamp ?? (await revision(entry.path, signal)),
+		}),
 	);
-	// The stylesheet the user edits is compared by what was last shown.
-	const assets = (design?: Pick<Design, "tokens" | "shared">) =>
-		JSON.stringify([
-			design?.tokens?.revision,
-			design?.shared.map((file) => [file.path, file.revision]),
-		]);
+	const sameAssets =
+		previous?.tokens?.revision === tokens?.revision &&
+		previous?.shared.length === shared.length &&
+		shared.every((file, index) => {
+			const before = previous.shared[index];
+			return before.path === file.path && before.revision === file.revision;
+		});
 	return {
 		path,
 		boards: boards.toSorted((a, b) =>
 			a.name.localeCompare(b.name, undefined, { numeric: true }),
 		),
-		otherPages,
+		stamps,
 		unreadable: unreadable.sort(),
 		tokens,
 		shared,
-		system: !!system,
-		assets:
-			(previous?.assets ?? 0) +
-			(assets(previous) === assets({ tokens, shared }) ? 0 : 1),
+		system: system ?? (await hasDesignSystem(signal)),
+		assets: (previous?.assets ?? 0) + (sameAssets ? 0 : 1),
 	};
 }
 
@@ -321,6 +394,14 @@ export async function createFile(path: string, content: string) {
 	const project = files();
 	await project.create(parentFolder(path), { directory: true });
 	await project.create(path, { content });
+}
+
+export async function deleteArtboard({ path, revision }: Board) {
+	const { scope, files } = workspaceClient();
+	// Shared hosts predating the file API ignore conditional-delete metadata.
+	if (!scope.designFiles && (await files.revision(path)) !== revision)
+		throw new Error("The file changed on disk.");
+	await files.delete(path, revision);
 }
 
 /** The CSS a new design starts with, when the project has a design system. */

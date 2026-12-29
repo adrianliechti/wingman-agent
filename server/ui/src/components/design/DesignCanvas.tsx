@@ -35,14 +35,19 @@ import {
 	type KeyboardEvent,
 	type PointerEvent as ReactPointerEvent,
 } from "react";
-import { deleteWorkspaceFile, workspaceFilePreviewURL } from "../../api/files";
+import {
+	isWorkspaceFileConflict,
+	workspaceFilePreviewURL,
+} from "../../api/files";
 import { useDesign } from "../../hooks/useDesign";
 import {
 	addAsset,
 	arrange,
 	createFile,
 	dataFiles,
+	deleteArtboard,
 	inDesigns,
+	pageNames,
 	type PlacedBoard,
 	readAssets,
 	unusedName,
@@ -117,6 +122,7 @@ const imagesIn = ({ files }: DataTransfer) =>
 	[...files].filter((file) => file.type.startsWith("image/"));
 
 export function DesignCanvas({
+	visible,
 	path,
 	onHome,
 	onRename,
@@ -126,6 +132,7 @@ export function DesignCanvas({
 	onImport,
 	onOpenFile,
 }: {
+	visible: boolean;
 	path: string;
 	onHome: () => void;
 	onRename: (name: string) => void;
@@ -136,7 +143,7 @@ export function DesignCanvas({
 	onOpenFile: (path: string, line?: number) => void;
 }) {
 	const { design, error, change, source, boardAt, saved, undo, redo, refresh } =
-		useDesign(path);
+		useDesign(path, visible);
 	const chat = useContext(LineRequestContext);
 	const toast = useToast();
 	const root = useRef<HTMLDivElement>(null);
@@ -156,7 +163,10 @@ export function DesignCanvas({
 	const [active, setActive] = useState<string>();
 	const [presenting, setPresenting] = useState<string | null>(null);
 	const [renaming, setRenaming] = useState(false);
-	const [naming, setNaming] = useState<string | null>(null);
+	const [naming, setNaming] = useState<Pick<
+		PlacedBoard,
+		"path" | "revision"
+	> | null>(null);
 	const [deleting, setDeleting] = useState<PlacedBoard | null>(null);
 	const [layouts, setLayouts] = useState<Record<string, PageLayout>>({});
 	const [offset, setOffset] = useState<{
@@ -524,10 +534,7 @@ export function DesignCanvas({
 		run(async () => {
 			await flush();
 			if (!(await place())) return;
-			const name = unusedName(
-				board.name,
-				boards.map((item) => item.name),
-			);
+			const name = unusedName(board.name, pageNames(design!));
 			const { width, height } = declared(board);
 			await createFile(
 				`${path}/${name}.html`,
@@ -806,7 +813,7 @@ export function DesignCanvas({
 						label="Design name"
 						value={name}
 						className="w-48"
-						onCommit={onRename}
+						onCommit={(name) => void flush().then(() => onRename(name))}
 						onDone={() => setRenaming(false)}
 					/>
 				) : (
@@ -1023,7 +1030,7 @@ export function DesignCanvas({
 												transform: "scale(calc(1 / var(--canvas-zoom)))",
 											}}
 										>
-											{naming === board.path ? (
+											{naming?.path === board.path ? (
 												<TextField
 													label="Artboard name"
 													value={board.title}
@@ -1032,7 +1039,7 @@ export function DesignCanvas({
 														void change(
 															board.path,
 															(html) => setTitle(html, title),
-															{ live: true },
+															{ live: true, revision: naming.revision },
 														)
 													}
 													onDone={() => setNaming(null)}
@@ -1051,7 +1058,7 @@ export function DesignCanvas({
 														chooseBoard(board.path);
 														if (event.detail === 0) showLayers();
 													}}
-													onDoubleClick={() => setNaming(board.path)}
+													onDoubleClick={() => setNaming(board)}
 													onPointerDown={(event) =>
 														moveBoard.down(event, board)
 													}
@@ -1126,7 +1133,7 @@ export function DesignCanvas({
 															label="Rename"
 															onClick={() => {
 																close();
-																setNaming(board.path);
+																setNaming(board);
 															}}
 														/>
 														<MenuItem
@@ -1305,8 +1312,17 @@ export function DesignCanvas({
 						setDeleting(null);
 						clear();
 						void run(async () => {
-							await deleteWorkspaceFile(board.path);
-							await refresh();
+							await flush();
+							try {
+								await deleteArtboard(board);
+							} catch (error) {
+								if (!isWorkspaceFileConflict(error)) throw error;
+								toast({
+									title: "The file changed, so the artboard was not deleted.",
+								});
+							} finally {
+								await refresh();
+							}
 						});
 					}}
 				>

@@ -202,12 +202,15 @@ export class FileClient {
 		// which could already describe a concurrent writer's version.
 		return { revision: await contentRevision(input.content) };
 	}
-	async delete(path: string) {
+	async delete(path: string, revision?: string) {
 		try {
 			await this.ahp.request("resourceDelete", {
 				channel: rootChannel,
 				uri: await this.uri(path),
-				recursive: true,
+				recursive: revision === undefined,
+				...(revision === undefined
+					? {}
+					: { _meta: { "wingman.ifMatch": revision } }),
 			});
 		} catch (error) {
 			if (resourceErrorCode(error) !== -32008) throw error;

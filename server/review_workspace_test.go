@@ -91,6 +91,7 @@ func TestReviewWorkspaceEntryPointsRejectHostileHost(t *testing.T) {
 	for _, route := range []string{
 		"GET /ahp", "GET /dap", "GET /content?path=a.txt", "GET /preview?path=index.html",
 		"GET /api/workspace", "GET /api/workspace/git", "GET /api/workspace/files?query=a", "POST /api/workspace/search",
+		"GET /api/workspace/artboards", "POST /api/workspace/design-files",
 		"GET /api/v2/backends", "GET /api/workspace/terminals/x/status",
 	} {
 		for _, host := range []string{"attacker.example:9000", "localhost.attacker.example", "0.0.0.0:9000", "127.0.0.1.nip.io:9000", "", "[::ffff:7f00:1]x:1"} {
@@ -109,6 +110,7 @@ func TestReviewWorkspaceProtectedRoutesCheckInstance(t *testing.T) {
 	routes := []string{
 		"GET /dap", "GET /content?path=a.txt", "GET /preview?path=index.html",
 		"GET /api/workspace/git", "GET /api/workspace/files?query=a", "POST /api/workspace/search",
+		"GET /api/workspace/artboards", "POST /api/workspace/design-files",
 		"POST /api/workspace/reveal", "GET /api/workspace/terminals/x/status", "GET " + chat + "/reviews",
 		"POST /api/workspace/git/init", "GET /api/v2/backends", "GET /%61pi/workspace/files",
 	}
@@ -230,6 +232,9 @@ func TestReviewWorkspaceSearchConcurrencyCap(t *testing.T) {
 	}
 	if res := search(); res.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("ninth search: %d", res.StatusCode)
+	}
+	if rec := workspaceAPI(t, app, http.MethodGet, "/api/workspace/artboards", ""); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("artboard scan at search limit: %d", rec.Code)
 	}
 	if app.searches.Load() != maxWorkspaceSearches {
 		t.Fatalf("rejected search leaked a slot: %d", app.searches.Load())

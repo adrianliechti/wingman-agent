@@ -147,3 +147,24 @@ test("working tree events refresh the file tree", () => {
 		true,
 	);
 });
+
+test("file changes and reconnects do not restart project-wide artboard discovery", () => {
+	const client = createServerQueryClient();
+	client.setQueryData(queryKeys.taggedDesigns, { folders: ["docs/mockups"] });
+	client.setQueryData(queryKeys.files.design("docs/mockups"), {});
+
+	invalidateForServerMessage(client, { type: "files_changed" });
+	assert.equal(
+		client.getQueryState(queryKeys.files.design("docs/mockups"))?.isInvalidated,
+		true,
+	);
+	assert.equal(
+		client.getQueryState(queryKeys.taggedDesigns)?.isInvalidated,
+		false,
+	);
+	invalidateAllServerQueries(client);
+	assert.equal(
+		client.getQueryState(queryKeys.taggedDesigns)?.isInvalidated,
+		false,
+	);
+});
