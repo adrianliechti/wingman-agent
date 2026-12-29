@@ -158,11 +158,13 @@ export class FileClient {
 			uri: await this.uri(path),
 		});
 		signal?.throwIfAborted();
-		return metadata.etag ?? "";
+		// Large assets have no etag. This revision is for change detection
+		// only. Writes always use the revision of a successful text read.
+		return metadata.etag ?? `${metadata.mtime}:${metadata.size}`;
 	}
 	async create(
 		path: string,
-		options: { content?: string; base64?: string; directory?: boolean } = {},
+		options: { content?: string; directory?: boolean } = {},
 	) {
 		const uri = await this.uri(path);
 		if (options.directory) {
@@ -172,10 +174,8 @@ export class FileClient {
 		await this.ahp.request("resourceWrite", {
 			channel: rootChannel,
 			uri,
-			encoding: (options.base64 === undefined
-				? "utf-8"
-				: "base64") as ContentEncoding,
-			data: options.base64 ?? options.content ?? "",
+			encoding: "utf-8" as ContentEncoding,
+			data: options.content ?? "",
 			createOnly: true,
 		});
 		return options.content === undefined

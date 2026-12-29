@@ -3,7 +3,9 @@ import test from "node:test";
 import {
 	annotate,
 	elementLines,
+	hasArtboard,
 	insertElement,
+	layers,
 	parseElements,
 	readArtboard,
 	readTweaks,
@@ -15,7 +17,6 @@ import {
 	structure,
 	printable,
 	setTweak,
-	standalone,
 } from "../src/state/designSource.ts";
 
 const page = `<!doctype html>
@@ -54,12 +55,55 @@ test("elements keep their source range, also with optional end tags", () => {
 	assert.equal(elements[path.parent].tag, "svg");
 });
 
+test("a text edit keeps source attributes of nested layers", () => {
+	const html = `<h1>Hello <span id='year'><b class=big>2027!</b></span></h1>`;
+	assert.equal(
+		setContent(
+			html,
+			find(html, "h1"),
+			'Welcome <span id="year" style=""><b class="big">2027!</b></span>',
+		),
+		html.replace("Hello", "Welcome"),
+	);
+	assert.equal(
+		setContent(html, find(html, "h1"), "First<br>Second"),
+		"<h1>First<br>Second</h1>",
+	);
+});
+
 test("annotating only adds ids", () => {
 	const annotated = annotate(page);
 	assert.equal(annotated.replace(/ data-w="\d+"/g, ""), page);
 	const id = parseElements(page).findIndex(({ tag }) => tag === "h1");
 	assert.match(annotated, new RegExp(`<h1 data-w="${id}" class`));
 	assert.doesNotMatch(annotated, /<(script|style|title) data-w/);
+});
+
+test("layers keep source ids and hierarchy without template or SVG internals", () => {
+	assert.equal(
+		layers("<p>Altdorf&nbsp;&middot;&#160;Linthal &#x2192;</p>")[0].label,
+		"Altdorf · Linthal →",
+	);
+	const html = `<head><title>Page</title></head><body><main aria-label="Hero">
+	<h1>Title &amp; story</h1><img alt="Forest"><div hidden><p>Not shown</p></div>
+	<svg id="graph"><path/><title>Graphic</title></svg></main>
+	<template><section>Template</section></template><button>Save</button></body>`;
+	const list = layers(html);
+	assert.deepEqual(
+		list.map(({ label, depth }) => [label, depth]),
+		[
+			["Hero", 0],
+			["Title & story", 1],
+			["Forest", 1],
+			["graph", 1],
+			["Save", 0],
+		],
+	);
+	assert.equal(list[0].children, true);
+	assert.equal(list[1].parent, list[0].id);
+	assert.equal(list[3].children, false);
+	for (const item of list)
+		assert.equal(parseElements(html)[item.id].tag, item.tag);
 });
 
 test("a style change touches one attribute and leaves the rest alone", () => {
@@ -90,7 +134,16 @@ test("inserting returns the new element and removing it restores the page", () =
 	assert.deepEqual(elementLines(page, find(page, "h1")), {
 		start: 10,
 		end: 10,
-		text: '\t<h1 class="a > b">Hello</h1>',
+		text: '<h1 class="a > b">Hello</h1>',
+	});
+});
+
+test("a comment on a minified page includes only the selected element", () => {
+	const html = "<main>\n<p>One</p><p>Two</p><p>Three</p></main>";
+	assert.deepEqual(elementLines(html, find(html, "p", 1)), {
+		start: 2,
+		end: 2,
+		text: "<p>Two</p>",
 	});
 });
 
@@ -110,6 +163,40 @@ test("artboard size and position live in the page", () => {
 			.width,
 		100,
 	);
+});
+
+test("only actual artboard metadata identifies a page", () => {
+	for (const html of [
+		'<input name="artboard">',
+		'<!-- <meta name="artboard"> -->',
+		"<script>const tag = '<meta name=\"artboard\">'</script>",
+		'<template><meta name="artboard"></template>',
+		'<body><meta name="artboard">',
+		'<meta data-name="artboard">',
+		'<meta name="artboard-old">',
+	])
+		assert.equal(hasArtboard(html), false, html);
+	assert.equal(hasArtboard('<META NAME="Artboard" content="width=400">'), true);
+});
+
+test("moving and naming a page preserves its doctype, SVG titles and other metadata", () => {
+	const svg = "<svg><title>Icon label</title></svg>";
+	const html = "<!doctype html>" + svg;
+	assert.equal(readArtboard(html, "my-page").title, "my-page");
+	const moved = setArtboard(html, { width: 489, height: 900 });
+	assert.ok(moved.startsWith("<!doctype html>"));
+	assert.ok(setTitle(moved, "Page").includes(svg));
+	const custom =
+		'<meta name="artboard" content="width=400, custom=box, x=30" data-extra="keep">';
+	const changed = setArtboard(custom, {
+		width: 500,
+		height: 600,
+		x: 40,
+		y: -2,
+	});
+	assert.match(changed, /custom=box/);
+	assert.match(changed, /data-extra="keep"/);
+	assert.equal(readArtboard(changed, "").x, 40);
 });
 
 const css = `:root {
@@ -145,24 +232,6 @@ test("tweaks come from annotated custom properties", () => {
 		css.replace("--radius: 12px;", "--radius: 20px;"),
 	);
 	assert.equal(setTweak(css, "--radius", "1px; } body {"), css);
-});
-
-test("a standalone page carries its stylesheet and data", () => {
-	const html = `<html><head><link rel="stylesheet" href="tokens.css"></head><body></body></html>`;
-	const result = standalone(html, {
-		text: { "tokens.css": ":root{--a:1}", "data/a.csv": "x,</script>" },
-	});
-	assert.match(result, /<style>\n:root\{--a:1\}\n<\/style>/);
-	assert.doesNotMatch(result, /<link/);
-	assert.equal(result.match(/<\/script>/g)?.length, 1);
-});
-
-test("a standalone page carries its images", () => {
-	const html = `<img src="images/a.png"><img src='./images/a.png'><i style="background: url(images/a.png)">images/a.png</i><img src="images/a.png.webp">`;
-	assert.equal(
-		standalone(html, { binary: { "images/a.png": "data:1" } }),
-		`<img src="data:1"><img src='data:1'><i style="background: url(data:1)">images/a.png</i><img src="images/a.png.webp">`,
-	);
 });
 
 test("a title is added when the page has none", () => {

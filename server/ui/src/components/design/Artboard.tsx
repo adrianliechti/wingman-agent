@@ -1,12 +1,6 @@
-import {
-	type Ref,
-	useEffect,
-	useImperativeHandle,
-	useRef,
-	useState,
-} from "react";
-import { designPreviewURL } from "../../api/files";
-import type { PlacedBoard } from "../../state/designFolder";
+import { type Ref, useImperativeHandle, useRef, useState } from "react";
+import { DesignFrame, type DesignFrameHandle } from "./DesignFrame";
+import type { Board } from "../../state/designFolder";
 import {
 	addToHead,
 	annotate,
@@ -63,7 +57,7 @@ export function Artboard({
 	onText,
 	ref,
 }: {
-	board: PlacedBoard;
+	board: Board;
 	assets: number;
 	editing: boolean;
 	/** `loaded` is set the first time a new version reports. */
@@ -74,57 +68,40 @@ export function Artboard({
 	const key = `${board.version}:${assets}`;
 	const [frames, setFrames] = useState<Frame[]>([]);
 	// The previous page stays visible until the next one has loaded.
-	if (frames.at(-1)?.key !== key)
+	// Let a text edit finish in the document it started in. Its save checks
+	// that version, then the latest document can safely replace the frame.
+	if (!editing && frames.at(-1)?.key !== key)
 		setFrames([...frames.slice(-1), { key, html: pageFor(board.content) }]);
 
-	const windows = useRef(new Map<string, HTMLIFrameElement>());
-	const target = useRef<{ key: string; origin: string } | null>(null);
+	const frame = useRef<DesignFrameHandle>(null);
 	const replies = useRef(new Map<number, (e: PageElement | null) => void>());
 	const nextRequest = useRef(1);
-
-	useEffect(() => {
-		const receive = ({ source, origin, data }: MessageEvent) => {
-			const frame = frames.find(
-				({ key }) => windows.current.get(key)?.contentWindow === source,
-			);
-			if (!frame || !source || !data) return;
-			switch (data.type) {
-				case "load":
-					(source as Window).postMessage({ html: frame.html }, origin);
-					break;
-				case "layout": {
-					const height = Math.min(Number(data.height) || 0, 20_000);
-					const loaded = target.current?.key !== frame.key;
-					target.current = { key: frame.key, origin };
-					setFrames((current) =>
-						current
-							.slice(current.findIndex(({ key }) => key === frame.key))
-							.map((item) =>
-								item.key === frame.key ? { ...item, height } : item,
-							),
-					);
-					onLayout({ height, problems: data.problems.map(String) }, loaded);
-					break;
-				}
-				case "element":
-					replies.current.get(data.request)?.(data.element ?? null);
-					break;
-				case "text":
-					onText(Number(data.id), String(data.text), data.changed === true);
-					break;
+	const current = frames.at(-1);
+	const receive = ({ data }: MessageEvent, problems: string[]) => {
+		if (!current) return;
+		switch (data.type) {
+			case "layout": {
+				if (!Array.isArray(data.problems)) return;
+				const height = Math.min(Number(data.height) || 0, 20_000);
+				const loaded = current.height === undefined;
+				setFrames([{ ...current, height }]);
+				onLayout(
+					{ height, problems: [...problems, ...data.problems.map(String)] },
+					loaded,
+				);
+				break;
 			}
-		};
-		window.addEventListener("message", receive);
-		return () => window.removeEventListener("message", receive);
-	}, [frames, onLayout, onText]);
+			case "element":
+				replies.current.get(data.request)?.(data.element ?? null);
+				break;
+			case "text":
+				onText(Number(data.id), String(data.text), data.changed === true);
+				break;
+		}
+	};
 
 	useImperativeHandle(ref, () => {
-		const post = (message: object) => {
-			const to = target.current;
-			const page = to && windows.current.get(to.key)?.contentWindow;
-			if (page) page.postMessage(message, to.origin);
-			return !!page;
-		};
+		const post = (message: object) => frame.current?.post(message) ?? false;
 		return {
 			request: (message) =>
 				new Promise((resolve) => {
@@ -140,32 +117,29 @@ export function Artboard({
 				}),
 			setVariable: (name, value) => post({ type: "variable", name, value }),
 			edit: (id) => {
-				windows.current.get(target.current?.key ?? "")?.focus();
+				frame.current?.focus();
 				post({ type: "edit", id });
 			},
 		};
 	}, []);
 
-	return frames.map((frame, index) => (
-		<iframe
-			key={frame.key}
-			ref={(element) => {
-				if (element) windows.current.set(frame.key, element);
-				return () => void windows.current.delete(frame.key);
-			}}
-			src={designPreviewURL(board.path)}
+	return frames.map((item, index) => (
+		<DesignFrame
+			key={item.key}
+			ref={item === current ? frame : undefined}
+			onMessage={item === current ? receive : undefined}
+			path={board.path}
+			html={item.html}
 			title={board.title}
-			sandbox="allow-scripts allow-same-origin"
-			referrerPolicy="no-referrer"
 			tabIndex={-1}
 			className="absolute top-0 left-0 border-0 bg-white outline-none! shadow-[0_0_0_calc(1px/var(--canvas-zoom))_var(--color-border-strong)]"
 			style={{
 				colorScheme: "light",
 				width: board.width,
-				height: Math.max(board.height, frame.height ?? 0),
+				height: Math.max(board.height, item.height ?? 0),
 				pointerEvents: editing ? "auto" : "none",
 				visibility:
-					index > 0 && frame.height === undefined ? "hidden" : "visible",
+					index > 0 && item.height === undefined ? "hidden" : "visible",
 			}}
 		/>
 	));

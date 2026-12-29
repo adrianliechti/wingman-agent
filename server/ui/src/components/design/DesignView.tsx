@@ -5,6 +5,7 @@ import skill from "../../../../../pkg/code/skills/design/SKILL.md?raw";
 import { isWorkspaceFileConflict, moveWorkspaceFile } from "../../api/files";
 import { queryKeys } from "../../api/query";
 import {
+	addAsset,
 	createFile,
 	type Design,
 	DESIGN_SYSTEM,
@@ -13,7 +14,6 @@ import {
 	fileName,
 	hasDesignSystem,
 	parentFolder,
-	replaceFile,
 	systemTokens,
 	unusedName,
 } from "../../state/designFolder";
@@ -45,7 +45,7 @@ const designAttachment = (path: string): SimpleMessageAttachment => ({
 	type: "simple" as SimpleMessageAttachment["type"],
 	displayKind: "design",
 	label: path,
-	modelRepresentation: `The user has the design canvas open on the folder ${path}/. Create and edit its files there.\n\n${guide}`,
+	modelRepresentation: `The user has the design canvas open on the folder ${path}/. Use this folder for the design files.\n\n${guide}`,
 });
 
 export function DesignView({
@@ -135,12 +135,8 @@ export function DesignView({
 				toast({ title: "Import CSV, TSV or JSON files." });
 			if (!data.length) return;
 			const target = await folder("dashboard");
-			const names = data.map((file) => `data/${fileName(file.name)}`);
-			await Promise.all(
-				data.map(async (file, index) =>
-					replaceFile(`${target}/${names[index]}`, await file.text()),
-				),
-			);
+			const names: string[] = [];
+			for (const file of data) names.push(await addAsset(target, "data", file));
 			await refresh(target);
 			if (!path) onPath(target);
 			const design = client.getQueryData<Design>(

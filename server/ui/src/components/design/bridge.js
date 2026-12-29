@@ -75,17 +75,45 @@
 	const edit = (element) => {
 		const original = element.innerHTML;
 		const before = markup(element);
+		const preserve = /pre|break-spaces/.test(
+			getComputedStyle(element).whiteSpace,
+		);
+		// Plaintext editing inserts a newline. In normal HTML it would collapse
+		// to a space after blur. Keep existing source indentation untouched.
+		const nodes = () => {
+			const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+			const texts = [];
+			while (walker.nextNode()) texts.push(walker.currentNode);
+			return texts;
+		};
+		const initial = new Map(nodes().map((node) => [node, node.data]));
 		let cancelled = false;
 		element.contentEditable = "plaintext-only";
 		element.focus();
-		getSelection().selectAllChildren(element);
+		// A heading can have a separately styled second line, such as a
+		// large year. Editing its first line must preserve that child layer.
+		const direct = [...element.childNodes].filter(
+			(node) => node.nodeType === Node.TEXT_NODE && node.data.trim(),
+		);
+		const [line] = direct;
+		const next = direct.length === 1 && line.nextElementSibling;
+		const separate = next && getComputedStyle(next).display === "block";
+		const separator = separate && /\s+$/.exec(line.data)?.[0];
+		if (separate) {
+			getSelection().setBaseAndExtent(
+				line,
+				line.data.length - line.data.trimStart().length,
+				line,
+				line.data.trimEnd().length,
+			);
+		} else getSelection().selectAllChildren(element);
 		const key = (event) => {
 			event.stopPropagation();
 			if (event.isComposing) return;
 			if (event.key === "Escape") cancelled = true;
 			if (event.key !== "Escape" && event.key !== "Enter") return;
 			event.preventDefault();
-			if (event.shiftKey) document.execCommand("insertLineBreak");
+			if (event.shiftKey && !cancelled) document.execCommand("insertLineBreak");
 			else element.blur();
 		};
 		element.addEventListener("keydown", key);
@@ -95,6 +123,39 @@
 				element.removeEventListener("keydown", key);
 				element.removeAttribute("contenteditable");
 				if (cancelled) element.innerHTML = original;
+				else if (!preserve) {
+					// WebKit trims a trailing space when replacing a whole line.
+					const last = separator && next.previousSibling;
+					if (last?.nodeType === Node.TEXT_NODE && /\S$/.test(last.data))
+						last.appendData(separator);
+					for (const node of nodes()) {
+						const old = initial.get(node) ?? "";
+						const text = node.data;
+						if (!text.includes("\n") || old === text) continue;
+						// Keep unchanged indentation around the newly typed text.
+						let start = 0,
+							end = text.length,
+							prior = old.length;
+						while (start < prior && old[start] === text[start]) start++;
+						while (
+							prior > start &&
+							end > start &&
+							old[prior - 1] === text[end - 1]
+						) {
+							prior--;
+							end--;
+						}
+						const lines = text.slice(start, end).split("\n");
+						if (lines.length === 1) continue;
+						node.replaceWith(
+							text.slice(0, start),
+							...lines.flatMap((line, index) =>
+								index ? [document.createElement("br"), line] : [line],
+							),
+							text.slice(end),
+						);
+					}
+				}
 				const text = markup(element);
 				post({
 					type: "text",
@@ -165,7 +226,9 @@
 	addEventListener("message", ({ source, origin: from, data }) => {
 		if (source !== parent || from !== origin || !data) return;
 		const element =
-			data.type === "at" ? at(data.x, data.y) : data.id && find(data.id);
+			data.type === "at"
+				? at(data.x, data.y)
+				: Number.isInteger(data.id) && find(data.id);
 		if (data.type === "style" && element)
 			for (const [name, value] of Object.entries(data.style))
 				if (value === null) element.style.removeProperty(name);

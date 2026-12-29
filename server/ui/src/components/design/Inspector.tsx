@@ -149,7 +149,7 @@ export function DesignInspector({
 					</button>
 				))}
 				<button type="button" className={`${action} -ml-2`} onClick={onImport}>
-					<Upload size={14} /> Import CSV or JSON
+					<Upload size={14} /> Import CSV, TSV or JSON
 				</button>
 			</Section>
 		</>

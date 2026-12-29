@@ -372,6 +372,7 @@ type workspaceResponse struct {
 	Relay                 bool                           `json:"relay,omitempty"`           // this computer can join the user's other devices
 	Browser               bool                           `json:"browser"`                   // chats can open a browser tab
 	BrowserViewOnly       bool                           `json:"browserViewOnly,omitempty"` // agents read the tab but do not control it
+	DesignPreview         bool                           `json:"designPreview,omitempty"`   // the preview server can load a canvas-supplied document
 }
 
 func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -392,6 +393,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 		Relay:                 s.preferences().devices != nil && !feature.Disabled(feature.Relay),
 		Browser:               !feature.Disabled(feature.Browser),
 		BrowserViewOnly:       !feature.BrowserInput(),
+		DesignPreview:         s.preview != nil,
 	}
 	if s.Project.host != nil {
 		info.Host = s.Project.host.id

@@ -1,6 +1,7 @@
 import {
 	ArrowUpRight,
 	ChevronDown,
+	ClipboardCheck,
 	Code2,
 	Copy,
 	Download,
@@ -8,6 +9,7 @@ import {
 	Frame,
 	Hammer,
 	Hand,
+	Layers as LayersIcon,
 	LayoutGrid,
 	MessageCircle,
 	MousePointer2,
@@ -36,15 +38,16 @@ import {
 import { deleteWorkspaceFile, workspaceFilePreviewURL } from "../../api/files";
 import { useDesign } from "../../hooks/useDesign";
 import {
-	addImage,
+	addAsset,
 	arrange,
 	createFile,
 	dataFiles,
 	inDesigns,
 	type PlacedBoard,
-	sharedFiles,
+	readAssets,
 	unusedName,
 } from "../../state/designFolder";
+import { standalone } from "../../state/designExport";
 import {
 	elementLines,
 	insertElement,
@@ -58,7 +61,6 @@ import {
 	setContent,
 	setTitle,
 	setTweak,
-	standalone,
 	structure,
 	type StyleChange,
 } from "../../state/designSource";
@@ -88,6 +90,7 @@ import {
 import { TextField } from "./controls";
 import { FormatCards } from "./DesignStart";
 import { DesignInspector, ElementInspector } from "./Inspector";
+import { Layers } from "./Layers";
 import { imageSize, sameMarkup } from "./markup";
 import { Presenter } from "./Presenter";
 import { printPage } from "./print";
@@ -132,7 +135,7 @@ export function DesignCanvas({
 	onImport: () => void;
 	onOpenFile: (path: string, line?: number) => void;
 }) {
-	const { design, error, change, source, undo, redo, refresh } =
+	const { design, error, change, source, boardAt, saved, undo, redo, refresh } =
 		useDesign(path);
 	const chat = useContext(LineRequestContext);
 	const toast = useToast();
@@ -144,10 +147,13 @@ export function DesignCanvas({
 	const [selection, setSelection] = useState<Selection | null>(null);
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 	const [commenting, setCommenting] = useState(false);
-	const [editing, setEditing] = useState<{ path: string; id: number } | null>(
-		null,
-	);
-	const [panel, setPanel] = useState(false);
+	const [editing, setEditing] = useState<{
+		path: string;
+		id: number;
+		version: number;
+	} | null>(null);
+	const [panel, setPanel] = useState<"layers" | "properties" | null>(null);
+	const [active, setActive] = useState<string>();
 	const [presenting, setPresenting] = useState<string | null>(null);
 	const [renaming, setRenaming] = useState(false);
 	const [naming, setNaming] = useState<string | null>(null);
@@ -161,6 +167,10 @@ export function DesignCanvas({
 	const [tweaks, setTweaks] = useState<Record<string, string>>({});
 
 	const loaded = design?.boards ?? [];
+	if (editing && !loaded.some((board) => board.path === editing.path))
+		setEditing(null);
+	if (selection && !loaded.some((board) => board.path === selection.path))
+		setSelection(null);
 	const boards = arrange(
 		loaded.map((board) => ({
 			...board,
@@ -170,16 +180,18 @@ export function DesignCanvas({
 	const declared = (board: PlacedBoard) =>
 		loaded.find((item) => item.path === board.path)!;
 	const selectedBoard = boards.find((board) => board.path === selection?.path);
-	const current = selectedBoard ?? boards[0];
+	const current =
+		selectedBoard ?? boards.find((board) => board.path === active) ?? boards[0];
 
-	// Fixed while artboards move, so that the view does not jump on a drop.
-	const [origin, setOrigin] = useState({ count: 0, x: 0, y: 0 });
-	if (origin.count !== boards.length)
-		setOrigin({
-			count: boards.length,
-			x: Math.min(...boards.map((board) => board.x), Infinity),
-			y: Math.min(...boards.map((board) => board.y), Infinity),
-		});
+	// Opening Layers focuses its artboard. Keep positions in world coordinates
+	// so a drag to the left of the first board doesn't move the other boards.
+	const focused = panel === "layers" ? current : undefined;
+	const left =
+		focused?.x ??
+		(boards.length ? Math.min(...boards.map((board) => board.x)) : 0);
+	const top =
+		focused?.y ??
+		(boards.length ? Math.min(...boards.map((board) => board.y)) : 0);
 
 	const selected = (board: PlacedBoard, element: PageElement): Selection => ({
 		path: board.path,
@@ -189,6 +201,7 @@ export function DesignCanvas({
 	});
 	const select = (board: PlacedBoard, element: PageElement | null) => {
 		void saveStyle();
+		setActive(board.path);
 		setSelection(element && selected(board, element));
 		setCommenting(!!element && tool === "comment");
 	};
@@ -196,6 +209,19 @@ export function DesignCanvas({
 		void saveStyle();
 		setSelection(null);
 		setCommenting(false);
+	};
+	const chooseBoard = (path: string) => {
+		clear();
+		setActive(path);
+	};
+	const showLayers = () => {
+		setPanel("layers");
+		setTool("select");
+		requestAnimationFrame(() =>
+			root.current
+				?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
+				?.focus(),
+		);
 	};
 
 	const unsaved = useRef<
@@ -240,21 +266,25 @@ export function DesignCanvas({
 	};
 
 	const unsavedTweaks = useRef<Record<string, string>>({});
+	const tweakRevision = useRef<string | undefined>(undefined);
 	const tweakTimer = useRef(0);
 	const saveTweaks = async () => {
 		window.clearTimeout(tweakTimer.current);
 		const values = Object.entries(unsavedTweaks.current);
+		const revision = tweakRevision.current;
+		tweakRevision.current = undefined;
 		unsavedTweaks.current = {};
-		if (!values.length || !design?.tokens) return;
-		await change(
-			design.tokens.path,
-			(css) =>
-				values.reduce(
-					(text, [name, value]) => setTweak(text, name, value),
-					css,
-				),
-			{ live: true },
-		);
+		if (!values.length) return;
+		if (revision)
+			await change(
+				`${path}/tokens.css`,
+				(css) =>
+					values.reduce(
+						(text, [name, value]) => setTweak(text, name, value),
+						css,
+					),
+				{ live: true, revision },
+			);
 		setTweaks((latest) =>
 			Object.fromEntries(
 				Object.entries(latest).filter(
@@ -264,6 +294,7 @@ export function DesignCanvas({
 		);
 	};
 	const applyTweak = (name: string, value: string) => {
+		tweakRevision.current ??= design?.tokens?.revision;
 		setTweaks((latest) => ({ ...latest, [name]: value }));
 		for (const page of pages.current.values()) page.setVariable(name, value);
 		unsavedTweaks.current[name] = value;
@@ -275,14 +306,24 @@ export function DesignCanvas({
 		void saveTweaks();
 	});
 	useEffect(() => () => saveOnLeave(), []);
+	const flush = async () => {
+		await Promise.all([saveStyle(), saveTweaks()]);
+		await saved();
+	};
 
-	const editText = async (path: string, { id, text }: PageElement) => {
+	const editText = async (
+		{ path, version }: PlacedBoard,
+		{ id }: PageElement,
+	) => {
 		await saveStyle();
+		// An earlier inline edit can change the text without reloading the frame.
+		const live = await pages.current.get(path)?.request({ type: "get", id });
+		if (!live || boardAt(path)?.version !== version) return;
 		const html = source(path);
 		const element = parseElements(html)[id];
 		if (
 			!element ||
-			!sameMarkup(html.slice(element.open, element.close), text)
+			!sameMarkup(html.slice(element.open, element.close), live.text)
 		) {
 			toast({
 				title: "The page fills in this text itself.",
@@ -290,7 +331,7 @@ export function DesignCanvas({
 			});
 			return;
 		}
-		setEditing({ path, id });
+		setEditing({ path, id, version });
 		pages.current.get(path)?.edit(id);
 	};
 	const inserted = useRef<{ path: string; id: number; edit: boolean } | null>(
@@ -298,11 +339,12 @@ export function DesignCanvas({
 	);
 	const insert = async (board: PlacedBoard, markup: string, edit: boolean) => {
 		setTool("select");
-		await change(board.path, (html) => {
+		const applied = await change(board.path, (html) => {
 			const { source, id } = insertElement(html, markup);
 			inserted.current = { path: board.path, id, edit };
 			return source;
 		});
+		if (!applied) inserted.current = null;
 	};
 	const onLayout = async (
 		board: PlacedBoard,
@@ -329,7 +371,7 @@ export function DesignCanvas({
 						? selected(board, next)
 						: null,
 			);
-		if (next && added?.edit) void editText(board.path, next);
+		if (next && added?.edit) void editText(board, next);
 	};
 	const addImages = (
 		images: File[],
@@ -339,7 +381,7 @@ export function DesignCanvas({
 		run(async () => {
 			for (const image of images) {
 				const size = await imageSize(image);
-				const src = await addImage(path, image);
+				const src = await addAsset(path, "images", image);
 				const width = Math.round(Math.min(size.width, board.width / 2));
 				const height = (size.height / size.width) * width;
 				const left = Math.max(0, Math.round(at.x - width / 2));
@@ -374,6 +416,14 @@ export function DesignCanvas({
 			?.request({ type: "get", id: parent().id });
 		if (element) select(selectedBoard, element);
 	};
+	const selectLayer = async (board: PlacedBoard, id: number, edit: boolean) => {
+		const element = await pages.current
+			.get(board.path)
+			?.request({ type: "get", id });
+		if (!element || boardAt(board.path)?.version !== board.version) return;
+		select(board, element);
+		if (edit && element.text) void editText(board, element);
+	};
 	const comment = async (text: string) => {
 		if (!chat || !selection) return;
 		if (chat.composer.getSnapshot().submitting) {
@@ -381,15 +431,27 @@ export function DesignCanvas({
 			return;
 		}
 		await saveStyle();
-		const html = source(selection.path);
-		const lines = elementLines(html, parseElements(html)[selection.element.id]);
+		const board = boardAt(selection.path);
+		const element = board && parseElements(board.content)[selection.element.id];
+		if (!element || !board || board.version !== selection.version) {
+			toast({
+				title: "The page changed. Select the element again to comment.",
+			});
+			return;
+		}
+		const lines = elementLines(board.content, element);
+		const { x, y, width, height } = selection.element;
 		const attachment = lineAttachment(
-			{ path: selection.path, removed: false, ...lines },
+			{
+				path: selection.path,
+				removed: false,
+				...lines,
+				source: `${board.title} · <${element.tag}> at ${Math.round(x)}, ${Math.round(y)} · ${Math.round(width)} × ${Math.round(height)}`,
+			},
 			lines.start,
 			"Comment",
 			text,
 		);
-		const { x, y, width } = selection.element;
 		chat.composer.update({
 			attachments: [
 				...(chat.composer.getSnapshot().attachments ?? []),
@@ -417,26 +479,41 @@ export function DesignCanvas({
 				tone: "error",
 			}),
 		);
-	/** Artboards without a position would otherwise make room for the placed one. */
-	const place = (moved?: { path: string; x: number; y: number }) =>
-		Promise.all(
+	/** Save implicit positions first. Undoing a drag must restore the board to
+	 * its old position, even after its neighbours have acquired coordinates. */
+	const place = async (moved?: { path: string; x: number; y: number }) => {
+		const positioned = await Promise.all(
 			boards.map((board) => {
-				const { x, y } = moved?.path === board.path ? moved : board;
+				const { x, y } = declared(board);
+				if (x !== undefined && y !== undefined) return true;
 				return change(
 					board.path,
-					(html) => {
-						const info = readArtboard(html, board.name);
-						return info.x === x && info.y === y
-							? html
-							: setArtboard(html, { ...info, x, y });
-					},
-					{ live: true, record: moved?.path === board.path },
+					(html) =>
+						setArtboard(html, {
+							...readArtboard(html, board.name),
+							x: board.x,
+							y: board.y,
+						}),
+					{ live: true, mode: "placement", version: board.version },
 				);
 			}),
 		);
+		if (!positioned.every(Boolean)) return false;
+		if (!moved) return true;
+		return change(
+			moved.path,
+			(html) =>
+				setArtboard(html, {
+					...readArtboard(html, ""),
+					x: moved.x,
+					y: moved.y,
+				}),
+			{ live: true },
+		);
+	};
 	const addArtboard = async (format: Format) => {
 		if (!boards.length) return onArtboard(format);
-		await place();
+		if (!(await place())) return;
 		const right = Math.max(...boards.map((board) => board.x + board.width));
 		onArtboard(format, {
 			x: right + 120,
@@ -445,7 +522,8 @@ export function DesignCanvas({
 	};
 	const duplicate = (board: PlacedBoard) =>
 		run(async () => {
-			await place();
+			await flush();
+			if (!(await place())) return;
 			const name = unusedName(
 				board.name,
 				boards.map((item) => item.name),
@@ -457,7 +535,16 @@ export function DesignCanvas({
 					setArtboard(source(board.path), {
 						width,
 						height,
-						x: board.x + board.width + 120,
+						x:
+							Math.max(
+								...boards
+									.filter(
+										(item) =>
+											item.y < board.y + board.height &&
+											item.y + item.height > board.y,
+									)
+									.map((item) => item.x + item.width),
+							) + 120,
 						y: board.y,
 					}),
 					`${board.title} copy`,
@@ -467,9 +554,10 @@ export function DesignCanvas({
 		});
 	const download = (board: PlacedBoard) =>
 		run(async () => {
-			const files = await sharedFiles(design!);
+			await flush();
+			const page = await standalone(source(board.path), readAssets(path));
 			const url = URL.createObjectURL(
-				new Blob([standalone(source(board.path), files)], {
+				new Blob([page], {
 					type: "text/html",
 				}),
 			);
@@ -481,17 +569,16 @@ export function DesignCanvas({
 		});
 	const print = () =>
 		run(async () => {
-			const files = await sharedFiles(design!);
-			const byPath = new Map(boards.map((board) => [board.path, board]));
-			await printPage(
-				printable(
-					loaded.map(({ path, width }) => ({
-						html: standalone(source(path), files),
-						width,
-						height: byPath.get(path)!.height,
-					})),
-				),
+			await flush();
+			const read = readAssets(path);
+			const pages = await Promise.all(
+				boards.map(async (board) => ({
+					html: await standalone(source(board.path), read),
+					width: board.width,
+					height: board.height,
+				})),
 			);
+			await printPage(printable(pages));
 		});
 
 	const boardDrag = useRef<{ x: number; y: number; scale: number } | null>(
@@ -529,19 +616,21 @@ export function DesignCanvas({
 	};
 
 	const onKeyDown = (event: KeyboardEvent) => {
+		const target = event.target as Element;
 		if (
-			(event.target as Element).closest(
-				"textarea, input:not([type=range], [type=color])",
-			)
+			event.defaultPrevented ||
+			event.nativeEvent.isComposing ||
+			target.closest(
+				"textarea, select, input:not([type=range], [type=color]), [role=menu]",
+			) ||
+			(target.closest("button, input") && [" ", "Enter"].includes(event.key))
 		)
 			return;
 		const key = event.key.toLowerCase();
 		if (event.metaKey || event.ctrlKey) {
 			if (key !== "z") return;
 			event.preventDefault();
-			void saveStyle()
-				.then(saveTweaks)
-				.then(event.shiftKey ? redo : undo);
+			void flush().then(event.shiftKey ? redo : undo);
 			return;
 		}
 		if (event.altKey) return;
@@ -554,6 +643,7 @@ export function DesignCanvas({
 		}[key];
 		const chosen = tools.find((item) => item.key === key);
 		if (key === " ") setPanning(true);
+		else if (key === "l" && current) showLayers();
 		else if (key === "escape") {
 			if (chosenTool !== "select") setTool("select");
 			else clear();
@@ -562,8 +652,8 @@ export function DesignCanvas({
 			void applyStyle(movedBy(element.style, arrow[0] * step, arrow[1] * step));
 		} else if (element && (key === "delete" || key === "backspace"))
 			void remove();
-		else if (element?.text && key === "enter")
-			void editText(selection!.path, element);
+		else if (element?.text && selectedBoard && key === "enter")
+			void editText(selectedBoard, element);
 		else if (chosen) {
 			setTool(chosen.id);
 			if (chosen.id === "comment" && element) setCommenting(true);
@@ -675,7 +765,9 @@ export function DesignCanvas({
 			onKeyUp={(event) => event.key === " " && setPanning(false)}
 			onBlur={() => setPanning(false)}
 			onPointerDown={(event) => {
-				if (!(event.target as Element).closest("input, textarea, button"))
+				if (
+					!(event.target as Element).closest("input, textarea, select, button")
+				)
 					root.current?.focus({ preventScroll: true });
 			}}
 			onPaste={(event) => {
@@ -708,7 +800,7 @@ export function DesignCanvas({
 				);
 			}}
 		>
-			<div className="view-toolbar">
+			<div className="view-toolbar @container/actions">
 				{renaming ? (
 					<TextField
 						label="Design name"
@@ -720,13 +812,29 @@ export function DesignCanvas({
 				) : (
 					<button
 						{...menuButton("designs")}
-						className="-ml-2 flex h-7 min-w-0 items-center gap-1 rounded-md px-2 hover:bg-bg-hover"
+						className="-ml-2 flex h-7 min-w-12 max-w-[32%] items-center gap-1 rounded-md px-2 hover:bg-bg-hover"
 					>
 						<span className="truncate">{name}</span>
 						<ChevronDown size={13} className="shrink-0 text-fg-dim" />
 					</button>
 				)}
 				<div className="flex-1" />
+				{selection &&
+					selectedBoard &&
+					!editing &&
+					!commenting &&
+					tool === "select" && (
+						<>
+							<SelectionBar
+								key={selection.path + ":" + selection.element.id}
+								element={selection.element}
+								onEdit={() => void editText(selectedBoard, selection.element)}
+								onStyle={(style) => void applyStyle(style)}
+								onComment={() => setCommenting(true)}
+							/>
+							<div className="flex-1" />
+						</>
+					)}
 				<button
 					type="button"
 					className="toolbar-button"
@@ -740,10 +848,21 @@ export function DesignCanvas({
 				<button
 					type="button"
 					className="toolbar-button"
+					title="Layers (L)"
+					aria-label="Layers"
+					aria-pressed={panel === "layers"}
+					disabled={!current}
+					onClick={() => (panel === "layers" ? setPanel(null) : showLayers())}
+				>
+					<LayersIcon size={15} />
+				</button>
+				<button
+					type="button"
+					className="toolbar-button"
 					title="Controls and properties"
 					aria-label="Controls and properties"
-					aria-pressed={panel}
-					onClick={() => setPanel(!panel)}
+					aria-pressed={panel === "properties"}
+					onClick={() => setPanel(panel === "properties" ? null : "properties")}
 				>
 					<SlidersHorizontal size={15} />
 				</button>
@@ -779,7 +898,7 @@ export function DesignCanvas({
 					</>
 				)}
 				{menu === "artboard" &&
-					[...artboardFormats, slideFormats[0]].map((format) =>
+					[...artboardFormats, ...slideFormats].map((format) =>
 						item(
 							format.label,
 							Frame,
@@ -803,22 +922,40 @@ export function DesignCanvas({
 						{item("Open in browser", ArrowUpRight, () =>
 							window.open(workspaceFilePreviewURL(current.path), "_blank"),
 						)}
-						{item(
-							"Download HTML",
-							Download,
-							() => void download(current),
-							current.name,
+						<MenuItem
+							icon={<Download size={15} />}
+							label="Download HTML"
+							hint={current.name}
+							onClick={() => {
+								setMenu(null);
+								void download(current);
+							}}
+						/>
+						{!window.shell && (
+							<MenuItem
+								icon={<Printer size={15} />}
+								label="Print or save as PDF"
+								hint={
+									boards.length > 1 ? `${boards.length} artboards` : undefined
+								}
+								onClick={() => {
+									setMenu(null);
+									void print();
+								}}
+							/>
 						)}
-						{!window.shell &&
-							item(
-								"Print or save as PDF",
-								Printer,
-								() => void print(),
-								boards.length > 1 ? `${boards.length} artboards` : undefined,
-							)}
 					</>
 				)}
 			</FloatingMenu>
+			{!!design?.unreadable.length && (
+				<p
+					role="status"
+					className="border-b border-border-subtle px-3 py-1.5 text-xs text-warning"
+				>
+					Could not open as text (binary or over 16 MB) —{" "}
+					{design.unreadable.join(", ")}
+				</p>
+			)}
 			<div className="flex min-h-0 flex-1">
 				<div className="@container relative min-w-0 flex-1">
 					{error && !design ? (
@@ -844,20 +981,28 @@ export function DesignCanvas({
 						</div>
 					) : (
 						<PanZoomCanvas
-							width={Math.max(
-								...boards.map((board) => board.x + board.width - origin.x),
-								1,
-							)}
-							height={Math.max(
-								...boards.map((board) => board.y + board.height - origin.y),
-								1,
-							)}
-							fitKey={boards.length}
+							left={left}
+							top={top}
+							width={
+								focused?.width ??
+								Math.max(
+									...boards.map((board) => board.x + board.width - left),
+									1,
+								)
+							}
+							height={
+								focused?.height ??
+								Math.max(
+									...boards.map((board) => board.y + board.height - top),
+									1,
+								)
+							}
+							fitKey={focused?.path ?? boards.length}
 							dragExclude={tool === "hand" ? undefined : "[data-artboard]"}
 							onBackgroundClick={clear}
 							hud={hud}
 						>
-							{boards.map((board) => {
+							{boards.map((board, index) => {
 								const moved = offset?.path === board.path ? offset : undefined;
 								return (
 									<div
@@ -865,8 +1010,8 @@ export function DesignCanvas({
 										data-artboard={board.name}
 										className="absolute"
 										style={{
-											left: board.x - origin.x + (moved?.x ?? 0),
-											top: board.y - origin.y + (moved?.y ?? 0),
+											left: board.x + (moved?.x ?? 0),
+											top: board.y + (moved?.y ?? 0),
 											width: board.width,
 											height: board.height,
 										}}
@@ -893,9 +1038,19 @@ export function DesignCanvas({
 													onDone={() => setNaming(null)}
 												/>
 											) : (
-												<span
-													className="min-w-0 flex-1 cursor-move truncate"
+												<button
+													type="button"
+													className="min-w-0 flex-1 cursor-move truncate rounded text-left aria-pressed:text-info"
+													aria-label={`Select ${board.title}, artboard ${index + 1} of ${boards.length}`}
+													aria-pressed={
+														current.path === board.path &&
+														!!(selection || active)
+													}
 													title={`${board.title} · ${board.path}`}
+													onClick={(event) => {
+														chooseBoard(board.path);
+														if (event.detail === 0) showLayers();
+													}}
 													onDoubleClick={() => setNaming(board.path)}
 													onPointerDown={(event) =>
 														moveBoard.down(event, board)
@@ -904,9 +1059,13 @@ export function DesignCanvas({
 														moveBoard.move(event, board)
 													}
 													onPointerUp={() => void moveBoard.up(board)}
+													onPointerCancel={() => {
+														boardDrag.current = null;
+														setOffset(undefined);
+													}}
 												>
 													{board.title}
-												</span>
+												</button>
 											)}
 											{!!layouts[board.path]?.problems.length && (
 												<button
@@ -916,7 +1075,7 @@ export function DesignCanvas({
 													aria-label={`Problems in ${board.title}`}
 													onClick={() =>
 														onAsk(
-															`Fix these problems in ${board.name}.html:\n${layouts[
+															`Fix these problems in ${board.path.split("/").pop()}:\n${layouts[
 																board.path
 															].problems
 																.map((problem) => `- ${problem}`)
@@ -947,6 +1106,17 @@ export function DesignCanvas({
 																close();
 																onAsk(
 																	`Make two more options based on "${board.title}".`,
+																	[board.path],
+																);
+															}}
+														/>
+														<MenuItem
+															icon={<ClipboardCheck size={15} />}
+															label="Review artboard"
+															onClick={() => {
+																close();
+																onAsk(
+																	`Review "${board.title}" against the brief and the project's design system. Check hierarchy, legibility, layout and interactions. Report specific findings and suggested fixes. Leave files unchanged.`,
 																	[board.path],
 																);
 															}}
@@ -993,7 +1163,7 @@ export function DesignCanvas({
 												if (handle) pages.current.set(board.path, handle);
 												return () => void pages.current.delete(board.path);
 											}}
-											board={board}
+											board={declared(board)}
 											assets={design?.assets ?? 0}
 											editing={editing?.path === board.path}
 											onLayout={(layout, loaded) =>
@@ -1010,7 +1180,7 @@ export function DesignCanvas({
 														board.path,
 														(html) =>
 															setContent(html, parseElements(html)[id], text),
-														{ live: true, version: board.version },
+														{ live: true, version: editing.version },
 													);
 											}}
 										/>
@@ -1029,7 +1199,7 @@ export function DesignCanvas({
 												onSelect={(element) => select(board, element)}
 												onEditText={(element) => {
 													select(board, element);
-													void editText(board.path, element);
+													void editText(board, element);
 												}}
 												onStyle={(style) => void applyStyle(style)}
 												onInsert={(box, sized) =>
@@ -1070,10 +1240,23 @@ export function DesignCanvas({
 				</div>
 				{panel && design && (
 					<aside
-						aria-label="Properties"
-						className="w-60 shrink-0 overflow-y-auto border-l border-border-subtle"
+						aria-label={panel === "layers" ? "Artboard layers" : "Properties"}
+						className="w-60 max-w-[55%] shrink-0 overflow-y-auto border-l border-border-subtle"
 					>
-						{selection && selectedBoard && line ? (
+						{panel === "layers" && current ? (
+							<Layers
+								key={current.path}
+								boards={boards}
+								board={current}
+								selected={selection?.element.id}
+								onBoard={chooseBoard}
+								onSelect={(id, edit) => void selectLayer(current, id, edit)}
+								onExit={() => {
+									setPanel(null);
+									root.current?.focus({ preventScroll: true });
+								}}
+							/>
+						) : selection && selectedBoard && line ? (
 							<ElementInspector
 								element={selection.element}
 								location={`${selection.path}:${line}`}
@@ -1136,15 +1319,6 @@ export function DesignCanvas({
 					anchor={anchor}
 					onSubmit={(text) => void comment(text)}
 					onClose={() => setCommenting(false)}
-				/>
-			)}
-			{selection && !editing && !commenting && !panel && tool === "select" && (
-				<SelectionBar
-					element={selection.element}
-					anchor={anchor}
-					onStyle={(style) => void applyStyle(style)}
-					onComment={() => setCommenting(true)}
-					onInspect={() => setPanel(true)}
 				/>
 			)}
 		</div>

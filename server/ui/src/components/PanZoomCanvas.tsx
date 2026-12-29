@@ -21,6 +21,8 @@ function clampZoom(k: number) {
 export function PanZoomCanvas({
 	width,
 	height,
+	left = 0,
+	top = 0,
 	fitKey,
 	wheelMode = "pan-and-zoom",
 	dragExclude,
@@ -30,6 +32,9 @@ export function PanZoomCanvas({
 }: {
 	width: number;
 	height: number;
+	/** World coordinates of the area to center when fitting the view. */
+	left?: number;
+	top?: number;
 	fitKey?: unknown;
 	wheelMode?: "pan-and-zoom" | "zoom-only";
 	dragExclude?: string;
@@ -41,11 +46,11 @@ export function PanZoomCanvas({
 	const [transform, setTransform] = useState({ x: 48, y: 48, k: 1 });
 	const [dragging, setDragging] = useState(false);
 	const transformRef = useRef(transform);
-	const contentRef = useRef({ width, height });
+	const contentRef = useRef({ width, height, left, top });
 	useLayoutEffect(() => {
 		transformRef.current = transform;
-		contentRef.current = { width, height };
-	}, [transform, width, height]);
+		contentRef.current = { width, height, left, top };
+	}, [transform, width, height, left, top]);
 	const dragRef = useRef<{
 		pointerId: number;
 		startX: number;
@@ -59,7 +64,7 @@ export function PanZoomCanvas({
 	const fit = useCallback(() => {
 		const container = containerRef.current;
 		if (!container) return;
-		const { width: w, height: h } = contentRef.current;
+		const { width: w, height: h, left, top } = contentRef.current;
 		const cw = container.clientWidth;
 		const ch = container.clientHeight;
 		if (!cw || !ch || !w || !h) return;
@@ -68,8 +73,8 @@ export function PanZoomCanvas({
 		);
 		setTransform({
 			k,
-			x: (cw - w * k) / 2,
-			y: (ch - h * k) / 2,
+			x: (cw - w * k) / 2 - left * k,
+			y: (ch - h * k) / 2 - top * k,
 		});
 		fitted.current = true;
 	}, []);

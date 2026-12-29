@@ -30,7 +30,7 @@ export function workspaceFileTarget(
 }
 
 // Resolves "." and ".." segments; null when the path climbs above its start.
-function resolveDots(path: string): string | null {
+export function resolveDots(path: string): string | null {
 	const segments: string[] = [];
 	for (const segment of path.split("/")) {
 		if (segment === "" || segment === ".") continue;

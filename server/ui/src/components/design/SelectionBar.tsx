@@ -3,7 +3,7 @@ import {
 	Bold,
 	Italic,
 	MessageCircle,
-	SlidersHorizontal,
+	TextCursorInput,
 	Underline,
 } from "lucide-react";
 import { useState } from "react";
@@ -18,16 +18,14 @@ const button = "toolbar-button size-7!";
 
 export function SelectionBar({
 	element,
-	anchor,
+	onEdit,
 	onStyle,
 	onComment,
-	onInspect,
 }: {
 	element: PageElement;
-	anchor: HTMLElement | null;
+	onEdit: () => void;
 	onStyle: (style: StyleChange) => void;
 	onComment: () => void;
-	onInspect: () => void;
 }) {
 	const { style } = element;
 	const toggle = (
@@ -50,21 +48,27 @@ export function SelectionBar({
 		</button>
 	);
 	return (
-		<FloatingSurface
-			open
-			onOpenChange={() => {}}
-			reference={anchor}
-			placement="top"
-			gap={10}
-			label="Element"
-			returnFocus={false}
-			className={surface}
+		<div
+			role="group"
+			aria-label="Selected element"
+			className="flex min-w-0 items-center gap-1 overflow-x-auto"
 		>
 			{element.text ? (
 				<>
+					<button
+						type="button"
+						className="flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-[12.5px] text-fg hover:bg-bg-hover"
+						title="Edit text (Enter)"
+						aria-label="Edit text"
+						onClick={onEdit}
+					>
+						<TextCursorInput size={14} />
+						<span className="@max-[590px]/actions:hidden">Edit text</span>
+					</button>
+					<span className="toolbar-divider shrink-0" />
 					<TextField
 						label="Font size"
-						className="w-14"
+						className="w-14 shrink-0"
 						value={String(Math.round(Number.parseFloat(style["font-size"])))}
 						onCommit={(value) =>
 							Number.parseFloat(value) > 0 &&
@@ -119,16 +123,7 @@ export function SelectionBar({
 			>
 				<MessageCircle size={14} />
 			</button>
-			<button
-				type="button"
-				className={button}
-				title="Properties"
-				aria-label="Properties"
-				onClick={onInspect}
-			>
-				<SlidersHorizontal size={14} />
-			</button>
-		</FloatingSurface>
+		</div>
 	);
 }
 

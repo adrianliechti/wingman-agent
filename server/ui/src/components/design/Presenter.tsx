@@ -1,6 +1,6 @@
 import { ArrowLeft, ChevronLeft, ChevronRight, Expand } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { designPreviewURL } from "../../api/files";
+import { useEffect, useRef, useState } from "react";
+import { DesignFrame } from "./DesignFrame";
 import type { Board } from "../../state/designFolder";
 import { addToHead } from "../../state/designSource";
 import { Choice } from "./controls";
@@ -23,7 +23,6 @@ export function Presenter({
 	onClose: () => void;
 }) {
 	const stage = useRef<HTMLDivElement>(null);
-	const page = useRef<HTMLIFrameElement>(null);
 	const [size, setSize] = useState({ width: 0, height: 0 });
 	const [view, setView] = useState("fit");
 	useEffect(() => {
@@ -49,21 +48,6 @@ export function Presenter({
 		if (key === "ArrowLeft" || key === "PageUp") show(index - 1);
 		if (key === "Escape") onClose();
 	};
-	const receive = useEffectEvent(({ source, origin, data }: MessageEvent) => {
-		const target = page.current?.contentWindow;
-		if (!target || source !== target || !board) return;
-		if (data?.type === "load")
-			target.postMessage(
-				{ html: addToHead(board.content, forwardKeys) },
-				origin,
-			);
-		if (data?.type === "key") press(String(data.key));
-	});
-	useEffect(() => {
-		const listen = (event: MessageEvent) => receive(event);
-		window.addEventListener("message", listen);
-		return () => window.removeEventListener("message", listen);
-	}, []);
 	if (!board) return null;
 	const scale = Math.min(size.width / board.width, size.height / board.height);
 	return (
@@ -133,13 +117,14 @@ export function Presenter({
 				tabIndex={-1}
 				className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-bg outline-none!"
 			>
-				<iframe
+				<DesignFrame
 					key={`${board.path}:${board.version}:${assets}`}
-					ref={page}
-					src={designPreviewURL(board.path)}
+					path={board.path}
+					html={addToHead(board.content, forwardKeys)}
+					onMessage={({ data }) => {
+						if (data.type === "key") press(String(data.key));
+					}}
 					title={board.title}
-					sandbox="allow-scripts allow-same-origin"
-					referrerPolicy="no-referrer"
 					className="shrink-0 border-0 bg-white"
 					style={{
 						colorScheme: "light",

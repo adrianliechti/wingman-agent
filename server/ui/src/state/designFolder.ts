@@ -5,7 +5,7 @@ import {
 	readArtboard,
 } from "./designSource.ts";
 import { workspaceClient } from "./workspaceClient.ts";
-import { workspaceFileDownloadURL } from "../api/files.ts";
+import { addWorkspaceFile, workspaceFileDownloadURL } from "../api/files.ts";
 import { fetchOK } from "../api/http.ts";
 import { streamWorkspaceSearch } from "../api/search.ts";
 
@@ -29,6 +29,8 @@ export interface Design {
 	boards: Board[];
 	/** Ordinary HTML beside the artboards of a folder outside `designs/`. */
 	otherPages: TextFile[];
+	/** Binary or oversized pages must never become empty, editable artboards. */
+	unreadable: string[];
 	tokens?: TextFile;
 	/** Other files the pages can load: styles, scripts, data and images. */
 	shared: { path: string; name: string; revision: string }[];
@@ -45,7 +47,9 @@ const missing = (error: unknown) => resourceErrorCode(error) === -32008;
 
 async function list(path: string, signal?: AbortSignal) {
 	try {
-		return await files().list(path, signal);
+		return (await files().list(path, signal)).filter(
+			({ name }) => !name.startsWith("."),
+		);
 	} catch (error) {
 		if (missing(error)) return [];
 		throw error;
@@ -65,7 +69,7 @@ const isPage = (entry: { name: string; is_dir?: boolean }) =>
 export const parentFolder = (path: string) =>
 	path.slice(0, Math.max(0, path.lastIndexOf("/")));
 /** Whether the folder is only for designs. Elsewhere it can hold other files. */
-export const inDesigns = (path: string) => path.startsWith(`${DESIGNS}/`);
+export const inDesigns = (path: string) => parentFolder(path) === DESIGNS;
 
 /** Every folder in `designs/`, also those without a design. */
 export async function designFolders(signal?: AbortSignal): Promise<string[]> {
@@ -94,9 +98,11 @@ export async function findDesigns(
 	signal?: AbortSignal,
 ): Promise<string[]> {
 	const found = new Set<string>();
+	const checking = new Map<string, Promise<void>>();
+	const project = files();
 	await streamWorkspaceSearch(
 		{
-			query: String.raw`\bname\s*=\s*["']?artboard\b`,
+			query: String.raw`\bartboard\b`,
 			regex: true,
 			case_sensitive: false,
 			whole_word: false,
@@ -105,12 +111,29 @@ export async function findDesigns(
 		},
 		(file) => {
 			const folder = parentFolder(file.path);
-			if (!folder || found.has(folder)) return;
-			found.add(folder);
-			onFound(folder);
+			if (!folder || found.has(folder) || inDesigns(folder)) return;
+			// A match might be a comment, an input or text in a script. Read
+			// candidates in each folder only up to the first real artboard.
+			const previous = checking.get(folder) ?? Promise.resolve();
+			checking.set(
+				folder,
+				previous.then(async () => {
+					if (found.has(folder)) return;
+					try {
+						const page = await project.read(file.path, signal);
+						if (!page.content || !hasArtboard(page.content)) return;
+						found.add(folder);
+						onFound(folder);
+					} catch {
+						// A disappeared or unreadable page should not stop discovery.
+					}
+				}),
+			);
 		},
 		signal,
 	);
+	await Promise.all(checking.values());
+	signal?.throwIfAborted();
 	return [...found];
 }
 export const hasDesignSystem = async (signal?: AbortSignal) =>
@@ -207,33 +230,47 @@ export async function loadDesign(
 		list(path, signal),
 		revision("DESIGN.md", signal),
 	]);
-	const read = async (file: string, known?: TextFile): Promise<TextFile> => {
+	const unreadable: string[] = [];
+	const read = async (file: string, known?: TextFile) => {
 		if (known && (await revision(file, signal)) === known.revision)
 			return known;
-		const { content = "", revision: loaded } = await files().read(file, signal);
+		const { content, revision: loaded } = await files().read(file, signal);
+		if (content === undefined) {
+			unreadable.push(file);
+			return;
+		}
 		return { path: file, content, revision: loaded };
 	};
+	const knownBoards = new Map(
+		previous?.boards.map((page) => [page.path, page]),
+	);
+	const knownOthers = new Map(
+		previous?.otherPages.map((page) => [page.path, page]),
+	);
 	const [pages, tokens] = await Promise.all([
 		Promise.all(
-			entries.filter(isPage).map((entry) =>
-				read(
-					entry.path,
-					[...(previous?.boards ?? []), ...(previous?.otherPages ?? [])].find(
-						(page) => page.path === entry.path,
-					),
+			entries
+				.filter(isPage)
+				.map(({ path }) =>
+					read(path, knownBoards.get(path) ?? knownOthers.get(path)),
 				),
-			),
 		),
 		entries.some((entry) => entry.name === "tokens.css")
 			? read(`${path}/tokens.css`, previous?.tokens)
 			: undefined,
 	]);
 	const own = inDesigns(path);
-	const isBoard = (page: TextFile) => own || hasArtboard(page.content);
-	const boards = pages.filter(isBoard).map((page) => {
-		const known = previous?.boards.find((board) => board.path === page.path);
-		return boardFrom(page, (known?.version ?? 0) + (page === known ? 0 : 1));
-	});
+	const boards: Board[] = [];
+	const otherPages: TextFile[] = [];
+	for (const page of pages) {
+		if (!page) continue;
+		const board = knownBoards.get(page.path);
+		if (page === board) boards.push(board);
+		else if (page === knownOthers.get(page.path)) otherPages.push(page);
+		else if (own || hasArtboard(page.content))
+			boards.push(boardFrom(page, (board?.version ?? 0) + 1));
+		else otherPages.push(page);
+	}
 	const sources = [...boards, ...(tokens ? [tokens] : [])];
 	const used = (name: string) =>
 		own || sources.some(({ content }) => content.includes(name));
@@ -248,7 +285,9 @@ export async function loadDesign(
 	const others = [
 		...entries.filter((entry) => used(entry.name)),
 		...nested.flat(),
-	].filter((entry) => !entry.is_dir && !isPage(entry));
+	].filter(
+		(entry) => !entry.is_dir && !isPage(entry) && entry.path !== tokens?.path,
+	);
 	const shared = await Promise.all(
 		others.map(async (entry) => ({
 			path: entry.path,
@@ -260,16 +299,15 @@ export async function loadDesign(
 	const assets = (design?: Pick<Design, "tokens" | "shared">) =>
 		JSON.stringify([
 			design?.tokens?.revision,
-			design?.shared
-				.filter((file) => file.path !== design.tokens?.path)
-				.map((file) => [file.path, file.revision]),
+			design?.shared.map((file) => [file.path, file.revision]),
 		]);
 	return {
 		path,
 		boards: boards.toSorted((a, b) =>
 			a.name.localeCompare(b.name, undefined, { numeric: true }),
 		),
-		otherPages: pages.filter((page) => !isBoard(page)),
+		otherPages,
+		unreadable: unreadable.sort(),
 		tokens,
 		shared,
 		system: !!system,
@@ -279,29 +317,19 @@ export async function loadDesign(
 	};
 }
 
-export async function saveFile(file: TextFile, content: string) {
-	return files().write({
-		path: file.path,
-		content,
-		revision: file.revision,
-	});
-}
 export async function createFile(path: string, content: string) {
-	await files().create(parentFolder(path), { directory: true });
-	await files().create(path, { content });
-}
-export async function replaceFile(path: string, content: string) {
-	await files().create(parentFolder(path), { directory: true });
-	await files().write({ path, content, force: true });
-}
-export async function readFile(path: string) {
-	return (await files().read(path)).content ?? "";
+	const project = files();
+	await project.create(parentFolder(path), { directory: true });
+	await project.create(path, { content });
 }
 
 /** The CSS a new design starts with, when the project has a design system. */
 export async function systemTokens() {
 	try {
-		return await readFile(`${DESIGN_SYSTEM}/tokens.css`);
+		const path = `${DESIGN_SYSTEM}/tokens.css`;
+		const { content } = await files().read(path);
+		if (content === undefined) throw new Error(`Cannot read ${path} as text.`);
+		return content;
 	} catch (error) {
 		if (missing(error)) return undefined;
 		throw error;
@@ -316,37 +344,41 @@ const dataURL = (blob: Blob) =>
 		reader.readAsDataURL(blob);
 	});
 
-/** Stores an image in the design and returns its path relative to the pages. */
-export async function addImage(design: string, image: File) {
-	const folder = `${design}/images`;
-	const taken = (await list(folder)).map((entry) => entry.name);
-	const [, stem, extension] = /^(.*?)(\.[^.]*)?$/.exec(fileName(image.name))!;
-	const suffix = extension ?? `.${image.type.split("/")[1]}`;
-	const name =
-		unusedName(
-			stem || "image",
-			taken
-				.filter((other) => other.endsWith(suffix))
-				.map((other) => other.slice(0, -suffix.length)),
-		) + suffix;
+/** Use the same exclusive upload as the file tree. The server returns the
+ * real name, including any suffix needed to keep existing files intact. */
+export async function addAsset(
+	design: string,
+	directory: "images" | "data",
+	file: File,
+) {
+	const folder = `${design}/${directory}`;
+	const extension =
+		/\.([^.]+)$/.exec(file.name)?.[1] ?? file.type.split("/")[1];
+	const stem =
+		fileName(file.name.replace(/\.[^.]+$/, "")) ||
+		(directory === "images" ? "image" : "data");
+	const name = `${stem}.${fileName(extension ?? "") || "bin"}`;
 	await files().create(folder, { directory: true });
-	const base64 = (await dataURL(image)).split(",")[1];
-	await files().create(`${folder}/${name}`, { base64 });
-	return `images/${name}`;
+	const path = await addWorkspaceFile(`${folder}/${name}`, file);
+	return path.slice(design.length + 1);
 }
 
-/** What the pages of a design load, to share them without the folder. */
-export async function sharedFiles(design: Design) {
-	const text: Record<string, string> = {};
-	const binary: Record<string, string> = {};
-	await Promise.all(
-		design.shared.map(async ({ path }) => {
-			const response = await fetchOK(workspaceFileDownloadURL(path));
-			const name = path.slice(design.path.length + 1);
-			if (/\.(css|csv|tsv|json|txt|md)$/i.test(name))
-				text[name] = await response.text();
-			else binary[name] = await dataURL(await response.blob());
-		}),
-	);
-	return { text, binary };
+/** One cache per download or print job, shared by all its artboards. */
+export function readAssets(folder: string) {
+	const cache = new Map<string, Promise<string>>();
+	return (path: string, as: "text" | "url") => {
+		const key = as + ":" + path;
+		let result = cache.get(key);
+		if (!result) {
+			result = fetchOK(workspaceFileDownloadURL(folder + "/" + path))
+				.then(async (response) =>
+					as === "text" ? response.text() : dataURL(await response.blob()),
+				)
+				.catch(() => {
+					throw new Error("Could not include " + path + " in the export.");
+				});
+			cache.set(key, result);
+		}
+		return result;
+	};
 }

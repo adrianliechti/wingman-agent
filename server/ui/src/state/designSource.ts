@@ -79,7 +79,8 @@ export function parseElements(html: string): SourceElement[] {
 			i = open;
 			continue;
 		}
-		while (siblings[tag]?.includes(top())) pop(i);
+		while (Object.hasOwn(siblings, tag) && siblings[tag].includes(top()))
+			pop(i);
 		if (endsParagraph.has(tag) && top() === "p") pop(i);
 		elements.push({
 			tag,
@@ -119,18 +120,34 @@ const splice = (text: string, start: number, end: number, insert: string) =>
 
 const escapeText = (text: string) =>
 	text.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
-const escapeAttribute = (text: string) =>
+export const escapeAttribute = (text: string) =>
 	text.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
 const unescapeHTML = (text: string) =>
 	text
 		.replaceAll("&quot;", '"')
-		.replaceAll("&#39;", "'")
+		.replaceAll("&apos;", "'")
+		.replaceAll("&nbsp;", "\u00a0")
+		.replaceAll("&middot;", "·")
+		.replaceAll("&ndash;", "–")
+		.replaceAll("&mdash;", "—")
 		.replaceAll("&lt;", "<")
 		.replaceAll("&gt;", ">")
+		.replace(/&#(x[\da-f]+|\d+);/gi, (_, code: string) => {
+			const n = /^x/i.test(code)
+				? Number.parseInt(code.slice(1), 16)
+				: Number(code);
+			return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff)
+				? String.fromCodePoint(n)
+				: "\ufffd";
+		})
 		.replaceAll("&amp;", "&");
 
 /** Finds an attribute in a start tag, skipping text inside other values. */
-function findAttribute(html: string, element: SourceElement, wanted: string) {
+export function findAttribute(
+	html: string,
+	element: SourceElement,
+	wanted: string,
+) {
 	const pattern = /([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+))?/g;
 	pattern.lastIndex = element.start + 1 + element.tag.length;
 	for (
@@ -157,6 +174,72 @@ function declarations(style: string): [string, string][] {
 			? []
 			: [[part.slice(0, colon).trim(), part.slice(colon + 1).trim()]];
 	});
+}
+
+export interface Layer {
+	id: number;
+	tag: string;
+	label: string;
+	parent: number;
+	depth: number;
+	children: boolean;
+}
+
+/** The outline uses the same source ids as the artboard, so it can reach an
+ * element even when a sibling obscures it. Treat an SVG as one graphic. */
+export function layers(html: string): Layer[] {
+	const elements = parseElements(html);
+	const result = new Map<number, Layer>();
+	const skip = new Set<number>();
+	elements.forEach((element, id) => {
+		const { tag, parent, open, close } = element;
+		if (
+			skip.has(parent) ||
+			tag === "template" ||
+			tag === "head" ||
+			tag === "svg"
+		)
+			skip.add(id);
+		if (
+			skip.has(parent) ||
+			hiddenTags.has(tag) ||
+			tag === "body" ||
+			tag === "br" ||
+			tag === "wbr"
+		)
+			return;
+		const attr = (key: string) =>
+			findAttribute(html, element, key)?.value.trim();
+		if (
+			attr("hidden") !== undefined ||
+			(tag === "input" && attr("type") === "hidden")
+		) {
+			skip.add(id);
+			return;
+		}
+		const container = result.get(parent);
+		if (container) container.children = true;
+		const text = html
+			.slice(open, Math.min(close, open + 120))
+			.split("<", 1)[0]
+			.trim();
+		const label =
+			attr("aria-label") ||
+			attr("alt") ||
+			unescapeHTML(text) ||
+			attr("id") ||
+			attr("class")?.split(/\s+/)[0] ||
+			tag;
+		result.set(id, {
+			id,
+			tag,
+			label: label.replace(/\s+/g, " ").slice(0, 100),
+			parent: container?.id ?? -1,
+			depth: (container?.depth ?? -1) + 1,
+			children: false,
+		});
+	});
+	return [...result.values()];
 }
 
 export type StyleChange = Record<string, string | null>;
@@ -204,6 +287,30 @@ export function setContent(
 	const current = html.slice(element.open, element.close);
 	const before = /^\s*/.exec(current)![0];
 	const after = current.trim() ? /\s*$/.exec(current)![0] : "";
+	// Browser serialization normalizes attributes, and scripts may have
+	// changed them. A text edit should keep the source tags whenever the
+	// inline structure is intact.
+	if (current.includes("<") && markup.includes("<")) {
+		const original = parseElements(current);
+		const edited = parseElements(markup);
+		if (
+			edited.length === original.length &&
+			edited.every(
+				({ tag, parent }, i) =>
+					tag === original[i].tag && parent === original[i].parent,
+			)
+		) {
+			let result = "",
+				from = 0;
+			for (const [i, tag] of edited.entries()) {
+				result +=
+					markup.slice(from, tag.start) +
+					current.slice(original[i].start, original[i].open);
+				from = tag.open;
+			}
+			markup = result + markup.slice(from);
+		}
+	}
 	return splice(
 		html,
 		element.open,
@@ -240,22 +347,21 @@ export function removeElement(html: string, element: SourceElement) {
 	return splice(html, start, element.end, "");
 }
 
-/** The element's source lines, cut short for large containers. */
+/** Keep the exact selection even when a whole page is on a single line.
+ * Bound both dimensions of the excerpt sent to the chat. */
 export function elementLines(
 	html: string,
 	{ start, end }: SourceElement,
 	limit = 40,
 ) {
-	const lineAt = (offset: number) => html.slice(0, offset).split("\n").length;
-	const first = lineAt(start);
-	const last = Math.min(lineAt(end), first + limit - 1);
+	const first = html.slice(0, start).split("\n").length;
+	const lines = html
+		.slice(start, Math.min(end, start + 4000))
+		.split("\n", limit);
 	return {
 		start: first,
-		end: last,
-		text: html
-			.split("\n")
-			.slice(first - 1, last)
-			.join("\n"),
+		end: first + lines.length - 1,
+		text: lines.join("\n"),
 	};
 }
 
@@ -267,21 +373,28 @@ export interface ArtboardInfo {
 	y?: number;
 }
 
-function artboardMeta(html: string) {
-	for (const element of parseElements(html)) {
-		if (element.tag === "body") return;
+/** An SVG title labels the drawing, and template contents aren't page metadata. */
+function pageMetadata(html: string) {
+	let meta: SourceElement | undefined, title: SourceElement | undefined;
+	const elements = parseElements(html);
+	for (const element of elements) {
+		const parent = elements[element.parent]?.tag;
+		if (parent && parent !== "head" && parent !== "html") continue;
+		if (element.tag === "body") break;
+		if (element.tag === "title") title ??= element;
 		if (
 			element.tag === "meta" &&
-			findAttribute(html, element, "name")?.value === "artboard"
+			findAttribute(html, element, "name")?.value.toLowerCase() === "artboard"
 		)
-			return element;
+			meta ??= element;
 	}
+	return { meta, title };
 }
 
-export const hasArtboard = (html: string) => !!artboardMeta(html);
+export const hasArtboard = (html: string) => !!pageMetadata(html).meta;
 
 export function readArtboard(html: string, fallback: string): ArtboardInfo {
-	const meta = artboardMeta(html);
+	const { meta, title } = pageMetadata(html);
 	const content = meta && findAttribute(html, meta, "content")?.value;
 	const values = new Map(
 		(content ?? "").split(",").flatMap((part): [string, number][] => {
@@ -296,7 +409,6 @@ export function readArtboard(html: string, fallback: string): ArtboardInfo {
 		const value = values.get(name) ?? 0;
 		return value >= 40 && value <= 10_000 ? value : otherwise;
 	};
-	const title = parseElements(html).find(({ tag }) => tag === "title");
 	const name = title && html.slice(title.open, title.close).trim();
 	return {
 		title: name ? unescapeHTML(name) : fallback,
@@ -313,16 +425,28 @@ export function setArtboard(html: string, info: Omit<ArtboardInfo, "title">) {
 			info[name] === undefined ? [] : [`${name}=${Math.round(info[name])}`],
 		)
 		.join(", ");
-	const tag = `<meta name="artboard" content="${content}">`;
-	const meta = artboardMeta(html);
-	if (meta) return splice(html, meta.start, meta.open, tag);
-	const head = parseElements(html).find((element) => element.tag === "head");
-	const at = head?.open ?? 0;
-	return splice(html, at, at, `\n${tag}`);
+	const { meta } = pageMetadata(html);
+	if (!meta)
+		return addToHead(html, `\n<meta name="artboard" content="${content}">`);
+	const attr = findAttribute(html, meta, "content");
+	if (!attr) {
+		const at = meta.start + 1 + meta.tag.length;
+		return splice(html, at, at, ` content="${content}"`);
+	}
+	const extra = attr.value
+		.split(",")
+		.filter((part) => part.trim() && !/^\s*(width|height|x|y)\s*=/.test(part));
+	const value = [content, ...extra.map((part) => part.trim())].join(", ");
+	return splice(
+		html,
+		attr.start,
+		attr.end,
+		`content="${escapeAttribute(value)}"`,
+	);
 }
 
 export function setTitle(html: string, title: string) {
-	const element = parseElements(html).find(({ tag }) => tag === "title");
+	const { title: element } = pageMetadata(html);
 	return element
 		? setContent(html, element, escapeText(title))
 		: addToHead(html, `\n\t<title>${escapeText(title)}</title>`);
@@ -383,46 +507,6 @@ export function setTweak(css: string, name: string, value: string) {
 		return splice(css, start, start + match[3].length, value);
 	}
 	return css;
-}
-
-/** Puts shared files into the page. Scripts and images are data URLs, which
- * keeps the order in which deferred scripts run. */
-export function standalone(
-	html: string,
-	{
-		text = {},
-		binary = {},
-	}: { text?: Record<string, string>; binary?: Record<string, string> },
-) {
-	for (const element of parseElements(html).toReversed()) {
-		if (element.tag !== "link") continue;
-		const href = findAttribute(html, element, "href")?.value ?? "";
-		const css = text[href.replace(/^\.\//, "")];
-		if (css === undefined) continue;
-		html = splice(
-			html,
-			element.start,
-			element.end,
-			`<style>\n${css.replaceAll("</", "<\\/")}\n</style>`,
-		);
-	}
-	for (const [path, url] of Object.entries(binary)) {
-		const name = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-		html = html.replace(
-			new RegExp(`(src=["']|url\\(["']?)(?:\\./)?${name}(?=["')])`, "g"),
-			(_, before: string) => before + url,
-		);
-	}
-	const data = Object.entries(text).filter(([path]) => !path.endsWith(".css"));
-	if (!data.length) return html;
-	const json = JSON.stringify(Object.fromEntries(data)).replaceAll(
-		"<",
-		"\\u003c",
-	);
-	return addToHead(
-		html,
-		`\n<script>{const files=${json},load=window.fetch;window.fetch=(url,options)=>{const file=files[String(url).replace(/^\\.\\//,"")];return file===undefined?load(url,options):Promise.resolve(new Response(file))}}</script>`,
-	);
 }
 
 /** One printed page for each artboard. The pages run in their own origin. */

@@ -81,7 +81,7 @@ func TestFilePreviewDesign(t *testing.T) {
 	if !strings.Contains(body, `"http://127.0.0.1:4242"`) || strings.Contains(body, "Saved page") {
 		t.Fatalf("loader does not name its canvas: %s", body)
 	}
-	if address.Path != "/home.html" || address.Query().Has("token") {
+	if address.Path != preview.designPath(".")+"home.html" || address.Query().Has("token") {
 		t.Fatalf("loader address = %s", address)
 	}
 	if _, body := get(preview.startURL("home.html", "127.0.0.1:4242", false)); !strings.Contains(body, "Saved page") {
@@ -93,6 +93,57 @@ func TestFilePreviewDesign(t *testing.T) {
 		address.RawQuery = url.Values{"design": {design}}.Encode()
 		if response, _ := get(address.String()); response.StatusCode != http.StatusUnauthorized {
 			t.Errorf("design=%s status = %d", design, response.StatusCode)
+		}
+	}
+}
+
+func TestDesignPreviewsKeepTheirOwnAssets(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"first", "second", "plain"} {
+		folder := filepath.Join(dir, name)
+		if err := os.Mkdir(folder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range []string{"page.html", "tokens.css"} {
+			if err := os.WriteFile(filepath.Join(folder, file), []byte(name), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	preview, err := newFilePreviewServer(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(preview.Close)
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar, Timeout: 5 * time.Second}
+	defer client.CloseIdleConnections()
+	get := func(address string) (*url.URL, string) {
+		t.Helper()
+		res, err := client.Get(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		body, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != http.StatusOK {
+			t.Fatalf("get %s: %v %s", res.Request.URL.Path, err, res.Status)
+		}
+		return res.Request.URL, string(body)
+	}
+	pages := map[string]*url.URL{}
+	for _, name := range []string{"first", "plain", "second"} {
+		pages[name], _ = get(preview.startURL(name+"/page.html", "127.0.0.1:4242", name != "plain"))
+	}
+	for name, page := range pages {
+		asset, _ := page.Parse("tokens.css")
+		if _, got := get(asset.String()); got != name {
+			t.Errorf("%s loaded %q tokens", name, got)
 		}
 	}
 }

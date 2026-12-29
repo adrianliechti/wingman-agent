@@ -54,6 +54,8 @@ import {
 export type Bootstrap = WorkspaceScope & {
 	protocol: number;
 	namespace: string;
+	/** Older desktop hosts only serve the file as saved, without the canvas bridge. */
+	designPreview?: boolean;
 };
 /** What the browser keeps of a project, so that no computer reads another's. */
 export function scopeStorage({ device, workspaceId }: Bootstrap): string {

@@ -1,6 +1,6 @@
 # Design canvas
 
-Choose **Design** in the workspace, then a type. **Design** and **Slides** start
+Choose **Design** in a local, writable workspace, then a type. **Design** and **Slides** start
 with an artboard. **Data** starts with a CSV, TSV or JSON file. Describe what you
 want in the chat. The canvas updates while the agent writes.
 
@@ -35,28 +35,54 @@ output and pages directly in the project root.
 
 ## Edit
 
+- Choose **Layers** or press `L` to focus the active artboard and see its HTML
+  hierarchy. Switch artboards in the list at the top. You can also focus an
+  artboard title and press Enter to open its layers.
+- Use Up and Down to move through the tree, Left and Right to collapse or
+  expand a group, and Enter to select a layer. Press Enter again to edit
+  static text. Escape in the tree returns to the canvas.
 - Select an element to change its text style, color, size or position. Drag it to
-  move it, or double-click text to rewrite it. Shift+Enter starts a new line.
+  move it. Choose **Edit text** in the toolbar or double-click text to rewrite
+  it. Enter saves, Escape cancels and Shift+Enter starts a new line.
   Text that a script fills in, such as a total, changes with its data.
-- Drop or paste an image to add it.
-- Press `C` and choose an element to comment. Comments collect in the chat draft
-  until you send them.
+- Drop an image or paste it on the active artboard. If an imported image or
+  data file has the same name as an existing file, the new file gets a suffix
+  such as ` copy`. The original stays intact.
 - Open **Controls and properties** to change the values in `tokens.css` that the
   agent marked with `/* tweak: Corners, 0..32 */`. Changing them needs no request.
-- Use `V` select, `H` move around, `T` text, `R` rectangle, `⌘Z` undo.
-
-A warning beside an artboard's name means that a script failed, a file is missing
-or the content is too wide. Click it to ask the agent for a fix.
+- Press `V` to select, `H` to move around, `T` for text or `R` for a rectangle.
+  Use ⌘Z or Ctrl+Z to undo an edit. Add Shift to redo it.
 
 Every edit changes the source file. If the agent changed the same file first,
 the canvas keeps the agent's version and tells you.
 
+## Review
+
+Select an element and press `C` to comment. The draft includes the artboard,
+the element's location and size, and a short excerpt of its HTML. You can
+collect comments on several elements before sending them.
+
+To ask for feedback on a whole page, open the menu beside its title and
+choose **Review artboard**. This adds the file to your draft and asks the
+agent to report issues and suggest fixes while leaving the files unchanged.
+
+A warning beside an artboard's name means that a script failed, a file is missing
+or the content is too wide. Click it to ask the agent for a fix.
+
 ## Share and build
 
-**Present** shows a working page. Use the arrow keys to go through a deck.
-**Export** downloads one self-contained HTML file, prints all artboards or saves
-them as PDF, or asks the agent to build the design with your project's framework
-and components. In the desktop app, choose **Open in browser** to print a page.
+Click an artboard title to make it active. **Present** opens that page.
+Use the arrow keys to go through a deck. **Export** lets you download the
+active page as HTML, print all artboards or save them as PDF, or ask the agent
+to build the selected design with your project's framework and components.
+In the desktop app, choose **Open in browser** to print a page.
+
+For an offline HTML download, use relative paths inside the design folder.
+Link local stylesheets and classic scripts, use image and font URLs, and
+load data with literal paths such as `fetch("data/orders.csv")`. The download
+includes the referenced data, so check it before sharing. Remote resources,
+module imports and paths built at runtime may still need the original files
+or a network connection.
 
 ## Limits
 

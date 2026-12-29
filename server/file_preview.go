@@ -21,6 +21,8 @@ import (
 )
 
 const previewCookieName = "wingman_preview_root"
+const designCookieName = "wingman_design_root"
+const designPrefix = "/__design/"
 
 type filePreviewServer struct {
 	root     *os.Root
@@ -91,17 +93,17 @@ func (p *filePreviewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rootDir, ok := p.previewRoot(r)
+	rootDir, requestPath, ok := p.previewRoot(r)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if design := r.URL.Query().Get("design"); design != "" {
+	if design := r.URL.Query().Get("design"); design != "" && strings.HasPrefix(r.URL.Path, designPrefix) {
 		p.handleDesign(w, design)
 		return
 	}
 
-	requestPath := strings.ReplaceAll(r.URL.Path, `\`, "/")
+	requestPath = strings.ReplaceAll(requestPath, `\`, "/")
 	relURL := strings.TrimPrefix(path.Clean("/"+requestPath), "/")
 	if relURL == "" || relURL == "." {
 		relURL = "index.html"
@@ -161,18 +163,23 @@ func (p *filePreviewServer) handleStart(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	rootDir := filepath.Dir(file)
+	rootDir := filepath.ToSlash(filepath.Dir(file))
+	cookieName, prefix := previewCookieName, "/"
+	design := r.URL.Query().Get("design")
+	if design != "" {
+		cookieName, prefix = designCookieName, p.designPath(rootDir)
+	}
 	http.SetCookie(w, &http.Cookie{
-		Name:     previewCookieName,
-		Value:    p.sign("", filepath.ToSlash(rootDir)),
-		Path:     "/",
+		Name:     cookieName,
+		Value:    p.sign("", rootDir),
+		Path:     prefix,
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	target := "/" + url.PathEscape(filepath.Base(file))
-	if design := r.URL.Query().Get("design"); design != "" {
+	target := prefix + url.PathEscape(filepath.Base(file))
+	if design != "" {
 		target += "?" + url.Values{"design": {design}}.Encode()
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
@@ -203,16 +210,33 @@ func (p *filePreviewServer) handleDesign(w http.ResponseWriter, signed string) {
 	fmt.Fprintf(w, designLoader, quoted)
 }
 
-func (p *filePreviewServer) previewRoot(r *http.Request) (string, bool) {
-	cookie, err := r.Cookie(previewCookieName)
+// Opening a different preview must not redirect a running artboard's relative
+// requests. Scope its cookie to a stable per-folder path on the preview origin.
+func (p *filePreviewServer) designPath(rootDir string) string {
+	return designPrefix + base64.RawURLEncoding.EncodeToString(p.signature("folder", rootDir)) + "/"
+}
+
+func (p *filePreviewServer) previewRoot(r *http.Request) (string, string, bool) {
+	name, requestPath := previewCookieName, r.URL.Path
+	if strings.HasPrefix(requestPath, designPrefix) {
+		name = designCookieName
+	}
+	cookie, err := r.Cookie(name)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	decoded, ok := p.verify("", cookie.Value)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	return previewWorkspaceDirRel(decoded)
+	if name == designCookieName {
+		requestPath, ok = strings.CutPrefix(requestPath, p.designPath(decoded))
+		if !ok {
+			return "", "", false
+		}
+	}
+	root, ok := previewWorkspaceDirRel(decoded)
+	return root, requestPath, ok
 }
 
 // The purpose keeps a value signed for one use from being accepted for another.

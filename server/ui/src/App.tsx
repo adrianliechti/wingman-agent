@@ -1221,6 +1221,8 @@ export default function App({
 			});
 		}
 	};
+	// The canvas needs a writable project and this device's preview server.
+	const canDesign = !device && !sessionFiles;
 	const showDesign = (path?: string) => {
 		const tab: WorkspaceTab = {
 			id: "design",
@@ -1401,15 +1403,19 @@ export default function App({
 			shortcut: shortcut("F"),
 			run: () => showNavigator("files"),
 		},
-		{
-			label: "Design",
-			icon: Palette,
-			run: () => {
-				const open = tabs.find((tab) => tab.type === "design");
-				if (open) activateTab(open);
-				else showDesign();
-			},
-		},
+		...(canDesign
+			? [
+					{
+						label: "Design",
+						icon: Palette,
+						run: () => {
+							const open = tabs.find((tab) => tab.type === "design");
+							if (open) activateTab(open);
+							else showDesign();
+						},
+					},
+				]
+			: []),
 		{
 			label: "Terminal",
 			icon: Terminal,
@@ -1830,6 +1836,13 @@ export default function App({
 			);
 		}
 		if (tab.type === "design") {
+			if (!canDesign)
+				return (
+					<PanelEmptyState
+						icon={Palette}
+						title="Design needs a local project"
+					/>
+				);
 			return (
 				<DesignView
 					path={tab.path}
