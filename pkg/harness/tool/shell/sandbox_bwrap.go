@@ -63,6 +63,9 @@ func bubblewrapArgs(shell, command, workingDir string, policy sandboxPolicy) []s
 			args = append(args, "--ro-bind", path, path)
 		}
 	}
+	for _, path := range policy.ReadOnly {
+		args = append(args, "--ro-bind", path, path)
+	}
 	for _, path := range policy.DenyRead {
 		if info, err := os.Stat(path); err == nil && info.IsDir() {
 			args = append(args, "--tmpfs", path)

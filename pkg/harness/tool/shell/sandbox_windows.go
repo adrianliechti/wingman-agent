@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -59,6 +58,19 @@ type sandboxLaunchReply struct {
 	Error   string         `json:"error,omitempty"`
 }
 
+// PowerShell can silently fall back to its installation directory when PSEC
+// cannot access a drive. Use the process directory without quoting it as code.
+const ensurePowerShellWorkdir = `
+if ($PWD.ProviderPath -ne [Environment]::CurrentDirectory) {
+    try {
+        Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop
+    } catch {
+        [Console]::Error.WriteLine("wingman sandbox: cannot enter working directory: $_")
+        exit 126
+    }
+}
+`
+
 func platformSandboxCommand(shell, command, workingDir string, policy sandboxPolicy) (string, []string, error) {
 	if err := platformSandboxCheck("", policy); err != nil {
 		return "", nil, err
@@ -78,7 +90,7 @@ func platformSandboxCommand(shell, command, workingDir string, policy sandboxPol
 	marker := fmt.Sprintf("__wingman_sandbox_started_%x__", nonce)
 	// Provider initialization precedes -Command. End startup filtering before
 	// any user code runs, including commands that print the same diagnostic.
-	command = "[Console]::Error.WriteLine('" + marker + "'); " + command
+	command = "[Console]::Error.WriteLine('" + marker + "');" + ensurePowerShellWorkdir + command
 	spec, err := json.Marshal(sandboxLaunch{
 		Pipe:         pipe,
 		Policy:       policy,
@@ -97,28 +109,21 @@ func platformSandboxCheck(workspace string, policy sandboxPolicy) error {
 	if err := checkNativeSandboxSupport(); err != nil {
 		return err
 	}
-	for _, root := range policy.WritableRoots {
-		if err := validateSandboxWritableRoot(root); err != nil {
+	sharedTemp := canonicalPath(os.TempDir())
+	for _, path := range policy.WritableRoots {
+		root := canonicalPath(path)
+		// Native Windows owns private temp storage. Legacy grants of the
+		// host's shared temp directory are filtered out of the native policy.
+		if strings.EqualFold(root, sharedTemp) && root != policy.ProtectedRoot {
+			continue
+		}
+		if err := validateWritableRoot(root, root == policy.ProtectedRoot); err != nil {
 			return err
 		}
 	}
 	if workspace != "" {
 		// Session startup warms the volume reads before the first command.
 		go sandboxVolumeReads()
-	}
-	return nil
-}
-
-func validateSandboxWritableRoot(root string) error {
-	root = canonicalPath(root)
-	// Native Windows owns private temp storage. Ignore a legacy shared-temp
-	// grant if an older caller supplied one; never make the host temp writable.
-	if strings.EqualFold(root, canonicalPath(os.TempDir())) {
-		return nil
-	}
-	home, _ := os.UserHomeDir()
-	if !filepath.IsAbs(root) || strings.EqualFold(root, filepath.Dir(root)) || (home != "" && strings.EqualFold(root, canonicalPath(home))) {
-		return fmt.Errorf("refusing to make %q writable for the sandbox: use a project directory, not a drive, share, or home root", root)
 	}
 	return nil
 }

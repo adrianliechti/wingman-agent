@@ -263,6 +263,13 @@ the same approval, sandbox, and hooks, and the turn review records it as a
 validation command. The edits stay applied when the command fails. Subagents
 keep the plain `edit`.
 
+You can start Wingman in your home directory or at the root of a Windows
+drive such as `D:\`. This makes ordinary files there writable by sandboxed
+commands. Open a project folder for a narrower write boundary. Commands
+cannot request your home directory or a whole drive as an extra write grant.
+The Unix filesystem root and Windows network share roots remain unavailable
+as workspaces.
+
 - Commands can read your files, including credentials such as `~/.ssh` and
   `~/.aws`, and keep authentication environment variables such as GitHub and
   cloud tokens. They cannot change those files. `WINGMAN_SANDBOX_CREDENTIALS=off`
@@ -341,12 +348,19 @@ does not provision sandbox users or require elevation.
   capabilities before launching. Unsupported hosts fail without an ACL fallback.
 - Windows supplies private temporary storage for each environment and sets its
   `TEMP` and `TMP`. The host's shared temporary directory is not writable.
+- In a home workspace, `AppData` stays read-only. At a drive root, Wingman
+  checks the drive's immediate children before each command and grants writes
+  to ordinary files and folders you can write. It skips links, Windows system
+  and application directories, and the directory containing user profiles.
+  If Windows hides the drive from the sandbox, the command stops before
+  running in a different directory.
 - Existing protected editor and agent paths are read-only. Paths that do not
   exist when the command starts are not covered.
 - Existing files with multiple hardlinks beneath writable roots are denied
   conservatively, because another link may point outside the workspace or to a
-  credential file. Wingman checks writable trees before each launch; large
-  workspaces can take longer to start.
+  credential file. Wingman checks writable trees before each launch, so large
+  workspaces can take longer to start. In home and drive workspaces, entries
+  that cannot be checked are blocked.
 - Network access is blocked through native policy unless explicitly enabled.
 - The command and all its descendants are stopped before policy is released.
   Killing the helper also kills the process tree through a kill-on-close job.
@@ -354,7 +368,6 @@ does not provision sandbox users or require elevation.
   A command that explicitly changes the workspace ACL can persist that change;
   native policy continues to block protected-path and outside writes. The
   sandbox itself performs no ACL or label changes.
-- The workspace cannot be a drive root, share root, or your home directory.
 
 Switching to PSEC does not undo ACLs or labels applied by earlier Wingman
 versions. Those versions did not retain original descriptors, so exact automatic

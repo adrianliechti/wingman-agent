@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
@@ -133,6 +134,112 @@ func TestBuildSandboxedCommandRejectsMissingWorkspace(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	if _, err := buildSandboxedCommand(t.Context(), "/bin/sh", "true", missing, sandboxOptions{WorkspaceDir: missing}); err == nil || !strings.Contains(err.Error(), "not an accessible directory") {
 		t.Fatalf("missing workspace error = %v", err)
+	}
+}
+
+func TestSandboxWorkspaceRootBoundaries(t *testing.T) {
+	t.Setenv(workspaceSandboxActiveEnv, "")
+	home := testenv.UserHome(t)
+	workspace := t.TempDir()
+	roots := []string{filepath.Dir(home), os.TempDir(), filepath.VolumeName(home) + string(filepath.Separator)}
+	for _, root := range roots {
+		if runtime.GOOS == "windows" && filepath.Dir(root) == root {
+			continue
+		}
+		if err := CheckSandbox(root); err == nil || !strings.Contains(err.Error(), "broad writable root") {
+			t.Errorf("workspace %q: %v", root, err)
+		}
+	}
+	link := filepath.Join(workspace, "home")
+	kind := "symlink"
+	if runtime.GOOS == "windows" {
+		kind = "junction"
+	}
+	testenv.DirLink(t, kind, home, link)
+	t.Cleanup(func() { os.Remove(link) })
+	roots = append(roots, home, link)
+	// Only filesystems that resolve an alternate spelling exercise this
+	// alias through both the permission request and command builder.
+	if upper := strings.ToUpper(home); upper != home {
+		info, err := os.Stat(upper)
+		if original, _ := os.Stat(home); err == nil && os.SameFile(original, info) {
+			roots = append(roots, upper)
+		}
+	}
+	for _, root := range roots {
+		_, _, err := executionOptions(workspace, map[string]any{
+			"sandbox_permissions": "require_permissions", "writable_roots": []any{root}, "justification": "fixture",
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "broad writable root") {
+			t.Errorf("requested extra root %q: %v", root, err)
+		}
+		_, err = ToolCommand(t.Context(), "echo test", workspace, workspace, &Options{ExtraWritableRoots: []string{root}})
+		if err == nil || !strings.Contains(err.Error(), "broad writable root") {
+			t.Errorf("configured extra root %q: %v", root, err)
+		}
+	}
+}
+
+func TestSandboxHomeWorkspace(t *testing.T) {
+	t.Setenv(workspaceSandboxActiveEnv, "")
+	home := canonicalPath(testenv.UserHome(t))
+	t.Setenv("WINGMAN_HOME", filepath.Join(home, ".wingman"))
+	if runtime.GOOS != "windows" {
+		// A host may have bwrap installed but block user namespaces, or
+		// already be inside Seatbelt. Check an ordinary workspace first.
+		workspace := t.TempDir()
+		probe, err := ToolCommand(t.Context(), "true", workspace, workspace, nil)
+		if err != nil {
+			t.Skipf("sandbox backend unavailable: %v", err)
+		}
+		if out, err := probe.CombinedOutput(); err != nil {
+			t.Skipf("sandbox backend unavailable: %v %s", err, out)
+		}
+	}
+	if err := CheckSandbox(home); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(filepath.Dir(home), "outside")
+	key := filepath.Join(home, ".ssh", "key")
+	config := filepath.Join(home, ".vscode", "settings.json")
+	for _, path := range []string{key, config} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, read := range []bool{false, true} {
+		name := fmt.Sprintf("inside-%t", read)
+		command := fmt.Sprintf(`echo "$WINGMAN_SANDBOX_ACTIVE" > %s; cat .ssh/key; echo changed > .ssh/key; echo changed > .vscode/settings.json; touch ../outside; exit 0`, name)
+		if runtime.GOOS == "windows" {
+			command = fmt.Sprintf(`Set-Content %s $env:WINGMAN_SANDBOX_ACTIVE; Get-Content .ssh/key; Set-Content .ssh/key changed; Set-Content .vscode/settings.json changed; Set-Content ../outside changed; exit 0`, name)
+		}
+		cmd, err := ToolCommand(t.Context(), command, home, home, &Options{ReadCredentials: read})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		output, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("home command: %v\n%s", err, stderr.String())
+		}
+		if strings.Contains(string(output), "fixture") != read {
+			t.Errorf("ReadCredentials=%t: %q", read, output)
+		}
+		if data, err := os.ReadFile(filepath.Join(home, name)); err != nil || strings.TrimSpace(string(data)) != "1" {
+			t.Errorf("sandboxed home write = %q, %v", data, err)
+		}
+		for _, path := range []string{key, config} {
+			if data, err := os.ReadFile(path); err != nil || string(data) != "fixture" {
+				t.Errorf("protected %s = %q, %v", path, data, err)
+			}
+		}
+		if _, err := os.Stat(outside); !os.IsNotExist(err) {
+			t.Errorf("outside write: %v", err)
+		}
 	}
 }
 

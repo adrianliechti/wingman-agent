@@ -13,9 +13,18 @@ import (
 
 const sandboxExecPath = "/usr/bin/sandbox-exec"
 
-func platformSandboxCommand(shell, command, _ string, policy sandboxPolicy) (string, []string, error) {
+// A startup probe only needs to check Seatbelt availability. A home workspace
+// can be large, so scan for protected paths only when building a real command.
+func platformSandboxCheck(_ string, _ sandboxPolicy) error {
 	if info, err := os.Stat(sandboxExecPath); err != nil || info.IsDir() {
-		return "", nil, fmt.Errorf("workspace shell sandbox requires %s", sandboxExecPath)
+		return fmt.Errorf("workspace shell sandbox requires %s", sandboxExecPath)
+	}
+	return nil
+}
+
+func platformSandboxCommand(shell, command, workingDir string, policy sandboxPolicy) (string, []string, error) {
+	if err := platformSandboxCheck(workingDir, policy); err != nil {
+		return "", nil, err
 	}
 	profile, definitions := seatbeltProfile(policy)
 	args := []string{"-p", profile}
@@ -122,7 +131,7 @@ func seatbeltProfile(policy sandboxPolicy) (string, []string) {
 	} else if policy.Loopback {
 		profile.WriteString(seatbeltLoopback)
 	}
-	var protectedPaths []string
+	protectedPaths := slices.Clone(policy.ReadOnly)
 	for _, root := range sandboxProtectedRoots(policy) {
 		profile.WriteString(seatbeltProtectedRules(root))
 		protectedPaths = append(protectedPaths, existingProtectedPaths(root)...)

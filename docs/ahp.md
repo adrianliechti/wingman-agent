@@ -691,10 +691,10 @@ go test -race ./server -run '^TestAHPConformance$' -count=1 -v
 
 Microsoft's black-box suite ran 460 checks against the multi-project host on
 December 10, 2026. It reported 316 passes, 138 skips and six failures. Three
-session checks used the default home directory, which Wingman rejects as a
-writable workspace. Two checks expect chat and session read flags to change
-independently. The check for promoting a non-default chat's error to the
-session timed out. [Conformance suite revision](https://github.com/microsoft/agent-host-protocol-contrib/tree/cfdd74a4b9aa5710d2bee3ebbdac587f7a13f3e5/tools/ahp-conformance).
+session checks used the default home directory, which that version of Wingman
+rejected as a writable workspace. Two checks expect chat and session read
+flags to change independently. The check for promoting a non-default chat's
+error to the session timed out. [Conformance suite revision](https://github.com/microsoft/agent-host-protocol-contrib/tree/cfdd74a4b9aa5710d2bee3ebbdac587f7a13f3e5/tools/ahp-conformance).
 
 Tests exercise the official pinned TypeScript SDK and the released 1.0 npm SDK
 against the Go host, including shared sessions, actions, typed questions,

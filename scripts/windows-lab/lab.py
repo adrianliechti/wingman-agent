@@ -26,6 +26,7 @@ VNC_PORT = 5916
 GUEST = "wingman@127.0.0.1"
 SUITES = [
     ("cli", "./cmd/wingman", "^TestExecuteScript"),
+    ("code", "./pkg/code", "^TestDriveRootProjectState$"),
     ("agent", "./pkg/code/agent", "^TestTurnReviewAndUndoSurviveJournalReload$"),
     ("terminal", "./pkg/terminal", "^TestWindows"),
     ("app", "./app", "."),
