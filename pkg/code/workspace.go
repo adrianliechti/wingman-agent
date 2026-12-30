@@ -133,7 +133,7 @@ func NewWorkspace(workDir string) (*Workspace, error) {
 	}
 
 	scratchDir := filepath.Join(os.TempDir(), "wingman-"+uuid.New().String())
-	if err := os.MkdirAll(scratchDir, 0755); err != nil {
+	if err := os.MkdirAll(scratchDir, 0700); err != nil {
 		root.Close()
 		return nil, fmt.Errorf("create scratch directory: %w", err)
 	}
@@ -145,10 +145,15 @@ func NewWorkspace(workDir string) (*Workspace, error) {
 	}
 
 	memoryDir := projectMemoryDir(workDir)
-	if err := os.MkdirAll(memoryDir, 0755); err != nil {
+	if err := os.MkdirAll(memoryDir, 0700); err != nil {
 		os.RemoveAll(scratchDir)
 		root.Close()
 		return nil, fmt.Errorf("create memory directory: %w", err)
+	}
+	// Sessions hold prompts, file contents and command output. Earlier versions
+	// let other users of the computer read them; this closes those too.
+	if err := os.Chmod(filepath.Dir(ProjectStateDir(workDir)), 0700); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: keep sessions private: %v\n", err)
 	}
 
 	plugins, diagnostics := plugin.Discover(workDir, projectPluginDataDir(workDir), personalPluginDataDir())
@@ -387,15 +392,31 @@ func (w *Workspace) InitMCP(ctx context.Context, ui ...UI) error {
 		return connectErr
 	}
 
+	// A server that hangs can use up the caller's time. The others still get
+	// to list their tools, which has a limit of its own.
+	listCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			cancel()
+		}
+	})()
+	names := slices.Sorted(maps.Keys(manager.Sessions()))
+	listed, listErrs := make([][]tool.Tool, len(names)), make([]error, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() { listed[i], listErrs[i] = mcptool.ToolsForServer(listCtx, manager, name, approval) })
+	}
+	wg.Wait()
+
 	toolsByServer := make(map[string][]tool.Tool)
 	toolsErrs := []error{connectErr}
-	for _, serverName := range slices.Sorted(maps.Keys(manager.Sessions())) {
-		tools, err := mcptool.ToolsForServer(ctx, manager, serverName, approval)
-		if err != nil {
-			toolsErrs = append(toolsErrs, mcp.Redact(fmt.Errorf("list MCP tools from %s: %w", serverName, err)))
+	for i, name := range names {
+		if err := listErrs[i]; err != nil {
+			toolsErrs = append(toolsErrs, mcp.Redact(fmt.Errorf("list MCP tools from %s: %w", name, err)))
 			continue
 		}
-		toolsByServer[serverName] = tools
+		toolsByServer[name] = listed[i]
 	}
 
 	w.mu.Lock()

@@ -57,7 +57,7 @@ func isRecoverableError(err error) bool {
 func isQuotaCode(code string) bool {
 	switch code {
 	case "insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded",
-		"project_spend_limit_exceeded", "organization_usage_limit_exceeded":
+		"project_spend_limit_exceeded", "organization_usage_limit_exceeded", "api_key_spend_limit_exceeded":
 		return true
 	}
 	return false
@@ -132,6 +132,10 @@ func providerErrorDetails(err error) (code, message string) {
 		return responseErr.code, responseErr.message
 	}
 	if apiErr, ok := errors.AsType[*openai.Error](err); ok {
+		// Some providers name a used-up quota only in the type.
+		if isQuotaCode(apiErr.Type) {
+			return apiErr.Type, apiErr.Message
+		}
 		return apiErr.Code, apiErr.Message
 	}
 	return "", ""

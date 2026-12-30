@@ -438,3 +438,29 @@ func sandboxTestHome(t *testing.T) string {
 	}
 	return home
 }
+
+func TestMountsNameTheTargetsOfProtectedLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links need a privilege on Windows")
+	}
+	root, elsewhere := canonicalPath(t.TempDir()), canonicalPath(t.TempDir())
+	target := filepath.Join(elsewhere, "claude")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".vscode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for link, to := range map[string]string{".claude": target, ".codex": filepath.Join(elsewhere, "missing")} {
+		if err := os.Symlink(to, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := mountableProtectedPaths(root)
+	slices.Sort(got)
+	want := []string{target, filepath.Join(root, ".vscode")}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("mounts = %q, want %q", got, want)
+	}
+}

@@ -145,12 +145,12 @@ func (j *Journal) appendLocked(events []harness.RuntimeEvent, skipExisting bool)
 		return nil
 	}
 
-	if err := os.MkdirAll(filepath.Dir(j.path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(j.path), 0700); err != nil {
 		return fmt.Errorf("create sessions directory: %w", err)
 	}
 	_, statErr := os.Stat(j.path)
 	newFile := os.IsNotExist(statErr)
-	f, err := os.OpenFile(j.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(j.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return fmt.Errorf("open session journal: %w", err)
 	}

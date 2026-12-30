@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -452,4 +453,47 @@ func newFrameConn(w io.Writer) acp.ClientConnection {
 // replayFromStart asks a resumed session for its whole history.
 func replayFromStart() *acp.ReplayFrom {
 	return &acp.ReplayFrom{Start: &acp.ReplayFromStart{}}
+}
+
+func TestRenamedFileShowsItsNewPathAndOnlyItsText(t *testing.T) {
+	for name, tc := range map[string]struct{ diff, old, new string }{
+		"edited": {`@@ -1,2 +1,2 @@\n a\n-b\n+c\n\n\nMoved to: /p/new.txt`, "a\nb\n", "a\nc\n"},
+		"only":   {`\n\nMoved to: /p/new.txt`, "", ""},
+	} {
+		raw := json.RawMessage(`{"changes":[{"path":"/p/old.txt","kind":{"type":"update","move_path":"/p/new.txt"},"diff":"` + tc.diff + `"}]}`)
+		content := fileChangeContent(raw)
+		if len(content) != 1 || content[0].Replacement == nil {
+			t.Fatalf("%s: content = %#v", name, content)
+		}
+		d := content[0].Replacement
+		if d.Path != "/p/new.txt" || d.OldText == nil || strings.TrimRight(*d.OldText, "\n") != strings.TrimRight(tc.old, "\n") || strings.TrimRight(d.NewText, "\n") != strings.TrimRight(tc.new, "\n") {
+			t.Errorf("%s: replacement = %q, %v, %q", name, d.Path, d.OldText, d.NewText)
+		}
+		if locations := fileChangeLocations(raw); len(locations) != 1 || locations[0].Path != "/p/new.txt" {
+			t.Errorf("%s: locations = %#v", name, locations)
+		}
+	}
+}
+
+// A command such as a development server goes on after its turn. Its call ends
+// with what it printed, not as one that was cancelled.
+func TestCommandThatOutlivesItsTurnKeepsItsOutput(t *testing.T) {
+	for status, want := range map[string]bool{"completed": true, "interrupted": false} {
+		var frames bytes.Buffer
+		d := newEventDispatcher(t.Context(), newFrameConn(&frames), "session")
+		d.handle("item/started", json.RawMessage(`{"item":{"id":"done","type":"commandExecution","command":"pwd","status":"inProgress"}}`))
+		d.handle("item/completed", json.RawMessage(`{"item":{"id":"done","type":"commandExecution","command":"pwd","status":"completed"}}`))
+		d.handle("item/started", json.RawMessage(`{"item":{"id":"server","type":"commandExecution","command":"npm run dev","status":"inProgress"}}`))
+		d.handle("item/commandExecution/outputDelta", json.RawMessage(`{"itemId":"server","delta":"listening on 5173\n"}`))
+		frames.Reset()
+		d.handle("turn/completed", json.RawMessage(`{"turn":{"id":"t","status":"`+status+`"}}`))
+		got := frames.String()
+		if ended := strings.Contains(got, `"server"`) && strings.Contains(got, `"completed"`) &&
+			strings.Contains(got, `listening on 5173\n[Still running in the background]`); ended != want {
+			t.Errorf("%s turn: ended = %v, want %v: %s", status, ended, want, got)
+		}
+		if strings.Contains(got, `"done"`) {
+			t.Errorf("%s turn: the finished command ended again: %s", status, got)
+		}
+	}
 }

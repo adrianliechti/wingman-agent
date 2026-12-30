@@ -159,7 +159,7 @@ func migrateLegacySession(path string, legacy Session) error {
 		id = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
 	if err := writeJournal(path, record{Type: "meta", Version: journalVersion, ID: id, CreatedAt: &created, Title: legacy.Title}, state.Events); err != nil {

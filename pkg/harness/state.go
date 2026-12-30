@@ -307,7 +307,7 @@ func cloneToolPresentation(presentation *ToolPresentation) *ToolPresentation {
 }
 
 func (s *State) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 

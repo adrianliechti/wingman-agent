@@ -210,6 +210,14 @@ func buildToolCommand(ctx context.Context, command, workspaceDir, workingDir str
 	return buildCommandWithEnvironment(ctx, command, workingDir, environment, sandbox)
 }
 
+// powerShellScript has PowerShell print UTF-8 and exit with the code of the
+// command. By itself, -Command turns every failure of a program into 1, and a
+// hook that blocks a call with 2 would not block it.
+func powerShellScript(command string) string {
+	return "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + command +
+		"\nif ($?) { exit 0 }\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\nexit 1"
+}
+
 func buildCommandWithEnvironment(ctx context.Context, command, workingDir string, environment []string, sandbox *sandboxOptions) (*exec.Cmd, error) {
 	var cmd *exec.Cmd
 	if sandbox != nil {
@@ -219,7 +227,7 @@ func buildCommandWithEnvironment(ctx context.Context, command, workingDir string
 	if runtime.GOOS == "windows" {
 		ps := findPowerShell()
 
-		wrapped := "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + command
+		wrapped := powerShellScript(command)
 		if sandbox == nil {
 			cmd = exec.CommandContext(ctx, ps, "-NoProfile", "-NoLogo", "-NonInteractive", "-Command", wrapped)
 		} else {

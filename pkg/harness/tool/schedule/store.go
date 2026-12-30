@@ -118,7 +118,7 @@ func (s *FileStore) save(tasks []Task) error {
 		return err
 	}
 
-	if err := os.MkdirAll(s.dir, 0755); err != nil {
+	if err := os.MkdirAll(s.dir, 0700); err != nil {
 		return err
 	}
 

@@ -57,9 +57,10 @@ func bubblewrapArgs(shell, command, workingDir string, policy sandboxPolicy) []s
 	for _, root := range policy.WritableRoots {
 		args = append(args, "--bind", root, root)
 	}
-	// Mounts can only cover paths that exist, so nested or not-yet-created ones stay writable on Linux.
+	// Mounts can only cover paths that exist, so nested or not-yet-created ones
+	// stay writable on Linux, and a link itself can be replaced.
 	for _, root := range sandboxProtectedRoots(policy) {
-		for _, path := range existingProtectedPaths(root) {
+		for _, path := range mountableProtectedPaths(root) {
 			args = append(args, "--ro-bind", path, path)
 		}
 	}

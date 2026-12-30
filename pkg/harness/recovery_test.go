@@ -188,10 +188,12 @@ func TestRetryAllowedBoundsAttempts(t *testing.T) {
 }
 
 func TestQuotaFailuresAreTerminalAcrossTransports(t *testing.T) {
-	for _, code := range []string{"insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_usage_limit_exceeded"} {
+	for _, code := range []string{"insufficient_quota", "credit_balance_exhausted", "organization_spend_limit_exceeded", "project_spend_limit_exceeded", "organization_usage_limit_exceeded", "api_key_spend_limit_exceeded"} {
 		for _, err := range []error{
 			&responseFailure{code: code},
 			&openai.Error{StatusCode: 429, Code: code},
+			&openai.Error{StatusCode: 429, Type: code},
+			&openai.Error{StatusCode: 429, Code: "429", Type: code},
 			&streamFailure{err: &openai.Error{StatusCode: 503, Code: code}},
 		} {
 			if isRecoverableError(err) {

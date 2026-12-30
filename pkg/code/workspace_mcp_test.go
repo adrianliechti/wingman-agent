@@ -144,3 +144,38 @@ func TestWorkspaceMCPToolOutlivesItsSession(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 	}
 }
+
+func TestHangingMCPServerLeavesTheToolsOfOthers(t *testing.T) {
+	testenv.WingmanHome(t)
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "test", Version: "1.0.0"}, nil)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "lookup", Description: "Look something up"},
+		func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
+			return &sdkmcp.CallToolResult{}, nil, nil
+		})
+	healthy := httptest.NewServer(sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server }, nil))
+	defer healthy.Close()
+	release := make(chan struct{})
+	hanging := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer hanging.Close()
+	defer close(release)
+
+	if err := os.MkdirAll(filepath.Dir(globalMCPConfigPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalMCPConfigPath(), []byte(`{"mcpServers": {"healthy": {"url": "`+healthy.URL+`"}, "hanging": {"url": "`+hanging.URL+`"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	w := &Workspace{RootPath: dir, MCP: loadMCP(dir, nil)}
+	defer w.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := w.InitMCP(ctx); err == nil || ctx.Err() == nil {
+		t.Fatalf("the hanging server did not use up the time: %v", err)
+	}
+	for _, server := range w.MCPServers() {
+		if want := map[string]int{"healthy": 1}[server.Name]; len(server.Tools) != want {
+			t.Errorf("%s has %d tools, want %d", server.Name, len(server.Tools), want)
+		}
+	}
+}

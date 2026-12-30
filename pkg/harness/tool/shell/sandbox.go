@@ -66,6 +66,20 @@ func existingProtectedPaths(root string) []string {
 	return paths
 }
 
+// mountableProtectedPaths names the protected paths of root for a bind mount.
+// Bubblewrap cannot mount onto a link with an absolute target, so a link is
+// replaced by what it points to, and one that points nowhere is left out.
+func mountableProtectedPaths(root string) []string {
+	var paths []string
+	for _, path := range existingProtectedPaths(root) {
+		target, err := filepath.EvalSymlinks(path)
+		if err == nil && !slices.Contains(paths, target) {
+			paths = append(paths, target)
+		}
+	}
+	return paths
+}
+
 func sandboxProtectedRoots(policy sandboxPolicy) []string {
 	var roots []string
 	tempDir := ""

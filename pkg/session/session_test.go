@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -658,6 +659,25 @@ func TestTruncateFindsHiddenInputsAndTheirContext(t *testing.T) {
 		cut, ok := cutThrough(events, input)
 		if !ok || len(cut) != kept {
 			t.Fatalf("cut through %s kept %d of %d events", input, len(cut), len(events))
+		}
+	}
+}
+
+func TestSessionsAreReadableOnlyByTheirUser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits")
+	}
+	dir := filepath.Join(t.TempDir(), "sessions")
+	journal, err := OpenJournal(dir, "private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := journal.AppendEvents([]harness.RuntimeEvent{{Sequence: 1}}); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]os.FileMode{dir: 0700, sessionPath(dir, "private"): 0600} {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != want {
+			t.Errorf("%s: %v %v, want %v", path, info, err, want)
 		}
 	}
 }

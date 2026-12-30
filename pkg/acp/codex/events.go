@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +25,7 @@ type eventDispatcher struct {
 	done             chan turnCompleted
 
 	toolOut         map[string]*toolOutput
+	openCommands    map[string]bool // started and not completed
 	seenReasoning   map[string]bool
 	seenAgentText   map[string]bool
 	guardianStarted map[string]bool
@@ -56,6 +59,7 @@ func newEventDispatcher(ctx context.Context, conn acp.ClientConnection, sid acp.
 		sessionID:       sid,
 		done:            make(chan turnCompleted, 1),
 		toolOut:         map[string]*toolOutput{},
+		openCommands:    map[string]bool{},
 		citations:       map[string]*citationStream{},
 		seenReasoning:   map[string]bool{},
 		seenAgentText:   map[string]bool{},
@@ -363,6 +367,9 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 		if err := json.Unmarshal(params, &tc); err != nil {
 			d.setFailure(fmt.Errorf("decode turn/completed: %w", err))
 		} else {
+			if tc.Turn.Status == "completed" {
+				d.leaveCommandsRunning()
+			}
 			if tc.Turn.Status == "failed" {
 				if tc.Turn.Error == nil {
 					tc.Turn.Error = d.lastError
@@ -382,6 +389,23 @@ func (d *eventDispatcher) handle(method string, params json.RawMessage) {
 			}
 		}
 	}
+}
+
+// leaveCommandsRunning ends the calls of commands that outlive the turn, such as
+// a development server. Codex reports their end at some later time, or never.
+func (d *eventDispatcher) leaveCommandsRunning() {
+	for _, id := range slices.Sorted(maps.Keys(d.openCommands)) {
+		text := "[Still running in the background]"
+		if output := d.toolOut[id]; output != nil {
+			text = strings.TrimRight(output.String(), "\n") + "\n" + text
+		}
+		d.update(acp.UpdateToolCall(acp.ToolCallId(id),
+			acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+			acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(text))})))
+		delete(d.toolOut, id)
+		d.setCommandName(id, "")
+	}
+	clear(d.openCommands)
 }
 
 func (d *eventDispatcher) hookCompleted(params json.RawMessage) {
@@ -503,6 +527,7 @@ func (d *eventDispatcher) handleItemStarted(params json.RawMessage) {
 	case "commandExecution", "mcpToolCall", "dynamicToolCall":
 		if u, ok := itemToolCallStart(env.Item, id, kind, acp.ToolCallStatusInProgress); ok {
 			if kind == "commandExecution" {
+				d.openCommands[id] = true
 				if u.ToolCall.Name != nil {
 					d.setCommandName(id, *u.ToolCall.Name)
 				}
@@ -583,6 +608,7 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 		}
 		_ = json.Unmarshal(env.Item, &it)
 		d.setCommandName(id, "")
+		delete(d.openCommands, id)
 		opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(toolStatusFor(it.Status))}
 
 		output := ""
@@ -881,9 +907,23 @@ func commandActionToolCall(actions []commandAction) (title string, kind acp.Tool
 type fileChange struct {
 	Path string `json:"path"`
 	Kind struct {
-		Type string `json:"type"`
+		Type     string `json:"type"`
+		MovePath string `json:"move_path"`
 	} `json:"kind"`
 	Diff string `json:"diff"`
+}
+
+// moved returns the change under the new path of a renamed file. Codex also
+// appends that path to the diff, for clients that only show text.
+func (c fileChange) moved() fileChange {
+	if c.Kind.MovePath == "" {
+		return c
+	}
+	if i := strings.LastIndex(c.Diff, "\n\nMoved to: "); i >= 0 {
+		c.Diff = c.Diff[:i]
+	}
+	c.Path = c.Kind.MovePath
+	return c
 }
 
 func fileChangeContent(raw json.RawMessage) []acp.ToolCallContent {
@@ -895,6 +935,7 @@ func fileChangeContent(raw json.RawMessage) []acp.ToolCallContent {
 	}
 	var content []acp.ToolCallContent
 	for _, ch := range it.Changes {
+		ch = ch.moved()
 		if ch.Path == "" {
 			continue
 		}
@@ -934,6 +975,7 @@ func fileChangeLocations(raw json.RawMessage) []acp.ToolCallLocation {
 	seen := make(map[string]bool)
 	locations := make([]acp.ToolCallLocation, 0, len(it.Changes))
 	for _, change := range it.Changes {
+		change = change.moved()
 		if change.Path == "" || seen[change.Path] {
 			continue
 		}

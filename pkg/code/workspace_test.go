@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1105,5 +1106,24 @@ func TestEditDiagnosticsShareOneBudget(t *testing.T) {
 	got = collectEditDiagnostics(t.Context(), files, 201, check)
 	if len(got) > 201 || !utf8.ValidString(got) || !strings.Contains(got, "omitted") {
 		t.Fatalf("oversized diagnostics: %q", got)
+	}
+}
+
+func TestNewWorkspaceClosesTheSessionsOfEarlierVersions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no permission bits")
+	}
+	home := testenv.WingmanHome(t)
+	projects := filepath.Join(home, "projects")
+	if err := os.MkdirAll(projects, 0755); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if info, err := os.Stat(projects); err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("projects = %v, %v", info, err)
 	}
 }
