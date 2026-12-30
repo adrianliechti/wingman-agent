@@ -1715,6 +1715,12 @@ export default function App({
 						? backend !== "wingman" && !draftError
 						: !activeSession || activeSession.status === "loading"
 				}
+				draftAgent={draftError ? backend : undefined}
+				onSignedIn={
+					draftError
+						? () => void createSessionForDraft().catch(() => {})
+						: undefined
+				}
 				loadError={
 					draftError ??
 					(activeSession?.status === "error" ? activeSession.error : null)

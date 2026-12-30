@@ -7,11 +7,14 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/codex"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/copilot"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/pi"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/v1"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	host "github.com/adrianliechti/wingman-agent/pkg/code/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/external"
@@ -62,13 +65,39 @@ type inProcessAgent interface {
 // newExternal starts an external ACP agent. A start that fails returns no
 // agent: a nil *host.Agent in a code.Agent is not nil, and closing it would
 // panic the host.
+//
+// An agent answers with the protocol version it speaks only once it runs, so
+// one that speaks ACP v1 is started again behind a bridge, and the next time
+// at once.
 func newExternal(ctx context.Context, ws *code.Workspace, def code.AgentDef) (code.Agent, error) {
-	a, err := host.New(ctx, ws, def)
+	key := strings.Join(append([]string{def.Command}, def.Args...), "\x00")
+	if _, known := speaksV1.Load(key); !known {
+		a, err := host.New(ctx, ws, def)
+		if err == nil {
+			return a, nil
+		}
+		if !acp.SpeaksV1(err) {
+			return nil, err
+		}
+	}
+	env := os.Environ()
+	for name, value := range def.Env {
+		env = append(env, name+"="+value)
+	}
+	bridge := v1.New(v1.Options{Name: def.Name, Path: def.Command, Args: def.Args, Dir: ws.RootPath, Env: env})
+	a, err := host.NewInProcess(ctx, ws, def, bridge, bridge.Close)
 	if err != nil {
+		// The agent may have been updated to v2 since.
+		speaksV1.Delete(key)
+		_ = bridge.Close()
 		return nil, err
 	}
+	speaksV1.Store(key, true)
 	return a, nil
 }
+
+// speaksV1 has the commands of the agents that answered with ACP v1.
+var speaksV1 sync.Map
 
 // inProcess registers an agent whose adapter runs in this process. Each of
 // them reads its agent's own store, which holds the sessions of every folder.
@@ -110,9 +139,13 @@ func detected() []Registration {
 		}))
 	}
 
+	if path, err := exec.LookPath(external.LookupPath("copilot", "copilot")); err == nil {
+		out = append(out, inProcess("copilot", "copilot", func(_ context.Context, ws *code.Workspace) (inProcessAgent, error) {
+			return copilot.New(copilot.Options{Path: path, Dir: ws.RootPath, Env: os.Environ()}), nil
+		}))
+	}
+
 	for _, def := range []code.AgentDef{
-		// Copilot lists every folder's sessions when asked without one.
-		{Name: "copilot", Command: external.LookupPath("copilot", "copilot"), Args: []string{"--acp", "--stdio"}, AllFolders: true},
 		{Name: "opencode", Command: external.LookupPath("opencode", "opencode"), Args: []string{"acp"}},
 	} {
 		path, err := exec.LookPath(def.Command)

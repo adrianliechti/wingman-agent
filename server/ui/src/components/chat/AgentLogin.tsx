@@ -1,8 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { loginAgent, missingLogin } from "../../api/agents";
+import { loginAgent } from "../../api/agents";
 import { queryKeys } from "../../api/query";
+import { useMissingLogin } from "../../hooks/useMissingLogin";
 import type { LoginMethod } from "../../state/sessionStore";
 import { formatAgentName } from "../../utils/agents";
 import { errorText } from "../../utils/errorText";
@@ -17,28 +18,28 @@ export function AgentLogin({
 	agent,
 	refused,
 	onDismiss,
+	onSignedIn,
 }: {
 	agent: string;
 	/** The sign-ins offered for a turn that failed for want of one. */
 	refused?: LoginMethod[];
 	/** Dismisses the failed turn's error. */
 	onDismiss?: () => void;
+	onSignedIn?: () => void;
 }) {
 	const [dismissed, setDismissed] = useState(false);
 	const controller = useRef<AbortController | null>(null);
 	const client = useQueryClient();
-	const { data } = useQuery({
-		queryKey: queryKeys.missingLogin(agent),
-		queryFn: ({ signal }) => missingLogin(agent, signal),
-		// The user can also sign in or out in a terminal.
-		staleTime: 0,
-	});
+	const { data } = useMissingLogin(agent);
 	const login = useMutation({
 		mutationFn: (method: string) => {
 			controller.current = new AbortController();
 			return loginAgent(agent, method, controller.current.signal);
 		},
-		onSuccess: () => client.setQueryData(queryKeys.missingLogin(agent), []),
+		onSuccess: () => {
+			client.setQueryData(queryKeys.missingLogin(agent), []);
+			onSignedIn?.();
+		},
 	});
 	const { isPending: pending, isSuccess, reset } = login;
 	// Nothing could cancel a sign-in whose bar is gone.

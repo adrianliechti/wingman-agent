@@ -1,4 +1,4 @@
-package antigravity
+package agy
 
 import (
 	"encoding/json"
@@ -24,7 +24,7 @@ func TestConfigDirUsesWingmanHome(t *testing.T) {
 }
 
 func TestBuildArgsSelectsDefaultModel(t *testing.T) {
-	cfg := &AntigravityConfig{Model: "gemini-4-neon"}
+	cfg := &AgyConfig{Model: "gemini-4-neon"}
 
 	for _, tc := range []struct {
 		args []string
@@ -42,7 +42,7 @@ func TestBuildArgsSelectsDefaultModel(t *testing.T) {
 }
 
 func TestBuildEnvUsesGatewayMode(t *testing.T) {
-	cfg := &AntigravityConfig{BaseURL: "http://gateway", AuthToken: "token", Models: []model.Model{{ID: "gemini-4-neon"}}}
+	cfg := &AgyConfig{BaseURL: "http://gateway", AuthToken: "token", Models: []model.Model{{ID: "gemini-4-neon"}}}
 	env := BuildEnv([]string{"GEMINI_API_KEY=user", "GOOGLE_GEMINI_BASE_URL=http://other", "AGY_ADC_AUTH=true", "PATH=/bin"}, cfg)
 
 	for _, want := range []string{"PATH=/bin", "AGY_LLM_GATEWAY_URL=http://gateway", "AGY_LLM_GATEWAY_API_KEY=token", "AGY_LLM_GATEWAY_MODELS=gemini-4-neon", "AGY_CLI_DISABLE_AUTO_UPDATE=1"} {

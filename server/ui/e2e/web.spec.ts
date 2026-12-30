@@ -2119,6 +2119,33 @@ test("ACP chat delivery preserves newer edits and stays pending across fullscree
 	}
 });
 
+test("a sign-in opens the session that a signed-out agent refused", async ({
+	page,
+}) => {
+	let signedOut = true;
+	await page.route("**/api/workspace/agents/login*", async (route) => {
+		if (route.request().method() === "POST") signedOut = false;
+		await route.fulfill({
+			json: signedOut ? [{ id: "browser", name: "Browser" }] : [],
+		});
+	});
+	const backend = await mockACPBackend(page);
+	backend.beforeCreate = async () => {
+		if (signedOut) throw new Error("Codex needs you to log in");
+	};
+	await page.goto("/codex");
+	const signIn = page.getByRole("button", { name: "Sign in with Browser" });
+	await expect(signIn).toBeVisible();
+	await expect(page.getByText("Codex needs you to log in")).toHaveCount(0);
+	expect(backend.creations).toHaveLength(0);
+	await signIn.click();
+	await expect.poll(() => backend.creations.length).toBe(1);
+	await expect(signIn).toHaveCount(0);
+	await expect(
+		page.getByTitle("codex-test · default").filter({ visible: true }),
+	).toBeVisible();
+});
+
 test("ACP chat initialization errors allow retrying the same session creation", async ({
 	page,
 }) => {

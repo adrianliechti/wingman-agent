@@ -8,12 +8,12 @@ import (
 	"strings"
 
 	"github.com/adrianliechti/go-cli"
-	"github.com/adrianliechti/wingman-agent/pkg/acp/antigravity"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/agy"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/codex"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/pi"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/server"
-	antigravitycli "github.com/adrianliechti/wingman-agent/pkg/external/antigravity"
+	agycli "github.com/adrianliechti/wingman-agent/pkg/external/agy"
 	claudecli "github.com/adrianliechti/wingman-agent/pkg/external/claude"
 	codexcli "github.com/adrianliechti/wingman-agent/pkg/external/codex"
 	picli "github.com/adrianliechti/wingman-agent/pkg/external/pi"
@@ -56,7 +56,7 @@ func acpCommand() *cli.Command {
 				ValidateArgs: cli.ExactArgs(0),
 				Action:       runACP,
 			},
-			acpTarget("antigravity", runACPAntigravity),
+			acpTarget("antigravity", runACPAgy),
 			acpTarget("claude", runACPClaude, model, effort),
 			acpTarget("codex", runACPCodex, model, effort),
 			acpTarget("pi", runACPPi),
@@ -91,28 +91,28 @@ func acpTarget(name string, run func(context.Context, *cli.Command, acpBackend) 
 	}
 }
 
-func runACPAntigravity(ctx context.Context, cmd *cli.Command, backend acpBackend) error {
-	opts := antigravity.Options{
-		Path: antigravitycli.BinPath(),
+func runACPAgy(ctx context.Context, cmd *cli.Command, backend acpBackend) error {
+	opts := agy.Options{
+		Path: agycli.BinPath(),
 		Env:  os.Environ(),
 	}
 	if backend == acpBackendWingman {
-		cfg, err := antigravitycli.NewConfig(ctx, nil)
+		cfg, err := agycli.NewConfig(ctx, nil)
 		if err != nil {
 			return err
 		}
-		dir, err := antigravitycli.ConfigDir()
+		dir, err := agycli.ConfigDir()
 		if err != nil {
 			return err
 		}
-		if err := antigravitycli.WriteSettings(dir); err != nil {
+		if err := agycli.WriteSettings(dir); err != nil {
 			return err
 		}
-		opts.Env = antigravitycli.BuildEnv(os.Environ(), cfg)
-		opts.Args = antigravitycli.BuildArgs(dir, cfg, []string{"acp"})
+		opts.Env = agycli.BuildEnv(os.Environ(), cfg)
+		opts.Args = agycli.BuildArgs(dir, cfg, []string{"acp"})
 	}
 
-	return antigravity.Run(ctx, opts, cmd.Reader, cmd.Writer, acpLogger(cmd))
+	return agy.Run(ctx, opts, cmd.Reader, cmd.Writer, acpLogger(cmd))
 }
 
 func runACPClaude(ctx context.Context, cmd *cli.Command, backend acpBackend) error {

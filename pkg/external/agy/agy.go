@@ -1,4 +1,4 @@
-package antigravity
+package agy
 
 import (
 	"context"
@@ -35,7 +35,7 @@ func ConfigDir() (string, error) {
 	return dir, nil
 }
 
-func BuildArgs(dir string, cfg *AntigravityConfig, args []string) []string {
+func BuildArgs(dir string, cfg *AgyConfig, args []string) []string {
 	out := []string{"--gemini_dir", dir, "--app_data_dir", appDataDir}
 
 	// Subcommands are positional.
@@ -58,7 +58,7 @@ func hasModelFlag(args []string) bool {
 
 // Gateway mode, unlike a Gemini base URL, lists only these models, also over ACP,
 // and sends side requests to them instead of a fixed Flash-Lite model.
-func BuildEnv(parent []string, cfg *AntigravityConfig) []string {
+func BuildEnv(parent []string, cfg *AgyConfig) []string {
 	vars := map[string]string{
 		"AGY_LLM_GATEWAY_URL":     cfg.BaseURL,
 		"AGY_LLM_GATEWAY_API_KEY": cfg.AuthToken,

@@ -1,4 +1,4 @@
-package antigravity
+package agy
 
 import (
 	"context"

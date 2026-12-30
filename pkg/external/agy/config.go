@@ -1,4 +1,4 @@
-package antigravity
+package agy
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 
 type Options = external.Options
 
-type AntigravityConfig struct {
+type AgyConfig struct {
 	BaseURL   string
 	AuthToken string
 
@@ -18,7 +18,7 @@ type AntigravityConfig struct {
 	Models []model.Model
 }
 
-func NewConfig(ctx context.Context, options *Options) (*AntigravityConfig, error) {
+func NewConfig(ctx context.Context, options *Options) (*AgyConfig, error) {
 	options = external.WithDefaults(options)
 
 	available, err := external.AvailableModels(ctx, options)
@@ -40,7 +40,7 @@ func NewConfig(ctx context.Context, options *Options) (*AntigravityConfig, error
 		return nil, errors.New("the gateway offers no Gemini model for Antigravity")
 	}
 
-	return &AntigravityConfig{
+	return &AgyConfig{
 		BaseURL:   options.WingmanURL,
 		AuthToken: options.WingmanToken,
 

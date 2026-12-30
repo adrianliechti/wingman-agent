@@ -11,8 +11,8 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
-// loginAgent wants a login, as Copilot does: the user logs in outside it,
-// and it takes the login up when the client asks it to log in.
+// loginAgent wants a login, which the user makes outside it or the client
+// asks it for.
 type loginAgent struct {
 	*adapterProtocolAgent
 	loggedIn bool // the user ran `copilot login`
@@ -59,24 +59,26 @@ func (a *loginAgent) NewSession(ctx context.Context, req acp.NewSessionRequest) 
 	return a.adapterProtocolAgent.NewSession(ctx, req)
 }
 
-// A login the user made after the agent started counts: the agent is asked
-// to take it up, and the session starts.
-func TestAnAgentTakesUpALoginMadeOutsideIt(t *testing.T) {
-	remote := &loginAgent{adapterProtocolAgent: &adapterProtocolAgent{}}
+// A refused session says how to log in. Only the user starts a login: it can
+// open a browser.
+func TestARefusedSessionSaysHowToLogIn(t *testing.T) {
+	remote := &loginAgent{adapterProtocolAgent: &adapterProtocolAgent{}, loggedIn: true}
 	a := newAdapterForTest(t, remote)
-	if _, err := a.NewSession(t.Context()); err == nil || !strings.Contains(err.Error(), "Copilot needs you to log in: Run `copilot login`") {
+	_, err := a.NewSession(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "Copilot needs you to log in: Run `copilot login`") {
 		t.Fatalf("before the login: %v", err)
 	}
 	remote.mu.Lock()
-	remote.loggedIn = true
+	calls := len(remote.methods)
 	remote.mu.Unlock()
+	if calls != 0 {
+		t.Fatal("a login started by itself")
+	}
+	if err := a.Login(t.Context(), "copilot-login"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := a.NewSession(t.Context()); err != nil {
 		t.Fatalf("after the login: %v", err)
-	}
-	remote.mu.Lock()
-	defer remote.mu.Unlock()
-	if len(remote.methods) != 2 || remote.methods[1] != "copilot-login" {
-		t.Fatalf("login calls: %v", remote.methods)
 	}
 }
 

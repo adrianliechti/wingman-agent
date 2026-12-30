@@ -76,6 +76,7 @@ import { ComposerFolderPicker } from "./ComposerFolderPicker";
 import { CommandPicker } from "./CommandPicker";
 import { TurnQueue } from "./TurnQueue";
 import { AgentLogin } from "./chat/AgentLogin";
+import { useMissingLogin } from "../hooks/useMissingLogin";
 import { IncompleteTurnNotice } from "./chat/IncompleteTurnNotice";
 
 export interface ChatPanelProps {
@@ -114,8 +115,9 @@ export interface ChatPanelProps {
 	loading?: boolean;
 	loadError?: string | null;
 	error?: string | null;
-	/** The running agent, once the session is ready. */
+	/** The running agent, once the session is ready or was refused. */
 	agent?: string;
+	onSignedIn?: () => void;
 	login?: LoginMethod[];
 	incomplete?: boolean;
 	onDismissError?: () => void;
@@ -212,6 +214,7 @@ export function ChatPanel({
 	agent,
 	login,
 	incomplete,
+	onSignedIn,
 	onDismissError,
 	prompts = [],
 	onPromptReply,
@@ -245,6 +248,7 @@ export function ChatPanel({
 	const [dismissedToken, setDismissedToken] = useState<string | null>(null);
 	const [showPicker, setShowPicker] = useState(false);
 	// The sign-in bar stands in for the error of a turn that needs one.
+	const signedOut = !!useMissingLogin(agent).data?.length;
 	const needsLogin = !!agent && !!error && !!login;
 	const inputError = sendError ?? (needsLogin ? null : error);
 	const queueSettling =
@@ -511,7 +515,7 @@ export function ChatPanel({
 	const transcriptView =
 		loading && !agentLoading && entries.length === 0
 			? "loading"
-			: loadError
+			: loadError && !signedOut
 				? "error"
 				: entries.length === 0 && phase === "idle"
 					? "empty"
@@ -848,6 +852,7 @@ export function ChatPanel({
 					agent={agent}
 					refused={needsLogin ? login : undefined}
 					onDismiss={onDismissError}
+					onSignedIn={onSignedIn}
 				/>
 			)}
 			<div className={starting ? "hidden" : "relative min-h-0 flex-1"}>

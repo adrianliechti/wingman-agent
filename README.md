@@ -6,7 +6,7 @@ run commands, and help you review changes.
 
 - Work in a terminal UI or a browser with file previews, Git diffs, and terminals.
 - Use an OpenAI-compatible API, OpenRouter, Ollama, or a Wingman gateway.
-- Connect Claude Code, Codex, Pi, or an [external agent that speaks ACP v2](pkg/acp/README.md).
+- Connect Claude Code, Codex, Pi, or an [external agent that speaks ACP](pkg/acp/README.md).
 - Let the agent look up symbols with your installed language servers.
 - Extend your workflow with skills, plugins, and MCP servers.
 

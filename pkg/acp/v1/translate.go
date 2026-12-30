@@ -1,7 +1,9 @@
-package antigravity
+package v1
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 
 	"github.com/google/uuid"
 
@@ -32,6 +34,125 @@ type v1SelectEntry struct {
 type v1Session struct {
 	SessionID     acp.SessionId    `json:"sessionId"`
 	ConfigOptions []v1ConfigOption `json:"configOptions"`
+	Modes         *struct {
+		CurrentModeID  string `json:"currentModeId"`
+		AvailableModes []struct {
+			ID          string  `json:"id"`
+			Name        string  `json:"name"`
+			Description *string `json:"description"`
+		} `json:"availableModes"`
+	} `json:"modes"`
+}
+
+// modeOption makes a config option of the session's modes, as v2 has no other
+// form for them. Agents that have both list the modes as an option already.
+func (r v1Session) modeOption() *acp.SessionConfigOption {
+	if r.Modes == nil || len(r.Modes.AvailableModes) == 0 || slices.ContainsFunc(r.ConfigOptions, func(o v1ConfigOption) bool {
+		return o.ID == string(acp.ModeConfigID) || o.Category != nil && *o.Category == string(acp.SessionConfigOptionCategoryMode)
+	}) {
+		return nil
+	}
+	values := make(acp.SessionConfigSelectOptionsUngrouped, 0, len(r.Modes.AvailableModes))
+	for _, m := range r.Modes.AvailableModes {
+		values = append(values, acp.SessionConfigSelectOption{Value: acp.SessionConfigValueId(m.ID), Name: m.Name, Description: m.Description})
+	}
+	return &acp.SessionConfigOption{Select: &acp.SessionConfigOptionSelect{
+		ConfigId: acp.ModeConfigID, Name: "Mode", Category: new(acp.SessionConfigOptionCategoryMode),
+		CurrentValue: acp.SessionConfigValueId(r.Modes.CurrentModeID), Options: acp.SessionConfigSelectOptions{Ungrouped: &values},
+	}}
+}
+
+type initializeResult struct {
+	ProtocolVersion int `json:"protocolVersion"`
+	Info            *struct {
+		Name    string  `json:"name"`
+		Title   *string `json:"title"`
+		Version string  `json:"version"`
+	} `json:"agentInfo"`
+	Capabilities struct {
+		LoadSession bool `json:"loadSession"`
+		Prompt      struct {
+			Image           bool `json:"image"`
+			Audio           bool `json:"audio"`
+			EmbeddedContext bool `json:"embeddedContext"`
+		} `json:"promptCapabilities"`
+		Mcp struct {
+			Http bool `json:"http"`
+		} `json:"mcpCapabilities"`
+		Session struct {
+			List                  *struct{} `json:"list"`
+			Resume                *struct{} `json:"resume"`
+			Close                 *struct{} `json:"close"`
+			Fork                  *struct{} `json:"fork"`
+			AdditionalDirectories *struct{} `json:"additionalDirectories"`
+		} `json:"sessionCapabilities"`
+		Auth struct {
+			Logout *struct{} `json:"logout"`
+		} `json:"auth"`
+	} `json:"agentCapabilities"`
+	AuthMethods []v1AuthMethod `json:"authMethods"`
+}
+
+type v1AuthMethod struct {
+	ID          acp.AuthMethodId  `json:"id"`
+	Type        string            `json:"type"`
+	Name        string            `json:"name"`
+	Description *string           `json:"description"`
+	Args        []string          `json:"args"`
+	Env         map[string]string `json:"env"`
+	Meta        acp.Meta          `json:"_meta"`
+}
+
+// inTerminal reports a login that the user makes in a terminal, which the
+// agent only takes up. Agents marked those in _meta before they had a type.
+func (m v1AuthMethod) inTerminal() bool {
+	return m.Type == "terminal" || m.Meta["terminal-auth"] != nil
+}
+
+// offer is the answer to initialize in v2.
+func (r initializeResult) offer(name string) acp.InitializeResponse {
+	capability := func(ok bool) *acp.Capability {
+		if !ok {
+			return nil
+		}
+		return &acp.Capability{}
+	}
+	caps := r.Capabilities
+	response := acp.InitializeResponse{
+		Info: acp.Implementation{Name: name, Version: "unknown"},
+		Capabilities: &acp.AgentCapabilities{Session: &acp.SessionCapabilities{
+			Prompt: &acp.PromptCapabilities{
+				Image:           capability(caps.Prompt.Image),
+				Audio:           capability(caps.Prompt.Audio),
+				EmbeddedContext: capability(caps.Prompt.EmbeddedContext),
+			},
+			Mcp:                   &acp.McpCapabilities{Stdio: &acp.Capability{}, Http: capability(caps.Mcp.Http)},
+			AdditionalDirectories: capability(caps.Session.AdditionalDirectories != nil),
+			Fork:                  capability(caps.Session.Fork != nil),
+		}},
+	}
+	if info := r.Info; info != nil {
+		response.Info.Title = info.Title
+		if info.Name != "" {
+			response.Info.Name = info.Name
+		}
+		if info.Version != "" {
+			response.Info.Version = info.Version
+		}
+	}
+	for _, m := range r.AuthMethods {
+		switch {
+		case m.inTerminal():
+			method := &acp.AuthMethodTerminal{MethodId: m.ID, Name: m.Name, Description: m.Description, Args: m.Args, Meta: m.Meta}
+			for _, key := range slices.Sorted(maps.Keys(m.Env)) {
+				method.Env = append(method.Env, acp.EnvVariable{Name: key, Value: m.Env[key]})
+			}
+			response.AuthMethods = append(response.AuthMethods, acp.AuthMethod{Terminal: method})
+		case m.Type == "" || m.Type == "agent":
+			response.AuthMethods = append(response.AuthMethods, acp.AuthMethod{Agent: &acp.AuthMethodAgent{MethodId: m.ID, Name: m.Name, Description: m.Description, Meta: m.Meta}})
+		}
+	}
+	return response
 }
 
 type v1Usage struct {
@@ -311,7 +432,10 @@ func toolContent(raw json.RawMessage) []acp.ToolCallContent {
 	return out
 }
 
-// Antigravity counts thought tokens as output and not in the total; v2 counts them apart.
+// usage counts input, output, thought and cached tokens apart. In v1, agents
+// differ in what they count as input and output, which their total tells:
+// Copilot's input includes the cached tokens, and Antigravity's output the
+// thoughts, but not in its total.
 func usage(u *v1Usage) *acp.Usage {
 	if u == nil {
 		return nil
@@ -323,15 +447,23 @@ func usage(u *v1Usage) *acp.Usage {
 		CachedReadTokens:  u.CachedReadTokens,
 		CachedWriteTokens: u.CachedWriteTokens,
 	}
-	if u.ThoughtTokens != nil {
-		out.OutputTokens = max(0, u.OutputTokens-*u.ThoughtTokens)
+	count := func(n *int64) int64 {
+		if n == nil {
+			return 0
+		}
+		return *n
 	}
-	out.TotalTokens = out.InputTokens + out.OutputTokens
-	for _, n := range []*int64{out.ThoughtTokens, out.CachedReadTokens, out.CachedWriteTokens} {
-		if n != nil {
-			out.TotalTokens += *n
+	thoughts := count(u.ThoughtTokens)
+	cached := count(u.CachedReadTokens) + count(u.CachedWriteTokens)
+	if u.TotalTokens != u.InputTokens+u.OutputTokens+thoughts+cached {
+		if u.TotalTokens == u.InputTokens+u.OutputTokens || u.TotalTokens == u.InputTokens+u.OutputTokens+thoughts {
+			out.InputTokens = max(0, u.InputTokens-cached)
+		}
+		if u.TotalTokens != u.InputTokens+u.OutputTokens+thoughts {
+			out.OutputTokens = max(0, u.OutputTokens-thoughts)
 		}
 	}
+	out.TotalTokens = out.InputTokens + out.OutputTokens + thoughts + cached
 	return out
 }
 

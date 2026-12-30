@@ -129,10 +129,13 @@ Claude receives session MCP configuration through a private temporary file so
 headers and environment values stay out of process arguments. Codex reports a
 hook that blocks work or stops a turn as a live notice.
 
-Wingman's UI requires ACP v2 when launching an external ACP agent.
-Installed Copilot CLI and OpenCode are detected automatically and run as
-`copilot --acp --stdio` and `opencode acp`. Their installed versions must support
-v2. Custom ACP agents can be registered in `agents.json`.
+Wingman's UI launches external agents that speak ACP v2 or v1. An agent that
+answers with v1 is started again behind a bridge (`pkg/acp/v1`) that translates
+it to v2, as Antigravity's is. Installed Copilot CLI and OpenCode are detected
+automatically and run as `copilot --acp --stdio` and `opencode acp`. Custom ACP
+agents can be registered in `agents.json`. `pkg/acp/copilot` adds a sign-in that
+runs `copilot login`. Copilot offers no model choice over ACP; it uses the one
+set in its own settings.
 
 With Wingman's built-in agent, results of background subagents, background
 commands, and scheduled tasks reach the model inside a prompt. One that arrives
@@ -153,7 +156,7 @@ To use installed agents directly in Wingman's own terminal or browser UI, see
 schema and encode to the wire format directly, and its JSON-RPC transport
 handles framing, request ids, cancellation, and message ordering. The four
 adapters, Wingman's agent host, and the in-process connections between them
-all use it. The Antigravity bridge handles its v1 backend internally.
+all use it. `pkg/acp/v1` bridges agents that speak v1.
 
 An agent implements `acp.Agent` and is served with `acp.NewAgentConnection`.
 That runtime owns the protocol's bookkeeping: prompt queueing and idempotency,

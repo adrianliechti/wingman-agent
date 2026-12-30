@@ -12,6 +12,7 @@ const EMPTY: never[] = [];
 export function SessionChatPanel({
 	onAct,
 	onOpenChanges,
+	draftAgent,
 	...props
 }: Omit<
 	ChatPanelProps,
@@ -30,6 +31,8 @@ export function SessionChatPanel({
 	| "onClearQueue"
 	| "onPromptReply"
 > & {
+	/** The agent that refused to open a session for this draft. */
+	draftAgent?: string;
 	onOpenChanges: (turnId: string, path?: string) => void;
 	onAct: (
 		operation: (client: WorkspaceClient) => Promise<unknown>,
@@ -99,7 +102,7 @@ export function SessionChatPanel({
 					void act((client) => client.respond(session, promptId, reply));
 				}}
 				entries={view?.entries ?? EMPTY}
-				agent={view?.status === "ready" ? view.provider : undefined}
+				agent={view?.status === "ready" ? view.provider : draftAgent}
 				login={view?.login}
 				phase={view?.phase ?? "idle"}
 				activity={view?.activity}

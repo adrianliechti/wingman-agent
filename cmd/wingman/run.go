@@ -6,7 +6,7 @@ import (
 
 	"github.com/adrianliechti/go-cli"
 	"github.com/adrianliechti/wingman-agent/pkg/external"
-	"github.com/adrianliechti/wingman-agent/pkg/external/antigravity"
+	"github.com/adrianliechti/wingman-agent/pkg/external/agy"
 	"github.com/adrianliechti/wingman-agent/pkg/external/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/external/codex"
 	"github.com/adrianliechti/wingman-agent/pkg/external/copilot"
@@ -22,7 +22,7 @@ func runCommand() *cli.Command {
 		Description: "All arguments after the agent name go directly to its CLI, including --help.",
 		ArgsUsage:   "AGENT [ARG...]",
 		Commands: []*cli.Command{
-			runTarget("antigravity", antigravity.Run),
+			runTarget("antigravity", agy.Run),
 			runTarget("claude", claude.Run),
 			runTarget("codex", codex.Run),
 			runTarget("copilot", copilot.Run),

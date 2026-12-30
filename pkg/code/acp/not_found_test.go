@@ -39,11 +39,7 @@ func TestALoginErrorSaysHowToLogIn(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"protocolVersion":2,"info":{"name":"Copilot","title":"Copilot","version":"1"},"authMethods":[{"type":"agent","methodId":"copilot-login","name":"Log in with Copilot CLI","description":"Run `+"`copilot login`"+` in the terminal"}]}`), &initialized); err != nil {
 		t.Fatal(err)
 	}
-	login, method := loginHint(initialized.AuthMethods)
-	if method != "copilot-login" {
-		t.Fatalf("login method = %q", method)
-	}
-	a := &Agent{def: code.AgentDef{Name: "copilot"}, login: login, loginMethod: method, title: agentTitle(initialized.Info)}
+	a := &Agent{def: code.AgentDef{Name: "copilot"}, login: loginHint(initialized.AuthMethods), title: agentTitle(initialized.Info)}
 	err := a.loginError(&acp.RequestError{Code: acp.CodeAuthRequired, Message: "Authentication required"})
 	if want := "Copilot needs you to log in: Run `copilot login` in the terminal"; err == nil || err.Error() != want {
 		t.Fatalf("login error = %v, want %q", err, want)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"unicode/utf8"
 
@@ -117,6 +118,27 @@ func (c *ClientSideConnection) updateTurn(id SessionId, update SessionUpdate) {
 	}
 }
 
+// VersionError is an agent's choice of a protocol version other than ours.
+type VersionError struct{ Selected ProtocolVersion }
+
+func (e *VersionError) Error() string {
+	return fmt.Sprintf("ACP v%d is required, agent selected version %d", ProtocolVersionNumber, e.Selected)
+}
+
+// SpeaksV1 reports whether an agent refused to initialize because it speaks
+// ACP v1, by choosing that version or by naming it in its error.
+func SpeaksV1(err error) bool {
+	if version, ok := errors.AsType[*VersionError](err); ok {
+		return version.Selected == 1
+	}
+	refused, ok := errors.AsType[*RequestError](err)
+	if !ok || refused.Code != CodeUnsupportedProtocolVersion {
+		return false
+	}
+	var data UnsupportedProtocolVersionErrorData
+	return json.Unmarshal(refused.Data, &data) == nil && slices.Contains(data.Supported, 1)
+}
+
 // Initialize negotiates the protocol version and checks what the agent
 // answered: it has to speak this version and offer sessions.
 func (c *ClientSideConnection) Initialize(ctx context.Context, p InitializeRequest) (InitializeResponse, error) {
@@ -126,7 +148,7 @@ func (c *ClientSideConnection) Initialize(ctx context.Context, p InitializeReque
 		return response, fmt.Errorf("ACP initialization failed: %w", err)
 	}
 	if response.ProtocolVersion != ProtocolVersionNumber {
-		return response, fmt.Errorf("ACP v%d is required, agent selected version %d", ProtocolVersionNumber, response.ProtocolVersion)
+		return response, &VersionError{Selected: response.ProtocolVersion}
 	}
 	if response.Capabilities == nil || response.Capabilities.Session == nil {
 		return response, errors.New("ACP agent does not advertise sessions")

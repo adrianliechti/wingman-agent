@@ -28,13 +28,12 @@ import (
 type Agent struct {
 	workspace *code.Workspace
 	def       code.AgentDef
-	// login is what the agent asks of a user who has not logged in yet, by
-	// the method loginMethod, and title how it names itself.
-	login       string
-	loginMethod string
-	logins      []code.LoginMethod
-	authStatus  bool // the agent can tell whether the user is signed in
-	title       string
+	// login is what the agent asks of a user who has not logged in yet, and
+	// title how it names itself.
+	login      string
+	logins     []code.LoginMethod
+	authStatus bool // the agent can tell whether the user is signed in
+	title      string
 
 	cmd           *exec.Cmd
 	stdin         *acp.ConnectionWriter
@@ -408,7 +407,7 @@ func (a *Agent) connect(ctx context.Context) error {
 		return err
 	}
 	a.caps = *resp.Capabilities.Session
-	a.login, a.loginMethod = loginHint(resp.AuthMethods)
+	a.login = loginHint(resp.AuthMethods)
 	for _, method := range resp.AuthMethods {
 		if method.Agent != nil {
 			a.logins = append(a.logins, code.LoginMethod{ID: string(method.Agent.MethodId), Name: method.Agent.Name})
@@ -713,11 +712,9 @@ func (a *Agent) listSessions(ctx context.Context, cwd *string) ([]code.SessionIn
 }
 
 func (a *Agent) NewSession(ctx context.Context) (string, error) {
-	resp, err := withLogin(ctx, a, func() (acp.NewSessionResponse, error) {
-		return a.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: a.workspace.RootPath, ConfigOptions: a.initialConfig()})
-	})
+	resp, err := a.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: a.workspace.RootPath, ConfigOptions: a.initialConfig()})
 	if err != nil {
-		return "", err
+		return "", a.loginError(err)
 	}
 	if resp.SessionId == "" {
 		return "", errors.New("ACP agent returned an empty session ID")
@@ -758,41 +755,17 @@ func (a *Agent) applySetup(sess *sessionState, options []acp.SessionConfigOption
 }
 
 // loginHint is what an agent asks of a user who has not logged in, from the
-// first login method it offers: its description, else its name. It has an ID
-// when the agent takes the login up itself through auth/login; one the user
-// makes in a terminal is not passed to it.
-func loginHint(methods []acp.AuthMethod) (hint, id string) {
+// first login method it offers: its description, else its name.
+func loginHint(methods []acp.AuthMethod) string {
 	for _, method := range methods {
-		var name string
-		var description *string
 		switch {
 		case method.Agent != nil:
-			id, name, description = string(method.Agent.MethodId), method.Agent.Name, method.Agent.Description
+			return cmp.Or(deref(method.Agent.Description), method.Agent.Name)
 		case method.Terminal != nil:
-			name, description = method.Terminal.Name, method.Terminal.Description
-		default:
-			continue
+			return cmp.Or(deref(method.Terminal.Description), method.Terminal.Name)
 		}
-		return cmp.Or(deref(description), name), id
 	}
-	return "", ""
-}
-
-// withLogin runs a request the user asked for. An agent that wants a login
-// is asked to take up the one the user made, such as with `copilot login` in
-// a terminal, which it read only when it started, and the request runs once
-// more.
-func withLogin[T any](ctx context.Context, a *Agent, call func() (T, error)) (T, error) {
-	result, err := call()
-	var request *acp.RequestError
-	if !errors.As(err, &request) || request.Code != acp.CodeAuthRequired || a.loginMethod == "" {
-		return result, a.loginError(err)
-	}
-	if _, loginErr := a.conn.Login(ctx, acp.LoginRequest{MethodId: acp.AuthMethodId(a.loginMethod)}); loginErr != nil {
-		return result, a.loginError(err)
-	}
-	result, err = call()
-	return result, a.loginError(err)
+	return ""
 }
 
 // agentTitle is how an agent names itself.
@@ -929,17 +902,15 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 		go func() {
 			defer close(responseDone)
 			defer cancelRPC()
-			resp, err := withLogin(rpcCtx, a, func() (acp.ResumeSessionResponse, error) {
-				return a.conn.ResumeSession(rpcCtx, acp.ResumeSessionRequest{
-					SessionId:  acp.SessionId(id),
-					Cwd:        a.workspace.RootPath,
-					ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}},
-				})
+			resp, err := a.conn.ResumeSession(rpcCtx, acp.ResumeSessionRequest{
+				SessionId:  acp.SessionId(id),
+				Cwd:        a.workspace.RootPath,
+				ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}},
 			})
 			if err == nil {
 				a.applySetup(sess, resp.ConfigOptions, resp.AvailableCommands)
 			}
-			loadErrCh <- notFound(err, id)
+			loadErrCh <- notFound(a.loginError(err), id)
 		}()
 
 		for {
