@@ -104,6 +104,13 @@ func removeHostInfo(info hostInfo) {
 	}
 }
 
+// replaced reports whether windows now find another host, as after this one did
+// not answer for a while. That one serves the user's other computers too.
+func replaced(info hostInfo) bool {
+	current, err := readHostInfo()
+	return err == nil && current.Token != info.Token
+}
+
 // buildVersion identifies the executable, so that a window does not use the
 // host of another build, such as one left running before an update.
 func buildVersion() string {
@@ -139,6 +146,8 @@ func runHost(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Shutting down may take a while; a second signal ends the process at once.
+	context.AfterFunc(ctx, stop)
 	return serveHost(ctx, project, nil, defaultTiming)
 }
 
@@ -173,8 +182,10 @@ func serveHost(ctx context.Context, project string, ready func(hostInfo), timing
 		return err
 	}
 	defer func() {
-		// A replacing window holds the lock until the old listener stops.
+		// A replacing window holds the lock until its own host serves. Release
+		// the projects before waiting for it.
 		_ = httpServer.Close()
+		srv.Close()
 		if unlock, err := lockHostState(true); err == nil {
 			defer unlock()
 			removeHostInfo(info)
@@ -194,7 +205,7 @@ func serveHost(ctx context.Context, project string, ready func(hostInfo), timing
 		}
 		if !srv.Idle() {
 			handler.touch()
-		} else if !srv.Reachable() && handler.unused() >= timing.grace && handler.retire(timing.grace, info) {
+		} else if handler.unused() >= timing.grace && (!srv.Reachable() || replaced(info)) && handler.retire(timing.grace, info) {
 			return nil
 		}
 	}
@@ -390,11 +401,25 @@ func spawnHost(dir string) (hostInfo, error) {
 	}
 	cmd := exec.Command(exe, hostCommand, "--project", dir)
 	detach(cmd)
-	if path, err := layout.WingmanPath("app", "host.log"); err == nil {
-		if logFile, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
-			defer logFile.Close()
-			cmd.Stdout, cmd.Stderr = logFile, logFile
+	logPath, err := layout.WingmanPath("app", "host.log")
+	if err != nil {
+		return hostInfo{}, err
+	}
+	// The host outlives the window, so it must not keep the window's folder in use.
+	cmd.Dir = filepath.Dir(logPath)
+	if home := os.Getenv("WINGMAN_HOME"); home != "" && !filepath.IsAbs(home) {
+		if home, err = layout.WingmanPath(); err != nil {
+			return hostInfo{}, err
 		}
+		cmd.Env = append(os.Environ(), "WINGMAN_HOME="+home)
+	}
+	// What the last host wrote may tell why it died.
+	if last, err := os.Stat(logPath); err == nil && last.Size() > 0 {
+		_ = os.Rename(logPath, logPath+".previous")
+	}
+	if logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); err == nil {
+		defer logFile.Close()
+		cmd.Stdout, cmd.Stderr = logFile, logFile
 	}
 	if err := cmd.Start(); err != nil {
 		return hostInfo{}, err
@@ -407,7 +432,7 @@ func spawnHost(dir string) (hostInfo, error) {
 	for {
 		select {
 		case err := <-exited:
-			return hostInfo{}, fmt.Errorf("the Wingman host stopped while starting: %v", err)
+			return hostInfo{}, fmt.Errorf("the Wingman host stopped while starting: %v%s", err, lastLogLine(logPath))
 		case <-deadline:
 			_ = cmd.Process.Kill()
 			return hostInfo{}, errors.New("the Wingman host did not start in time")
@@ -417,6 +442,20 @@ func spawnHost(dir string) (hostInfo, error) {
 			}
 		}
 	}
+}
+
+// lastLogLine returns the end of a log as a suffix for an error message.
+func lastLogLine(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	line := strings.TrimSpace(lines[len(lines)-1])
+	if line == "" {
+		return ""
+	}
+	return ": " + strings.ToValidUTF8(line[:min(len(line), 500)], "")
 }
 
 // attach opens dir on the shared host, which the window then uses, after

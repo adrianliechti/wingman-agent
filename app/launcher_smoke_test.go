@@ -466,6 +466,62 @@ func TestHostStaysWhileOtherComputersMayUseIt(t *testing.T) {
 	}
 }
 
+// A host that did not answer for a while is replaced. When it goes on, it must
+// not stay next to the new one for the user's other computers.
+func TestReplacedHostStopsThoughOtherComputersMayUseIt(t *testing.T) {
+	testenv.UserHome(t)
+	testenv.WingmanHome(t)
+	testGateway(t)
+	relay := device.NewRelay()
+	front := httptest.NewServer(relay)
+	defer func() { relay.Close(); front.Close() }()
+	if _, err := device.Join(t.Context(), front.URL, device.NewPassword(), "home", device.Control); err != nil {
+		t.Fatal(err)
+	}
+	ready, done := make(chan hostInfo, 1), make(chan error, 1)
+	go func() {
+		done <- serveHost(t.Context(), t.TempDir(), func(info hostInfo) { ready <- info }, hostTiming{grace: 500 * time.Millisecond})
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("the host stopped: %v", err)
+	}
+	next := hostInfo{PID: 1, URL: "http://127.0.0.1:1", Token: "next"}
+	if err := writeHostInfo(next); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the replaced host kept running")
+	}
+	if info, err := readHostInfo(); err != nil || info != next {
+		t.Fatalf("the replaced host changed the state of the new one: %+v %v", info, err)
+	}
+}
+
+func TestStartingHostReportsWhyItFailed(t *testing.T) {
+	testenv.UserHome(t)
+	home := testenv.WingmanHome(t)
+	path := filepath.Join(home, "app", "host.log")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("panic: the last host\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := spawnHost(""); err == nil || !strings.Contains(err.Error(), "--project is required") {
+		t.Fatalf("the error does not name the reason: %v", err)
+	}
+	if last, err := os.ReadFile(path + ".previous"); err != nil || string(last) != "panic: the last host\n" {
+		t.Fatalf("the log of the last host is gone: %q %v", last, err)
+	}
+}
+
 // Native windows share one App. Each folder must reopen on the replacement
 // host, even if the most recently picked worktree has disappeared.
 func TestWindowReconnectsWhenItsHostStops(t *testing.T) {
