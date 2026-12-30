@@ -108,7 +108,7 @@ chats of other projects.
 ### Sessions of every folder
 
 `listSessions` asks each started agent that keeps one list for every folder
-(Claude, Codex, Copilot and Pi, and agents marked `"allFolders": true` in
+(Antigravity, Claude, Codex, Copilot and Pi, and agents marked `"allFolders": true` in
 `agents.json`) once for the sessions of every folder (`session/list` without
 `cwd`) and lists each in its own folder, with the canonical URI of that
 folder's project; other agents list the sessions of the open projects.

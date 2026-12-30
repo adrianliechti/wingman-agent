@@ -148,6 +148,24 @@ func TestAPromptReopensItsSessionAfterTheAgentExited(t *testing.T) {
 	}
 }
 
+func TestASessionKeepsItsModeAfterTheAgentExited(t *testing.T) {
+	agent := newCopilot(t, "V1_MODES=1").(*Agent)
+	ctx, _, conn, _ := connect(t, agent)
+	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{SessionId: session.SessionId, ConfigId: acp.ModeConfigID, Value: "plan"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Prompt(ctx, prompt(acptest.V1ExitPrompt, session.SessionId), nil); err == nil {
+		t.Fatal("the turn outlived the agent")
+	}
+	if _, err := conn.Prompt(ctx, prompt(acptest.V1ModePrompt, session.SessionId), nil); err != nil {
+		t.Fatalf("the agent is not in the mode the user chose: %v", err)
+	}
+}
+
 func TestSessionModesAreAConfigOption(t *testing.T) {
 	ctx, _, conn, _ := connect(t, newCopilot(t, "V1_MODES=1"))
 	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
@@ -173,6 +191,9 @@ func TestSessionModesAreAConfigOption(t *testing.T) {
 func TestALoginMadeInATerminalIsTakenUp(t *testing.T) {
 	login := filepath.Join(t.TempDir(), "login")
 	ctx, _, conn, _ := connect(t, newCopilot(t, "V1_LOGIN="+login))
+	if _, err := conn.Login(ctx, acp.LoginRequest{MethodId: "copilot-login"}); err == nil {
+		t.Fatal("a terminal login was accepted")
+	}
 	request := acp.NewSessionRequest{Cwd: t.TempDir()}
 	_, err := conn.NewSession(ctx, request)
 	if refused, ok := errors.AsType[*acp.RequestError](err); !ok || refused.Code != acp.CodeAuthRequired {

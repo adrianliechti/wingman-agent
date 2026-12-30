@@ -3,6 +3,7 @@ package agy
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,64 @@ func newContractAgent(t *testing.T) acptest.Agent {
 	t.Helper()
 	script, _, env := acptest.CommandHelper(t, "TestAntigravityContractHelper", "ANTIGRAVITY_CONTRACT_HELPER")
 	return New(Options{Path: script, Env: env})
+}
+
+// newSignedOut is Antigravity since 1.6, which says what it can do.
+func newSignedOut(t *testing.T) (*Agent, string) {
+	t.Helper()
+	script, _, env := acptest.CommandHelper(t, "TestAntigravityContractHelper", "ANTIGRAVITY_CONTRACT_HELPER")
+	login := filepath.Join(t.TempDir(), "login")
+	return New(Options{Path: script, Env: append(env, "ANTIGRAVITY_LOGIN="+login)}), login
+}
+
+func TestACPContractOfAnAgentThatDescribesItself(t *testing.T) {
+	acptest.Run(t, func(t *testing.T) acptest.Agent {
+		a, login := newSignedOut(t)
+		if err := os.WriteFile(login, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	})
+}
+
+func TestLogin(t *testing.T) {
+	a, login := newSignedOut(t)
+	conn := acptest.Connect(t, a, &permissionClient{})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	init, err := conn.Initialize(ctx, acp.InitializeRequest{Info: acp.Implementation{Name: "test", Version: "1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if init.Info.Version != "1.6.6" || len(init.AuthMethods) != 1 || init.AuthMethods[0].ID() != loginGoogle {
+		t.Fatalf("initialize = %+v", init)
+	}
+	state := func() acp.AuthState {
+		status, err := conn.AuthStatus(ctx, acp.AuthStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.State
+	}
+	if got := state(); got != acp.AuthStateUnauthenticated {
+		t.Fatalf("state before the login = %q", got)
+	}
+	request := acp.NewSessionRequest{Cwd: t.TempDir()}
+	if _, err := conn.NewSession(ctx, request); err == nil {
+		t.Fatal("a session opened without a login")
+	}
+	if _, err := os.Stat(login); err == nil {
+		t.Fatal("the login ran by itself")
+	}
+	if _, err := conn.Login(ctx, acp.LoginRequest{MethodId: loginGoogle}); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); got != acp.AuthStateAuthenticated {
+		t.Fatalf("state after the login = %q", got)
+	}
+	if _, err := conn.NewSession(ctx, request); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type permissionClient struct {
@@ -121,6 +180,7 @@ func TestAntigravityContractHelper(t *testing.T) {
 	if os.Getenv("ANTIGRAVITY_CONTRACT_HELPER") != "1" {
 		return
 	}
-	(&acptest.V1Agent{}).Serve()
+	login := os.Getenv("ANTIGRAVITY_LOGIN")
+	(&acptest.V1Agent{Google: login != "", Login: login}).Serve()
 	os.Exit(0)
 }

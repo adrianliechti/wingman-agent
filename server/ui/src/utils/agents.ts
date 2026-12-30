@@ -1,4 +1,5 @@
 const PRODUCT_NAMES: Readonly<Record<string, string>> = {
+	agy: "Antigravity",
 	claude: "Claude",
 	codex: "Codex",
 	copilot: "Copilot",

@@ -10,12 +10,12 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/process"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/login"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/v1"
 )
 
@@ -83,18 +83,8 @@ func (a *Agent) Login(ctx context.Context, params acp.LoginRequest) (acp.LoginRe
 	process.Hide(cmd)
 	cmd.Dir = a.opts.Dir
 	cmd.Env = a.opts.Env
-	if output, err := cmd.CombinedOutput(); err != nil {
-		if ctx.Err() != nil {
-			return acp.LoginResponse{}, ctx.Err()
-		}
-		// Leave out the lines with the login page: its URL belongs to one attempt.
-		detail := ""
-		for line := range strings.Lines(string(output)) {
-			if line = strings.TrimSpace(line); line != "" && !strings.Contains(line, "://") {
-				detail = line
-			}
-		}
-		return acp.LoginResponse{}, fmt.Errorf("copilot login: %s", cmp.Or(detail, err.Error()))
+	if err := login.Run(ctx, cmd); err != nil {
+		return acp.LoginResponse{}, fmt.Errorf("copilot login: %w", err)
 	}
 	return a.Agent.Login(ctx, params)
 }
@@ -105,14 +95,5 @@ func (a *Agent) AuthStatus(ctx context.Context, _ acp.AuthStatusRequest) (acp.Au
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	_, err := a.Agent.Login(ctx, acp.LoginRequest{MethodId: loginMethod})
-	if err == nil {
-		return acp.AuthStatusResponse{
-			State:    acp.AuthStateAuthenticated,
-			Accounts: []acp.AuthAccount{{Label: "GitHub Copilot", Active: new(true)}},
-		}, nil
-	}
-	if refused, ok := errors.AsType[*acp.RequestError](err); ok && refused.Code == acp.CodeAuthRequired {
-		return acp.AuthStatusResponse{State: acp.AuthStateUnauthenticated}, nil
-	}
-	return acp.AuthStatusResponse{State: acp.AuthStateUnknown}, nil
+	return v1.AuthStatus(err, "GitHub Copilot"), nil
 }

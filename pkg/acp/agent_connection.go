@@ -323,10 +323,17 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 		if err != nil {
 			return nil, err
 		}
-		if !slices.ContainsFunc(c.authMethods, func(m AuthMethod) bool { return m.ID() == p.MethodId }) {
+		if !slices.ContainsFunc(c.authMethods, func(m AuthMethod) bool {
+			// The user makes a terminal login outside the connection.
+			return m.Terminal == nil && m.ID() == p.MethodId
+		}) {
 			return nil, NewInvalidParams(fmt.Sprintf("unknown login method %q", p.MethodId))
 		}
-		return callRequest(ctx, raw, c.agent.Login)
+		response, err := c.agent.Login(ctx, p)
+		if _, ok := errors.AsType[*RequestError](err); err != nil && !ok && ctx.Err() == nil {
+			err = NewRequestError(CodeAuthRequired, err.Error(), nil)
+		}
+		return response, err
 	case MethodAuthLogout:
 		return callRequest(ctx, raw, c.agent.Logout)
 	case MethodAuthStatus:

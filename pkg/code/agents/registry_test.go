@@ -79,18 +79,19 @@ func TestNativeOptionsPreserveEnvironmentWithoutProviderOverrides(t *testing.T) 
 
 func TestDetectedHonorsExternalPathOverrides(t *testing.T) {
 	overrides := map[string]string{
-		"WINGMAN_CLAUDE_PATH":   "claude",
-		"WINGMAN_CODEX_PATH":    "codex",
-		"WINGMAN_COPILOT_PATH":  "copilot",
-		"WINGMAN_OPENCODE_PATH": "opencode",
-		"WINGMAN_PI_PATH":       "pi",
+		"WINGMAN_ANTIGRAVITY_PATH": "agy",
+		"WINGMAN_CLAUDE_PATH":      "claude",
+		"WINGMAN_CODEX_PATH":       "codex",
+		"WINGMAN_COPILOT_PATH":     "copilot",
+		"WINGMAN_OPENCODE_PATH":    "opencode",
+		"WINGMAN_PI_PATH":          "pi",
 	}
 	for env, name := range overrides {
 		t.Setenv(env, fakeExecutable(t, name))
 	}
 
 	ids := registrationIDs(detected())
-	for _, name := range []string{"claude", "codex", "copilot", "opencode", "pi"} {
+	for _, name := range []string{"agy", "claude", "codex", "copilot", "opencode", "pi"} {
 		if !slices.Contains(ids, name) {
 			t.Errorf("detected() = %q, missing %q path override", ids, name)
 		}
@@ -143,11 +144,12 @@ func TestAvailableMergesConfiguredAndDetectedAgents(t *testing.T) {
 func TestOnlyKnownAgentsListEveryFolder(t *testing.T) {
 	_, home := isolateHomes(t)
 	for env, name := range map[string]string{
-		"WINGMAN_CLAUDE_PATH":   "claude",
-		"WINGMAN_CODEX_PATH":    "codex",
-		"WINGMAN_COPILOT_PATH":  "copilot",
-		"WINGMAN_OPENCODE_PATH": "opencode",
-		"WINGMAN_PI_PATH":       "pi",
+		"WINGMAN_ANTIGRAVITY_PATH": "agy",
+		"WINGMAN_CLAUDE_PATH":      "claude",
+		"WINGMAN_CODEX_PATH":       "codex",
+		"WINGMAN_COPILOT_PATH":     "copilot",
+		"WINGMAN_OPENCODE_PATH":    "opencode",
+		"WINGMAN_PI_PATH":          "pi",
 	} {
 		t.Setenv(env, fakeExecutable(t, name))
 	}
@@ -163,7 +165,7 @@ func TestOnlyKnownAgentsListEveryFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]bool{
-		"claude": true, "codex": true, "copilot": true, "pi": true, "global": true,
+		"agy": true, "claude": true, "codex": true, "copilot": true, "pi": true, "global": true,
 		"opencode": false, "scoped": false, "unknown": false, code.BuiltinAgentName: false,
 	} {
 		if got := ListsAllFolders(name); got != want {

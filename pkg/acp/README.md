@@ -20,7 +20,7 @@ from the environment inherited by the client.
 Wingman can also bridge installed agents to ACP:
 
 ```bash
-wingman acp antigravity
+wingman acp agy
 wingman acp claude
 wingman acp codex
 wingman acp pi
@@ -34,7 +34,7 @@ a Wingman gateway instead:
 wingman acp codex --backend wingman
 wingman acp claude --backend wingman
 wingman acp pi --backend wingman
-wingman acp antigravity --backend wingman
+wingman acp agy --backend wingman
 ```
 
 The gateway defaults to `http://localhost:4242`. Set `WINGMAN_URL` and, if needed,
@@ -131,11 +131,11 @@ hook that blocks work or stops a turn as a live notice.
 
 Wingman's UI launches external agents that speak ACP v2 or v1. An agent that
 answers with v1 is started again behind a bridge (`pkg/acp/v1`) that translates
-it to v2, as Antigravity's is. Installed Copilot CLI and OpenCode are detected
-automatically and run as `copilot --acp --stdio` and `opencode acp`. Custom ACP
-agents can be registered in `agents.json`. `pkg/acp/copilot` adds a sign-in that
-runs `copilot login`. Copilot offers no model choice over ACP; it uses the one
-set in its own settings.
+it to v2. Installed Antigravity, Copilot CLI and OpenCode are detected
+automatically and run as `agy acp`, `copilot --acp --stdio` and `opencode acp`.
+Custom ACP agents can be registered in `agents.json`. `pkg/acp/copilot` adds a
+sign-in that runs `copilot login`. Copilot offers no model choice over ACP; it
+uses the one set in its own settings.
 
 With Wingman's built-in agent, results of background subagents, background
 commands, and scheduled tasks reach the model inside a prompt. One that arrives

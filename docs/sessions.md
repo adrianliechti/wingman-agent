@@ -27,7 +27,7 @@ history.
 The list holds sessions from every agent, including
 those made in an agent's own CLI: opening the list starts each installed agent
 so that it can list them. Agents that know the sessions of every folder
-(Claude, Codex, Copilot and Pi) list all of them, each under its folder, as
+(Antigravity, Claude, Codex, Copilot and Pi) list all of them, each under its folder, as
 their CLIs' resume lists do, and run once for that however many windows are
 open. Any other agent is asked in each open project; set `"allFolders": true`
 on its entry in `agents.json` if it lists every folder's sessions when asked

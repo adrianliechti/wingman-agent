@@ -2,6 +2,7 @@ package copilot
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -109,7 +110,9 @@ func TestLogin(t *testing.T) {
 
 func TestAFailedLoginSaysWhy(t *testing.T) {
 	a, _ := newAgent(t, "COPILOT_LOGIN_FAILS=1")
-	if _, err := a.Login(t.Context(), acp.LoginRequest{MethodId: loginMethod}); err == nil || err.Error() != "copilot login: The login was declined" {
+	ctx, conn := connect(t, a)
+	_, err := conn.Login(ctx, acp.LoginRequest{MethodId: loginMethod})
+	if failed, ok := errors.AsType[*acp.RequestError](err); !ok || failed.Code != acp.CodeAuthRequired || failed.Message != "copilot login: The login was declined" {
 		t.Fatalf("login = %v", err)
 	}
 }

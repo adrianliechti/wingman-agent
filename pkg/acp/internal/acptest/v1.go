@@ -20,6 +20,8 @@ const (
 	V1PermissionPrompt = "ACP_V1_PERMISSION"
 	// V1ExitPrompt ends the agent's process.
 	V1ExitPrompt = "ACP_V1_EXIT"
+	// V1ModePrompt fails unless the agent is in plan mode.
+	V1ModePrompt = "ACP_V1_MODE"
 )
 
 // V1Agent is a fake agent that speaks ACP v1. Its zero value is shaped like
@@ -28,6 +30,9 @@ type V1Agent struct {
 	// Copilot shapes it like `copilot --acp`: it says what it can do, and has
 	// neither session/resume nor session/fork.
 	Copilot bool
+	// Google shapes it like Antigravity since 1.6, whose authenticate signs the
+	// user in by itself: it leaves the file Login.
+	Google bool
 	// Modes has it offer session modes in place of config options.
 	Modes bool
 	// Login names the file of the user's login, which it takes up when it
@@ -126,6 +131,22 @@ func (f *V1Agent) handle(ctx context.Context, method string, raw json.RawMessage
 
 	switch method {
 	case "initialize":
+		if f.Google {
+			return map[string]any{
+				"protocolVersion": 1,
+				"agentCapabilities": map[string]any{
+					"auth": map[string]any{"logout": map[string]any{}}, "loadSession": true,
+					"mcpCapabilities":     map[string]any{"http": true},
+					"promptCapabilities":  map[string]any{"image": true, "audio": true, "embeddedContext": true},
+					"sessionCapabilities": map[string]any{"resume": map[string]any{}, "close": map[string]any{}, "list": map[string]any{}, "additionalDirectories": map[string]any{}, "fork": map[string]any{}},
+				},
+				"agentInfo": map[string]any{"name": "Antigravity ACP Server", "version": "1.6.6"},
+				"authMethods": []map[string]any{
+					{"id": "oauth-personal", "name": "Continue with Google"},
+					{"id": "gemini-api-key", "name": "Gemini API key"},
+				},
+			}, nil
+		}
 		if !f.Copilot {
 			return map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{"loadSession": true}}, nil
 		}
@@ -146,7 +167,9 @@ func (f *V1Agent) handle(ctx context.Context, method string, raw json.RawMessage
 		}, nil
 
 	case "authenticate":
-		if p.MethodID != "copilot-login" {
+		if f.Google && p.MethodID == "oauth-personal" {
+			_ = os.WriteFile(f.Login, nil, 0o600)
+		} else if p.MethodID != "copilot-login" {
 			return nil, acp.NewInvalidParams("unknown method " + p.MethodID)
 		}
 		f.mu.Lock()
@@ -230,6 +253,9 @@ func (f *V1Agent) handle(ctx context.Context, method string, raw json.RawMessage
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.Google && !f.loggedIn {
+			return nil, acp.NewRequestError(-32000, "Authentication required", nil)
+		}
 		sessions := []map[string]any{}
 		for id, s := range f.sessions {
 			sessions = append(sessions, map[string]any{"sessionId": id, "cwd": s.Cwd, "title": "contract"})
@@ -307,6 +333,12 @@ func (f *V1Agent) prompt(ctx context.Context, id string, s *v1FakeSession, promp
 		}
 		record(message(CancelText))
 		return map[string]any{"stopReason": "cancelled", "usage": usage}, nil
+
+	case V1ModePrompt:
+		if f.mode != "plan" {
+			return nil, acp.NewInvalidParams("the mode is " + f.mode)
+		}
+		return map[string]any{"stopReason": "end_turn"}, nil
 
 	case V1ExitPrompt:
 		os.Exit(1)

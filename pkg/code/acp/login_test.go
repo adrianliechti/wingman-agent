@@ -15,6 +15,7 @@ import (
 // asks it for.
 type loginAgent struct {
 	*adapterProtocolAgent
+	failure  error
 	loggedIn bool // the user ran `copilot login`
 	taken    bool // the agent read that login
 	methods  []string
@@ -42,6 +43,9 @@ func (a *loginAgent) Login(_ context.Context, req acp.LoginRequest) (acp.LoginRe
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.methods = append(a.methods, string(req.MethodId))
+	if a.failure != nil {
+		return acp.LoginResponse{}, a.failure
+	}
 	if !a.loggedIn {
 		return acp.LoginResponse{}, acp.NewAuthRequired(nil)
 	}
@@ -132,5 +136,12 @@ func TestMissingLogin(t *testing.T) {
 		if methods, err := a.MissingLogin(t.Context()); err != nil || len(methods) != want {
 			t.Errorf("state %q: %v, %v", state, methods, err)
 		}
+	}
+}
+
+func TestAFailedLoginSaysWhy(t *testing.T) {
+	a := newAdapterForTest(t, &loginAgent{adapterProtocolAgent: &adapterProtocolAgent{}, failure: errors.New("the login was declined")})
+	if err := a.Login(t.Context(), "copilot-login"); err == nil || err.Error() != "the login was declined" {
+		t.Fatalf("login = %v", err)
 	}
 }

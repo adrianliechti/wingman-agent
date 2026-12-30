@@ -56,7 +56,7 @@ func acpCommand() *cli.Command {
 				ValidateArgs: cli.ExactArgs(0),
 				Action:       runACP,
 			},
-			acpTarget("antigravity", runACPAgy),
+			acpTarget("agy", runACPAgy),
 			acpTarget("claude", runACPClaude, model, effort),
 			acpTarget("codex", runACPCodex, model, effort),
 			acpTarget("pi", runACPPi),

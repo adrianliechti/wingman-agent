@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/agy"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/codex"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/copilot"
@@ -18,6 +19,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	host "github.com/adrianliechti/wingman-agent/pkg/code/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/external"
+	agycli "github.com/adrianliechti/wingman-agent/pkg/external/agy"
 	claudecli "github.com/adrianliechti/wingman-agent/pkg/external/claude"
 	codexcli "github.com/adrianliechti/wingman-agent/pkg/external/codex"
 	picli "github.com/adrianliechti/wingman-agent/pkg/external/pi"
@@ -139,8 +141,14 @@ func detected() []Registration {
 		}))
 	}
 
+	if path, err := exec.LookPath(agycli.BinPath()); err == nil {
+		out = append(out, inProcess("agy", "Antigravity", func(_ context.Context, ws *code.Workspace) (inProcessAgent, error) {
+			return agy.New(agy.Options{Path: path, Dir: ws.RootPath, Env: os.Environ()}), nil
+		}))
+	}
+
 	if path, err := exec.LookPath(external.LookupPath("copilot", "copilot")); err == nil {
-		out = append(out, inProcess("copilot", "copilot", func(_ context.Context, ws *code.Workspace) (inProcessAgent, error) {
+		out = append(out, inProcess("copilot", "Copilot", func(_ context.Context, ws *code.Workspace) (inProcessAgent, error) {
 			return copilot.New(copilot.Options{Path: path, Dir: ws.RootPath, Env: os.Environ()}), nil
 		}))
 	}

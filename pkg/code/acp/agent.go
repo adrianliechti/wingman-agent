@@ -805,6 +805,9 @@ func (a *Agent) Login(ctx context.Context, methodID string) error {
 		return fmt.Errorf("unknown login method %q", methodID)
 	}
 	_, err := a.conn.Login(ctx, acp.LoginRequest{MethodId: acp.AuthMethodId(methodID)})
+	if failed, ok := errors.AsType[*acp.RequestError](err); ok && failed.Code == acp.CodeAuthRequired {
+		return errors.New(failed.Message)
+	}
 	return err
 }
 

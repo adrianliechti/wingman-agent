@@ -28,10 +28,9 @@ type Options struct {
 
 	Stderr io.Writer
 
-	// Offer is the answer to initialize for an agent whose own leaves out what
-	// it can do. The agent then starts only with the first request that needs
-	// it. Without an Offer, the agent's own answer decides.
-	Offer *acp.InitializeResponse
+	// AssumeCapabilities takes an agent that does not say what it can do with
+	// sessions, as older versions of Antigravity, to be able to do everything.
+	AssumeCapabilities bool
 }
 
 type Agent struct {
@@ -93,10 +92,6 @@ func (a *Agent) Close() error {
 }
 
 func (a *Agent) Initialize(ctx context.Context, _ acp.InitializeRequest) (acp.InitializeResponse, error) {
-	if a.opts.Offer != nil {
-		offer := *a.opts.Offer
-		return offer, nil
-	}
 	p, err := a.process(ctx)
 	if err != nil {
 		return acp.InitializeResponse{}, err
@@ -105,8 +100,27 @@ func (a *Agent) Initialize(ctx context.Context, _ acp.InitializeRequest) (acp.In
 }
 
 func (a *Agent) Login(ctx context.Context, params acp.LoginRequest) (acp.LoginResponse, error) {
-	_, err := call[json.RawMessage](ctx, a, "authenticate", map[string]any{"methodId": params.MethodId})
+	p, err := a.process(ctx)
+	if err != nil {
+		return acp.LoginResponse{}, err
+	}
+	_, err = acp.SendRequest[json.RawMessage](p.conn, ctx, "authenticate", map[string]any{"methodId": params.MethodId})
 	return acp.LoginResponse{}, err
+}
+
+// AuthStatus reads the login from how the agent answered a request that needs
+// one, as v1 has no request for it. label names the account.
+func AuthStatus(err error, label string) acp.AuthStatusResponse {
+	if err == nil {
+		return acp.AuthStatusResponse{
+			State:    acp.AuthStateAuthenticated,
+			Accounts: []acp.AuthAccount{{Label: label, Active: new(true)}},
+		}
+	}
+	if refused, ok := errors.AsType[*acp.RequestError](err); ok && refused.Code == acp.CodeAuthRequired {
+		return acp.AuthStatusResponse{State: acp.AuthStateUnauthenticated}
+	}
+	return acp.AuthStatusResponse{State: acp.AuthStateUnknown}
 }
 
 func (a *Agent) Logout(ctx context.Context, _ acp.LogoutRequest) (acp.LogoutResponse, error) {
@@ -134,12 +148,7 @@ func (a *Agent) setup(p *process, id acp.SessionId, cwd string, directories []st
 	if err != nil {
 		return setupParams{}, err
 	}
-	offer := a.opts.Offer
-	if offer == nil {
-		own := p.init.offer(a.opts.Name)
-		offer = &own
-	}
-	if err := acp.ValidateMCPServers(servers, *offer.Capabilities.Session.Mcp); err != nil {
+	if err := acp.ValidateMCPServers(servers, *p.init.offer(a.opts.Name).Capabilities.Session.Mcp); err != nil {
 		return setupParams{}, err
 	}
 	return setupParams{SessionID: id, Cwd: cwd, AdditionalDirectories: directories, McpServers: mcpServers(servers)}, nil
@@ -200,12 +209,12 @@ func (a *Agent) reopen(ctx context.Context, p *process, setup setupParams, repla
 	next := &session{proc: p, setup: setup}
 	if replay {
 		next.replay = ctx
-	} else if a.opts.Offer != nil || p.init.Capabilities.Session.Resume != nil {
+	} else if p.init.Capabilities.Session.Resume != nil {
 		method = "session/resume"
 	} else {
 		next.reopening = true
 	}
-	if method == "session/load" && a.opts.Offer == nil && !p.init.Capabilities.LoadSession {
+	if method == "session/load" && !p.init.Capabilities.LoadSession {
 		return nil, acp.NewMethodNotFound(acp.MethodSessionResume)
 	}
 	a.mu.Lock()
@@ -227,10 +236,14 @@ func (a *Agent) reopen(ctx context.Context, p *process, setup setupParams, repla
 }
 
 // open returns the process that has the session open. It opens the session
-// again after the agent had to be started again.
+// again, with the settings it had, after the agent had to be started again.
 func (a *Agent) open(ctx context.Context, id acp.SessionId) (*process, error) {
 	a.mu.Lock()
 	s := a.sessions[id]
+	var before []acp.SessionConfigOption
+	if s != nil {
+		before = s.config
+	}
 	a.mu.Unlock()
 	if s == nil {
 		return nil, acp.SessionNotFound(id)
@@ -239,8 +252,33 @@ func (a *Agent) open(ctx context.Context, id acp.SessionId) (*process, error) {
 	if err != nil || s.proc == p {
 		return p, err
 	}
-	_, err = a.reopen(ctx, p, s.setup, false)
-	return p, err
+	config, err := a.reopen(ctx, p, s.setup, false)
+	if err != nil {
+		return nil, err
+	}
+	// The client learns of settings that cannot be restored.
+	if err := acp.NotifyConfig(ctx, a.conn, id, before, config); err != nil {
+		return nil, err
+	}
+	return p, a.restore(ctx, id, before, config)
+}
+
+func (a *Agent) restore(ctx context.Context, id acp.SessionId, before, now []acp.SessionConfigOption) error {
+	for _, old := range before {
+		if old.Select == nil || !slices.ContainsFunc(now, func(o acp.SessionConfigOption) bool {
+			return o.Select != nil && o.Select.ConfigId == old.Select.ConfigId && o.Select.CurrentValue != old.Select.CurrentValue
+		}) {
+			continue
+		}
+		resp, err := a.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+			SessionId: id, ConfigId: old.Select.ConfigId, Value: old.Select.CurrentValue,
+		}})
+		if err != nil {
+			return fmt.Errorf("restore %s after the agent exited: %w", old.Select.Name, err)
+		}
+		now = resp.ConfigOptions
+	}
+	return nil
 }
 
 func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) (acp.ForkSessionResponse, error) {
@@ -285,7 +323,7 @@ func (a *Agent) CloseSession(ctx context.Context, params acp.CloseSessionRequest
 	s := a.sessions[params.SessionId]
 	delete(a.sessions, params.SessionId)
 	a.mu.Unlock()
-	if s == nil || a.opts.Offer == nil && s.proc.init.Capabilities.Session.Close == nil {
+	if s == nil || s.proc.init.Capabilities.Session.Close == nil {
 		return acp.CloseSessionResponse{}, nil
 	}
 	select {
@@ -305,7 +343,7 @@ func (a *Agent) ListSessions(ctx context.Context, params acp.ListSessionsRequest
 	if err != nil {
 		return acp.ListSessionsResponse{}, err
 	}
-	if a.opts.Offer == nil && p.init.Capabilities.Session.List == nil {
+	if p.init.Capabilities.Session.List == nil {
 		return acp.ListSessionsResponse{Sessions: []acp.SessionInfo{}}, nil
 	}
 	resp, err := acp.SendRequest[acp.ListSessionsResponse](p.conn, ctx, "session/list", params)
@@ -388,15 +426,6 @@ func (a *Agent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.TurnR
 	return acp.TurnResult{StopReason: resp.StopReason, Usage: usage(resp.Usage)}, nil
 }
 
-func call[T any](ctx context.Context, a *Agent, method string, params any) (T, error) {
-	p, err := a.process(ctx)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	return acp.SendRequest[T](p.conn, ctx, method, params)
-}
-
 // process starts the agent again after it exited; its sessions stay on disk.
 func (a *Agent) process(ctx context.Context) (*process, error) {
 	a.startMu.Lock()
@@ -441,6 +470,9 @@ func (a *Agent) process(ctx context.Context) (*process, error) {
 	if err != nil {
 		p.stop()
 		return nil, fmt.Errorf("initialize %s: %w", a.opts.Name, err)
+	}
+	if a.opts.AssumeCapabilities {
+		p.init.assumeCapabilities()
 	}
 	a.proc = p
 	return p, nil

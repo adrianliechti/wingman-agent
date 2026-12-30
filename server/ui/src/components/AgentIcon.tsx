@@ -2,6 +2,7 @@ import { Bot, Pi } from "lucide-react";
 import { ModelProviderIcon } from "./ModelProviderIcon";
 
 const agentProviders: Record<string, string> = {
+	agy: "google",
 	claude: "anthropic",
 	codex: "openai",
 	copilot: "github",

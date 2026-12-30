@@ -109,6 +109,17 @@ func (m v1AuthMethod) inTerminal() bool {
 	return m.Type == "terminal" || m.Meta["terminal-auth"] != nil
 }
 
+func (r *initializeResult) assumeCapabilities() {
+	c, yes := &r.Capabilities, &struct{}{}
+	if s := c.Session; s.List != nil || s.Resume != nil || s.Close != nil || s.Fork != nil {
+		return
+	}
+	c.LoadSession, c.Mcp.Http = true, true
+	c.Prompt.Image, c.Prompt.Audio, c.Prompt.EmbeddedContext = true, true, true
+	s := &c.Session
+	s.List, s.Resume, s.Close, s.Fork, s.AdditionalDirectories = yes, yes, yes, yes, yes
+}
+
 // offer is the answer to initialize in v2.
 func (r initializeResult) offer(name string) acp.InitializeResponse {
 	capability := func(ok bool) *acp.Capability {

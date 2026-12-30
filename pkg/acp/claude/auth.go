@@ -2,7 +2,6 @@ package claude
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/process"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/login"
 )
 
 const (
@@ -89,21 +89,10 @@ func (a *Agent) Logout(ctx context.Context, _ acp.LogoutRequest) (acp.LogoutResp
 }
 
 func (a *Agent) runAuth(ctx context.Context, args ...string) error {
-	output, err := a.authCommand(ctx, args...).CombinedOutput()
-	if err == nil {
-		return nil
+	if err := login.Run(ctx, a.authCommand(ctx, args...)); err != nil {
+		return fmt.Errorf("claude auth %s: %w", args[0], err)
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	// Leave out the lines with the login page: its URL belongs to one attempt.
-	detail := ""
-	for line := range strings.Lines(string(output)) {
-		if line = strings.TrimSpace(line); line != "" && !strings.Contains(line, "://") {
-			detail = line
-		}
-	}
-	return fmt.Errorf("claude auth %s: %s", args[0], cmp.Or(detail, err.Error()))
+	return nil
 }
 
 // authChanged forgets what the CLI offered under the previous account.
