@@ -1,6 +1,6 @@
 // Package copilot bridges GitHub Copilot's ACP v1 server, `copilot --acp`, to
-// ACP v2, and adds a login: the server itself only takes up one made with
-// `copilot login`.
+// ACP v2, and adds a login: the server itself only reads one made with
+// `copilot login` when it starts.
 package copilot
 
 import (
@@ -66,7 +66,7 @@ func (a *Agent) Initialize(ctx context.Context, params acp.InitializeRequest) (a
 }
 
 // Login has the CLI open its own login page, waits until the user is done, and
-// has the server take the login up.
+// starts the server again with the login.
 func (a *Agent) Login(ctx context.Context, params acp.LoginRequest) (acp.LoginResponse, error) {
 	if params.MethodId != loginMethod {
 		return acp.LoginResponse{}, acp.NewInvalidParams("unknown login method")
@@ -86,11 +86,13 @@ func (a *Agent) Login(ctx context.Context, params acp.LoginRequest) (acp.LoginRe
 	if err := login.Run(ctx, cmd); err != nil {
 		return acp.LoginResponse{}, fmt.Errorf("copilot login: %w", err)
 	}
+	// A running server does not notice the login.
+	a.Restart()
 	return a.Agent.Login(ctx, params)
 }
 
-// AuthStatus has the server take up the user's login, which it refuses when
-// there is none. That opens nothing.
+// AuthStatus asks the server to authenticate, which it refuses when it has no
+// login. That opens nothing.
 func (a *Agent) AuthStatus(ctx context.Context, _ acp.AuthStatusRequest) (acp.AuthStatusResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

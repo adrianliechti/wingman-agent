@@ -35,8 +35,8 @@ type V1Agent struct {
 	Google bool
 	// Modes has it offer session modes in place of config options.
 	Modes bool
-	// Login names the file of the user's login, which it takes up when it
-	// starts and with authenticate. It needs none without a name.
+	// Login names the file of the user's login. As the real agents, it reads
+	// that only when it starts. It needs none without a name.
 	Login string
 	// Dir keeps its sessions, for the next process to load.
 	Dir string
@@ -173,7 +173,9 @@ func (f *V1Agent) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, acp.NewInvalidParams("unknown method " + p.MethodID)
 		}
 		f.mu.Lock()
-		f.loggedIn = f.hasLogin()
+		if f.Google {
+			f.loggedIn = f.hasLogin()
+		}
 		loggedIn := f.loggedIn
 		f.mu.Unlock()
 		if !loggedIn {

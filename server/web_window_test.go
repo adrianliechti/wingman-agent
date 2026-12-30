@@ -48,6 +48,22 @@ func windowOpen(t *testing.T, s *Server, project string) windowResponse {
 	return window
 }
 
+// windowEvent returns the first message with an event of this type that waits in
+// the outbox, or nil. It passes over others: models and MCP servers load in the
+// background and announce themselves at any time.
+func windowEvent(outbox <-chan []byte, event string) []byte {
+	for {
+		select {
+		case data := <-outbox:
+			if strings.Contains(string(data), `"type":"`+event+`"`) {
+				return data
+			}
+		default:
+			return nil
+		}
+	}
+}
+
 func TestServerShowsOtherProjectsInWindowsOfOneHost(t *testing.T) {
 	testenv.WingmanHome(t)
 	protocolTestGateway(t)
@@ -92,36 +108,34 @@ func TestServerShowsOtherProjectsInWindowsOfOneHost(t *testing.T) {
 	if recorder := windowRequest(t, s, http.MethodGet, "/api/settings", start.InstanceID, ""); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != choice {
 		t.Fatalf("the start window saw %d %s", recorder.Code, recorder.Body.String())
 	}
-	select {
-	case data := <-observer.writer.outbox:
-		var frame struct {
-			Params struct {
-				Workspace string `json:"workspace"`
-				Event     Frame  `json:"event"`
-			} `json:"params"`
-		}
-		if json.Unmarshal(data, &frame) != nil || frame.Params.Workspace != "" || frame.Params.Event.Type != EvtSettingsChanged {
-			t.Fatalf("expected an event for all windows: %s", data)
-		}
-	default:
+	data := windowEvent(observer.writer.outbox, EvtSettingsChanged)
+	if data == nil {
 		t.Fatal("the other project did not announce its settings change")
+	}
+	var frame struct {
+		Params struct {
+			Workspace string `json:"workspace"`
+			Event     Frame  `json:"event"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(data, &frame) != nil || frame.Params.Workspace != "" || frame.Params.Event.Type != EvtSettingsChanged {
+		t.Fatalf("expected an event for all windows: %s", data)
 	}
 
 	// Its project's events name the workspace, so that windows find their own.
 	s.windowOf(window.InstanceID).Project.workspaceChanged(Frame{Type: EvtFilesChanged})
-	select {
-	case data := <-observer.writer.outbox:
-		var frame struct {
-			Method string `json:"method"`
-			Params struct {
-				Workspace string `json:"workspace"`
-			} `json:"params"`
-		}
-		if json.Unmarshal(data, &frame) != nil || frame.Method != "x-wingman/workspaceChanged" || frame.Params.Workspace != window.WorkspaceID {
-			t.Fatalf("workspace event: %s", data)
-		}
-	default:
+	data = windowEvent(observer.writer.outbox, EvtFilesChanged)
+	if data == nil {
 		t.Fatal("a window's project announced no file change")
+	}
+	var changed struct {
+		Method string `json:"method"`
+		Params struct {
+			Workspace string `json:"workspace"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(data, &changed) != nil || changed.Method != "x-wingman/workspaceChanged" || changed.Params.Workspace != window.WorkspaceID {
+		t.Fatalf("workspace event: %s", data)
 	}
 
 	// A project that closes takes its window along; naming it opens a new one.

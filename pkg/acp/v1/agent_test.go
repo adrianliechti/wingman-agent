@@ -187,7 +187,7 @@ func TestSessionModesAreAConfigOption(t *testing.T) {
 	}
 }
 
-// The agent reads a login only when it starts or is asked to.
+// The agent reads a login only when it starts.
 func TestALoginMadeInATerminalIsTakenUp(t *testing.T) {
 	login := filepath.Join(t.TempDir(), "login")
 	ctx, _, conn, _ := connect(t, newCopilot(t, "V1_LOGIN="+login))
@@ -205,4 +205,42 @@ func TestALoginMadeInATerminalIsTakenUp(t *testing.T) {
 	if _, err := conn.NewSession(ctx, request); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A refused session must not end the turn of another one.
+func TestARunningTurnKeepsTheAgentFromStartingAgain(t *testing.T) {
+	agent := newCopilot(t).(*Agent)
+	ctx, c, conn, _ := connect(t, agent)
+	session, err := conn.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Prompt(turn, prompt(acptest.CancelPrompt, session.SessionId), nil)
+		done <- err
+	}()
+	running := func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return strings.Contains(c.messages.String(), acptest.CancelText)
+	}
+	for !running() {
+		if ctx.Err() != nil {
+			t.Fatal(ctx.Err())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	before, err := agent.process(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.Restart()
+	if after, err := agent.process(ctx); err != nil || after != before {
+		t.Fatalf("the agent started again during a turn: %v", err)
+	}
+	cancel()
+	<-done
 }

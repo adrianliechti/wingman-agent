@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	subprocess "github.com/adrianliechti/wingman-agent/internal/process"
@@ -64,6 +65,7 @@ type process struct {
 	stdin io.Closer
 	conn  *acp.Connection
 	init  initializeResult
+	turns atomic.Int32
 }
 
 var (
@@ -154,22 +156,48 @@ func (a *Agent) setup(p *process, id acp.SessionId, cwd string, directories []st
 	return setupParams{SessionID: id, Cwd: cwd, AdditionalDirectories: directories, McpServers: mcpServers(servers)}, nil
 }
 
-// setup sends a request that opens a session. An agent that wants a login is
-// asked to take up one the user made in a terminal since it started, and the
-// request runs once more.
-func (p *process) setup(ctx context.Context, method string, params setupParams) (v1Session, error) {
+// openSession sends a request that opens a session and returns the process that
+// has it. An agent that wants a login may have read it only when it started, as
+// Copilot does: where the user makes the login in a terminal, the agent is
+// started again and the request runs once more.
+func (a *Agent) openSession(ctx context.Context, p *process, method string, params setupParams) (v1Session, *process, error) {
 	resp, err := acp.SendRequest[v1Session](p.conn, ctx, method, params)
-	if refused, ok := errors.AsType[*acp.RequestError](err); !ok || refused.Code != acp.CodeAuthRequired {
-		return resp, err
+	refused, ok := errors.AsType[*acp.RequestError](err)
+	if !ok || refused.Code != acp.CodeAuthRequired || !slices.ContainsFunc(p.init.AuthMethods, v1AuthMethod.inTerminal) || !a.stopIdle(p) {
+		return resp, p, err
 	}
-	for _, login := range p.init.AuthMethods {
-		if login.inTerminal() {
-			if _, loginErr := acp.SendRequest[json.RawMessage](p.conn, ctx, "authenticate", map[string]any{"methodId": login.ID}); loginErr == nil {
-				return acp.SendRequest[v1Session](p.conn, ctx, method, params)
-			}
-		}
+	next, err := a.process(ctx)
+	if err != nil {
+		return resp, p, err
 	}
-	return resp, err
+	resp, err = acp.SendRequest[v1Session](next.conn, ctx, method, params)
+	return resp, next, err
+}
+
+// Restart has the next request start the agent again, unless a turn runs.
+func (a *Agent) Restart() {
+	a.startMu.Lock()
+	p := a.proc
+	a.startMu.Unlock()
+	if p != nil {
+		a.stopIdle(p)
+	}
+}
+
+// stopIdle stops p unless it runs a turn, and reports whether it did or another
+// request had stopped it already.
+func (a *Agent) stopIdle(p *process) bool {
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+	if a.proc != p {
+		return true
+	}
+	if p.turns.Load() > 0 {
+		return false
+	}
+	a.proc = nil
+	p.stop()
+	return true
 }
 
 func (a *Agent) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
@@ -181,7 +209,7 @@ func (a *Agent) NewSession(ctx context.Context, params acp.NewSessionRequest) (a
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
-	resp, err := p.setup(ctx, "session/new", setup)
+	resp, p, err := a.openSession(ctx, p, "session/new", setup)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -221,7 +249,7 @@ func (a *Agent) reopen(ctx context.Context, p *process, setup setupParams, repla
 	previous := a.sessions[setup.SessionID]
 	a.sessions[setup.SessionID] = next
 	a.mu.Unlock()
-	resp, err := p.setup(ctx, method, setup)
+	resp, p, err := a.openSession(ctx, p, method, setup)
 	if err != nil {
 		a.mu.Lock()
 		if previous != nil {
@@ -293,7 +321,7 @@ func (a *Agent) ForkSession(ctx context.Context, params acp.ForkSessionRequest) 
 	if err != nil {
 		return acp.ForkSessionResponse{}, err
 	}
-	resp, err := p.setup(ctx, "session/fork", setup)
+	resp, p, err := a.openSession(ctx, p, "session/fork", setup)
 	if err != nil {
 		return acp.ForkSessionResponse{}, err
 	}
@@ -408,6 +436,8 @@ func (a *Agent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.TurnR
 	if err != nil {
 		return acp.TurnResult{}, err
 	}
+	p.turns.Add(1)
+	defer p.turns.Add(-1)
 	stop := context.AfterFunc(ctx, func() {
 		_ = p.conn.SendNotification(context.Background(), "session/cancel", map[string]any{"sessionId": params.SessionId})
 	})
