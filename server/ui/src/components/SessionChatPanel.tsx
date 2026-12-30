@@ -21,6 +21,8 @@ export function SessionChatPanel({
 	| "prompts"
 	| "activity"
 	| "incomplete"
+	| "agent"
+	| "login"
 	| "onCancel"
 	| "onCompact"
 	| "onRemoveQueued"
@@ -97,6 +99,8 @@ export function SessionChatPanel({
 					void act((client) => client.respond(session, promptId, reply));
 				}}
 				entries={view?.entries ?? EMPTY}
+				agent={view?.status === "ready" ? view.provider : undefined}
+				login={view?.login}
 				phase={view?.phase ?? "idle"}
 				activity={view?.activity}
 				pendingInputs={view?.pendingInputs ?? EMPTY}

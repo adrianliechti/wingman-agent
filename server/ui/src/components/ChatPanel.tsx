@@ -27,7 +27,7 @@ import {
 	useCallback,
 } from "react";
 import { ComposerDraft } from "../state/composerDraft.ts";
-import { isDraft } from "../state/sessionStore.ts";
+import { isDraft, type LoginMethod } from "../state/sessionStore.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
 import { useSessionSettings } from "../state/workspaceContext.ts";
 import { useToast } from "./ui/Feedback.tsx";
@@ -75,6 +75,7 @@ import { ModelPicker } from "./ModelPicker";
 import { ComposerFolderPicker } from "./ComposerFolderPicker";
 import { CommandPicker } from "./CommandPicker";
 import { TurnQueue } from "./TurnQueue";
+import { AgentLogin } from "./chat/AgentLogin";
 import { IncompleteTurnNotice } from "./chat/IncompleteTurnNotice";
 
 export interface ChatPanelProps {
@@ -113,6 +114,9 @@ export interface ChatPanelProps {
 	loading?: boolean;
 	loadError?: string | null;
 	error?: string | null;
+	/** The running agent, once the session is ready. */
+	agent?: string;
+	login?: LoginMethod[];
 	incomplete?: boolean;
 	onDismissError?: () => void;
 	prompts?: PendingPrompt[];
@@ -205,6 +209,8 @@ export function ChatPanel({
 	loading,
 	loadError,
 	error,
+	agent,
+	login,
 	incomplete,
 	onDismissError,
 	prompts = [],
@@ -238,7 +244,9 @@ export function ChatPanel({
 	const [caret, setCaret] = useState(input.length);
 	const [dismissedToken, setDismissedToken] = useState<string | null>(null);
 	const [showPicker, setShowPicker] = useState(false);
-	const inputError = sendError ?? error;
+	// The sign-in bar stands in for the error of a turn that needs one.
+	const needsLogin = !!agent && !!error && !!login;
+	const inputError = sendError ?? (needsLogin ? null : error);
 	const queueSettling =
 		pendingInputs.length > 0 &&
 		pendingInputs.every((item) => item.state === "sending");
@@ -834,6 +842,14 @@ export function ChatPanel({
 				accepts={attachable}
 				onDrop={(data) => void handleDrop(data)}
 			/>
+			{agent && (
+				<AgentLogin
+					key={agent}
+					agent={agent}
+					refused={needsLogin ? login : undefined}
+					onDismiss={onDismissError}
+				/>
+			)}
 			<div className={starting ? "hidden" : "relative min-h-0 flex-1"}>
 				<div
 					data-chat-history

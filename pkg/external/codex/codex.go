@@ -18,6 +18,8 @@ func BuildArgs(cfg *CodexConfig) []string {
 	args := []string{
 		"--config", "agents.enabled=true",
 		"--config", "features.multi_agent_v2=false",
+		// Codex otherwise retries a gateway that is down forever, and the turn never ends.
+		"--config", "features.unbounded_connection_retries=false",
 
 		"--config", "model_provider=\"wingman\"",
 		"--config", "model_providers.wingman.name=\"Wingman\"",

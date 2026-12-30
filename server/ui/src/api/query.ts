@@ -19,6 +19,7 @@ export const queryKeys = {
 			["server", "chat-commands", sessionId ?? "", inline] as const,
 	},
 	mcp: ["server", "mcp"] as const,
+	missingLogin: (agent: string) => ["server", "missing-login", agent] as const,
 	terminals: {
 		all: ["server", "terminals"] as const,
 		list: ["server", "terminals", "list"] as const,

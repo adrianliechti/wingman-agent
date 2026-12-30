@@ -19,6 +19,8 @@ func TestACPContract(t *testing.T) {
 	acptest.Run(t, newContractAgent)
 }
 
+func TestACPLoginContract(t *testing.T) { acptest.RunLogin(t, newContractAgent) }
+
 func newContractAgent(t *testing.T) acptest.Agent {
 	t.Helper()
 	testenv.UserHome(t)
@@ -78,6 +80,14 @@ func runClaudeContractHelper() {
 				if block.Type == "text" {
 					text.WriteString(block.Text)
 				}
+			}
+			if strings.Contains(text.String(), acptest.LoginPrompt) {
+				const refused = "Failed to authenticate. API Error: 401 OAuth access token is invalid."
+				writeClaudeContract(map[string]any{"type": "assistant", "error": "authentication_failed", "message": map[string]any{
+					"model": "<synthetic>", "content": []any{map[string]any{"type": "text", "text": refused}},
+				}})
+				writeClaudeContract(map[string]any{"type": "result", "subtype": "success", "is_error": true, "result": refused})
+				continue
 			}
 			writeClaudeDelta("")
 			if strings.Contains(text.String(), acptest.CancelPrompt) {

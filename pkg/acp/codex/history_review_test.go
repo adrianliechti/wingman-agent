@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ func TestReplayReadsCompleteHistoryOrReportsFailure(t *testing.T) {
 				_ = backendIO.Close()
 			})
 			var output strings.Builder
+			var released atomic.Bool
 			rpc := newRPCClient(appIO, appIO)
 			agent := newAgent(newCodexClient(rpc), "default", "")
 			agent.SetClientConnection(newFrameConn(&output))
@@ -73,6 +75,8 @@ func TestReplayReadsCompleteHistoryOrReportsFailure(t *testing.T) {
 						} else {
 							response.Result = json.RawMessage(`{"data":[{"id":"old","items":[{"id":"a","type":"agentMessage","text":"FIRST"},{"id":"b","type":"agentMessage","text":"SECOND"}]}],"nextCursor":null}`)
 						}
+					case "thread/unsubscribe":
+						released.Store(true)
 					default:
 						t.Errorf("unexpected history request: %s", request.Method)
 					}
@@ -85,7 +89,11 @@ func TestReplayReadsCompleteHistoryOrReportsFailure(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 			_, err := agent.ResumeSession(ctx, acp.ResumeSessionRequest{SessionId: "history", Cwd: contractCwd, McpServers: []acp.McpServer{}, ReplayFrom: replayFromStart()})
-			if mode == "read-error" || mode == "page-error" || mode == "repeated-cursor" {
+			failed := mode == "read-error" || mode == "page-error" || mode == "repeated-cursor"
+			if released.Load() != failed {
+				t.Fatalf("thread released = %v after resume error %v", released.Load(), err)
+			}
+			if failed {
 				if err == nil || ctx.Err() != nil {
 					t.Fatalf("incomplete history silently succeeded or looped: %v", err)
 				}

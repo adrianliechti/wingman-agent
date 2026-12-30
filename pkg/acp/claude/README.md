@@ -43,6 +43,11 @@ The CLI creates the fork's own history when you start working in it.
 
 ## Troubleshooting
 
+Clients can start a Claude subscription or Anthropic Console login through
+`auth/login`. Claude Code opens the page in the browser of the computer the
+bridge runs on, and keeps the credentials itself. Gateway launches offer no
+login. `auth/status` names the kind of account in use.
+
 If authentication fails, check the CLI's login and inherited provider environment
 variables. A stalled or terminated Claude process can require reconnecting the
 client. Cancelling a turn ends its unfinished tool calls. Background subagents

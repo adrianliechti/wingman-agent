@@ -31,6 +31,7 @@ type AgentConnection struct {
 	capabilities SessionCapabilities
 	authReady    <-chan struct{}
 	agentName    string
+	authMethods  []AuthMethod
 	initialized  bool
 	initializing bool
 	used         bool
@@ -318,6 +319,13 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 	case MethodSessionSetConfigOption:
 		return c.setConfig(ctx, raw)
 	case MethodAuthLogin:
+		p, err := decodeRequest[LoginRequest](raw)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(c.authMethods, func(m AuthMethod) bool { return m.ID() == p.MethodId }) {
+			return nil, NewInvalidParams(fmt.Sprintf("unknown login method %q", p.MethodId))
+		}
 		return callRequest(ctx, raw, c.agent.Login)
 	case MethodAuthLogout:
 		return callRequest(ctx, raw, c.agent.Logout)
@@ -406,6 +414,7 @@ func (c *AgentConnection) initialize(ctx context.Context, raw json.RawMessage) (
 	c.mu.Lock()
 	c.agentName = response.Info.Name
 	c.capabilities = session
+	c.authMethods = response.AuthMethods
 	c.authReady = nil
 	if caps.Auth != nil && caps.Auth.Status != nil {
 		c.authReady = ResponseSent(ctx)

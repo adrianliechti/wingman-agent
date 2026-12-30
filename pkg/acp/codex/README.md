@@ -45,6 +45,10 @@ Finishing or cancelling that turn closes its outstanding forms.
 
 ## Troubleshooting
 
+Clients can start a ChatGPT login through `auth/login` when the active provider
+uses it. The page opens in the browser of the computer the bridge runs on, and
+Codex keeps the credentials itself.
+
 Clients can check `auth/status` without refreshing credentials. An unknown
 status means the app-server could not confirm the active provider's state.
 If authentication fails, sign in through the CLI and check inherited API

@@ -124,6 +124,7 @@ type sessionController struct {
 	hostTurns    []hostTurn
 	steered      map[string]string // each steering input, and the turn input it joined
 	chat         *Chat
+	loginError   *code.LoginError // the last turn failure that asked for a login
 }
 
 // hostTurn keeps a turn whose input the agent's history does not show, a

@@ -133,6 +133,7 @@ func runACPClaude(ctx context.Context, cmd *cli.Command, backend acpBackend) err
 			return err
 		}
 		opts.Env = claudecli.BuildEnv(os.Environ(), cfg)
+		opts.ExternalAuth = true
 		opts.Args = claudecli.BuildArgs(cfg)
 	}
 

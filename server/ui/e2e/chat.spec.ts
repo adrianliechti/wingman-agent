@@ -1415,3 +1415,76 @@ test.describe("phone", () => {
 		).not.toBeChecked();
 	});
 });
+
+test("a turn refused for a login offers the agent's sign-ins", async ({
+	page,
+}) => {
+	const { fixture, channel } = await scrollingChat(page, 1);
+	fixture.send(channel, {
+		type: "chat/error",
+		turnId: "current",
+		duration: 1,
+		part: {
+			kind: "error",
+			error: {
+				errorType: "auth_required",
+				message: "Codex needs you to log in",
+				_meta: { "wingman.login": [{ id: "chatgpt", name: "ChatGPT" }] },
+			},
+		},
+	});
+	const requests: unknown[] = [];
+	let finish = () => {};
+	await page.route("**/api/workspace/agents/login", async (route) => {
+		requests.push(route.request().postDataJSON());
+		await new Promise<void>((resolve) => (finish = resolve));
+		await route.fulfill({ json: {} }).catch(() => {});
+	});
+	const signIn = page.getByRole("button", { name: "Sign in with ChatGPT" });
+	await expect(page.getByText("Codex needs you to log in")).toHaveCount(0);
+	await expect(signIn).toBeVisible();
+	if (process.env.E2E_SHOT)
+		await page.screenshot({ path: process.env.E2E_SHOT + ".failed.png" });
+	await signIn.click();
+	await expect(
+		page.getByText("Finish signing in in your browser"),
+	).toBeVisible();
+	await page.getByRole("button", { name: "Cancel", exact: true }).click();
+	await expect(signIn).toBeVisible();
+	finish();
+
+	await signIn.click();
+	await expect.poll(() => requests.length).toBe(2);
+	finish();
+	await expect(page.getByText(/Send your message again\.$/)).toBeVisible();
+	expect(requests[1]).toEqual({ agent: "wingman", method: "chatgpt" });
+	if (process.env.E2E_SHOT)
+		await page.screenshot({ path: process.env.E2E_SHOT });
+});
+
+test("a signed-out agent offers its sign-ins before a message", async ({
+	page,
+}) => {
+	let signedOut = false;
+	await page.route("**/api/workspace/agents/login*", async (route) => {
+		if (route.request().method() === "POST") signedOut = false;
+		await route.fulfill({
+			json: signedOut ? [{ id: "chatgpt", name: "ChatGPT" }] : [],
+		});
+	});
+	const { input } = await scrollingChat(page, 1, false);
+	const notice = page.getByText("You are signed out of");
+	await expect(notice).toHaveCount(0);
+
+	signedOut = true;
+	await page.reload();
+	await expect(notice).toBeVisible();
+	await expect(input).toBeEnabled();
+	if (process.env.E2E_SHOT)
+		await page.screenshot({ path: process.env.E2E_SHOT + ".notice.png" });
+	await page.getByRole("button", { name: "Dismiss sign-in" }).click();
+	await expect(notice).toHaveCount(0);
+	await page.reload();
+	await page.getByRole("button", { name: "Sign in with ChatGPT" }).click();
+	await expect(notice).toHaveCount(0);
+});

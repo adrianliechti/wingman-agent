@@ -200,6 +200,9 @@ func (a *Agent) CloseSession(ctx context.Context, params acp.CloseSessionRequest
 }
 
 func (a *Agent) ListSessions(ctx context.Context, params acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
+	if params.Cwd != nil && !filepath.IsAbs(*params.Cwd) {
+		return acp.ListSessionsResponse{}, acp.NewInvalidParams("cwd must be absolute")
+	}
 	resp, err := call[acp.ListSessionsResponse](ctx, a, "session/list", params)
 	// Antigravity 1.5.30 lists the sessions of every directory.
 	resp.Sessions = slices.DeleteFunc(nonNil(resp.Sessions), func(s acp.SessionInfo) bool {

@@ -18,7 +18,7 @@ func (a *Agent) fetchModels(ctx context.Context) ([]ModelEntry, []acp.AvailableC
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	args := append(slices.Clone(a.args),
+	args := append(withoutHooks(a.args),
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
 		"--verbose", "--no-session-persistence", "--strict-mcp-config",
@@ -88,6 +88,23 @@ func (a *Agent) fetchModels(ctx context.Context) ([]ModelEntry, []acp.AvailableC
 		return nil, nil, fmt.Errorf("read claude init: %w", err)
 	}
 	return nil, nil, fmt.Errorf("claude closed without an initialize response")
+}
+
+// withoutHooks keeps the user's session hooks from running in a process that
+// only reads the catalog. The CLI uses one --settings value, so change that.
+func withoutHooks(args []string) []string {
+	args = slices.Clone(args)
+	i := slices.Index(args, "--settings") + 1
+	if i == 0 {
+		return append(args, "--settings", `{"disableAllHooks":true}`)
+	}
+	var settings map[string]any
+	if i < len(args) && json.Unmarshal([]byte(args[i]), &settings) == nil && settings != nil {
+		settings["disableAllHooks"] = true
+		b, _ := json.Marshal(settings)
+		args[i] = string(b)
+	}
+	return args
 }
 
 // The CLI's picker can omit gateway IDs with a provider prefix even when

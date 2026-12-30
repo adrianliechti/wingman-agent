@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sync"
 
@@ -30,6 +31,10 @@ type Options struct {
 	Path string
 	Args []string
 
+	// ExternalAuth says that Env carries the credentials, so that the CLI's
+	// own login does not apply.
+	ExternalAuth bool
+
 	Stderr io.Writer
 }
 
@@ -47,7 +52,9 @@ type Agent struct {
 	path          string
 	args          []string
 	stderr        io.Writer
+	externalAuth  bool
 
+	loginMu      sync.Mutex
 	titleMu      sync.Mutex
 	modelsMu     sync.Mutex
 	modelsLoaded bool
@@ -56,9 +63,10 @@ type Agent struct {
 }
 
 var (
-	_ acp.Agent          = (*Agent)(nil)
-	_ acp.SessionDeleter = (*Agent)(nil)
-	_ acp.SessionForker  = (*Agent)(nil)
+	_ acp.Agent              = (*Agent)(nil)
+	_ acp.AuthStatusProvider = (*Agent)(nil)
+	_ acp.SessionDeleter     = (*Agent)(nil)
+	_ acp.SessionForker      = (*Agent)(nil)
 )
 
 func New(opts Options) *Agent {
@@ -87,6 +95,7 @@ func New(opts Options) *Agent {
 		path:          path,
 		args:          slices.Clone(args),
 		stderr:        stderr,
+		externalAuth:  opts.ExternalAuth,
 	}
 }
 
@@ -179,7 +188,9 @@ func (a *Agent) Initialize(_ context.Context, params acp.InitializeRequest) (acp
 			Title:   &title,
 			Version: "0.1.0",
 		},
+		AuthMethods: a.authMethods(),
 		Capabilities: &acp.AgentCapabilities{
+			Auth: &acp.AgentAuthCapabilities{Status: &acp.Capability{}},
 			Session: &acp.SessionCapabilities{
 				Prompt: &acp.PromptCapabilities{
 					Image:           &acp.Capability{},
@@ -194,14 +205,6 @@ func (a *Agent) Initialize(_ context.Context, params acp.InitializeRequest) (acp
 			},
 		},
 	}, nil
-}
-
-func (a *Agent) Login(context.Context, acp.LoginRequest) (acp.LoginResponse, error) {
-	return acp.LoginResponse{}, nil
-}
-
-func (a *Agent) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
-	return acp.LogoutResponse{}, nil
 }
 
 func (a *Agent) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
@@ -223,10 +226,34 @@ func (a *Agent) NewSession(ctx context.Context, params acp.NewSessionRequest) (a
 	return acp.NewSessionResponse{SessionId: id, ConfigOptions: options, AvailableCommands: commands}, nil
 }
 
+var clearCommand = regexp.MustCompile(`^/(clear|reset|new)(\s|$)`)
+
+// typedClear returns the name typed for the CLI's /clear. The CLI goes on in
+// a new transcript then, while the session ID still names the old one, so the
+// cleared conversation would be back after a restart. A user's own command of
+// that name, which is in the list, runs instead of the CLI's.
+func (a *Agent) typedClear(prompt []acp.ContentBlock) string {
+	if len(prompt) == 0 || prompt[len(prompt)-1].Text == nil {
+		return ""
+	}
+	match := clearCommand.FindStringSubmatch(prompt[len(prompt)-1].Text.Text)
+	if match == nil {
+		return ""
+	}
+	_, commands := a.catalog()
+	if slices.ContainsFunc(commands, func(c acp.AvailableCommand) bool { return c.Name == match[1] }) {
+		return ""
+	}
+	return match[1]
+}
+
 func (a *Agent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.TurnResult, error) {
 	s := a.lookup(params.SessionId)
 	if s == nil {
 		return acp.TurnResult{}, acp.SessionNotFound(params.SessionId)
+	}
+	if name := a.typedClear(params.Prompt); name != "" {
+		return acp.TurnResult{}, acp.NewRequestError(acp.CodeInvalidRequest, "/"+name+" would start a new conversation that this session cannot follow. Start a new session to clear the context.", nil)
 	}
 	if err := s.promptMu.Lock(ctx); err != nil {
 		return acp.TurnResult{StopReason: acp.StopReasonCancelled}, nil

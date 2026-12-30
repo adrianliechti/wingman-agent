@@ -113,6 +113,12 @@ func (s *session) inheritConfig(from *session) {
 	}
 }
 
+func (s *session) currentMode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mode
+}
+
 func (s *session) currentPrePlanMode() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -561,7 +567,8 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 		askForm:     p.session.agent.supportsFormElicitation(),
 		applyMode:   func(modeID string) { p.applyMode(ctx, conn, sid, modeID) },
 		allowBypass: allowBypass,
-		prePlanMode: p.session.currentPrePlanMode}
+		prePlanMode: p.session.currentPrePlanMode,
+		currentMode: p.session.currentMode}
 
 	scanner := newCLIScanner(r)
 	for scanner.Scan() {
@@ -600,7 +607,7 @@ func (p *claudeProc) read(ctx context.Context, conn acp.ClientConnection, sid ac
 				if isSyntheticLoginMessage(message) {
 					if p.finishTurn() {
 						select {
-						case p.results <- turnResult{err: acp.NewAuthRequired(nil)}:
+						case p.results <- turnResult{err: acp.NewAuthRequired(message.Content[0].Text)}:
 						default:
 						}
 					}
@@ -1117,7 +1124,7 @@ func resultToTurn(line []byte) turnResult {
 
 func resultOutcome(r cliResult) turnResult {
 	if r.IsError && requiresLogin(r.Result) {
-		return turnResult{err: acp.NewAuthRequired(nil)}
+		return turnResult{err: acp.NewAuthRequired(r.Result)}
 	}
 	switch r.Subtype {
 	case "success", "error_during_execution":
@@ -1328,7 +1335,14 @@ func formatResourceLink(name, uri string) string {
 	return uri
 }
 
-func requiresLogin(text string) bool { return strings.Contains(strings.ToLower(text), "run /login") }
+// requiresLogin tells a missing, expired or revoked login by the CLI's text
+// for it. A 403 without a revoked token comes from a firewall or an access
+// rule, and an invalid API key from the environment: a login changes neither.
+func requiresLogin(text string) bool {
+	text = strings.ToLower(text)
+	return strings.Contains(text, "run /login") || strings.HasPrefix(text, "failed to authenticate") &&
+		(strings.Contains(text, "api error: 401") || strings.Contains(text, "log in again"))
+}
 
 // A caller can supply --settings as a filename. Do not replace that file.
 func canConfigureFastMode(args []string) bool {

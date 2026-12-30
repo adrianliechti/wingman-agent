@@ -32,6 +32,7 @@ type versionedAgent struct {
 	extension func(context.Context, string, json.RawMessage) (any, error)
 	// capabilities is what the agent advertises besides fork.
 	capabilities acp.SessionCapabilities
+	logins       []acp.AuthMethod
 	model        string
 	mode         string
 }
@@ -46,6 +47,7 @@ func (a *versionedAgent) Initialize(context.Context, acp.InitializeRequest) (acp
 	return acp.InitializeResponse{
 		Info:         acp.Implementation{Name: "test", Version: "1"},
 		Capabilities: &acp.AgentCapabilities{Session: &session},
+		AuthMethods:  a.logins,
 	}, nil
 }
 

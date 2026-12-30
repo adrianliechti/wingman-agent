@@ -296,6 +296,8 @@ func (s *Server) registerRoutes(r chi.Router) {
 			r.Post("/reload", jsonAction(s.reloadMCPServers))
 			r.Post("/login", jsonActionWithin(10*time.Minute, s.loginMCPServer))
 		})
+		r.Get("/workspace/agents/login", s.missingLogin)
+		r.Post("/workspace/agents/login", jsonActionWithin(10*time.Minute, s.loginAgent))
 		r.Get("/workspace/plugins", s.handlePlugins)
 		r.Get("/workspace/files", s.handleFileSearch)
 		r.Get("/workspace/document", s.handleDocument)

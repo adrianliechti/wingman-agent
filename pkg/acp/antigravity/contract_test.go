@@ -230,6 +230,7 @@ func (f *fakeAntigravity) handle(ctx context.Context, method string, raw json.Ra
 		ConfigID  string            `json:"configId"`
 		Value     string            `json:"value"`
 		Prompt    []json.RawMessage `json:"prompt"`
+		Cursor    string            `json:"cursor"`
 	}
 	_ = json.Unmarshal(raw, &p)
 
@@ -271,6 +272,9 @@ func (f *fakeAntigravity) handle(ctx context.Context, method string, raw json.Ra
 		return map[string]any{}, nil
 
 	case "session/list":
+		if p.Cursor != "" {
+			return nil, acp.NewInvalidParams("unknown cursor")
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		sessions := []map[string]any{}

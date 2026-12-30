@@ -305,12 +305,15 @@ func shouldEagerlyEmitToolCall(name string) bool {
 	return name != "Agent" && name != "Task"
 }
 
-var fencePattern = regexp.MustCompile("(?m)^`{3,}")
+var fencePattern = regexp.MustCompile("(?m)^ {0,3}`{3,}")
 
-func markdownEscape(text string) string {
+func markdownEscape(text string) string { return fenced("", text) }
+
+// fenced puts text in a code block whose fence is longer than any in the text.
+func fenced(language, text string) string {
 	fence := "```"
 	for _, m := range fencePattern.FindAllString(text, -1) {
-		for len(m) >= len(fence) {
+		for m = strings.TrimLeft(m, " "); len(m) >= len(fence); {
 			fence += "`"
 		}
 	}
@@ -318,5 +321,5 @@ func markdownEscape(text string) string {
 	if !strings.HasSuffix(text, "\n") {
 		suffix = "\n"
 	}
-	return fence + "\n" + text + suffix + fence
+	return fence + language + "\n" + text + suffix + fence
 }

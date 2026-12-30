@@ -74,6 +74,12 @@ func Run(t *testing.T, factory Factory) {
 	t.Run("session_contract", func(t *testing.T) { testSessionContract(t, factory) })
 	t.Run("cancel_contract", func(t *testing.T) { testCancelContract(t, factory) })
 	t.Run("prompt_after_cancel_contract", func(t *testing.T) { testPromptAfterCancelContract(t, factory) })
+	t.Run("auth_contract", func(t *testing.T) { testAuthContract(t, factory) })
+	t.Run("unknown_session_contract", func(t *testing.T) { testUnknownSessionContract(t, factory) })
+	t.Run("failed_resume_contract", func(t *testing.T) { testFailedResumeContract(t, factory) })
+	t.Run("resume_during_turn_contract", func(t *testing.T) { testResumeDuringTurnContract(t, factory) })
+	t.Run("close_during_turn_contract", func(t *testing.T) { testCloseDuringTurnContract(t, factory) })
+	t.Run("list_contract", func(t *testing.T) { testListContract(t, factory) })
 }
 
 type harness struct {

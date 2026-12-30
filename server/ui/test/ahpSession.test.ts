@@ -239,6 +239,12 @@ test("phase, activity, usage and errors are derived from chat state", () => {
 		],
 	});
 	assert.equal(project(session(), failed).error, "Model overloaded");
+	assert.equal(project(session(), failed).login, undefined);
+	const part = failed.turns[0].responseParts[0];
+	const methods = [{ id: "chatgpt", name: "ChatGPT" }];
+	assert.ok(part.kind === "error");
+	part.error._meta = { "wingman.login": methods };
+	assert.deepEqual(project(session(), failed).login, methods);
 	assert.equal(project(session(), chat()).error, null);
 });
 

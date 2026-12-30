@@ -125,6 +125,33 @@ type Agent interface {
 	Close() error
 }
 
+// LoginMethod is a way to log in that an agent carries out itself.
+type LoginMethod struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// LoginError is a request an agent refused because the user has not logged in
+// to it. Methods are the logins a LoginAgent can start.
+type LoginError struct {
+	Message string
+	Methods []LoginMethod
+	Err     error
+}
+
+func (e *LoginError) Error() string { return e.Message }
+func (e *LoginError) Unwrap() error { return e.Err }
+
+// LoginAgent has a login of its own. Login returns when the user has finished
+// it, which can take minutes.
+type LoginAgent interface {
+	Login(ctx context.Context, methodID string) error
+	// MissingLogin returns the logins to offer a user who is signed out. It
+	// returns none if there is a login or the agent cannot tell. A login that
+	// has expired can pass for one here, and fail the next turn.
+	MissingLogin(ctx context.Context) ([]LoginMethod, error)
+}
+
 // Compactor checkpoints a session's context on demand; focus guides what the summary keeps.
 type Compactor interface {
 	Compact(ctx context.Context, sessionID, focus string) (harness.CompactResult, error)

@@ -32,6 +32,8 @@ type Agent struct {
 	// the method loginMethod, and title how it names itself.
 	login       string
 	loginMethod string
+	logins      []code.LoginMethod
+	authStatus  bool // the agent can tell whether the user is signed in
 	title       string
 
 	cmd           *exec.Cmd
@@ -74,6 +76,7 @@ var (
 	_ code.Agent                   = (*Agent)(nil)
 	_ code.HistorySnapshotProvider = (*Agent)(nil)
 	_ code.HistoryVersionProvider  = (*Agent)(nil)
+	_ code.LoginAgent              = (*Agent)(nil)
 )
 
 type sessionState struct {
@@ -406,6 +409,12 @@ func (a *Agent) connect(ctx context.Context) error {
 	}
 	a.caps = *resp.Capabilities.Session
 	a.login, a.loginMethod = loginHint(resp.AuthMethods)
+	for _, method := range resp.AuthMethods {
+		if method.Agent != nil {
+			a.logins = append(a.logins, code.LoginMethod{ID: string(method.Agent.MethodId), Name: method.Agent.Name})
+		}
+	}
+	a.authStatus = resp.Capabilities.Auth != nil && resp.Capabilities.Auth.Status != nil
 	a.title = agentTitle(resp.Info)
 	if a.caps.Options != nil {
 		// Previewing must not turn a missing login or a slow model
@@ -799,10 +808,31 @@ func (a *Agent) loginError(err error) error {
 		return err
 	}
 	name := cmp.Or(a.title, a.def.Name, "The agent")
-	if a.login == "" {
-		return fmt.Errorf("%s needs you to log in: %w", name, err)
+	return &code.LoginError{
+		Message: fmt.Sprintf("%s needs you to log in: %s", name, cmp.Or(a.login, err.Error())),
+		Methods: a.logins,
+		Err:     err,
 	}
-	return fmt.Errorf("%s needs you to log in: %s", name, a.login)
+}
+
+func (a *Agent) MissingLogin(ctx context.Context) ([]code.LoginMethod, error) {
+	if !a.authStatus || len(a.logins) == 0 {
+		return nil, nil
+	}
+	status, err := a.conn.AuthStatus(ctx, acp.AuthStatusRequest{})
+	if err != nil || status.State != acp.AuthStateUnauthenticated {
+		return nil, err
+	}
+	return a.logins, nil
+}
+
+// Login has the agent carry out one of the logins it offers.
+func (a *Agent) Login(ctx context.Context, methodID string) error {
+	if !slices.ContainsFunc(a.logins, func(m code.LoginMethod) bool { return m.ID == methodID }) {
+		return fmt.Errorf("unknown login method %q", methodID)
+	}
+	_, err := a.conn.Login(ctx, acp.LoginRequest{MethodId: acp.AuthMethodId(methodID)})
+	return err
 }
 
 // notFound tells a session the agent does not have, which it answers with
@@ -1112,6 +1142,8 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 		case errors.As(err, &refused) && refused.Code == acp.CodeRequestCancelled:
 			// The agent gave the turn up before it took the prompt.
 			err = context.Canceled
+		default:
+			err = a.loginError(err)
 		}
 
 		if result.Usage != nil {

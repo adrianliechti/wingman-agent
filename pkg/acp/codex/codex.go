@@ -297,6 +297,7 @@ type threadInfo struct {
 	ID              string    `json:"id"`
 	Cwd             string    `json:"cwd"`
 	Model           string    `json:"model,omitempty"`
+	ModelProvider   string    `json:"modelProvider,omitempty"`
 	ReasoningEffort *string   `json:"reasoningEffort,omitempty"`
 	Path            *string   `json:"path,omitempty"`
 	HistoryMode     string    `json:"historyMode,omitempty"`
@@ -323,6 +324,10 @@ type threadResumeResponse struct {
 	Model             string                  `json:"model"`
 	ReasoningEffort   *string                 `json:"reasoningEffort"`
 	CollaborationMode *codexCollaborationMode `json:"collaborationMode"`
+	ApprovalPolicy    json.RawMessage         `json:"approvalPolicy"`
+	Sandbox           struct {
+		Type string `json:"type"`
+	} `json:"sandbox"`
 }
 
 type threadForkParams struct {
@@ -373,8 +378,10 @@ type threadSetNameParams struct {
 }
 
 type threadSettingsUpdateParams struct {
-	ThreadID          string                 `json:"threadId"`
-	CollaborationMode codexCollaborationMode `json:"collaborationMode"`
+	ThreadID          string                  `json:"threadId"`
+	CollaborationMode *codexCollaborationMode `json:"collaborationMode,omitempty"`
+	ApprovalPolicy    any                     `json:"approvalPolicy,omitempty"`
+	SandboxPolicy     any                     `json:"sandboxPolicy,omitempty"`
 }
 
 type codexCollaborationMode struct {

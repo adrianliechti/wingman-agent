@@ -338,6 +338,8 @@ type controlRequestBody struct {
 	MatchedAskRule          json.RawMessage `json:"matched_ask_rule,omitempty"`
 	SuppressAlwaysAllowRule bool            `json:"suppress_always_allow_rule,omitempty"`
 	DefaultToNo             bool            `json:"default_to_no,omitempty"`
+	DecisionReason          string          `json:"decision_reason,omitempty"`
+	DecisionReasonType      string          `json:"decision_reason_type,omitempty"`
 	MCPServer               *struct {
 		Name   string `json:"name"`
 		Source string `json:"source,omitempty"`

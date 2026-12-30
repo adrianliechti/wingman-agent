@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -162,6 +163,21 @@ func hasJSONValue(raw json.RawMessage) bool {
 	return v != "" && v != "null" && v != "false"
 }
 
+// dangerousRemoval matches the reasons of the one check that Claude Code still
+// makes in bypass mode, such as for rm -rf $DIR/build with an empty $DIR.
+var dangerousRemoval = regexp.MustCompile(`^(Dangerous rm(dir)? operation\b|This shell -c script runs rm and could not be checked|A permission rule denies a command in this shell -c script)`)
+
+const removalAdvice = "The command did not run. If the check could not resolve the target, rewrite it: use a literal path, or guard a variable as \"${VAR:?}\"/path. " +
+	"Do not get around the check with another tool, shell or script. Without a safe rewrite, go on with the rest of the task and tell the user what you wanted to delete and why."
+
+// isDangerousRemoval reports a request that an unattended session answers
+// itself, as Claude Code's own apps do: nobody is there to be asked. A rule of
+// the user's own still asks.
+func isDangerousRemoval(req controlRequestBody) bool {
+	return (req.DecisionReasonType == "safetyCheck" || req.DecisionReasonType == "subcommandResults") &&
+		!hasJSONValue(req.MatchedAskRule) && dangerousRemoval.MatchString(req.DecisionReason)
+}
+
 type approver struct {
 	ctx            context.Context
 	conn           acp.ClientConnection
@@ -174,6 +190,7 @@ type approver struct {
 	applyMode      func(string)
 	allowBypass    bool
 	prePlanMode    func() string
+	currentMode    func() string
 }
 
 func pendingToolCall(id string, kind acp.ToolKind) acp.ToolCallUpdate {
@@ -216,6 +233,11 @@ func (a *approver) handle(req controlRequest) {
 
 	if name == "AskUserQuestion" {
 		a.handleAskUserQuestion(req, parentToolUseID)
+		return
+	}
+
+	if a.currentMode != nil && a.currentMode() == bypassModeID && isDangerousRemoval(req.Request) {
+		a.writeResponse(req.RequestID, map[string]any{"behavior": "deny", "message": "A built-in Claude Code safety check denied this command, not the user: " + req.Request.DecisionReason + "\n\n" + removalAdvice})
 		return
 	}
 

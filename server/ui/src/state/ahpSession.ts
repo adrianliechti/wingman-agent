@@ -26,6 +26,7 @@ import type { ModelInfo } from "../api/models.ts";
 import type { ModeOption } from "../api/sessions.ts";
 import {
 	emptySession,
+	type LoginMethod,
 	type SessionFields,
 	type SessionSettings,
 	type SessionView,
@@ -177,6 +178,17 @@ function chatError(session: SessionState, chat: ChatState): string | null {
 	for (const part of last.responseParts)
 		if (part.kind === "error") return part.error.message;
 	return "The turn failed";
+}
+
+function chatLogin(
+	session: SessionState,
+	chat: ChatState,
+): LoginMethod[] | undefined {
+	const last = chat.activeTurn ? undefined : chat.turns.at(-1);
+	if (session.creationError || last?.state !== "error") return undefined;
+	const part = last.responseParts.find((part) => part.kind === "error");
+	const methods = part?.error._meta?.["wingman.login"];
+	return Array.isArray(methods) ? (methods as LoginMethod[]) : undefined;
 }
 
 function askPrompt(request: ChatInputRequest): PendingPrompt {
@@ -525,6 +537,7 @@ export class AHPSessionProjection {
 			this.queue(chat),
 		);
 		const error = chatError(session, chat);
+		const login = chatLogin(session, chat);
 		return {
 			...emptySession(key),
 			id: key,
@@ -538,6 +551,7 @@ export class AHPSessionProjection {
 			phase: chatPhase(chat),
 			...(chat.activity ? { activity: chat.activity } : {}),
 			error,
+			...(login ? { login } : {}),
 			usage: this.cached(
 				"usage",
 				[chat.turns, chat.activeTurn?.usage, root.agents, settings.model],

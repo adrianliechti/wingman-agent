@@ -24,6 +24,7 @@ export type WorkspaceScope = {
 	/** The project's URI with its links resolved, as saved sessions name it. */
 	project?: string;
 };
+export type LoginMethod = { id: string; name: string };
 export type SessionSettings = {
 	models: ModelInfo[];
 	model: string;
@@ -43,6 +44,8 @@ export type SessionFields = {
 	/** The host's status line: a retry, tool progress or compaction. */
 	activity?: string;
 	error: string | null;
+	/** The sign-ins the agent offers when the error asks for one. */
+	login?: LoginMethod[];
 	usage: {
 		inputTokens: number;
 		cachedTokens: number;

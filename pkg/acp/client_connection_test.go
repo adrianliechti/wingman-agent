@@ -558,7 +558,7 @@ func TestClientAnswersTheAgentsRequests(t *testing.T) {
 
 func TestClientSessionRequests(t *testing.T) {
 	deleted := 0
-	base := &versionedAgent{model: "one", fork: func(_ context.Context, p acp.ForkSessionRequest) (acp.ForkSessionResponse, error) {
+	base := &versionedAgent{model: "one", logins: []acp.AuthMethod{{Agent: &acp.AuthMethodAgent{MethodId: "agent", Name: "Agent"}}}, fork: func(_ context.Context, p acp.ForkSessionRequest) (acp.ForkSessionResponse, error) {
 		return acp.ForkSessionResponse{SessionId: p.SessionId + "-fork"}, nil
 	}}
 	agent := &deletingAgent{versionedAgent: base, advertise: true, deleted: &deleted}
@@ -575,6 +575,10 @@ func TestClientSessionRequests(t *testing.T) {
 	}
 	if _, err := conn.Login(ctx, acp.LoginRequest{MethodId: "agent"}); err != nil {
 		t.Fatal(err)
+	}
+	var refused *acp.RequestError
+	if _, err := conn.Login(ctx, acp.LoginRequest{MethodId: "other"}); !errors.As(err, &refused) || refused.Code != acp.CodeInvalidParams {
+		t.Fatalf("login with an unknown method = %v", err)
 	}
 	if _, err := conn.Logout(ctx, acp.LogoutRequest{}); err != nil {
 		t.Fatal(err)

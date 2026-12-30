@@ -19,10 +19,16 @@ func TestACPContract(t *testing.T) {
 	acptest.Run(t, newContractAgent)
 }
 
-func newContractAgent(t *testing.T) acptest.Agent {
+func TestACPLoginContract(t *testing.T) {
+	acptest.RunLogin(t, func(t *testing.T) acptest.Agent { return contractAgent(t, "openai") })
+}
+
+func newContractAgent(t *testing.T) acptest.Agent { return contractAgent(t, "contract") }
+
+func contractAgent(t *testing.T, provider string) acptest.Agent {
 	t.Helper()
 	agentIO, serverIO := net.Pipe()
-	server := &contractAppServer{conn: serverIO, threads: map[string]threadInfo{}}
+	server := &contractAppServer{conn: serverIO, provider: provider, threads: map[string]threadInfo{}}
 	go server.run()
 	t.Cleanup(func() {
 		_ = serverIO.Close()
@@ -39,6 +45,7 @@ type contractAppServer struct {
 	conn        net.Conn
 	mu          sync.Mutex
 	initialized bool
+	provider    string
 	threads     map[string]threadInfo
 }
 
@@ -120,6 +127,12 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 			s.notify("item/agentMessage/delta", map[string]any{"threadId": p.ThreadID, "itemId": itemID, "delta": acptest.CancelText})
 			return
 		}
+		if strings.Contains(text, acptest.LoginPrompt) {
+			s.notify("turn/completed", map[string]any{"threadId": p.ThreadID, "turn": map[string]any{
+				"id": turnID, "status": "failed", "error": map[string]any{"message": "401 Unauthorized", "codexErrorInfo": "unauthorized"},
+			}})
+			return
+		}
 		s.notify("item/agentMessage/delta", map[string]any{"threadId": p.ThreadID, "itemId": itemID, "delta": acptest.NormalText})
 		toolID := uuid.NewString()
 		s.notify("item/started", map[string]any{"threadId": p.ThreadID, "item": map[string]any{
@@ -142,7 +155,7 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 		var list threadListParams
 		_ = json.Unmarshal(msg.Params, &list)
 		if list.Cursor != nil {
-			s.respondError(msg, -32602, "invalid list cursor")
+			s.respondError(msg, -32600, "invalid cursor: "+*list.Cursor)
 			return
 		}
 		sessions := []threadSummary{}
@@ -154,7 +167,7 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 		}
 		s.respond(msg, map[string]any{"data": sessions})
 	case "config/read":
-		s.respond(msg, map[string]any{"config": map[string]any{"model_provider": "contract"}})
+		s.respond(msg, map[string]any{"config": map[string]any{"model_provider": s.provider}})
 	case "thread/archive", "thread/resume", "thread/read", "thread/name/set":
 		var thread struct{ ThreadID, Name string }
 		_ = json.Unmarshal(msg.Params, &thread)

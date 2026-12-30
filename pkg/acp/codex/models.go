@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
@@ -224,6 +225,18 @@ var sessionModes = []sessionMode{
 		approvalPolicy: "never",
 		sandboxPolicy:  map[string]any{"type": "dangerFullAccess"},
 	},
+}
+
+// restoredMode is the mode whose policies a saved thread has. Policies set
+// elsewhere, such as in the Codex CLI, get the closest mode that allows no more.
+func restoredMode(sandbox string, approvalPolicy json.RawMessage) string {
+	switch {
+	case sandbox == "readOnly":
+		return "plan"
+	case sandbox == "dangerFullAccess" && string(approvalPolicy) == `"never"`:
+		return "unattended"
+	}
+	return defaultModeID
 }
 
 func findMode(id string) *sessionMode {

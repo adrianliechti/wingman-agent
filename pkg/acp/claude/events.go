@@ -331,7 +331,7 @@ func textToolResultContent(name, text string, isError bool) []acp.ToolCallConten
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
-		return []acp.ToolCallContent{acp.ToolContent(acp.TextBlock("```console\n" + strings.TrimRight(text, "\n") + "\n```"))}
+		return []acp.ToolCallContent{acp.ToolContent(acp.TextBlock(fenced("console", strings.TrimRight(text, "\n"))))}
 	case "Edit", "Write", "MultiEdit":
 		return nil
 	default:
@@ -567,6 +567,4 @@ func resultText(parts []cliMsgBlock) string {
 	return out.String()
 }
 
-func codeFence(text string) string {
-	return "```\n" + text + "\n```"
-}
+func codeFence(text string) string { return fenced("", text) }

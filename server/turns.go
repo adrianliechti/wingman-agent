@@ -207,6 +207,10 @@ func (s *backendRuntime) handleTurnEvent(ev code.TurnEvent) {
 		s.sendUsageIfChanged(ev.SessionID)
 	}
 	if ev.State == code.TurnInputFailed && ev.Err != nil && !errors.Is(ev.Err, context.Canceled) {
+		var login *code.LoginError
+		if errors.As(ev.Err, &login) {
+			s.session(ev.SessionID).setLoginError(login)
+		}
 		s.sendSession(ev.SessionID, Frame{Type: EvtError, Message: ev.Err.Error()})
 	}
 	entry := turnQueueEntry(ev.Input, ev.State, ev.Position)

@@ -586,9 +586,13 @@ func (d *eventDispatcher) handleItemCompleted(params json.RawMessage) {
 		opts := []acp.ToolCallUpdateOpt{acp.WithUpdateStatus(toolStatusFor(it.Status))}
 
 		output := ""
-		if buffered := d.toolOut[id]; buffered != nil {
+		buffered := d.toolOut[id]
+		if buffered != nil {
 			output = buffered.String()
-		} else if it.AggregatedOutput != nil {
+		}
+		// What a command writes before Codex starts to stream is only in the
+		// complete output, which in turn Codex may have cut.
+		if it.AggregatedOutput != nil && (buffered == nil || !buffered.truncated && len(*it.AggregatedOutput) > buffered.data.Len()) {
 			output = boundedToolOutput(*it.AggregatedOutput)
 		}
 		if output != "" {

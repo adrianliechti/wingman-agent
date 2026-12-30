@@ -272,7 +272,7 @@ func (a *Chat) syncProjection(c *sessionController, changes []SessionChange) {
 					p.turn = ""
 				}
 			}
-			a.finishTurn(old.Id, state, c.state.Error)
+			a.finishTurn(old.Id, state, c)
 			// The finished turn now carries its duration.
 			turns, active = a.transcript(c)
 		}
@@ -302,7 +302,7 @@ func (a *Chat) syncProjection(c *sessionController, changes []SessionChange) {
 						a.chatAction(types.StateAction{Value: &types.ChatResponsePartAction{Type: types.ActionTypeChatResponsePart, TurnId: last.Id, Part: part}})
 					}
 				}
-				a.finishTurn(last.Id, types.TurnStateError, c.state.Error)
+				a.finishTurn(last.Id, types.TurnStateError, c)
 			} else {
 				a.chatAction(types.StateAction{Value: &types.ChatTurnsLoadedAction{Type: types.ActionTypeChatTurnsLoaded, Turns: turns}})
 			}
@@ -351,7 +351,7 @@ func (a *Chat) startTurn(active *types.ActiveTurn) {
 	a.chatAction(types.StateAction{Value: started})
 }
 
-func (a *Chat) finishTurn(id string, state types.TurnState, message *string) {
+func (a *Chat) finishTurn(id string, state types.TurnState, c *sessionController) {
 	var duration int64
 	if active := a.chat.ActiveTurn; active != nil && active.Id == id {
 		if started, err := time.Parse(time.RFC3339Nano, active.StartedAt); err == nil {
@@ -364,10 +364,11 @@ func (a *Chat) finishTurn(id string, state types.TurnState, message *string) {
 		ending = types.StateAction{Value: &types.ChatTurnCancelledAction{Type: types.ActionTypeChatTurnCancelled, TurnId: id, Duration: duration}}
 	case types.TurnStateError:
 		text := "Turn failed"
-		if message != nil {
-			text = *message
+		if c.state.Error != nil {
+			text = *c.state.Error
 		}
-		ending = types.StateAction{Value: &types.ChatErrorAction{Type: types.ActionTypeChatError, TurnId: id, Duration: duration, Part: types.ErrorResponsePart{Kind: types.ResponsePartKindError, Error: types.ErrorInfo{ErrorType: "agent", Message: text}}}}
+		info := c.errorInfo(text)
+		ending = types.StateAction{Value: &types.ChatErrorAction{Type: types.ActionTypeChatError, TurnId: id, Duration: duration, Part: types.ErrorResponsePart{Kind: types.ResponsePartKindError, Error: info}}}
 	}
 	a.endings[id] = ending
 	a.chatAction(ending)
@@ -531,7 +532,7 @@ func (a *Chat) transcript(c *sessionController) ([]types.Turn, *types.ActiveTurn
 		if c.state.Error != nil {
 			message = *c.state.Error
 		}
-		last.ResponseParts = append(last.ResponseParts, types.ResponsePart{Value: &types.ErrorResponsePart{Kind: types.ResponsePartKindError, Error: types.ErrorInfo{ErrorType: "agent", Message: message}}})
+		last.ResponseParts = append(last.ResponseParts, types.ResponsePart{Value: &types.ErrorResponsePart{Kind: types.ResponsePartKindError, Error: c.errorInfo(message)}})
 	}
 	return a.ended(turns), nil
 }
