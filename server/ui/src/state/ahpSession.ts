@@ -346,6 +346,7 @@ export class AHPSessionProjection {
 			entry = {
 				id: `user:${turn.id}`,
 				inputId: turn.id,
+				startedAt: turn.startedAt,
 				type: "user",
 				...this.userContent(turn.message, provider),
 			};

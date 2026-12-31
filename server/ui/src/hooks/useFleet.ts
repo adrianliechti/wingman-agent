@@ -5,6 +5,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { savedFields } from "../utils/storedSettings.ts";
 import { useSettings } from "./useSettings.ts";
 import { workspaceClient } from "../state/workspaceClient.ts";
 import { isDraft } from "../state/sessionStore.ts";
@@ -27,6 +28,19 @@ export function useFleetView() {
 	const store = workspaceClient().fleetView;
 	const view = useSyncExternalStore(store.subscribe, store.getSnapshot);
 	return [view, store.set] as const;
+}
+
+function pinnedSessions(saved: unknown) {
+	return new Set(
+		Object.entries(savedFields(saved))
+			.filter(([, pinned]) => pinned === true)
+			.map(([id]) => id),
+	);
+}
+
+/** Save individual session URIs so windows can pin different sessions concurrently. */
+export function useSessionPins() {
+	return useSettings("sessionPins", pinnedSessions);
 }
 
 export function useFleetSettings() {

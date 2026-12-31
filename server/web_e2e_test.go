@@ -388,7 +388,7 @@ func (m *webE2EModel) handler(w http.ResponseWriter, r *http.Request) {
 				answer = "The attached chat arrived."
 			}
 			emitE2ETextResponse(w, "msg_chat_context", answer)
-		case strings.Contains(string(body), "chat context source"):
+		case strings.Contains(string(body), "chat context source"), strings.Contains(string(body), "desktop forecast review"):
 			emitE2ETextResponse(w, "msg_chat_source", "The heron flies at dawn.")
 		case strings.Contains(string(body), "voice conversation fixture"):
 			var request struct{ Model string }

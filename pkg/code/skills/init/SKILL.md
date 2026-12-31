@@ -4,7 +4,7 @@ description: Create or refresh AGENTS.md from repository evidence. Use for proje
 ---
 # Initialize Project Guidance
 
-Create or update the requested instruction file, defaulting to the root `AGENTS.md`. Preserve useful guidance and remove stale or duplicated instructions. Inspect existing root `AGENTS.md` and `CLAUDE.md` files before deciding what to include.
+Read the existing root `AGENTS.md` if present. Create or update `AGENTS.md`, preserving useful guidance and removing stale or duplicate instructions.
 
 ## Gather evidence
 

@@ -7,6 +7,9 @@ import {
 } from "../api/workspaces";
 import { openDeviceFolder } from "../api/devices";
 import { APIError } from "../api/http";
+import { createWorktree, type NewWorktree } from "../api/worktrees";
+import type { SettingsPatch } from "../state/sessionStore";
+import type { MessageAttachment } from "@microsoft/agent-host-protocol";
 import { useToast } from "../components/ui/Feedback";
 import { useWorkspace } from "../state/workspaceContext";
 import {
@@ -27,6 +30,13 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 	const client = workspaceClient();
 	const toast = useToast();
 	const current = useRef<AbortController | null>(null);
+	// Keep the creation and session IDs through a failed handoff, scoped to
+	// this window and the last draft, provider and checkout it requested.
+	const worktree = useRef<{
+		key: string;
+		attempt: string;
+		session: string;
+	} | null>(null);
 	const [opening, setOpening] = useState<string>();
 	const [workspaceSwitching, setWorkspaceSwitching] = useState(false);
 	useEffect(() => () => current.current?.abort(), []);
@@ -104,6 +114,80 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 			(signal) =>
 				changeProject(project, chat, signal, () => confirmSwitch(signal)),
 		);
+	};
+
+	// Allocate only on send. Until the destination is visible, cancellation
+	// leaves the original draft intact. After that, even a lost receipt can
+	// only be retried in the new checkout and with the same request ID.
+	const startWorktree = async (
+		target: NewWorktree,
+		agent: string,
+		draftId: string,
+		settings: SettingsPatch,
+		input: {
+			text: string;
+			files?: string[];
+			images?: string[];
+			attachments?: MessageAttachment[];
+		},
+	) => {
+		let transferred = false;
+		await navigate(
+			{ error: "Could not start in a worktree" },
+			async (signal) => {
+				await confirmSwitch(signal);
+				const key = JSON.stringify([draftId, agent, target.name, target.base]);
+				if (key !== worktree.current?.key)
+					worktree.current = {
+						key,
+						attempt: crypto.randomUUID(),
+						session: crypto.randomUUID(),
+					};
+				const { attempt, session } = worktree.current;
+				const { path, instanceId } = await createWorktree(target, attempt);
+				signal.throwIfAborted();
+				const chat: ProjectChat = {
+					backend: agent,
+					id: "",
+					start: {
+						instanceId,
+						session,
+						draftId,
+						settings,
+						opened(next, drafts, id) {
+							const draft = drafts.get(drafts.forSession(id, agent));
+							const { text, files, images, attachments } = input;
+							draft.update({
+								text,
+								files: files ?? [],
+								attachments,
+								images:
+									images?.map((dataUrl) => ({
+										id: crypto.randomUUID(),
+										dataUrl,
+									})) ?? [],
+							});
+							transferred = true;
+							void draft.submit(async () => {
+								await next.send(
+									id,
+									text,
+									files,
+									images,
+									"follow_up",
+									attachments,
+								);
+								return true;
+							});
+						},
+					},
+				};
+				await changeProject(hostProject(client.scope, path), chat, signal, () =>
+					confirmSwitch(signal),
+				);
+			},
+		);
+		return transferred;
 	};
 
 	/** Moves the window to a folder: null is a new one for a session, none lets
@@ -186,6 +270,7 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 		cancelNavigation,
 		requestFolderChange,
 		switchProject,
+		startWorktree,
 		switchChat,
 		followHistory,
 	};

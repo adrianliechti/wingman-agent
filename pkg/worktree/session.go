@@ -46,10 +46,12 @@ var validName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
 // Session is a checkout that a session works in. It is locked against
 // removal until Close.
 type Session struct {
-	Name   string
-	Branch string
-	Dir    string // Where the session works.
-	New    bool
+	Name     string
+	Branch   string
+	Base     string // Local branch chosen for review, empty when created from a detached HEAD.
+	BaseHash string // Original commit, also useful if that branch is deleted.
+	Dir      string // Where the session works.
+	New      bool
 
 	source *repository
 	root   string
@@ -88,6 +90,17 @@ func SessionOrigin(dir string) (source, name string, ok bool) {
 // on a branch of its own that starts at HEAD, or reopens it. An empty name
 // creates one with a generated name.
 func OpenSession(ctx context.Context, dir, name string) (*Session, error) {
+	return openSession(ctx, dir, name, nil)
+}
+
+// CreateSession starts a fresh checkout from a local branch (or HEAD when
+// base is empty). A new conversation must never silently reuse someone's
+// existing branch or worktree, even if it appeared after the user chose a name.
+func CreateSession(ctx context.Context, dir, name, base string) (*Session, error) {
+	return openSession(ctx, dir, name, &base)
+}
+
+func openSession(ctx context.Context, dir, name string, base *string) (*Session, error) {
 	if name == "" {
 		random := make([]byte, 4)
 		_, _ = rand.Read(random)
@@ -105,7 +118,7 @@ func OpenSession(ctx context.Context, dir, name string) (*Session, error) {
 		return nil, fmt.Errorf("worktree %s: %w", name, err)
 	}
 	s := &Session{Name: name, Dir: c.Dir, source: c.source, root: c.root, unlock: unlock}
-	if err := s.open(ctx); err != nil {
+	if err := s.open(ctx, base); err != nil {
 		s.Release()
 		return nil, err
 	}
@@ -166,11 +179,14 @@ func (c *Checkout) CheckRemoval(ctx context.Context) error {
 	return other.checkRemoval(ctx, c.ID)
 }
 
-func (s *Session) open(ctx context.Context) error {
+func (s *Session) open(ctx context.Context, base *string) error {
 	if err := s.source.checkSessionName(ctx, s.Name); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(s.root, ".git")); err == nil {
+		if base != nil {
+			return fmt.Errorf("worktree %s already exists", s.Name)
+		}
 		existing, err := openRepository(ctx, s.root)
 		if err != nil {
 			return err
@@ -180,11 +196,12 @@ func (s *Session) open(ctx context.Context) error {
 			return fmt.Errorf("worktree %s does not belong to this repository", s.Name)
 		}
 		s.Branch = existing.state.Branch
+		s.Base, s.BaseHash = readStart(existing.state.GitDir)
 		return ensureDirectory(s.root, s.Dir)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return s.create(ctx)
+	return s.create(ctx, base)
 }
 
 // A subdirectory can be a link in another branch. Keep the workspace in the

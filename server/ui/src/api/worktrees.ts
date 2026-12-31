@@ -54,6 +54,9 @@ export const listWorktrees = (signal?: AbortSignal) =>
 
 export const openWorktree = (name: string) =>
 	post<{ path: string }>("open", { name });
+export type NewWorktree = { name: string; base: string };
+export const createWorktree = ({ name, base }: NewWorktree, attempt?: string) =>
+	post<{ path: string; instanceId: string }>("create", { name, base, attempt });
 export const removeWorktree = (name: string) => post("remove", { name });
 export const previewWorktree = (
 	{ name, agent }: Worktree,

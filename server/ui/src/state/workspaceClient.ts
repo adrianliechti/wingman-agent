@@ -15,6 +15,7 @@ import {
 	setWorkspaceHTTP,
 } from "../api/http.ts";
 import type { WorkspaceInfo } from "../api/workspace.ts";
+import type { ComposerDrafts } from "./composerDrafts.ts";
 import type { PromptReply, ServerMessage } from "../types/protocol.ts";
 import { errorText } from "../utils/errorText.ts";
 import { readStored, writeStored } from "../utils/storage.ts";
@@ -34,7 +35,8 @@ import {
 	ToolCallConfirmationReason,
 } from "./ahpValues.ts";
 import { ChangesetClient } from "./changesetClient.ts";
-import { FileClient } from "./fileClient.ts";
+import { DraftValidationError } from "./composerDraft.ts";
+import { FileClient, resourceErrorCode } from "./fileClient.ts";
 import { FleetViewStore } from "./fleet.ts";
 import { SessionCatalog } from "./sessionCatalog.ts";
 import {
@@ -54,6 +56,8 @@ import {
 export type Bootstrap = WorkspaceScope & {
 	protocol: number;
 	namespace: string;
+	/** A managed checkout and its original project, even after a branch switch. */
+	worktree?: { name: string; origin: string; base?: string; baseHash?: string };
 	/** Only this preview origin can request an artboard from the canvas. */
 	designPreview?: string;
 	/** A shared host can support preview frames but predate the file API. */
@@ -74,7 +78,22 @@ export function hostProject({ device }: Bootstrap, project: string): string {
 export function windowProject(): string | null {
 	return new URLSearchParams(location.search).get("project");
 }
-export type ProjectChat = { backend: string; id: string };
+export type ProjectChat = {
+	backend: string;
+	id: string;
+	reviewWorktree?: string;
+	start?: {
+		instanceId: string;
+		session: string;
+		draftId: string;
+		settings: SettingsPatch;
+		opened: (
+			client: WorkspaceClient,
+			drafts: ComposerDrafts,
+			id: string,
+		) => void;
+	};
+};
 export class SessionGoneError extends Error {}
 export type ChangeProject = (
 	project: string,
@@ -134,6 +153,7 @@ type SendRequest = {
 	id: string;
 	text: string;
 	files: string[];
+	filesChecked?: boolean;
 	images: string[];
 	intent: string;
 	attachments: MessageAttachment[];
@@ -642,6 +662,12 @@ export class WorkspaceClient {
 				: { type: ActionType.ChatIsReadChanged, isRead: read },
 		);
 	}
+	renameSession(session: string, title: string): Promise<void> {
+		return this.ahp.dispatch(session, {
+			type: ActionType.SessionTitleChanged,
+			title,
+		});
+	}
 	/** Archived sessions leave the list until they need the user. */
 	archive(session: string, archived: boolean): Promise<void> {
 		return this.ahp.dispatch(session, {
@@ -690,6 +716,27 @@ export class WorkspaceClient {
 	}
 	private async deliver(key: string, request: SendRequest) {
 		const chat = await this.chat(key);
+		// A first message may have come from the original folder. File chips
+		// refer to this checkout, which can lack untracked or branch-specific
+		// paths. Check before dispatch, never again after a lost receipt.
+		if (
+			this.scope.worktree &&
+			!chat.turns.length &&
+			!chat.activeTurn &&
+			!request.filesChecked
+		) {
+			for (const path of request.files) {
+				try {
+					await this.files.revision(path);
+				} catch (error) {
+					if (resourceErrorCode(error) !== -32008) throw error;
+					throw new DraftValidationError(
+						`“${path}” is missing from this worktree. Add it here or remove the attachment before sending.`,
+					);
+				}
+			}
+			request.filesChecked = true;
+		}
 		const message = this.message(
 			request.text,
 			request.files,
@@ -724,11 +771,11 @@ export class WorkspaceClient {
 			});
 	}
 	/** Creates the session a draft becomes and returns its default chat. */
-	create(backend: string, draftID: string): Promise<string> {
+	create(backend: string, draftID: string, session?: string): Promise<string> {
 		const key = JSON.stringify([backend, draftID]);
 		let entry = this.creations.get(key);
 		if (!entry) {
-			entry = { uri: `ahp-session:/${crypto.randomUUID()}` };
+			entry = { uri: `ahp-session:/${session ?? crypto.randomUUID()}` };
 			this.creations.set(key, entry);
 		}
 		if (!entry.pending) {

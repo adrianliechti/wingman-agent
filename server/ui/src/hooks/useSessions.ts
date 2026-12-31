@@ -1,5 +1,6 @@
 import type { MessageAttachment } from "@microsoft/agent-host-protocol";
 import { useState, useSyncExternalStore } from "react";
+import { DraftValidationError } from "../state/composerDraft.ts";
 import {
 	workspaceClient,
 	type WorkspaceClient,
@@ -46,6 +47,7 @@ export function useSessions() {
 				await client.send(key, text, files, images, intent, attachments);
 				return true;
 			} catch (error) {
+				if (error instanceof DraftValidationError) throw error;
 				toast({
 					title: "Input delivery was not confirmed",
 					description: `${String(error)}. Your input is kept; retrying uses the same request.`,

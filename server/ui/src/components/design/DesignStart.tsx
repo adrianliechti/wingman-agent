@@ -70,18 +70,25 @@ export function FormatCards({
 					</span>
 				</span>
 				{format.label}
+				{format.id === "01-slide" && (
+					<span aria-hidden="true" className="-mt-2 text-xs text-fg-dim">
+						{format.width === 1920 ? "16∶9" : "4∶3"}
+					</span>
+				)}
 			</button>
 		);
 	});
 }
 
 export function DesignStart({
+	desktop,
 	onOpen,
 	onArtboard,
 	onData,
 	onSystem,
 	onImport,
 }: {
+	desktop: boolean;
 	onOpen: (path: string) => void;
 	onArtboard: (kind: DesignKind, format: Format) => void;
 	onData: (request: string) => void;
@@ -116,7 +123,15 @@ export function DesignStart({
 	return (
 		<div className="flex h-full overflow-y-auto p-6">
 			<div className="m-auto w-full max-w-[600px] text-center">
-				<h2 className="text-[13px] text-fg-dim">Make something new</h2>
+				<h2
+					className={
+						desktop
+							? "mb-5 font-serif text-2xl tracking-tight"
+							: "text-[13px] text-fg-dim"
+					}
+				>
+					Make something new
+				</h2>
 				<div
 					role="group"
 					aria-label="Type"
@@ -136,7 +151,11 @@ export function DesignStart({
 					))}
 				</div>
 				<div className="mt-8 text-[13px]">
-					{kind === "data" ? "Choose a format" : "Choose a first artboard"}
+					{kind === "data"
+						? "Choose a format"
+						: desktop && kind === "slides"
+							? "Choose a slide size"
+							: "Choose a first artboard"}
 				</div>
 				<div className="mt-3 flex flex-wrap justify-center gap-2">
 					{kind === "data" ? (

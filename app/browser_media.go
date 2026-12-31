@@ -4,6 +4,7 @@ package main
 import (
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/adrianliechti/go-shell"
 	"github.com/adrianliechti/scout/browser"
@@ -65,11 +66,37 @@ func mediaPlayers() (*browser.VideoPlayer, *browser.AudioPlayer) {
 type mediaHost struct {
 	renderer *shell.Renderer
 	mu       sync.Mutex
-	players  map[int]*shell.Video
+	players  map[int]*mediaPlayer
+	muted    bool
+}
+
+type mediaPlayer struct {
+	video   *shell.Video
+	state   browser.MediaPlayback
+	updated time.Time
+}
+
+// Muting a tab must preserve each element's own volume, muted flag and
+// advancing clock. The page only sends a new clock when playback changes.
+func (p *mediaPlayer) playback(now time.Time, muted bool) shell.Playback {
+	position := p.state.Time + now.Sub(p.updated).Seconds()*p.state.Rate
+	return shell.Playback{Time: position, Rate: p.state.Rate, Volume: p.state.Volume, Muted: muted || p.state.Muted}
+}
+
+func (h *mediaHost) setMuted(muted bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.muted = muted
+	now := time.Now()
+	for _, p := range h.players {
+		if !p.updated.IsZero() {
+			p.video.SetPlayback(p.playback(now, muted))
+		}
+	}
 }
 
 func newMediaHost(r *shell.Renderer) *mediaHost {
-	return &mediaHost{renderer: r, players: map[int]*shell.Video{}}
+	return &mediaHost{renderer: r, players: map[int]*mediaPlayer{}}
 }
 
 func shellTrack(t browser.MediaTrack) shell.MediaTrack {
@@ -93,7 +120,10 @@ func shellSamples(samples []browser.MediaSample) []shell.MediaSample {
 func (h *mediaHost) video(id int) *shell.Video {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.players[id]
+	if p := h.players[id]; p != nil {
+		return p.video
+	}
+	return nil
 }
 
 func (h *mediaHost) OpenPlayer(id int, tracks []browser.MediaTrack) {
@@ -109,7 +139,7 @@ func (h *mediaHost) OpenPlayer(id int, tracks []browser.MediaTrack) {
 		return
 	}
 	h.mu.Lock()
-	h.players[id] = v
+	h.players[id] = &mediaPlayer{video: v}
 	h.mu.Unlock()
 }
 
@@ -132,8 +162,12 @@ func (h *mediaHost) Reformat(id, track int, t browser.MediaTrack) {
 }
 
 func (h *mediaHost) SetPlayback(id int, p browser.MediaPlayback) {
-	if v := h.video(id); v != nil {
-		v.SetPlayback(shell.Playback{Time: p.Time, Rate: p.Rate, Volume: p.Volume, Muted: p.Muted})
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if player := h.players[id]; player != nil {
+		player.state = p
+		player.updated = time.Now()
+		player.video.SetPlayback(player.playback(player.updated, h.muted))
 	}
 }
 
@@ -143,7 +177,7 @@ func (h *mediaHost) ClosePlayer(id int) {
 	delete(h.players, id)
 	h.mu.Unlock()
 	if v != nil {
-		v.Close()
+		v.video.Close()
 	}
 }
 
@@ -151,10 +185,10 @@ func (h *mediaHost) ClosePlayer(id int) {
 func (h *mediaHost) close() {
 	h.mu.Lock()
 	players := h.players
-	h.players = map[int]*shell.Video{}
+	h.players = map[int]*mediaPlayer{}
 	h.mu.Unlock()
 	for _, v := range players {
-		v.Close()
+		v.video.Close()
 	}
 }
 

@@ -590,7 +590,7 @@ func (h *Host) savedSummaryLocked(alias sessionAlias) types.SessionSummary {
 	modified := cmp.Or(alias.Modified, alias.Created).UTC().Format(time.RFC3339Nano)
 	title := cmp.Or(alias.Title, "Session")
 	chat := ahp.ChatURI(alias.Resource)
-	return types.SessionSummary{Meta: sessionFolderMeta(IsSessionFolder(alias.Project)), Resource: alias.Resource, Provider: alias.Backend, Title: title, Status: types.SessionStatusIdle | alias.flags(), CreatedAt: created, ModifiedAt: modified, Project: projectInfo(alias.Project), WorkingDirectories: []string{fileuri.FromPath(alias.Project)}, DefaultChat: &chat, Chats: h.chatSummariesLocked(alias.Resource, chat), Changes: alias.Changes}
+	return types.SessionSummary{Meta: sessionFolderMeta(IsSessionFolder(alias.Project)), Resource: alias.Resource, Provider: alias.Backend, Title: title, Status: types.SessionStatusIdle | alias.flags(), CreatedAt: created, ModifiedAt: modified, Project: h.projectInfo(alias.Project), WorkingDirectories: []string{fileuri.FromPath(alias.Project)}, DefaultChat: &chat, Chats: h.chatSummariesLocked(alias.Resource, chat), Changes: alias.Changes}
 }
 
 // chatSummariesLocked lists a session's default chat and its saved forks.
@@ -678,7 +678,7 @@ func (h *Host) listedSummaryLocked(native listedNative, saved map[nativeKey]sess
 	stamp := session.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	chat := ahp.ChatURI(resource)
 	seen[resource] = true
-	project, directory := projectInfo(dir), fileuri.FromPath(dir)
+	project, directory := h.projectInfo(dir), fileuri.FromPath(dir)
 	// A folder's open project names it as its windows do.
 	if p := h.projects[dir]; p != nil {
 		project, directory = p.info(), p.directoryURI()

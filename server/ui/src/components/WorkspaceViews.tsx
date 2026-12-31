@@ -1,4 +1,6 @@
 import {
+	ArrowDown,
+	ArrowUp,
 	Check,
 	Copy,
 	Maximize2,
@@ -7,7 +9,7 @@ import {
 	Plus,
 	type LucideIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useToast } from "./ui/Feedback";
 import { FloatingMenu } from "./ui/Floating";
 
@@ -65,12 +67,42 @@ export function WorkspaceLauncher({ actions }: { actions: WorkspaceAction[] }) {
 	);
 }
 
+/** A shell, embedded web page or design canvas uses scrolling for its own
+ * content. Both pages of a stacked window also need an explicit way across. */
+export function StackNavigation({
+	toChat,
+	onClick,
+}: {
+	toChat?: boolean;
+	onClick: () => void;
+}) {
+	const label = toChat ? "Back to chat" : "Open workspace";
+	const Icon = toChat ? ArrowUp : ArrowDown;
+	return (
+		<button
+			type="button"
+			title={label}
+			aria-label={label}
+			aria-controls={toChat ? undefined : "workspace"}
+			className="flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[13px] text-fg-muted hover:bg-bg-active hover:text-fg"
+			onClick={onClick}
+		>
+			<Icon size={14} />
+			{toChat ? "Chat" : "Workspace"}
+		</button>
+	);
+}
+
 export function WorkspaceControls({
+	strip,
 	actions,
 	fullscreen,
 	onFullscreen,
 	onHide,
+	children,
 }: {
+	strip: ReactNode;
+	children?: ReactNode;
 	actions: WorkspaceAction[];
 	fullscreen: boolean;
 	onFullscreen?: () => void;
@@ -81,29 +113,33 @@ export function WorkspaceControls({
 	const fullscreenLabel = fullscreen ? "Exit fullscreen" : "Enter fullscreen";
 	return (
 		<>
-			<button
-				type="button"
-				ref={setAnchor}
-				title="Add workspace view"
-				aria-label="Add workspace view"
-				aria-haspopup="menu"
-				aria-expanded={open}
-				className="toolbar-button"
-				onClick={() => setOpen((value) => !value)}
-			>
-				<Plus size={18} />
-			</button>
-			<FloatingMenu
-				open={open}
-				onOpenChange={setOpen}
-				reference={anchor}
-				placement="bottom-start"
-				label="Workspace views"
-				className="z-[100] w-[260px] rounded-xl border border-border-strong bg-bg-elevated p-1.5 shadow-xl"
-			>
-				<ViewChoices actions={actions} close={() => setOpen(false)} />
-			</FloatingMenu>
-			<div className="min-w-0 flex-1" />
+			<div className="flex min-w-0 flex-1 items-center gap-1">
+				{strip}
+				<button
+					data-add-view
+					type="button"
+					ref={setAnchor}
+					title="Add workspace view"
+					aria-label="Add workspace view"
+					aria-haspopup="menu"
+					aria-expanded={open}
+					className="toolbar-button"
+					onClick={() => setOpen((value) => !value)}
+				>
+					<Plus size={18} />
+				</button>
+				<FloatingMenu
+					open={open}
+					onOpenChange={setOpen}
+					reference={anchor}
+					placement="bottom-start"
+					label="Workspace views"
+					className="z-[100] w-[260px] rounded-xl border border-border-strong bg-bg-elevated p-1.5 shadow-xl"
+				>
+					<ViewChoices actions={actions} close={() => setOpen(false)} />
+				</FloatingMenu>
+			</div>
+			{children}
 			{onFullscreen && (
 				<button
 					type="button"

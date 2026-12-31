@@ -16,6 +16,7 @@ import {
 	Globe,
 	History,
 	Inbox,
+	List,
 	Loader2,
 	SquarePen,
 	Maximize2,
@@ -37,6 +38,7 @@ import {
 } from "lucide-react";
 import {
 	Activity,
+	type ComponentProps,
 	type CSSProperties,
 	type ErrorInfo,
 	type ReactNode,
@@ -57,7 +59,7 @@ import {
 	usePanelRef,
 } from "react-resizable-panels";
 
-import { gitStatusQuery } from "./api/git";
+import { composerGitQuery, gitStatusQuery } from "./api/git";
 import { queryKeys } from "./api/query";
 import { deleteSession, forkSession } from "./api/sessions";
 import { listSchedules, listTasks } from "./api/tasks";
@@ -71,6 +73,17 @@ import { openNewWindow } from "./api/workspaces";
 import { BrowserView } from "./components/BrowserView";
 import { TurnChanges } from "./components/chat/TurnChanges";
 import { ComputerUseView } from "./components/ComputerUseView";
+import {
+	RenameSession,
+	SessionTitleActions,
+	type RenameTarget,
+} from "./components/SessionActions";
+import {
+	DesktopSessionContext,
+	type DesktopSession,
+} from "./components/desktop/session";
+import { SessionActivity } from "./components/desktop/SessionActivity";
+import { ProjectInstructions } from "./components/desktop/ProjectInstructions";
 import type { DesignRequest } from "./components/design/DesignView";
 import { DeviceFolderDialog } from "./components/DeviceFolderDialog";
 import { DiffsPanel } from "./components/DiffsPanel";
@@ -98,7 +111,7 @@ import { TasksPanel } from "./components/TasksPanel";
 import { TaskTab } from "./components/TaskTab";
 import { PanelEmptyState } from "./components/ui/EmptyState";
 import { Dialog, dialogButtonClass, useToast } from "./components/ui/Feedback";
-import { FloatingMenu, FloatingSurface } from "./components/ui/Floating";
+import { FloatingMenu } from "./components/ui/Floating";
 import { SquareDiff } from "./components/ui/icons";
 import { WorkspaceBody, type NavigatorView } from "./components/WorkspaceBody";
 import {
@@ -106,11 +119,13 @@ import {
 	WorkspaceFilesPanel,
 } from "./components/WorkspaceFilesPanel";
 import {
+	StackNavigation,
 	WorkspaceControls,
 	WorkspaceLauncher,
 	type WorkspaceAction,
 } from "./components/WorkspaceViews";
-import { WorktreesDialog } from "./components/WorktreesDialog";
+import { WorktreeReview } from "./components/WorktreeReview";
+import { validWorktreeName } from "./state/worktreeReview";
 import { useAddFiles } from "./hooks/useAddFiles";
 import { useAgents } from "./hooks/useAgents.ts";
 import { useAutoHidingScrollbars } from "./hooks/useAutoHidingScrollbars";
@@ -128,6 +143,7 @@ import {
 	useTitleCount,
 } from "./hooks/useFleet.ts";
 import { useMobileLayout } from "./hooks/useMobileLayout.ts";
+import { useWorkspaceStack } from "./hooks/useWorkspaceStack";
 import { useNarrowPanel } from "./hooks/useNarrowPanel";
 import { useServerQueryInvalidation } from "./hooks/useServerQueryInvalidation";
 import { useSessionNavigation } from "./hooks/useSessionNavigation";
@@ -176,11 +192,7 @@ import {
 } from "./utils/filePreview";
 import { IS_MAC } from "./utils/platform";
 import { readStored, writeStored } from "./utils/storage.ts";
-import {
-	contextRemainingPercent,
-	formatTokens,
-	shouldShowContextIndicator,
-} from "./utils/usage";
+import { UsageIndicator } from "./components/UsageIndicator";
 import { isAbsolutePath, workspaceFileTarget } from "./utils/workspacePath";
 const TerminalView = lazy(async () => ({
 	default: (await import("./components/TerminalView")).TerminalView,
@@ -200,8 +212,13 @@ type SessionDeleteRequest = { id: string; title: string } | null;
 const WORKSPACE_SPLIT_KEY = "wingman.workspace.width";
 function readWorkspaceWidth() {
 	const width = Number(readStored("local", WORKSPACE_SPLIT_KEY));
-	return width >= 15 && width <= 85 ? width : 58;
+	return width >= 15 && width <= 85 ? width : window.shell ? 52 : 58;
 }
+// Subscribe only to the boundary crossings, not every pixel of a resize.
+const onWindowResize = (listener: () => void) => {
+	window.addEventListener("resize", listener);
+	return () => window.removeEventListener("resize", listener);
+};
 const CENTER_PANEL_MIN_SIZE = 320;
 const SESSIONS_PANEL_MIN_SIZE = 200;
 const SESSIONS_PANEL_DEFAULT_SIZE = 256;
@@ -209,20 +226,31 @@ const SESSIONS_PANEL_MAX_SIZE = 420;
 const SESSIONS_LAYOUT_KEY = "wingman.sessions";
 type SessionsLayout = { open: boolean; width: number };
 
+// A changed default makes react-resizable-panels start the drag over.
+// Capture it on mount, including a remount after a temporary auto-collapse.
+function SessionsDock({ defaultSize, ...props }: ComponentProps<typeof Panel>) {
+	const [initial] = useState(defaultSize);
+	return <Panel {...props} defaultSize={initial} />;
+}
+
 /** How this browser last left the session list: open or not, and how wide. */
 function readSessionsLayout(): SessionsLayout {
+	const defaults = {
+		open: !!window.shell,
+		width: window.shell ? 240 : SESSIONS_PANEL_DEFAULT_SIZE,
+	};
 	try {
 		const saved = JSON.parse(readStored("local", SESSIONS_LAYOUT_KEY) ?? "{}");
 		const width = Math.round(Number(saved?.width));
 		return {
-			open: saved?.open === true,
+			open: typeof saved?.open === "boolean" ? saved.open : defaults.open,
 			width:
 				width >= SESSIONS_PANEL_MIN_SIZE && width <= SESSIONS_PANEL_MAX_SIZE
 					? width
-					: SESSIONS_PANEL_DEFAULT_SIZE,
+					: defaults.width,
 		};
 	} catch {
-		return { open: false, width: SESSIONS_PANEL_DEFAULT_SIZE };
+		return defaults;
 	}
 }
 const EMPTY_USAGE = {
@@ -284,12 +312,15 @@ async function terminalCloseState(terminalId: string) {
 
 export default function App({
 	changeProject,
+	reviewWorktree,
 }: {
 	changeProject: ChangeProject;
+	reviewWorktree?: string;
 }) {
 	useAutoHidingScrollbars();
 	useColorScheme(); // Follow system changes even when no previews are mounted.
 	const mobile = useMobileLayout();
+	const desktop = !!window.shell && !mobile;
 	const { previewTabs } = useFileSettings();
 	const {
 		backend: agentId,
@@ -334,22 +365,37 @@ export default function App({
 	const workspace = useWorkspaceInfo();
 	const fileTree = useRef<FileTreeHandle>(null);
 	const addFiles = useAddFiles();
+	const [terminalTools, setTerminalTools] = useState<HTMLDivElement | null>(
+		null,
+	);
 	const [fileTools, setFileTools] = useState<HTMLDivElement | null>(null);
-	const [splitRef, narrowCenter] = useNarrowPanel(660);
+	const [sessionRef, narrowSession] = useNarrowPanel(700);
+	const [splitRef, narrowCenter] = useNarrowPanel(desktop ? 560 : 660);
 	const [initialWidth] = useState(readWorkspaceWidth);
 	const compact = mobile || narrowCenter;
 	// The session list belongs to the window, not to a tab: it stays at the
 	// left whatever the center shows. Phones have their own navigation.
 	const [savedSessions] = useState(readSessionsLayout);
 	const [sessionsOpen, setSessionsOpen] = useState(savedSessions.open);
-	const sessionsDocked = sessionsOpen && !mobile;
+	const [sidebarWidth, setSidebarWidth] = useState(savedSessions.width);
 	const sessionsPanelRef = usePanelRef();
 	const sessionsLayoutRef = useRef(savedSessions);
 	const appRef = useRef<HTMLDivElement>(null);
 	const terminalsQuery = useQuery({
 		...terminalQueries.list(),
 	});
-	const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
+	const [tabs, setTabs] = useState<WorkspaceTab[]>(() =>
+		reviewWorktree
+			? [
+					{
+						id: "changes",
+						type: "changes",
+						label: "Changes",
+						worktree: reviewWorktree,
+					},
+				]
+			: [],
+	);
 	// Disabling preview keeps the current preview open, even after re-enabling it.
 	if (!previewTabs && tabs.some((tab) => tab.preview)) {
 		setTabs(
@@ -357,7 +403,9 @@ export default function App({
 		);
 	}
 	const [selectedId, setSelectedId] = useState("");
-	const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("closed");
+	const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(
+		reviewWorktree ? "split" : "closed",
+	);
 	const activeTab = tabs.find((tab) => tab.id === selectedId) ?? tabs[0];
 	const activeTabId = activeTab?.id ?? "";
 	// Only an explicit Open workspace should show the empty launcher. Tabs
@@ -368,37 +416,74 @@ export default function App({
 	)
 		setWorkspaceMode("closed");
 	if (activeTab && workspaceMode === "launcher") setWorkspaceMode("split");
+	const workspaceOpen = workspaceMode !== "closed";
+	const fullscreen = workspaceMode === "fullscreen";
+	const vertical = desktop && compact && workspaceOpen && !fullscreen;
+	const stack = useWorkspaceStack(vertical);
+	const workspaceVisible = workspaceOpen && !stack.onSession;
 	const activateTabId = (id: string) => {
+		stack.showSession(false);
 		setSelectedId(id);
 		setWorkspaceMode((current) => (current === "closed" ? "split" : current));
 	};
 	const activateTab = (tab: WorkspaceTab) => activateTabId(tab.id);
 
 	const [dragTabId, setDragTabId] = useState<string | null>(null);
-	const workspaceOpen = workspaceMode !== "closed";
-	const fullscreen = workspaceMode === "fullscreen";
+	// Hide the list temporarily before crowding the session or workspace.
+	// Neither an automatic collapse nor opening the overlay changes the
+	// user's preferred width or their explicit choice to hide the list.
+	const autoHideSessions = useSyncExternalStore(
+		onWindowResize,
+		() =>
+			desktop &&
+			window.innerWidth <= sidebarWidth + (workspaceOpen ? 600 : 460),
+	);
+	const narrowTitlebar = useSyncExternalStore(
+		onWindowResize,
+		() =>
+			desktop &&
+			window.innerWidth <
+				(window.shell?.platform === "windows" && workspaceOpen ? 1000 : 441),
+	);
+	const smallSplit = useSyncExternalStore(
+		onWindowResize,
+		() => desktop && window.innerWidth < 600,
+	);
+	const sessionsDocked = sessionsOpen && !mobile && !autoHideSessions;
 	const split = workspaceOpen && !fullscreen && !compact;
-	const sessionVisible = !workspaceOpen || split;
-	const showWorkspace = () =>
+	// Dragging the split can put Windows caption buttons over the tab strip
+	// even in a wide window. Reserve a usable workspace header below them.
+	const caption = window.shell?.titleBar?.insets.right ?? 0;
+	const [workspaceRef, underCaption] = useNarrowPanel(
+		280 + caption,
+		split && !!caption,
+	);
+	const stackedToolbar = narrowTitlebar || (split && !!caption && underCaption);
+	const sessionVisible = !workspaceVisible || split;
+	const showWorkspace = () => {
+		stack.showSession(false);
 		setWorkspaceMode(activeTab ? "split" : "launcher");
+	};
 	const hideWorkspace = () => setWorkspaceMode("closed");
 	const canFullscreen = workspaceOpen && !!activeTab && !compact;
 	const toggleFullscreen = () =>
 		setWorkspaceMode(fullscreen ? "split" : "fullscreen");
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
-	const [worktrees, setWorktrees] = useState<string | null>(null);
+	const [instructionsOpen, setInstructionsOpen] = useState(false);
 	const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
 	const openSettings = () => setSettingsPage("Appearance");
 	const [searchType, setSearchType] = useState<SearchType | null>(null);
 	const preview = useSessionsPreview(
-		!mobile && !sessionsOpen && !searchType && !settingsPage,
+		!mobile && !sessionsDocked && !searchType && !settingsPage,
 	);
 	const searchSessions = () => setSearchType("Sessions");
 	const searchCode = () => setSearchType("Code");
 	const gitState = useQuery({
 		...gitStatusQuery,
 		enabled:
-			searchType !== null || worktrees !== null || activeTab?.type === "task",
+			searchType !== null ||
+			activeTab?.worktree !== undefined ||
+			activeTab?.type === "task",
 	});
 	const [composerSeed, setComposerSeed] = useState<{
 		text: string;
@@ -413,6 +498,7 @@ export default function App({
 		setPendingTabCloses([]);
 		setCloseRequest(null);
 	};
+	const [sessionRename, setSessionRename] = useState<RenameTarget | null>(null);
 	const [sessionDelete, setSessionDelete] =
 		useState<SessionDeleteRequest>(null);
 	const {
@@ -421,6 +507,7 @@ export default function App({
 		cancelNavigation,
 		requestFolderChange,
 		switchProject,
+		startWorktree,
 		switchChat,
 		followHistory,
 	} = useSessionNavigation(changeProject);
@@ -479,6 +566,9 @@ export default function App({
 	// its placeholder while a subscription is loading or reconnecting.
 	const sessionFiles =
 		client.scope.namespace === "swarm" || !!activeSession?.fileDirectory;
+	const projectFolder =
+		desktop && !!workspace && !workspace.sessionFolder && !sessionFiles;
+	const composerGit = useQuery({ ...composerGitQuery, enabled: projectFolder });
 	const sessionDirectory =
 		connected && activeSession?.synchronized && activeSession.status === "ready"
 			? activeSession.fileDirectory
@@ -514,6 +604,18 @@ export default function App({
 		setFileViews({});
 	}
 	const activeTaskSessionId = session.sessionId ?? "";
+	const [activityId, setActivityId] = useState<string>();
+	const activityButton = useRef<HTMLButtonElement>(null);
+	const activityVisible =
+		desktop && !!activeTaskSessionId && activeTaskSessionId === activityId;
+	const closeActivity = () => {
+		setActivityId(undefined);
+		activityButton.current?.focus();
+	};
+	const toggleActivity = () => {
+		if (activityVisible) closeActivity();
+		else setActivityId(activeTaskSessionId);
+	};
 	const activeTaskPhase = activeTaskSessionId
 		? sessions[activeTaskSessionId]?.phase
 		: undefined;
@@ -560,6 +662,14 @@ export default function App({
 		fileViews[activeTab?.id ?? ""] ?? defaultFileView(activeTab?.path ?? "");
 	const phase = activeSession?.phase ?? "idle";
 	const usage = activeSession?.usage ?? EMPTY_USAGE;
+	useEffect(() => {
+		if (projectFolder && phase === "idle") {
+			void queryClient.invalidateQueries(
+				{ queryKey: composerGitQuery.queryKey },
+				{ cancelRefetch: false },
+			);
+		}
+	}, [phase, projectFolder, queryClient]);
 
 	useEffect(() => {
 		const path = isDraft(sessionId)
@@ -864,7 +974,7 @@ export default function App({
 
 	const handleCloseTabKey = useEffectEvent((event: KeyboardEvent) => {
 		if (
-			workspaceOpen &&
+			workspaceVisible &&
 			event.metaKey &&
 			!event.ctrlKey &&
 			!event.altKey &&
@@ -897,7 +1007,8 @@ export default function App({
 	};
 
 	const showSession = () => {
-		if (compact) hideWorkspace();
+		if (vertical) stack.showSession(true);
+		else if (compact) hideWorkspace();
 		else if (fullscreen) showWorkspace();
 	};
 	const selectSession = (target: SessionTarget) => {
@@ -1066,12 +1177,12 @@ export default function App({
 		else toast({ title: "No session needs you right now" });
 	};
 
-	const handleSessionFork = async (id: string) => {
+	const handleSessionFork = async (id: string, turnId?: string) => {
 		// A fork joins its session, so it opens in that session's project.
 		const session = listedSession(id);
 		let forked: string;
 		try {
-			forked = await forkSession(id);
+			forked = await forkSession(id, undefined, turnId);
 		} catch (error) {
 			toast({
 				title: "Session was not forked",
@@ -1187,12 +1298,42 @@ export default function App({
 		intent: TurnInputIntent = "follow_up",
 		attachments?: MessageAttachment[],
 	): Promise<boolean> => {
+		const target = composer.getSnapshot().worktree;
+		if (target) {
+			if (
+				activeSession?.hasConversation ||
+				phase !== "idle" ||
+				!validWorktreeName(target.name)
+			) {
+				toast({
+					title: "Check the worktree selection before sending",
+					tone: "error",
+				});
+				return false;
+			}
+			const { model, effort, mode, unattended } = activeSettings;
+			const settings = session.sessionId
+				? {
+						model: model || undefined,
+						effort: effort || undefined,
+						mode: mode || undefined,
+						unattended,
+					}
+				: (drafts[draftSettingsKey(sessionId, session.id)] ?? {});
+			return startWorktree(target, backend, session.id, settings, {
+				text,
+				files,
+				images,
+				attachments,
+			});
+		}
+		let id = session.sessionId;
 		try {
-			const id = session.sessionId || (await createSessionForDraft());
-			return sendChat(id, text, files, images, intent, attachments);
+			id ||= await createSessionForDraft();
 		} catch {
 			return false;
 		}
+		return sendChat(id, text, files, images, intent, attachments);
 	};
 
 	const browserOff = workspace?.browser === false;
@@ -1235,6 +1376,11 @@ export default function App({
 				: [...current, tab],
 		);
 		activateTab(tab);
+	};
+	const openDesign = () => {
+		const open = tabs.find((tab) => tab.type === "design");
+		if (open) activateTab(open);
+		else showDesign();
 	};
 	const askForDesign = ({ text, files, attachment }: DesignRequest) => {
 		const { text: written, attachments } = composer.getSnapshot();
@@ -1294,15 +1440,24 @@ export default function App({
 			});
 		});
 
+	// A sidebar collapse can report several intermediate pane widths during
+	// one ResizeObserver delivery. Only publish the final one to the tab row,
+	// which is itself observed for overflow.
+	const titlebarFrame = useRef(0);
+	useEffect(() => () => cancelAnimationFrame(titlebarFrame.current), []);
 	const handleRightPaneResize = ({ inPixels }: PanelSize) => {
 		if (inPixels <= 0) return;
-		appRef.current?.style.setProperty(
-			"--right-pane-width",
-			`${Math.round(inPixels)}px`,
-		);
+		cancelAnimationFrame(titlebarFrame.current);
+		titlebarFrame.current = requestAnimationFrame(() => {
+			appRef.current?.style.setProperty(
+				"--right-pane-width",
+				Math.round(inPixels) + "px",
+			);
+		});
 	};
-	// The list's width follows a drag without rendering the app again.
+	// Let the titlebar track the divider in the same frame.
 	const handleSessionsResize = ({ inPixels }: PanelSize) => {
+		if (autoHideSessions) return;
 		const open = inPixels >= 1;
 		// Resizing the window can report an intermediate width below the
 		// panel minimum just before it collapses. Keep the last usable width.
@@ -1317,10 +1472,15 @@ export default function App({
 		const saved = sessionsLayoutRef.current;
 		if (saved.open === layout.open && saved.width === layout.width) return;
 		sessionsLayoutRef.current = layout;
+		setSidebarWidth(layout.width);
 		// The list opens closed where the browser keeps no storage.
 		writeStored("local", SESSIONS_LAYOUT_KEY, JSON.stringify(layout));
 	};
 	const toggleSessions = () => {
+		if (autoHideSessions) {
+			preview.toggle();
+			return;
+		}
 		preview.close();
 		const panel = sessionsPanelRef.current;
 		if (!panel) return;
@@ -1331,16 +1491,18 @@ export default function App({
 		// A resize has reported the width the panel took.
 		saveSessionsLayout({ open, width: sessionsLayoutRef.current.width });
 	};
-	// One Changes tab holds the working tree or a turn's recorded edits.
+	// One Changes tab holds the working tree, worktree reviews or a turn’s edits.
 	const showNavigator = (
 		type: NavigatorView,
 		changes?: WorkspaceTab["changes"],
+		worktree?: string,
 	) => {
 		const tab: WorkspaceTab = {
 			id: type,
 			type,
 			label: type === "files" ? "Files" : "Changes",
 			changes,
+			worktree,
 		};
 		setTabs((current) =>
 			current.some((item) => item.id === type)
@@ -1349,6 +1511,23 @@ export default function App({
 		);
 		activateTab(tab);
 	};
+	const showWorktrees = (name = "") =>
+		showNavigator("changes", undefined, name);
+	const returnToOrigin = (review = false) => {
+		const linked = workspace?.worktree;
+		if (!linked) return;
+		void switchProject(
+			linked.origin,
+			"original workspace",
+			review
+				? {
+						backend: session.backendId ?? agentId,
+						id: "",
+						reviewWorktree: linked.name,
+					}
+				: undefined,
+		);
+	};
 	const showTasks = () =>
 		showWorkspaceTab(
 			{ id: "tasks", type: "tasks", label: "Background tasks" },
@@ -1356,35 +1535,52 @@ export default function App({
 		);
 	const agentsShown = workspaceOpen && activeTab?.type === "tasks";
 	const shortcut = (key: string) => (IS_MAC ? "⌃⌥" + key : "Ctrl+Alt+" + key);
+	const desktopShortcut = (key: string) =>
+		desktop ? (IS_MAC ? "⇧⌘" : "Ctrl+Shift+") + key : shortcut(key);
+	const toggleTerminal = () => {
+		if (workspaceVisible && activeTab?.type === "terminal") {
+			hideWorkspace();
+			return;
+		}
+		const terminal =
+			activeTab?.type === "terminal"
+				? activeTab
+				: tabs.findLast((tab) => tab.type === "terminal");
+		if (terminal) activateTab(terminal);
+		else createTerminal();
+	};
+	const filesAction: WorkspaceAction = {
+		label: "Files",
+		icon: Folder,
+		shortcut: shortcut("F"),
+		run: () => showNavigator("files"),
+	};
+	const changesAction: WorkspaceAction = {
+		label: "Changes",
+		icon: SquareDiff,
+		shortcut: desktopShortcut("D"),
+		run: () => showNavigator("changes"),
+	};
+	const terminalAction: WorkspaceAction = {
+		label: "Terminal",
+		icon: Terminal,
+		shortcut: desktop && IS_MAC ? "⌘J" : TERMINAL_SHORTCUT,
+		run: createTerminal,
+	};
+	const browserActions: WorkspaceAction[] = browserOff
+		? []
+		: [
+				{
+					label: "Browser",
+					icon: Globe,
+					shortcut: desktopShortcut("B"),
+					run: () => void openBrowser(),
+				},
+			];
 	const workspaceActions: WorkspaceAction[] = [
-		{
-			label: "Files",
-			icon: Folder,
-			shortcut: shortcut("F"),
-			run: () => showNavigator("files"),
-		},
-		{
-			label: "Changes",
-			icon: SquareDiff,
-			shortcut: shortcut("D"),
-			run: () => showNavigator("changes"),
-		},
-		{
-			label: "Terminal",
-			icon: Terminal,
-			shortcut: TERMINAL_SHORTCUT,
-			run: createTerminal,
-		},
-		...(browserOff
-			? []
-			: [
-					{
-						label: "Browser",
-						icon: Globe,
-						shortcut: shortcut("B"),
-						run: () => void openBrowser(),
-					},
-				]),
+		...(desktop
+			? [changesAction, ...browserActions, filesAction, terminalAction]
+			: [filesAction, changesAction, terminalAction, ...browserActions]),
 		...(workspace?.computer
 			? [
 					{
@@ -1399,18 +1595,75 @@ export default function App({
 					{
 						label: "Design",
 						icon: Palette,
-						run: () => {
-							const open = tabs.find((tab) => tab.type === "design");
-							if (open) activateTab(open);
-							else showDesign();
-						},
+						run: openDesign,
 					},
 				]
 			: []),
 		{ label: "Background tasks", icon: Bot, run: showTasks },
 	];
 	const handleShortcutKey = useEffectEvent((e: KeyboardEvent) => {
-		if (settingsPage) return;
+		if (settingsPage || e.isComposing) return;
+		if (
+			desktop &&
+			!searchType &&
+			!e.altKey &&
+			!e.defaultPrevented &&
+			!document.querySelector('[aria-modal="true"]') &&
+			(IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)
+		) {
+			const key = e.key.toLowerCase();
+			const action = e.shiftKey
+				? key === "d"
+					? () => showNavigator("changes")
+					: key === "b" && !browserOff
+						? () => void openBrowser()
+						: undefined
+				: key === "j" && IS_MAC
+					? toggleTerminal
+					: undefined;
+			if (action) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) action();
+				return;
+			}
+		}
+		if (
+			desktop &&
+			sessionVisible &&
+			activeTaskSessionId &&
+			!searchType &&
+			!e.defaultPrevented &&
+			!document.querySelector('[aria-modal="true"]')
+		) {
+			if (
+				(e.metaKey || e.ctrlKey) &&
+				e.shiftKey &&
+				!e.altKey &&
+				e.key.toLowerCase() === "a"
+			) {
+				e.preventDefault();
+				e.stopPropagation();
+				if (!e.repeat) toggleActivity();
+				return;
+			}
+			if (
+				e.key === "Escape" &&
+				activityVisible &&
+				(narrowSession ||
+					activityButton.current === e.target ||
+					(e.target instanceof Element &&
+						e.target.closest("#session-activity"))) &&
+				!document.querySelector(
+					'[role="menu"], [role="dialog"], [role="listbox"]',
+				)
+			) {
+				e.preventDefault();
+				e.stopPropagation();
+				closeActivity();
+				return;
+			}
+		}
 		if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.isComposing) {
 			const key = e.key.toLowerCase();
 			if (
@@ -1455,7 +1708,7 @@ export default function App({
 				["KeyB", () => void openBrowser()],
 				["KeyD", () => showNavigator("changes")],
 				["KeyF", () => showNavigator("files")],
-				["KeyW", workspaceOpen ? hideWorkspace : showWorkspace],
+				["KeyW", workspaceVisible ? hideWorkspace : showWorkspace],
 			]).get(e.code);
 			if (action) {
 				e.preventDefault();
@@ -1549,14 +1802,14 @@ export default function App({
 			: []),
 		{
 			id: "workspace",
-			label: workspaceOpen ? "Hide workspace" : "Open workspace",
-			icon: workspaceOpen ? (
+			label: workspaceVisible ? "Hide workspace" : "Open workspace",
+			icon: workspaceVisible ? (
 				<PanelRightClose size={12} />
 			) : (
 				<PanelRightOpen size={12} />
 			),
 			hint: shortcut("W"),
-			run: workspaceOpen ? hideWorkspace : showWorkspace,
+			run: workspaceVisible ? hideWorkspace : showWorkspace,
 		},
 		...(canFullscreen
 			? [
@@ -1569,6 +1822,17 @@ export default function App({
 							<Maximize2 size={12} />
 						),
 						run: toggleFullscreen,
+					},
+				]
+			: []),
+		...(desktop && canDesign
+			? [
+					{
+						id: "design",
+						label: "Open Design",
+						alias: "Slides artboards canvas data",
+						icon: <Palette size={12} />,
+						run: openDesign,
 					},
 				]
 			: []),
@@ -1591,7 +1855,7 @@ export default function App({
 						label: "Manage worktrees",
 						hint: "Create, review and apply changes",
 						icon: <GitFork size={12} className="text-fg-dim shrink-0" />,
-						run: () => setWorktrees(""),
+						run: () => showWorktrees(),
 					},
 				]
 			: []),
@@ -1685,6 +1949,30 @@ export default function App({
 	const draftError = !session.sessionId
 		? draftErrors[JSON.stringify([backend, session.id])]
 		: undefined;
+	const desktopSession: DesktopSession | null = desktop
+		? {
+				git: projectFolder ? composerGit.data : null,
+				usage,
+				tasks: activeTasks,
+				onOpenFolder: () => changeFolder(),
+				onInstructions: projectFolder
+					? () => setInstructionsOpen(true)
+					: undefined,
+				onSearch: searchSessions,
+				onChanges: () => showNavigator("changes"),
+				onDesign: canDesign ? showDesign : undefined,
+				onWorktrees: () => showWorktrees(),
+				onTerminal: createTerminal,
+				worktree: workspace?.worktree,
+				onReturn: returnToOrigin,
+				onIntegrations: () => setSettingsPage("MCP"),
+				onTask: openTask,
+				onFork:
+					activeSettings.canFork && !isDraft(sessionId) && phase === "idle"
+						? (turnId) => void handleSessionFork(sessionId, turnId)
+						: undefined,
+			}
+		: null;
 	const sessionContent = (
 		<ErrorBoundary
 			key={session.id}
@@ -1735,6 +2023,17 @@ export default function App({
 	);
 
 	const renderTabContent = (tab: WorkspaceTab): ReactNode => {
+		if (tab.type === "changes" && tab.worktree !== undefined) {
+			return (
+				<WorktreeReview
+					key={tab.worktree}
+					initialName={tab.worktree}
+					git={gitState.data}
+					onClose={() => showNavigator("changes")}
+					onOpenProject={(path, name) => void switchProject(path, name)}
+				/>
+			);
+		}
 		if (tab.type === "changes" && tab.changes) {
 			const turn = tab.changes;
 			return (
@@ -1777,10 +2076,11 @@ export default function App({
 		if (tab.type === "terminal" && tab.terminalId) {
 			return (
 				<TerminalView
+					toolbar={terminalTools}
 					id={tab.terminalId}
 					launch={tab.terminalLaunch}
 					placement={
-						workspaceOpen && tab === activeTab
+						workspaceVisible && tab === activeTab
 							? split
 								? "split"
 								: "fullscreen"
@@ -1802,6 +2102,18 @@ export default function App({
 		if (tab.type === "browser" && tab.sessionId) {
 			return (
 				<BrowserView
+					onTitle={
+						desktop
+							? (title) =>
+									setTabs((current) =>
+										current.map((item) =>
+											item.id === tab.id && item.label !== title
+												? { ...item, label: title }
+												: item,
+										),
+									)
+							: undefined
+					}
 					sessionId={tab.sessionId}
 					viewOnly={workspace?.browserViewOnly}
 				/>
@@ -1832,7 +2144,8 @@ export default function App({
 				);
 			return (
 				<DesignView
-					visible={workspaceOpen}
+					desktop={desktop}
+					visible={workspaceVisible && activeTab === tab}
 					path={tab.path}
 					onPath={showDesign}
 					onAsk={askForDesign}
@@ -1846,7 +2159,7 @@ export default function App({
 					key={tab.id}
 					sessionId={tab.sessionId ?? ""}
 					taskId={tab.taskId}
-					onReviewWorktree={gitState.data ? setWorktrees : undefined}
+					onReviewWorktree={gitState.data ? showWorktrees : undefined}
 				/>
 			);
 		}
@@ -1901,6 +2214,7 @@ export default function App({
 	const staysConnected = (tab: WorkspaceTab) =>
 		tab.type === "browser" ||
 		tab.type === "computer" ||
+		(desktop && tab.type === "design") ||
 		tab.type === "terminal";
 	const workspaceContent = (
 		<div
@@ -2008,13 +2322,15 @@ export default function App({
 			tab.type === "changes" || tab.type === "diff" || tab.type === "compare",
 	) && (
 		<DiffsPanel
+			fullWidth={!split}
+			onSearch={() => setSearchType("Files")}
 			comparison={activeTab?.type === "compare" ? activeTab : undefined}
 			listOnly={activeTab?.type === "diff"}
 			onInteract={activeTab?.preview ? () => keepTab(activeTab.id) : undefined}
 			onOpenDiff={openDiff}
 			onOpenCompare={openCompare}
 			onWorkingTree={() => showNavigator("changes")}
-			onWorktrees={() => setWorktrees("")}
+			onWorktrees={() => showWorktrees()}
 			onOpenFile={(path, disposition) =>
 				openFile(path, undefined, undefined, disposition)
 			}
@@ -2022,7 +2338,11 @@ export default function App({
 	);
 
 	const centerMain = (
-		<main className="relative h-full min-w-0 overflow-hidden bg-bg">
+		<main
+			ref={stack.viewport}
+			data-workspace-stack={vertical || undefined}
+			className="relative h-full min-w-0 overflow-hidden bg-bg"
+		>
 			<Group
 				id="pane-split"
 				elementRef={splitRef}
@@ -2041,13 +2361,39 @@ export default function App({
 			>
 				<Panel
 					id="pane-left"
-					data-pane-visible={sessionVisible}
-					minSize="300px"
+					data-pane-visible={sessionVisible || vertical}
+					minSize={desktop ? (smallSplit ? "280px" : "320px") : "300px"}
 					className="min-w-0 overflow-hidden"
 				>
-					<section className="h-full" aria-label="Session">
-						<Activity mode={sessionVisible ? "visible" : "hidden"}>
-							{sessionContent}
+					<section
+						ref={sessionRef}
+						inert={vertical && !sessionVisible}
+						className="relative flex h-full"
+						aria-label="Session"
+					>
+						<Activity mode={sessionVisible || vertical ? "visible" : "hidden"}>
+							<div
+								className="h-full min-w-0 flex-1"
+								inert={activityVisible && narrowSession}
+							>
+								<DesktopSessionContext value={desktopSession}>
+									{sessionContent}
+								</DesktopSessionContext>
+							</div>
+							{activityVisible && desktopSession && (
+								<SessionActivity
+									session={desktopSession}
+									agent={formatAgentName(backend, agent?.name)}
+									model={activeSettings.model}
+									schedules={activeSchedules}
+									overlay={narrowSession}
+									onClose={closeActivity}
+									onUsage={() => setSettingsPage("Usage")}
+									onDevices={() => setSettingsPage("Devices")}
+									onTasks={showTasks}
+									onFiles={() => showNavigator("files")}
+								/>
+							)}
 						</Activity>
 					</section>
 				</Panel>
@@ -2056,12 +2402,14 @@ export default function App({
 					id="pane-right"
 					data-pane-visible={workspaceOpen}
 					defaultSize={String(initialWidth) + "%"}
-					minSize="320px"
+					minSize={desktop ? "280px" : "320px"}
 					onResize={handleRightPaneResize}
 					className="min-w-0 overflow-hidden"
 				>
 					<section
+						ref={workspaceRef}
 						id="workspace"
+						inert={vertical && !workspaceVisible}
 						aria-label="Workspace"
 						className={split ? "h-full border-l border-border" : "h-full"}
 					>
@@ -2176,14 +2524,32 @@ export default function App({
 		</div>
 	);
 	const sessionToolbar = (
-		<div data-titlebar-session className="flex flex-1 items-center gap-1 px-2">
+		<div
+			data-titlebar-session
+			className="flex min-w-0 flex-1 items-center gap-1 px-2"
+		>
 			{sessionTitle ? (
-				<h1
-					data-session-title
-					className="w-0 flex-1 truncate px-2 text-sm font-medium text-fg"
-				>
-					{sessionTitle}
-				</h1>
+				<div className="flex min-w-0 flex-1 items-center">
+					<h1
+						data-session-title
+						className="min-w-0 truncate pl-2 pr-1 text-sm font-medium text-fg"
+					>
+						{sessionTitle}
+					</h1>
+					{desktop && (
+						<SessionTitleActions
+							key={sessionId}
+							id={sessionId}
+							onRename={setSessionRename}
+							onFork={(id) => void handleSessionFork(id)}
+							onDelete={(id, title) => setSessionDelete({ id, title })}
+						/>
+					)}
+				</div>
+			) : desktop ? (
+				<span className="min-w-0 flex-1 truncate px-2 text-sm text-fg-dim">
+					New session
+				</span>
 			) : (
 				<div className="flex-1" />
 			)}
@@ -2192,7 +2558,7 @@ export default function App({
 				data-titlebar-actions
 				className="flex shrink-0 items-center gap-0.5"
 			>
-				{(usage.inputTokens > 0 || usage.outputTokens > 0) && (
+				{!desktop && (usage.inputTokens > 0 || usage.outputTokens > 0) && (
 					<UsageIndicator {...usage} />
 				)}
 				{activeTaskActivity.available && (
@@ -2225,7 +2591,23 @@ export default function App({
 						<SquarePen size={16} />
 					</button>
 				)}
-				{!workspaceOpen && (
+				{desktop && activeTaskSessionId && (
+					<button
+						type="button"
+						className="toolbar-button"
+						ref={activityButton}
+						aria-expanded={activityVisible}
+						aria-controls={activityVisible ? "session-activity" : undefined}
+						aria-label="Session activity"
+						aria-keyshortcuts={IS_MAC ? "Meta+Shift+A" : "Control+Shift+A"}
+						title={`Session activity · ${IS_MAC ? "⇧⌘A" : "Ctrl+Shift+A"}`}
+						onClick={toggleActivity}
+					>
+						<List size={17} />
+					</button>
+				)}
+				{vertical && <StackNavigation onClick={showWorkspace} />}
+				{!vertical && !workspaceVisible && (
 					<button
 						type="button"
 						aria-controls="workspace"
@@ -2241,7 +2623,7 @@ export default function App({
 			</div>
 		</div>
 	);
-	const workspaceToolbar = workspaceOpen && (
+	const workspaceToolbar = workspaceVisible && (
 		<div
 			data-titlebar-workspace
 			className={
@@ -2258,26 +2640,36 @@ export default function App({
 					: undefined
 			}
 		>
-			{tabs.length > 0 && (
-				<TabStrip
-					tabs={tabs}
-					activeTabId={activeTabId}
-					dragTabId={dragTabId}
-					onActivate={activateTab}
-					onClose={(tab) => void requestCloseTab(tab.id)}
-					onKeepOpen={keepTab}
-					onContextMenu={(x, y, tabId) => setTabMenu({ x, y, tabId })}
-					onDragStart={setDragTabId}
-					onDragEnd={() => setDragTabId(null)}
-					onDropTab={handleStripDrop}
-				/>
-			)}
 			<WorkspaceControls
+				strip={
+					tabs.length > 0 && (
+						<TabStrip
+							tabs={tabs}
+							activeTabId={activeTabId}
+							dragTabId={dragTabId}
+							onActivate={activateTab}
+							onClose={(tab) => void requestCloseTab(tab.id)}
+							onKeepOpen={keepTab}
+							onContextMenu={(x, y, tabId) => setTabMenu({ x, y, tabId })}
+							onDragStart={setDragTabId}
+							onDragEnd={() => setDragTabId(null)}
+							onDropTab={handleStripDrop}
+						/>
+					)
+				}
 				actions={workspaceActions}
 				fullscreen={fullscreen}
 				onFullscreen={canFullscreen ? toggleFullscreen : undefined}
-				onHide={mobile ? undefined : hideWorkspace}
-			/>
+				onHide={mobile || vertical ? undefined : hideWorkspace}
+			>
+				{desktop && activeTab?.type === "terminal" && (
+					<div
+						ref={setTerminalTools}
+						className="flex shrink-0 items-center border-r border-border-strong pr-1"
+					/>
+				)}
+				{vertical && <StackNavigation toChat onClick={showSession} />}
+			</WorkspaceControls>
 		</div>
 	);
 
@@ -2308,8 +2700,28 @@ export default function App({
 					currentSessionId={sessionId}
 					opening={opening}
 					onNewSession={() => handleNewSession()}
+					newSession={desktop && !sessionTitle}
 					onSearch={searchSessions}
-					onOpenFolder={window.shell ? () => changeFolder() : undefined}
+					onOpenFolder={desktop ? changeFolder : undefined}
+					switching={workspaceSwitching}
+					onDesign={
+						desktop && canDesign
+							? () => {
+									preview.close();
+									openDesign();
+								}
+							: undefined
+					}
+					designOpen={workspaceOpen && activeTab?.type === "design"}
+					onTasks={
+						desktop
+							? () => {
+									preview.close();
+									showTasks();
+								}
+							: undefined
+					}
+					onIntegrations={desktopSession?.onIntegrations}
 					onSessionSelect={(id) => {
 						preview.close();
 						openSession(id);
@@ -2322,6 +2734,7 @@ export default function App({
 						preview.close();
 						setSessionDelete({ id, title });
 					}}
+					onSessionRename={desktop ? setSessionRename : undefined}
 					onSessionFork={(id) => void handleSessionFork(id)}
 					onOpenProject={(uri, name) => void switchProject(uri, name)}
 				/>
@@ -2329,11 +2742,11 @@ export default function App({
 		</aside>
 	);
 	const sessionsPanelElement = (
-		<Panel
+		<SessionsDock
 			key="sessions-panel"
 			id="sessions-panel"
 			panelRef={sessionsPanelRef}
-			defaultSize={savedSessions.open ? `${savedSessions.width}px` : "0px"}
+			defaultSize={sessionsOpen ? `${sidebarWidth}px` : "0px"}
 			minSize={`${SESSIONS_PANEL_MIN_SIZE}px`}
 			maxSize={`${SESSIONS_PANEL_MAX_SIZE}px`}
 			collapsedSize="0px"
@@ -2345,7 +2758,7 @@ export default function App({
 			className="h-full overflow-hidden"
 		>
 			{sessionsDocked && sessionsList}
-		</Panel>
+		</SessionsDock>
 	);
 	const sessionsResizeHandle = (
 		<ResizeHandle
@@ -2391,7 +2804,7 @@ export default function App({
 					session.id,
 					activeTab?.id,
 					activeTab?.changes?.id,
-					worktrees,
+					activeTab?.worktree,
 				]),
 				composer,
 				showSession,
@@ -2399,6 +2812,9 @@ export default function App({
 		>
 			<div
 				ref={appRef}
+				data-desktop={desktop || undefined}
+				data-auto-sidebar={autoHideSessions || undefined}
+				data-stacked-toolbar={stackedToolbar || undefined}
 				data-mobile-layout={mobile || undefined}
 				data-workspace-mode={workspaceMode}
 				className="relative flex h-dvh flex-col bg-bg text-fg"
@@ -2462,6 +2878,13 @@ export default function App({
 						y={tabMenu.y}
 						tabId={tabMenu.tabId}
 						tabCount={tabs.length}
+						index={tabs.findIndex((tab) => tab.id === tabMenu.tabId)}
+						onMove={
+							desktop && menuTab
+								? (position) =>
+										setTabs((current) => moveTab(current, menuTab.id, position))
+								: undefined
+						}
 						preview={!!menuTab?.preview}
 						onClose={() => setTabMenu(null)}
 						onKeepOpen={keepTab}
@@ -2479,8 +2902,8 @@ export default function App({
 					orientation="horizontal"
 					className="relative z-10 min-h-0 flex-1 overflow-hidden"
 				>
-					{!mobile && sessionsPanelElement}
-					{!mobile && sessionsResizeHandle}
+					{!mobile && !autoHideSessions && sessionsPanelElement}
+					{!mobile && !autoHideSessions && sessionsResizeHandle}
 					{centerPanelElement}
 				</Group>
 
@@ -2494,6 +2917,18 @@ export default function App({
 					>
 						{sessionsList}
 					</div>
+				)}
+				{sessionRename && (
+					<RenameSession
+						target={sessionRename}
+						onClose={() => setSessionRename(null)}
+					/>
+				)}
+				{instructionsOpen && projectFolder && (
+					<ProjectInstructions
+						project={workspace.name}
+						onClose={() => setInstructionsOpen(false)}
+					/>
 				)}
 				{settingsPage !== null && (
 					<SettingsDialog
@@ -2511,17 +2946,6 @@ export default function App({
 						onOpen={(path) => {
 							setChoosingFolder(false);
 							requestFolderChange(path);
-						}}
-					/>
-				)}
-				{worktrees !== null && (
-					<WorktreesDialog
-						initialName={worktrees}
-						git={gitState.data}
-						onClose={() => setWorktrees(null)}
-						onOpenProject={(path, name) => {
-							setWorktrees(null);
-							void switchProject(path, name);
 						}}
 					/>
 				)}
@@ -2679,6 +3103,8 @@ function TabContextMenu({
 	y,
 	tabId,
 	tabCount,
+	index,
+	onMove,
 	preview,
 	onClose,
 	onKeepOpen,
@@ -2690,6 +3116,8 @@ function TabContextMenu({
 	y: number;
 	tabId?: string;
 	tabCount: number;
+	index: number;
+	onMove?: (position: number) => void;
 	preview: boolean;
 	onClose: () => void;
 	onKeepOpen: (id: string) => void;
@@ -2710,6 +3138,18 @@ function TabContextMenu({
 		});
 	}
 	items.push({ label: "Close All", run: onCloseAll });
+	if (tabId && onMove && tabCount > 1) {
+		items.push({
+			label: "Move tab left",
+			disabled: index <= 0,
+			run: () => onMove(index - 1),
+		});
+		items.push({
+			label: "Move tab right",
+			disabled: index >= tabCount - 1,
+			run: () => onMove(index + 2),
+		});
+	}
 
 	return (
 		<FloatingMenu
@@ -2729,7 +3169,7 @@ function TabContextMenu({
 						onClose();
 						item.run();
 					}}
-					className="flex w-full items-center px-3 py-1.5 text-left text-[11.5px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-muted"
+					className="flex w-full items-center px-3 py-1.5 text-left text-[13px] text-fg-muted transition-colors hover:bg-bg-hover hover:text-fg disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-muted"
 				>
 					{item.label}
 				</button>
@@ -2865,88 +3305,5 @@ function AppMenu({ canOpenFolder }: { canOpenFolder: boolean }) {
 				})}
 			</FloatingMenu>
 		</div>
-	);
-}
-
-function UsageIndicator({
-	inputTokens,
-	cachedTokens,
-	outputTokens,
-	lastInputTokens,
-	contextWindow,
-}: {
-	inputTokens: number;
-	cachedTokens: number;
-	outputTokens: number;
-	lastInputTokens: number;
-	contextWindow: number;
-}) {
-	const [open, setOpen] = useState(false);
-	const [button, setButton] = useState<HTMLButtonElement | null>(null);
-	const visible = shouldShowContextIndicator(lastInputTokens, contextWindow);
-	if (!visible && open) setOpen(false);
-	if (!visible) return null;
-	const used = Math.min(lastInputTokens, contextWindow);
-	const usedPercent = Math.round((used / contextWindow) * 100);
-	const leftPercent = contextRemainingPercent(lastInputTokens, contextWindow)!;
-	const freeTokens = Math.max(0, contextWindow - used);
-	const tone = leftPercent <= 10 ? "text-danger" : "text-warning";
-	const hoverSummary = `${leftPercent}% context left · ${formatTokens(used)} of ${formatTokens(contextWindow)} used · ↑${formatTokens(inputTokens)} · ↓${formatTokens(outputTokens)}`;
-
-	return (
-		<>
-			<button
-				ref={setButton}
-				type="button"
-				className={`flex h-8 shrink-0 items-center rounded-md px-2 text-[11px] tabular-nums transition-colors hover:bg-bg-hover ${tone}`}
-				title={hoverSummary}
-				aria-label={`${leftPercent}% context left`}
-				aria-haspopup="dialog"
-				aria-expanded={open}
-				onClick={() => setOpen((value) => !value)}
-			>
-				{leftPercent}%
-			</button>
-			<FloatingSurface
-				open={open}
-				onOpenChange={setOpen}
-				reference={button}
-				placement="bottom-end"
-				gap={6}
-				role="dialog"
-				label="Usage information"
-				className="z-[100] w-72 rounded-lg border border-border bg-bg-elevated p-3 shadow-2xl"
-			>
-				<div className="text-[12px] font-medium text-fg">Context usage</div>
-				<div className="mt-1 text-[11px] text-fg-muted">
-					{formatTokens(used)} / {formatTokens(contextWindow)} tokens ·{" "}
-					{usedPercent}% used
-				</div>
-				<div className="mt-2 h-1.5 overflow-hidden rounded-full bg-bg-active">
-					<div
-						className={`h-full rounded-full ${leftPercent <= 10 ? "bg-danger" : "bg-warning"}`}
-						style={{ width: `${usedPercent}%` }}
-					/>
-				</div>
-				<dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 text-[11px]">
-					<dt className="text-fg-dim">Free space</dt>
-					<dd className="text-right font-mono text-fg-muted">
-						{freeTokens.toLocaleString()} ({leftPercent}%)
-					</dd>
-					<dt className="text-fg-dim">Input tokens</dt>
-					<dd className="text-right font-mono text-fg-muted">
-						{inputTokens.toLocaleString()}
-					</dd>
-					<dt className="text-fg-dim">Cached input</dt>
-					<dd className="text-right font-mono text-fg-muted">
-						{cachedTokens.toLocaleString()}
-					</dd>
-					<dt className="text-fg-dim">Output tokens</dt>
-					<dd className="text-right font-mono text-fg-muted">
-						{outputTokens.toLocaleString()}
-					</dd>
-				</dl>
-			</FloatingSurface>
-		</>
 	);
 }

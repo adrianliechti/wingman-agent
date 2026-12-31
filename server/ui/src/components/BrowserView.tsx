@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import {
 	useEffect,
+	useEffectEvent,
 	useRef,
 	useState,
 	type KeyboardEvent,
@@ -18,6 +19,7 @@ import {
 import { workspaceURL } from "../api/http.ts";
 import { chatPath } from "../state/workspaceClient.ts";
 import { overlaysOpen, watchOverlays } from "../utils/nativeSurface.ts";
+import { BrowserMenu, type BrowserSize } from "./BrowserMenu";
 import { PanelEmptyState } from "./ui/EmptyState";
 
 interface LocationInfo {
@@ -52,11 +54,38 @@ function modifiers(e: MouseEvent | KeyboardEvent) {
 export function BrowserView({
 	sessionId,
 	viewOnly,
+	onTitle,
 }: {
 	sessionId: string;
 	viewOnly?: boolean;
+	onTitle?: (title: string) => void;
 }) {
+	const [muted, setMuted] = useState(false);
+	const handleTitle = useEffectEvent((title: string) =>
+		onTitle?.(title.trim().slice(0, 120) || "Browser"),
+	);
+	const restoreSound = useEffectEvent(() => {
+		if (muted) send({ type: "mute", muted: true });
+	});
 	const socket = useRef<WebSocket | null>(null);
+	const [size, setSize] = useState<BrowserSize>();
+	const fixed = useRef<BrowserSize | undefined>(undefined);
+	const lastImage = useRef<Blob | undefined>(undefined);
+	const [hasImage, setHasImage] = useState(false);
+	const chooseSize = (next?: BrowserSize) => {
+		fixed.current = next;
+		setSize(next);
+	};
+	function saveScreenshot() {
+		const photo = lastImage.current;
+		if (!photo) return;
+		const url = URL.createObjectURL(photo.slice(0, photo.size, "image/jpeg"));
+		const link = document.createElement("a");
+		link.href = url;
+		link.download = "browser-screenshot.jpg";
+		link.click();
+		window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+	}
 	const viewport = useRef<HTMLDivElement>(null);
 	const image = useRef<HTMLImageElement>(null);
 	const input = useRef<HTMLInputElement>(null);
@@ -107,12 +136,14 @@ export function BrowserView({
 				width && height && !document.hidden
 					? {
 							type: "resize",
-							width,
-							height,
+							width: fixed.current?.width ?? width,
+							height: fixed.current?.height ?? height,
 							left,
 							top,
 							ratio: devicePixelRatio,
-							covered,
+							// Use inline frames for emulation. Native surfaces occupy
+							// their device-space rectangle and cannot be CSS scaled.
+							covered: covered || !!fixed.current,
 						}
 					: { type: "hidden" },
 			);
@@ -133,13 +164,26 @@ export function BrowserView({
 			track();
 		};
 		const observer = new ResizeObserver(restart);
+		// The page receives wheel gestures through Scout. Without a native
+		// non-passive listener WebKit would scroll the surrounding chat too.
+		const keepWheel = (event: globalThis.WheelEvent) => {
+			if (
+				event.cancelable &&
+				host.closest("[data-workspace-stack]") &&
+				event.target !== host
+			)
+				event.preventDefault();
+		};
+		host.addEventListener("wheel", keepWheel, { passive: false });
 		const stop = () => {
+			host.removeEventListener("wheel", keepWheel);
 			observer.disconnect();
 			releaseOverlays();
 			cancelAnimationFrame(animation);
 			document.removeEventListener("visibilitychange", restart);
 		};
 		ws.onopen = () => {
+			restoreSound();
 			if (surface)
 				releaseOverlays = watchOverlays(() => {
 					checkOverlays = true;
@@ -148,12 +192,26 @@ export function BrowserView({
 			observer.observe(host);
 			document.addEventListener("visibilitychange", restart);
 		};
+		let currentURL = "",
+			currentTitle = "";
 		ws.onmessage = (event) => {
 			if (typeof event.data === "string") {
-				setPage(JSON.parse(event.data));
+				const location: LocationInfo = JSON.parse(event.data);
+				if (currentTitle !== location.title) {
+					currentTitle = location.title;
+					handleTitle(currentTitle);
+				}
+				if (currentURL !== location.url || location.native) {
+					currentURL = location.url;
+					lastImage.current = undefined;
+					setHasImage(false);
+				}
+				setPage(location);
 				return;
 			}
 			if (src) URL.revokeObjectURL(src);
+			lastImage.current = event.data;
+			setHasImage(true);
 			src = URL.createObjectURL(event.data);
 			frame.src = src;
 		};
@@ -247,7 +305,7 @@ export function BrowserView({
 			aria-label="Browser"
 		>
 			<form
-				className="view-toolbar pl-2!"
+				className="view-toolbar @container/browser pl-2!"
 				onSubmit={(event) => {
 					event.preventDefault();
 					const value = input.current!.value.trim();
@@ -302,9 +360,11 @@ export function BrowserView({
 					type="text"
 					inputMode="url"
 					aria-label="Browser address"
+					disabled={!ready}
 					placeholder="Type a URL"
 					autoComplete="off"
 					spellCheck={false}
+					autoCorrect="off"
 					autoCapitalize="off"
 					className="ml-1 h-7 min-w-0 flex-1 rounded-lg bg-bg-surface px-3 text-[13px] text-fg outline-none placeholder:text-fg-dim focus:bg-bg-hover"
 					value={draft ?? (page?.url || page?.failedUrl || "")}
@@ -327,7 +387,9 @@ export function BrowserView({
 						title="Agents cannot read or control this tab"
 					>
 						<EyeOff size={13} aria-hidden />
-						No agent access
+						<span className="@max-[418px]/browser:sr-only">
+							No agent access
+						</span>
 					</span>
 				)}
 				{page?.shared && viewOnly && (
@@ -336,8 +398,21 @@ export function BrowserView({
 						title="The agent can read this tab but cannot open pages, click or type"
 					>
 						<Eye size={13} aria-hidden />
-						View only
+						<span className="@max-[418px]/browser:sr-only">View only</span>
 					</span>
+				)}
+				{window.shell && (
+					<BrowserMenu
+						muted={muted}
+						onMute={() => {
+							send({ type: "mute", muted: !muted });
+							setMuted(!muted);
+						}}
+						url={page?.url ?? ""}
+						size={size}
+						onSize={chooseSize}
+						onSave={hasImage && ready && page.url ? saveScreenshot : undefined}
+					/>
 				)}
 			</form>
 			{message && !disconnected && (
@@ -362,97 +437,113 @@ export function BrowserView({
 					)}
 				</div>
 			)}
-			<div ref={viewport} className="relative min-h-0 flex-1 overflow-hidden">
+			<div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden [container-type:size]">
 				<div
-					aria-label={
-						page?.native ? page.title || "Scout browser viewport" : undefined
-					}
-					role={page?.native ? "img" : undefined}
-					className={
-						ready && page.url
-							? "block size-full select-none bg-white outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
-							: "hidden"
-					}
-					tabIndex={0}
-					onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
-					onMouseDown={(e) => {
-						e.preventDefault();
-						e.currentTarget.focus();
-						pointer("mousePressed", e);
-					}}
-					onMouseUp={(e) => pointer("mouseReleased", e)}
-					onMouseMove={(e) => pointer("mouseMoved", e)}
-					onWheel={wheel}
-					onKeyDown={(e) => key("keyDown", e)}
-					onKeyUp={(e) => key("keyUp", e)}
-					onCopy={(e) => {
-						if (window.shell && e.isTrusted) {
-							e.preventDefault();
-							send({ type: "copy" });
-						}
-					}}
-					onCut={(e) => {
-						if (window.shell && e.isTrusted) {
-							e.preventDefault();
-							send({ type: "cut" });
-						}
-					}}
-					onPaste={(e) => {
-						if (!e.isTrusted) return;
-						e.preventDefault();
-						send(
-							window.shell
-								? { type: "paste" }
-								: {
-										type: "paste",
-										text: e.clipboardData.getData("text/plain"),
-									},
-						);
-					}}
-					onContextMenu={(e) => e.preventDefault()}
-				>
-					<img
-						ref={image}
-						alt={page?.title || "Scout browser viewport"}
-						draggable={false}
-						className={page?.native ? "hidden" : "block size-full"}
-					/>
-				</div>
-				{(!ready || !page.url) && (
-					<div className="absolute inset-0">
-						{disconnected ? (
-							<PanelEmptyState
-								icon={Globe}
-								title="Browser disconnected"
-								hint={<span role="alert">{disconnected}</span>}
-							>
-								<button
-									type="button"
-									className="h-8 rounded-lg bg-bg-hover px-3 text-[13px] text-fg hover:bg-bg-active"
-									onClick={() => {
-										setPage(undefined);
-										setDisconnected("");
-										setAttempt((n) => n + 1);
-									}}
-								>
-									Reconnect
-								</button>
-							</PanelEmptyState>
-						) : (
-							<PanelEmptyState
-								icon={Globe}
-								title="Browse the web"
-								hint={
-									!page
-										? "Connecting…"
-										: page.loading
-											? "Loading…"
-											: "Type a URL to open a site."
+					ref={viewport}
+					data-browser-viewport={size?.label ?? "Responsive"}
+					className="relative overflow-hidden"
+					style={
+						size && ready && page.url
+							? {
+									width: `min(100%, ${size.width}px, ${(100 * size.width) / size.height}cqh)`,
+									aspectRatio: `${size.width} / ${size.height}`,
 								}
-							/>
-						)}
+							: { width: "100%", height: "100%" }
+					}
+				>
+					<div
+						aria-label={
+							page?.native ? page.title || "Scout browser viewport" : undefined
+						}
+						role={page?.native ? "img" : undefined}
+						className={
+							ready && page.url
+								? "block size-full select-none bg-white outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
+								: "hidden"
+						}
+						tabIndex={0}
+						onPointerDown={(e) =>
+							e.currentTarget.setPointerCapture(e.pointerId)
+						}
+						onMouseDown={(e) => {
+							e.preventDefault();
+							e.currentTarget.focus();
+							pointer("mousePressed", e);
+						}}
+						onMouseUp={(e) => pointer("mouseReleased", e)}
+						onMouseMove={(e) => pointer("mouseMoved", e)}
+						onWheel={wheel}
+						onKeyDown={(e) => key("keyDown", e)}
+						onKeyUp={(e) => key("keyUp", e)}
+						onCopy={(e) => {
+							if (window.shell && e.isTrusted) {
+								e.preventDefault();
+								send({ type: "copy" });
+							}
+						}}
+						onCut={(e) => {
+							if (window.shell && e.isTrusted) {
+								e.preventDefault();
+								send({ type: "cut" });
+							}
+						}}
+						onPaste={(e) => {
+							if (!e.isTrusted) return;
+							e.preventDefault();
+							send(
+								window.shell
+									? { type: "paste" }
+									: {
+											type: "paste",
+											text: e.clipboardData.getData("text/plain"),
+										},
+							);
+						}}
+						onContextMenu={(e) => e.preventDefault()}
+					>
+						<img
+							ref={image}
+							alt={page?.title || "Scout browser viewport"}
+							draggable={false}
+							className={page?.native ? "hidden" : "block size-full"}
+						/>
 					</div>
-				)}
+					{(!ready || !page.url) && (
+						<div className="absolute inset-0">
+							{disconnected ? (
+								<PanelEmptyState
+									icon={Globe}
+									title="Browser disconnected"
+									hint={<span role="alert">{disconnected}</span>}
+								>
+									<button
+										type="button"
+										className="h-8 rounded-lg bg-bg-hover px-3 text-[13px] text-fg hover:bg-bg-active"
+										onClick={() => {
+											setPage(undefined);
+											setDisconnected("");
+											setAttempt((n) => n + 1);
+										}}
+									>
+										Reconnect
+									</button>
+								</PanelEmptyState>
+							) : (
+								<PanelEmptyState
+									icon={Globe}
+									title="Browse the web"
+									hint={
+										!page
+											? "Connecting…"
+											: page.loading
+												? "Loading…"
+												: "Type a URL to open a site."
+									}
+								/>
+							)}
+						</div>
+					)}
+				</div>
 			</div>
 		</div>
 	);

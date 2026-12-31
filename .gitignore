@@ -19,3 +19,6 @@ bench/.uv-python/
 bench/.task/
 bench/jobs/
 /.windows-lab/
+
+# Keep desktop comparison screenshots outside version control.
+/docs/desktop-ui/*.png

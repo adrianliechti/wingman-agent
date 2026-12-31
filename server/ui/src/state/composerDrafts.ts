@@ -20,14 +20,22 @@ export interface DraftStorage {
 	clearRecovery?(): void;
 }
 const contentOf = (draft: ComposerDraft): ComposerContent => {
-	const { text, files, images, attachments, editingQueueId, previousDraft } =
-		draft.getSnapshot();
+	const {
+		text,
+		files,
+		images,
+		attachments,
+		worktree,
+		editingQueueId,
+		previousDraft,
+	} = draft.getSnapshot();
 	return {
 		text,
 		files,
 		images,
 		editingQueueId,
 		...(attachments?.length ? { attachments } : {}),
+		...(worktree ? { worktree } : {}),
 		...(previousDraft ? { previousDraft } : {}),
 	};
 };
@@ -38,6 +46,9 @@ function isDraftContent(value: unknown): boolean {
 	const content = value as Partial<ComposerContent> | null;
 	return (
 		typeof content?.text === "string" &&
+		(content.worktree === undefined ||
+			(typeof content.worktree?.name === "string" &&
+				typeof content.worktree.base === "string")) &&
 		(content.attachments === undefined ||
 			(Array.isArray(content.attachments) &&
 				content.attachments.every(
@@ -199,6 +210,7 @@ export class ComposerDrafts {
 				content.files === previous.files &&
 				content.images === previous.images &&
 				content.attachments === previous.attachments &&
+				content.worktree === previous.worktree &&
 				content.previousDraft === previous.previousDraft &&
 				content.editingQueueId === previous.editingQueueId
 			)

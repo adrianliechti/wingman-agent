@@ -54,6 +54,8 @@ changes. Hiding the workspace pauses these checks.
 - Drop an image or paste it on the active artboard. If an imported image or
   data file has the same name as an existing file, the new file gets a suffix
   such as ` copy`. The original stays intact.
+- On desktop, use **Insert media** for an image or video, **Insert table**
+  for a table, or the shape menu to draw a shape, line or arrow.
 - Open **Controls and properties** to change the values in `tokens.css` that the
   agent marked with `/* tweak: Corners, 0..32 */`. Changing them needs no request.
 - Press `V` to select, `H` to move around, `T` for text or `R` for a rectangle.
@@ -75,13 +77,40 @@ agent to report issues and suggest fixes while leaving the files unchanged.
 A warning beside an artboard's name means that a script failed, a file is missing
 or the content is too wide. Click it to ask the agent for a fix.
 
+## Slides on desktop
+
+Choose **Slides**, then **Widescreen** (16∶9) or **Classic** (4∶3).
+**Add slide** creates another page in the deck. Under **View**, choose **One
+slide** to focus on the current page or **Grid** to compare slides. Hover
+over the rail to preview the slides or turn on **Slide thumbnails**
+to keep the list open. **View** also controls rulers and zoom.
+
+Turn on **Speaker notes**, write a note and choose **Save notes**. Notes
+live in the slide's HTML as `<meta name="speaker-notes">`. Anyone who can
+read the project can read them. The exported deck and audience view omit
+these notes.
+
+Use the menu beside **Present** to start from the beginning, present in
+this window, enter full screen or open an audience window. Enable speaker
+notes in that menu to see them while presenting. Move the audience window
+to the second display and keep the presenter on your own display. Use the
+arrow keys to change slides and Escape to exit.
+
+Under **Export**, choose **Download slide deck** for one HTML file with
+navigation. Open that file in a browser and choose **Print / PDF** to print
+one slide per page. **Download this slide** saves just the current page.
+See the [desktop slide controls](desktop-ui/README.md#design).
+
 ## Share and build
 
 Click an artboard title to make it active. **Present** opens that page.
-Use the arrow keys to go through a deck. **Export** lets you download the
-active page as HTML, print all artboards or save them as PDF, or ask the agent
-to build the selected design with your project's framework and components.
-In the desktop app, choose **Open in browser** to print a page.
+Use the arrow keys to move between pages. Under **Export**, download
+the active page as HTML or choose **Build in this project** to ask the
+agent to implement the design using your project's framework and components.
+
+On desktop, choose **Open in browser** to print the active page. To print
+an entire slide deck, use the downloaded deck's **Print / PDF** control.
+In the web app, **Print or save as PDF** prints all artboards directly.
 
 For an offline HTML download, use relative paths inside the design folder.
 Link local stylesheets and classic scripts, use image and font URLs, and

@@ -5,6 +5,7 @@ import {
 } from "./disclosures";
 import { memo } from "react";
 import type { Phase } from "../../types/protocol";
+import { ReplyActions } from "../desktop/MessageActions";
 import { EntryView, ActivityView } from "./entries";
 import type { Turn } from "./turns";
 import { TurnReviewCard } from "./TurnReviews";
@@ -49,6 +50,7 @@ export const TurnView = memo(function TurnView({
 					phase === "streaming";
 				return <EntryView key={row.id} entry={row} isStreaming={streaming} />;
 			})}
+			{!isActive && <ReplyActions turn={turn} />}
 			<TurnReviewCard inputId={turn.user?.inputId} />
 		</Disclosures>
 	);

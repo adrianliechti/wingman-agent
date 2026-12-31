@@ -142,3 +142,19 @@ func TestBrowserNativeLayers(t *testing.T) {
 	}
 	n.Close()
 }
+
+func TestBrowserTabMute(t *testing.T) {
+	start := time.Now()
+	player := mediaPlayer{updated: start, state: browser.MediaPlayback{Time: 12, Rate: 1.5, Volume: 0.4}}
+	if got := player.playback(start.Add(time.Second), true); !got.Muted || got.Time != 13.5 || got.Volume != .4 {
+		t.Fatalf("muted: %+v", got)
+	}
+	if got := player.playback(start.Add(4*time.Second), false); got.Muted || got.Time != 18 || got.Volume != .4 {
+		t.Fatalf("unmuted: %+v", got)
+	}
+	player.state.Muted = true
+	player.state.Rate = 0
+	if got := player.playback(start.Add(time.Minute), false); !got.Muted || got.Time != 12 {
+		t.Fatalf("muted by page: %+v", got)
+	}
+}

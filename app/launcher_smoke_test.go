@@ -758,6 +758,17 @@ func TestNewWindowHasItsOwnRenderer(t *testing.T) {
 	if app.rendererOf(id) != nil {
 		t.Fatal("a closed window keeps its renderer")
 	}
+	if rec := serve(app, "POST", "/app/window?presentation=invalid", ""); rec.Code != http.StatusBadRequest || len(opened) != 1 {
+		t.Fatalf("invalid presentation opened a new window: %d", rec.Code)
+	}
+	const presentation = "e4a68f99-2ad4-4b94-93c3-36fcf1bd2b42"
+	if rec := serve(app, "POST", "/app/window?presentation="+presentation, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("presentation window: %d %q", rec.Code, rec.Body.String())
+	}
+	if len(opened) != 2 || opened[1].Params["presentation"] != presentation || opened[1].Params["window"] == id {
+		t.Fatal("a presentation needs a separate window with its channel ID")
+	}
+	opened[1].OnClose()
 
 	app.openWindow = func(opts shell.WindowOptions) (*shell.Window, error) {
 		id = opts.Params["window"]
@@ -841,6 +852,18 @@ func TestLauncherWorktrees(t *testing.T) {
 	}
 	if got := windowPath(t, app, linked.Path); got != canonical(t, linked.Path)+" "+workspace.Host || app.host.Load() != start {
 		t.Fatalf("linked window changed host: %s", got)
+	}
+	rec = serve(app, "GET", "/api/workspace?project="+url.QueryEscape(linked.Path), "")
+	if err := json.Unmarshal(rec.Body.Bytes(), &workspace); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := app.localWorkspace(workspace.Instance); err != nil || got != linked.Path {
+		t.Fatalf("reveal resolved %q instead of the worktree %q: %v", got, linked.Path, err)
+	}
+	for _, foreign := range []string{"", "device:" + workspace.Instance, "00000000-0000-0000-0000-000000000000"} {
+		if _, err := app.localWorkspace(foreign); err == nil {
+			t.Fatalf("revealed foreign instance %q", foreign)
+		}
 	}
 	for path, want := range map[string]string{linked.Path: "wingman/test-window", dir: "main"} {
 		state, err := changes.ReadState(path)

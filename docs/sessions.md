@@ -130,6 +130,16 @@ it. Archived sessions leave the regular list until they need you again.
 To find them, choose **View archived** from a section menu. Opening a session
 marks it read for every browser and for VS Code.
 
+On desktop, open the **…** menu by the session title to pin it in the
+sidebar, rename it or copy its ID. **Session activity** shows the project,
+branch, usage and background tasks. It opens over the conversation when
+there is too little space to dock it.
+
+Use **Pin as chapter** below a reply to mark a turn. **Session chapters**
+then appears above the conversation. Choose a chapter to jump back to the
+original prompt. Use **Quote reply in composer** to bring an answer into
+the next draft. See the [desktop examples](desktop-ui/README.md#sessions).
+
 The list's button and the page title count the sessions that need you. Press
 `Ctrl+Alt+N` (`⌃⌥N` on macOS), or search for **Go to next session that needs
 you** in **Search**, to open the next one. After those it visits

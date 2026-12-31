@@ -429,7 +429,7 @@ const dataURL = (blob: Blob) =>
  * real name, including any suffix needed to keep existing files intact. */
 export async function addAsset(
 	design: string,
-	directory: "images" | "data",
+	directory: "images" | "data" | "media",
 	file: File,
 ) {
 	const folder = `${design}/${directory}`;

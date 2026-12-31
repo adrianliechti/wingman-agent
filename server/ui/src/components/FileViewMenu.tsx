@@ -1,4 +1,5 @@
-import { Check, ChevronRight } from "lucide-react";
+import { MenuToggle as Toggle, optionRow as row } from "./ui/MenuOptions";
+import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import {
 	changeFileSettings,
@@ -13,36 +14,6 @@ interface Props {
 	onToggle?: () => void;
 	onSearch?: () => void;
 	onCollapse: () => void;
-}
-
-const row =
-	"flex h-8 w-full items-center gap-3 rounded-lg px-2.5 text-left text-[13px] text-fg enabled:hover:bg-bg-active focus-visible:bg-bg-active aria-expanded:bg-bg-active disabled:opacity-40";
-function Toggle({
-	label,
-	checked,
-	onClick,
-	radio,
-	disabled,
-}: {
-	label: string;
-	checked: boolean;
-	onClick: () => void;
-	radio?: boolean;
-	disabled?: boolean;
-}) {
-	return (
-		<button
-			type="button"
-			role={radio ? "menuitemradio" : "menuitemcheckbox"}
-			aria-checked={checked}
-			className={row}
-			onClick={onClick}
-			disabled={disabled}
-		>
-			<span className="flex-1">{label}</span>
-			{checked && <Check size={16} className="text-info" />}
-		</button>
-	);
 }
 
 type Submenu = "Tab size" | "More settings";
@@ -109,6 +80,15 @@ function Options({
 				Collapse all folders
 			</button>
 			<MenuSeparator />
+			{window.shell && (
+				<Toggle
+					label="Preview tabs"
+					checked={settings.previewTabs}
+					onClick={() =>
+						changeFileSettings({ previewTabs: !settings.previewTabs })
+					}
+				/>
+			)}
 			<Toggle
 				label="Word wrap"
 				checked={settings.wordWrap}
@@ -133,14 +113,18 @@ function Options({
 									}}
 								/>
 							))
-						: more.map(([key, label]) => (
-								<Toggle
-									key={key}
-									label={label}
-									checked={settings[key]}
-									onClick={() => changeFileSettings({ [key]: !settings[key] })}
-								/>
-							)),
+						: more
+								.filter(([key]) => !window.shell || key !== "previewTabs")
+								.map(([key, label]) => (
+									<Toggle
+										key={key}
+										label={label}
+										checked={settings[key]}
+										onClick={() =>
+											changeFileSettings({ [key]: !settings[key] })
+										}
+									/>
+								)),
 				)}
 		</div>
 	);

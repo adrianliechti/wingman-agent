@@ -1,11 +1,14 @@
 import type { MessageAttachment } from "@microsoft/agent-host-protocol";
 import type { PendingImage } from "../components/chat/images.ts";
+import type { NewWorktree } from "../api/worktrees.ts";
 
 export type ComposerContent = {
 	text: string;
 	files: string[];
 	images: PendingImage[];
 	attachments?: MessageAttachment[];
+	/** A new checkout is allocated only on first send. */
+	worktree?: NewWorktree;
 	editingQueueId: string | null;
 	previousDraft?: {
 		text: string;
@@ -38,6 +41,9 @@ const emptyContent = (): ComposerContent => ({
 	editingQueueId: null,
 });
 
+/** A problem the user can fix in the current draft before delivery. */
+export class DraftValidationError extends Error {}
+
 // A tab owns its draft even while its chat panel is unmounted. Delivery state
 // lives with the draft so navigation cannot resend it or lose a late receipt.
 export class ComposerDraft {
@@ -67,6 +73,7 @@ export class ComposerDraft {
 		this.value = { ...this.value, ...patch };
 		if (!this.value.previousDraft) delete this.value.previousDraft;
 		if (!this.value.attachments?.length) delete this.value.attachments;
+		if (!this.value.worktree) delete this.value.worktree;
 		for (const listener of this.listeners) listener();
 	}
 	readonly update = (patch: Partial<ComposerContent>) => {
@@ -105,24 +112,24 @@ export class ComposerDraft {
 		const revision = this.revision;
 		this.publish({ submitting: true, error: null });
 		let sent = false;
+		let failure = "Message was not accepted. Your draft has been kept.";
 		try {
 			sent = await send(content);
-		} catch {
-			/* Keep the draft for retry. */
+		} catch (error) {
+			if (error instanceof DraftValidationError) failure = error.message;
 		}
 		this.publish({
 			...(sent && this.revision === revision
 				? {
 						...emptyContent(),
 						attachments: undefined,
+						worktree: undefined,
 						...content.previousDraft,
 						previousDraft: undefined,
 					}
 				: {}),
 			submitting: false,
-			error: sent
-				? null
-				: "Message was not accepted. Your draft has been kept.",
+			error: sent ? null : failure,
 		});
 		return sent;
 	}

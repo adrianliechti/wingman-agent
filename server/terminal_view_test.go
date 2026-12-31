@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/terminal/vt"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -90,5 +91,22 @@ func TestTerminalView(t *testing.T) {
 	until("typed text", func(e map[string]any) bool { return e["type"] == "input" && e["text"] == "ls é" })
 	if frames == 0 {
 		t.Error("nothing was drawn")
+	}
+}
+
+func TestTerminalViewPreferences(t *testing.T) {
+	config := terminalConfig("light?cursor=underline&blink=0&lines=5000&copy=1")
+	if config.Theme.Background != terminalLight.Background || config.Cursor != vt.CursorUnderline || config.Blink || config.Scrollback != 5000 || !config.CopyOnSelect {
+		t.Fatal("terminal options did not reach the renderer")
+	}
+	config = terminalConfig("dark?cursor=block&lines=1000")
+	if config.Cursor != vt.CursorBlock || config.Scrollback != 1000 || !config.Blink || config.CopyOnSelect {
+		t.Fatal("cursor and scrollback should be independent")
+	}
+	for _, name := range []string{"dark", "dark?cursor=typo&lines=-1&copy=off", "dark?lines=1000000000"} {
+		config = terminalConfig(name)
+		if config.Cursor != vt.CursorBar || config.Scrollback != 10000 || config.CopyOnSelect || config.Theme.Background != terminalDark.Background {
+			t.Fatalf("unsafe or unknown options changed defaults for %q", name)
+		}
 	}
 }

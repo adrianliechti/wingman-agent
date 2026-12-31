@@ -18,6 +18,8 @@ export const ActionType = {
 		"chat/configChanged" as Protocol.ActionType.ChatConfigChanged,
 	ChatIsReadChanged:
 		"chat/isReadChanged" as Protocol.ActionType.ChatIsReadChanged,
+	SessionTitleChanged:
+		"session/titleChanged" as Protocol.ActionType.SessionTitleChanged,
 	SessionIsReadChanged:
 		"session/isReadChanged" as Protocol.ActionType.SessionIsReadChanged,
 	SessionIsArchivedChanged:

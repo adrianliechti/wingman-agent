@@ -23,7 +23,7 @@ test.beforeEach(async ({ page }) => {
 test("joins another device and works there", async ({ page }) => {
 	await page.goto("/");
 	const harness = page.getByRole("button", { name: /^Harness: / });
-	await expect(harness).toHaveAccessibleName("Harness: Wingman");
+	await expect(harness).toHaveAccessibleName("Harness: Wingman · Agent");
 
 	// Join in Settings.
 	await page.keyboard.press("ControlOrMeta+,");
@@ -100,7 +100,9 @@ test("joins another device and works there", async ({ page }) => {
 	await atHome.click();
 	await expect(menu).toHaveCount(0);
 	await page.unroute("**/api/devices");
-	await expect(harness).toHaveAccessibleName("Harness: Wingman on home");
+	await expect(harness).toHaveAccessibleName(
+		"Harness: Wingman · Agent on home",
+	);
 
 	// The isolated preview server listens on the other device's loopback.
 	await page
@@ -144,10 +146,14 @@ test("joins another device and works there", async ({ page }) => {
 	// The window comes back to the same session.
 	await page.reload();
 	await expect(page.locator("main")).toContainText("Working at home");
-	await expect(harness).toHaveAccessibleName("Harness: Wingman on home");
+	await expect(harness).toHaveAccessibleName(
+		"Harness: Wingman · Agent on home",
+	);
 
 	// The session list is the one at home.
-	await page.getByRole("button", { name: "Show sessions" }).click();
+	await expect(
+		page.getByRole("button", { name: "Hide sessions" }),
+	).toBeVisible();
 	await expect(page.getByText("Sessions on home")).toBeVisible();
 	await expect(page.locator("[data-sessions-panel]")).toContainText("garden");
 	await shot(page, "sessions");
@@ -161,7 +167,7 @@ test("joins another device and works there", async ({ page }) => {
 	await page
 		.getByRole("menuitemradio", { name: "Wingman on this device" })
 		.click();
-	await expect(harness).toHaveAccessibleName("Harness: Wingman");
+	await expect(harness).toHaveAccessibleName("Harness: Wingman · Agent");
 	await expect(page.getByText("Sessions on home")).toHaveCount(0);
 	await expect(page.locator("main")).not.toContainText("Working at home");
 

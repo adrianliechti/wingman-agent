@@ -52,6 +52,7 @@ const pageFor = (content: string) =>
 export function Artboard({
 	board,
 	assets,
+	fixedHeight,
 	editing,
 	onLayout,
 	onText,
@@ -59,6 +60,8 @@ export function Artboard({
 }: {
 	board: Board;
 	assets: number;
+	/** Slides keep the same dimensions on the canvas, in print and on screen. */
+	fixedHeight?: boolean;
 	editing: boolean;
 	/** `loaded` is set the first time a new version reports. */
 	onLayout: (layout: PageLayout, loaded: boolean) => void;
@@ -82,7 +85,9 @@ export function Artboard({
 		switch (data.type) {
 			case "layout": {
 				if (!Array.isArray(data.problems)) return;
-				const height = Math.min(Number(data.height) || 0, 20_000);
+				const height = fixedHeight
+					? board.height
+					: Math.min(Number(data.height) || 0, 20_000);
 				const loaded = current.height === undefined;
 				setFrames([{ ...current, height }]);
 				onLayout(

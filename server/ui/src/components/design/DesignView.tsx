@@ -22,6 +22,7 @@ import {
 	type DesignKind,
 	type Format,
 	starterPage,
+	starterSlide,
 	starterTokens,
 } from "../../state/designTemplates";
 import { setArtboard } from "../../state/designSource";
@@ -50,12 +51,14 @@ const designAttachment = (path: string): SimpleMessageAttachment => ({
 });
 
 export function DesignView({
+	desktop,
 	visible,
 	path,
 	onPath,
 	onAsk,
 	onOpenFile,
 }: {
+	desktop: boolean;
 	visible: boolean;
 	path?: string;
 	onPath: (path?: string) => void;
@@ -67,9 +70,9 @@ export function DesignView({
 	const chat = useContext(LineRequestContext);
 	const picker = useRef<HTMLInputElement>(null);
 
-	const run = async (action: () => Promise<void>) => {
+	const run = async <T,>(action: () => Promise<T>) => {
 		try {
-			await action();
+			return await action();
 		} catch (error) {
 			toast({
 				title: isWorkspaceFileConflict(error)
@@ -112,13 +115,16 @@ export function DesignView({
 				format.id.replace(/^01/, String(last + 1).padStart(2, "0")),
 				names,
 			);
-			const page = starterPage(format);
+			const page =
+				desktop && format.id === "01-slide"
+					? starterSlide(format, last + 1)
+					: starterPage(format);
 			await createFile(
 				`${target}/${name}.html`,
 				position ? setArtboard(page, { ...format, ...position }) : page,
 			);
 			await refresh(target);
-			if (path) return;
+			if (path) return `${target}/${name}.html`;
 			onPath(target);
 			ask(target);
 		});
@@ -176,6 +182,7 @@ export function DesignView({
 			/>
 			{path ? (
 				<DesignCanvas
+					desktop={desktop}
 					key={path}
 					visible={visible}
 					path={path}
@@ -198,7 +205,7 @@ export function DesignView({
 						})
 					}
 					onArtboard={(format, position) =>
-						void addArtboard(format, "design", position)
+						addArtboard(format, "design", position)
 					}
 					onAsk={(text, files) => ask(path, text, files)}
 					onSystem={() => void openSystem()}
@@ -207,6 +214,7 @@ export function DesignView({
 				/>
 			) : visible ? (
 				<DesignStart
+					desktop={desktop}
 					onOpen={onPath}
 					onArtboard={(kind, format) => void addArtboard(format, kind)}
 					onData={(request) =>

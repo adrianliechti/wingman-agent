@@ -4,6 +4,9 @@ import {
 	ArrowUpFromLine,
 	Check,
 	CheckCircle2,
+	Copy,
+	Paperclip,
+	FileCode,
 	ChevronDown,
 	Code2,
 	FileText,
@@ -20,6 +23,7 @@ import {
 } from "lucide-react";
 import {
 	useEffect,
+	useContext,
 	useLayoutEffect,
 	useMemo,
 	useRef,
@@ -66,13 +70,23 @@ import {
 import { GitHistoryPanel } from "./GitCompareControls";
 import type { WorkspaceTab } from "../mainLayout";
 import { workspaceClient } from "../state/workspaceClient";
+import { ChangeScope } from "./ChangeScope";
+import { useChangeScope } from "../hooks/useChangeScope";
 import { ComparisonTitle } from "./ComparisonTitle";
-import { ChangeReview, type ReviewFile } from "./ChangeReview";
+import { LineRequestContext } from "../state/lineRequestContext";
+import { useToast } from "./ui/Feedback";
+import {
+	ChangeReview,
+	type ReviewFile,
+	type ReviewControls,
+} from "./ChangeReview";
 import { ErrorPanel } from "./ErrorScreen";
 
 interface Props {
 	comparison?: WorkspaceTab;
 	listOnly?: boolean;
+	fullWidth?: boolean;
+	onSearch?: () => void;
 	onInteract?: () => void;
 	onOpenDiff?: (
 		path: string,
@@ -93,8 +107,9 @@ interface Props {
 interface GitMenuState {
 	x: number;
 	y: number;
-	file: GitFileStatus;
+	file: ReviewFile;
 	staged: boolean;
+	controls?: ReviewControls;
 }
 
 const EMPTY_GIT_STATUS: GitStatus = {
@@ -291,6 +306,8 @@ function useLayer(layer: DiffLayer, enabled: boolean) {
 function GitChanges({
 	comparison,
 	listOnly,
+	fullWidth,
+	onSearch,
 	onInteract,
 	status,
 	busy,
@@ -317,6 +334,9 @@ function GitChanges({
 	onCommit: () => Promise<void>;
 	onRevert: (file: GitFileStatus) => void;
 }) {
+	const client = useQueryClient();
+	const chat = useContext(LineRequestContext);
+	const toast = useToast();
 	const [menu, setMenu] = useState<GitMenuState | null>(null);
 	const [historyOpen, setHistoryOpen] = useState(false);
 	const [stackCommitAction, setStackCommitAction] = useState(false);
@@ -324,24 +344,29 @@ function GitChanges({
 	const commitBoxRef = useRef<HTMLDivElement>(null);
 	const commitMeasureRef = useRef<HTMLTextAreaElement>(null);
 	const commitButtonRef = useRef<HTMLButtonElement>(null);
+	const scope = useChangeScope(
+		status,
+		!!window.shell && !comparison && !listOnly,
+	);
+	const comparing = !!comparison || !!scope.base;
 	const stagedCount = status.files.filter((file) => file.staged).length;
-	const hasStaged = stagedCount > 0 && !comparison;
+	const hasStaged = stagedCount > 0 && !comparing;
 	const staged = useLayer("staged", hasStaged);
 	const changed = useLayer(
 		"unstaged",
-		!comparison && status.files.some((file) => file.changed),
+		!comparing && status.files.some((file) => file.changed),
 	);
-	const base = comparison?.compareBase ?? "",
-		head = comparison?.compareHead ?? "",
-		mode = comparison?.compareMode ?? "direct";
+	const base = comparison?.compareBase ?? scope.base ?? "",
+		head = comparison?.compareHead ?? (scope.base ? ":worktree" : ""),
+		mode = comparison?.compareMode ?? (scope.base ? "merge-base" : "direct");
 	const compared = useQuery({
 		queryKey: queryKeys.git.compare(base, head, mode),
-		enabled: !!comparison,
+		enabled: comparing,
 		staleTime: 0,
 		queryFn: ({ signal }) => fetchGitComparison(base, head, mode, signal),
 	});
 	const files = useMemo<ReviewFile[]>(() => {
-		if (comparison)
+		if (comparing)
 			return (
 				compared.data?.files.map((file) => ({ ...file, key: file.path })) ?? []
 			);
@@ -372,12 +397,14 @@ function GitChanges({
 				});
 		};
 		return [...layerFiles("staged"), ...layerFiles("unstaged")];
-	}, [comparison, compared.data, status.files, staged, changed]);
+	}, [comparing, compared.data, status.files, staged, changed]);
 	const disabled = busy !== "";
+	const selectedGit = menu?.file.git;
 	const openMenu = (
 		event: React.MouseEvent,
-		file: GitFileStatus,
+		file: ReviewFile,
 		isStaged: boolean,
+		controls?: ReviewControls,
 	) => {
 		event.preventDefault();
 		const button = event.currentTarget.getBoundingClientRect();
@@ -387,6 +414,7 @@ function GitChanges({
 			y: clicked ? button.bottom : event.clientY,
 			file,
 			staged: isStaged,
+			controls,
 		});
 	};
 	const toggleHistory = () => {
@@ -440,7 +468,9 @@ function GitChanges({
 		)
 	) : (
 		<>
+			{scope.control && <ChangeScope {...scope.control} />}
 			<BranchPicker
+				compact={!!scope.control}
 				status={status}
 				disabled={disabled}
 				onRequest={onRequest}
@@ -471,6 +501,28 @@ function GitChanges({
 	);
 	const toolbarMenu = (close: () => void) => (
 		<>
+			{window.shell && !listOnly && (
+				<MenuItem
+					icon={<RefreshCw size={15} />}
+					label="Reload changes"
+					disabled={disabled}
+					onClick={() => {
+						close();
+						void invalidateGitIndexQueries(client);
+					}}
+				/>
+			)}
+			{scope.base && (
+				<MenuItem
+					icon={<GitCommitHorizontal size={15} />}
+					label="Uncommitted changes"
+					hint={status.files.length}
+					onClick={() => {
+						close();
+						scope.uncommitted();
+					}}
+				/>
+			)}
 			<MenuItem
 				icon={<ArrowDownToLine size={15} />}
 				label="Pull"
@@ -507,13 +559,26 @@ function GitChanges({
 			)}
 		</>
 	);
-	const empty = comparison ? (
+	const empty = comparing ? (
 		compared.error ? (
-			<ErrorPanel
-				title="This tab stopped rendering"
-				error={compared.error}
-				errorInfo={null}
-			/>
+			scope.base ? (
+				<div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center text-xs text-fg-muted">
+					<p role="alert">{compared.error.message}</p>
+					<button
+						type="button"
+						className={dialogButtonClass}
+						onClick={scope.uncommitted}
+					>
+						Show uncommitted changes
+					</button>
+				</div>
+			) : (
+				<ErrorPanel
+					title="This tab stopped rendering"
+					error={compared.error}
+					errorInfo={null}
+				/>
+			)
 		) : (
 			<div className="flex h-full items-center justify-center gap-2 p-4 text-xs text-fg-dim">
 				{compared.isPending
@@ -533,10 +598,12 @@ function GitChanges({
 			empty={empty}
 			disabled={disabled}
 			listOnly={listOnly}
+			onSearch={onSearch}
+			fullWidth={fullWidth}
 			onInteract={onInteract}
 			onOpenFile={(path) => onOpenFile?.(path, "keep")}
 			onOpenDiff={
-				comparison
+				comparing
 					? undefined
 					: (file) =>
 							onOpenDiff?.(
@@ -555,8 +622,9 @@ function GitChanges({
 						: { type: isStaged ? "unstage_all" : "stage_all" },
 				)
 			}
-			onContextMenu={(event, file) => {
-				if (file.git) openMenu(event, file.git, file.layer === "staged");
+			onContextMenu={(event, file, controls) => {
+				if (file.git || window.shell)
+					openMenu(event, file, file.layer === "staged", controls);
 			}}
 			wrapList={(list) => (
 				<Group
@@ -645,23 +713,82 @@ function GitChanges({
 									label={`Actions for ${menu.file.path}`}
 									className={menuClass}
 								>
-									<MenuItem
-										icon={<FileText size={15} />}
-										label="Open Changes"
-										onClick={() => {
-											setMenu(null);
-											onOpenDiff?.(
-												menu.file.path,
-												menu.file.conflict
-													? undefined
-													: menu.staged
-														? "staged"
-														: "unstaged",
-												"keep",
-											);
-										}}
-									/>
-									{gitStatusLabel(menu.file, menu.staged) !== "D" && (
+									{window.shell && (
+										<>
+											{chat && menu.file.status !== "deleted" && (
+												<MenuItem
+													icon={<Paperclip size={15} />}
+													label="Attach as context"
+													onClick={() => {
+														setMenu(null);
+														const { files, submitting } =
+															chat.composer.getSnapshot();
+														if (submitting) {
+															toast({
+																title:
+																	"Wait for the current message to finish sending.",
+															});
+															return;
+														}
+														if (!files.includes(menu.file.path))
+															chat.composer.update({
+																files: [...files, menu.file.path],
+															});
+														chat.showSession();
+													}}
+												/>
+											)}
+											<MenuItem
+												icon={<Copy size={15} />}
+												label="Copy relative path"
+												onClick={() => {
+													setMenu(null);
+													void navigator.clipboard
+														.writeText(menu.file.path)
+														.catch(() =>
+															toast({
+																title: "Could not copy the file path",
+																tone: "error",
+															}),
+														);
+												}}
+											/>
+											{menu.controls && (
+												<MenuItem
+													icon={<FileCode size={15} />}
+													label={
+														menu.controls.wholeFile
+															? "Show changes only"
+															: "Show whole file"
+													}
+													onClick={() => {
+														setMenu(null);
+														menu.controls?.toggleWholeFile();
+													}}
+												/>
+											)}
+											<MenuSeparator />
+										</>
+									)}
+									{selectedGit && (
+										<MenuItem
+											icon={<FileText size={15} />}
+											label="Open Changes"
+											onClick={() => {
+												setMenu(null);
+												onOpenDiff?.(
+													menu.file.path,
+													selectedGit.conflict
+														? undefined
+														: menu.staged
+															? "staged"
+															: "unstaged",
+													"keep",
+												);
+											}}
+										/>
+									)}
+									{menu.file.status !== "deleted" && (
 										<MenuItem
 											icon={<Code2 size={15} />}
 											label="Open File"
@@ -671,34 +798,40 @@ function GitChanges({
 											}}
 										/>
 									)}
-									<MenuItem
-										icon={
-											menu.staged ? <Minus size={15} /> : <Plus size={15} />
-										}
-										label={menu.staged ? "Unstage Changes" : "Stage Changes"}
-										onClick={() => {
-											const paths = gitFilePaths(menu.file);
-											setMenu(null);
-											void onRequest(
-												menu.staged
-													? { type: "unstage", paths }
-													: { type: "stage", paths },
-											);
-										}}
-									/>
-									{!menu.staged && (
+									{selectedGit && (
 										<>
-											<MenuSeparator />
 											<MenuItem
-												icon={<RotateCcw size={15} />}
-												label="Discard Changes"
-												danger
+												icon={
+													menu.staged ? <Minus size={15} /> : <Plus size={15} />
+												}
+												label={
+													menu.staged ? "Unstage Changes" : "Stage Changes"
+												}
 												onClick={() => {
-													const file = menu.file;
+													const paths = gitFilePaths(selectedGit);
 													setMenu(null);
-													onRevert(file);
+													void onRequest(
+														menu.staged
+															? { type: "unstage", paths }
+															: { type: "stage", paths },
+													);
 												}}
 											/>
+											{!menu.staged && (
+												<>
+													<MenuSeparator />
+													<MenuItem
+														icon={<RotateCcw size={15} />}
+														label="Discard Changes"
+														danger
+														onClick={() => {
+															const file = selectedGit;
+															setMenu(null);
+															onRevert(file);
+														}}
+													/>
+												</>
+											)}
 										</>
 									)}
 								</FloatingMenu>
@@ -744,11 +877,13 @@ function GitChanges({
 }
 
 function BranchPicker({
+	compact,
 	status,
 	disabled,
 	onRequest,
 	onCompare,
 }: {
+	compact?: boolean;
 	status: GitStatus;
 	disabled: boolean;
 	onRequest: (command: GitCommand) => Promise<boolean>;
@@ -839,19 +974,26 @@ function BranchPicker({
 	};
 
 	return (
-		<div className="-ml-1.5 min-w-0">
+		<div className={compact ? "shrink-0" : "-ml-1.5 min-w-0"}>
 			<button
 				ref={setButton}
 				type="button"
 				disabled={disabled}
 				onClick={() => setOpen((value) => !value)}
 				title={status.upstream || status.branch || "Git branches"}
+				aria-label={compact ? "Git branches" : undefined}
 				aria-haspopup="dialog"
 				aria-expanded={open}
 				className="flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-md px-1.5 text-[13px] text-fg transition-colors hover:bg-bg-hover aria-expanded:bg-bg-hover disabled:opacity-40"
 			>
-				<span className="truncate">{status.branch || "Git"}</span>
-				<ChevronDown size={14} className="shrink-0 text-fg-dim" />
+				{compact ? (
+					<GitBranch size={15} className="text-fg-muted" />
+				) : (
+					<>
+						<span className="truncate">{status.branch || "Git"}</span>
+						<ChevronDown size={14} className="shrink-0 text-fg-dim" />
+					</>
+				)}
 			</button>
 
 			<FloatingSurface

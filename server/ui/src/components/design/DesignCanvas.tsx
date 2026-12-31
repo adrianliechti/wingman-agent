@@ -1,5 +1,6 @@
 import {
 	ArrowUpRight,
+	AppWindow,
 	ChevronDown,
 	ClipboardCheck,
 	Code2,
@@ -15,8 +16,10 @@ import {
 	MousePointer2,
 	Pencil,
 	Play,
+	Plus,
 	Printer,
 	SlidersHorizontal,
+	StickyNote,
 	Sparkles,
 	Square,
 	TextCursorInput,
@@ -39,6 +42,7 @@ import {
 	isWorkspaceFileConflict,
 	workspaceFilePreviewURL,
 } from "../../api/files";
+import { openNewWindow } from "../../api/workspaces";
 import { useDesign } from "../../hooks/useDesign";
 import {
 	addAsset,
@@ -65,12 +69,18 @@ import {
 	setStyle,
 	setContent,
 	setTitle,
+	setSpeakerNotes,
+	slideDeck,
 	setTweak,
 	structure,
 	type StyleChange,
 } from "../../state/designSource";
 import {
 	artboardFormats,
+	isSlideDeck,
+	shapeMarkup,
+	tableMarkup,
+	type Shape,
 	type Format,
 	slideFormats,
 } from "../../state/designTemplates";
@@ -97,6 +107,15 @@ import { FormatCards } from "./DesignStart";
 import { DesignInspector, ElementInspector } from "./Inspector";
 import { Layers } from "./Layers";
 import { imageSize, sameMarkup } from "./markup";
+import {
+	CanvasViewMenu,
+	SlideRail,
+	Thumbnails,
+	SpeakerNotes,
+	type NotesDraft,
+	type ViewOptions,
+} from "./SlideControls";
+import { InsertTools } from "./InsertTools";
 import { Presenter } from "./Presenter";
 import { printPage } from "./print";
 import { CommentForm, SelectionBar } from "./SelectionBar";
@@ -122,6 +141,7 @@ const imagesIn = ({ files }: DataTransfer) =>
 	[...files].filter((file) => file.type.startsWith("image/"));
 
 export function DesignCanvas({
+	desktop,
 	visible,
 	path,
 	onHome,
@@ -132,11 +152,15 @@ export function DesignCanvas({
 	onImport,
 	onOpenFile,
 }: {
+	desktop: boolean;
 	visible: boolean;
 	path: string;
 	onHome: () => void;
 	onRename: (name: string) => void;
-	onArtboard: (format: Format, position?: { x: number; y: number }) => void;
+	onArtboard: (
+		format: Format,
+		position?: { x: number; y: number },
+	) => Promise<string | undefined>;
 	onAsk: (text?: string, files?: string[]) => void;
 	onSystem: () => void;
 	onImport: () => void;
@@ -148,6 +172,7 @@ export function DesignCanvas({
 	const toast = useToast();
 	const root = useRef<HTMLDivElement>(null);
 	const pages = useRef(new Map<string, ArtboardHandle>());
+	const [shape, setShape] = useState<Shape>("Rectangle");
 	const [chosenTool, setTool] = useState<Tool>("select");
 	const [panning, setPanning] = useState(false);
 	const tool = panning ? "hand" : chosenTool;
@@ -161,6 +186,9 @@ export function DesignCanvas({
 	} | null>(null);
 	const [panel, setPanel] = useState<"layers" | "properties" | null>(null);
 	const [active, setActive] = useState<string>();
+	const [audience, setAudience] = useState<string>();
+	const [fullScreen, setFullScreen] = useState(false);
+	const [presentNotes, setPresentNotes] = useState(false);
 	const [presenting, setPresenting] = useState<string | null>(null);
 	const [renaming, setRenaming] = useState(false);
 	const [naming, setNaming] = useState<Pick<
@@ -177,6 +205,21 @@ export function DesignCanvas({
 	const [tweaks, setTweaks] = useState<Record<string, string>>({});
 
 	const loaded = design?.boards ?? [];
+	const slides = desktop && isSlideDeck(loaded);
+	const [options, setOptions] = useState<Partial<ViewOptions>>({});
+	const view: ViewOptions = {
+		single: slides,
+		thumbnails: false,
+		notes: false,
+		rulers: false,
+		...options,
+	};
+	const setView = (patch: Partial<ViewOptions>) =>
+		setOptions((prev) => ({ ...prev, ...patch }));
+	const [notesDrafts, setNotesDrafts] = useState<
+		Record<string, NotesDraft | undefined>
+	>({});
+	const [adding, setAdding] = useState(false);
 	if (editing && !loaded.some((board) => board.path === editing.path))
 		setEditing(null);
 	if (selection && !loaded.some((board) => board.path === selection.path))
@@ -195,7 +238,8 @@ export function DesignCanvas({
 
 	// Opening Layers focuses its artboard. Keep positions in world coordinates
 	// so a drag to the left of the first board doesn't move the other boards.
-	const focused = panel === "layers" ? current : undefined;
+	const focused = view.single || panel === "layers" ? current : undefined;
+	const index = boards.indexOf(current);
 	const left =
 		focused?.x ??
 		(boards.length ? Math.min(...boards.map((board) => board.x)) : 0);
@@ -223,6 +267,12 @@ export function DesignCanvas({
 	const chooseBoard = (path: string) => {
 		clear();
 		setActive(path);
+	};
+	const navigate = (board: PlacedBoard) => {
+		if (!board) return;
+		chooseBoard(board.path);
+		setView({ single: true });
+		root.current?.focus({ preventScroll: true });
 	};
 	const showLayers = () => {
 		setPanel("layers");
@@ -404,6 +454,21 @@ export function DesignCanvas({
 			}
 		});
 
+	const addMedia = (files: File[], board: PlacedBoard) =>
+		run(async () => {
+			for (const file of files) {
+				if (file.type.startsWith("image/")) await addImages([file], board);
+				else if (file.type.startsWith("video/")) {
+					const src = await addAsset(path, "media", file);
+					await insert(
+						board,
+						`<video src="${src}" controls preload="metadata" style="position: absolute; left: 20%; top: ${Math.round(board.height * 0.2)}px; width: 60%"></video>`,
+						false,
+					);
+				} else toast({ title: "Choose an image or video file." });
+			}
+		});
+
 	const remove = async () => {
 		if (!selection) return;
 		await saveStyle();
@@ -530,6 +595,28 @@ export function DesignCanvas({
 			y: Math.min(...boards.map((board) => board.y)),
 		});
 	};
+	// Adding a slide leaves the existing pages (and their positions) untouched.
+	const addSlide = async () => {
+		if (adding || !current) return;
+		setAdding(true);
+		try {
+			await flush();
+			const { width, height } = declared(current);
+			const created = await onArtboard({
+				id: "01-slide",
+				label: "Slide",
+				width,
+				height,
+			});
+			if (created) {
+				chooseBoard(created);
+				setView({ single: true });
+				root.current?.focus({ preventScroll: true });
+			}
+		} finally {
+			setAdding(false);
+		}
+	};
 	const duplicate = (board: PlacedBoard) =>
 		run(async () => {
 			await flush();
@@ -559,33 +646,38 @@ export function DesignCanvas({
 			);
 			await refresh();
 		});
-	const download = (board: PlacedBoard) =>
+	const download = (board?: PlacedBoard) =>
 		run(async () => {
 			await flush();
-			const page = await standalone(source(board.path), readAssets(path));
+			const page = board
+				? await standalone(
+						setSpeakerNotes(source(board.path), ""),
+						readAssets(path),
+					)
+				: slideDeck(await exportPages());
 			const url = URL.createObjectURL(
-				new Blob([page], {
-					type: "text/html",
-				}),
+				new Blob([page], { type: "text/html;charset=utf-8" }),
 			);
 			const link = document.createElement("a");
 			link.href = url;
-			link.download = `${board.name}.html`;
+			link.download = `${board?.name ?? name}.html`;
 			link.click();
 			window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 		});
+	const exportPages = () => {
+		const read = readAssets(path);
+		return Promise.all(
+			loaded.map(async (board) => ({
+				html: await standalone(setSpeakerNotes(source(board.path), ""), read),
+				width: board.width,
+				height: board.height,
+			})),
+		);
+	};
 	const print = () =>
 		run(async () => {
 			await flush();
-			const read = readAssets(path);
-			const pages = await Promise.all(
-				boards.map(async (board) => ({
-					html: await standalone(source(board.path), read),
-					width: board.width,
-					height: board.height,
-				})),
-			);
-			await printPage(printable(pages));
+			await printPage(printable(await exportPages()));
 		});
 
 	const boardDrag = useRef<{ x: number; y: number; scale: number } | null>(
@@ -635,6 +727,12 @@ export function DesignCanvas({
 			return;
 		const key = event.key.toLowerCase();
 		if (event.metaKey || event.ctrlKey) {
+			if (slides && current && key === "enter") {
+				event.preventDefault();
+				setFullScreen(!event.shiftKey);
+				setPresenting(event.shiftKey ? boards[0].path : current.path);
+				return;
+			}
 			if (key !== "z") return;
 			event.preventDefault();
 			void flush().then(event.shiftKey ? redo : undo);
@@ -654,6 +752,23 @@ export function DesignCanvas({
 		else if (key === "escape") {
 			if (chosenTool !== "select") setTool("select");
 			else clear();
+		} else if (
+			view.single &&
+			!element &&
+			!target.closest('[role="tree"]') &&
+			(arrow ||
+				key === "pageup" ||
+				key === "pagedown" ||
+				key === "home" ||
+				key === "end")
+		) {
+			const next =
+				key === "home"
+					? 0
+					: key === "end"
+						? boards.length - 1
+						: index + (key === "pageup" || arrow?.includes(-1) ? -1 : 1);
+			if (boards[next]) navigate(boards[next]);
 		} else if (element && arrow) {
 			const step = event.shiftKey ? 10 : 1;
 			void applyStyle(movedBy(element.style, arrow[0] * step, arrow[1] * step));
@@ -662,15 +777,16 @@ export function DesignCanvas({
 		else if (element?.text && selectedBoard && key === "enter")
 			void editText(selectedBoard, element);
 		else if (chosen) {
+			if (chosen.id === "rectangle") setShape("Rectangle");
 			setTool(chosen.id);
 			if (chosen.id === "comment" && element) setCommenting(true);
 		} else return;
 		event.preventDefault();
 	};
 
-	const [menu, setMenu] = useState<"designs" | "artboard" | "export" | null>(
-		null,
-	);
+	const [menu, setMenu] = useState<
+		"designs" | "artboard" | "export" | "view" | "present" | null
+	>(null);
 	const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
 	const menuButton = (name: NonNullable<typeof menu>) => ({
 		type: "button" as const,
@@ -704,14 +820,38 @@ export function DesignCanvas({
 	if (presenting && boards.length)
 		return (
 			<Presenter
+				audience={audience}
+				fullScreen={fullScreen}
+				slides={slides}
+				showNotes={presentNotes}
+				onNotesChange={setPresentNotes}
 				boards={loaded}
 				path={presenting}
 				assets={design!.assets}
 				onPath={setPresenting}
-				onClose={() => setPresenting(null)}
+				onClose={() => {
+					chooseBoard(presenting);
+					setPresenting(null);
+					setFullScreen(false);
+					setAudience(undefined);
+				}}
 			/>
 		);
 
+	const navigation = {
+		boards: loaded,
+		current,
+		assets: design?.assets ?? 0,
+		slides,
+		onChoose: (board: (typeof loaded)[number]) => {
+			const placed = boards.find((item) => item.path === board.path);
+			if (placed) {
+				navigate(placed);
+				if ((root.current?.clientWidth ?? 0) < 480)
+					setView({ thumbnails: false });
+			}
+		},
+	};
 	const name = path.split("/").pop()!;
 	const selectedElement =
 		selection &&
@@ -726,38 +866,65 @@ export function DesignCanvas({
 			data-canvas-hud
 			className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-border-strong bg-bg-elevated p-1 shadow-xl @max-[560px]:bottom-14"
 		>
-			{tools.map(({ id, label, key, icon: Icon }) => (
-				<button
-					key={id}
-					type="button"
-					className="toolbar-button"
-					title={`${label} (${key.toUpperCase()})`}
-					aria-label={label}
-					aria-pressed={tool === id}
-					onClick={() => {
-						setTool(id);
-						if (id === "comment" && selection) setCommenting(true);
+			{tools
+				.filter(
+					({ id }) =>
+						!(desktop && current && (id === "rectangle" || id === "comment")),
+				)
+				.map(({ id, label, key, icon: Icon }) => (
+					<button
+						key={id}
+						type="button"
+						className="toolbar-button"
+						title={`${label} (${key.toUpperCase()})`}
+						aria-label={label}
+						aria-pressed={tool === id}
+						onClick={() => {
+							setTool(id);
+							if (id === "comment" && selection) setCommenting(true);
+						}}
+					>
+						<Icon size={16} />
+					</button>
+				))}
+			{desktop && current && (
+				<InsertTools
+					shape={shape}
+					drawing={tool === "rectangle"}
+					onShape={(next) => {
+						setShape(next);
+						setTool("rectangle");
 					}}
+					onMedia={(files) => void addMedia(files, current)}
+					onTable={() => void insert(current, tableMarkup(current), false)}
+				/>
+			)}
+			{!slides && (
+				<button
+					{...menuButton("artboard")}
+					className="toolbar-button"
+					title="Add artboard"
+					aria-label="Add artboard"
 				>
-					<Icon size={16} />
+					<Frame size={16} />
 				</button>
-			))}
-			<button
-				{...menuButton("artboard")}
-				className="toolbar-button"
-				title="Add artboard"
-				aria-label="Add artboard"
-			>
-				<Frame size={16} />
-			</button>
+			)}
 			<span className="toolbar-divider" />
 			<button
 				type="button"
 				className="flex h-8 items-center gap-1.5 rounded-lg bg-bg-active px-2.5 text-[13px] whitespace-nowrap text-fg hover:bg-bg-hover"
-				onClick={() => (selection ? setCommenting(true) : onAsk())}
+				onClick={() =>
+					selection
+						? setCommenting(true)
+						: onAsk(undefined, slides ? [current.path] : undefined)
+				}
 			>
 				<Sparkles size={14} />
-				<span className="@max-[660px]:sr-only">Ask Wingman</span>
+				<span
+					className={desktop ? "@max-[408px]:sr-only" : "@max-[660px]:sr-only"}
+				>
+					Ask Wingman
+				</span>
 			</button>
 		</div>
 	);
@@ -767,7 +934,8 @@ export function DesignCanvas({
 			ref={root}
 			tabIndex={-1}
 			data-design-canvas
-			className="flex h-full flex-col outline-none!"
+			data-single-page={view.single || undefined}
+			className="@container/design flex h-full flex-col outline-none!"
 			onKeyDown={onKeyDown}
 			onKeyUp={(event) => event.key === " " && setPanning(false)}
 			onBlur={() => setPanning(false)}
@@ -807,7 +975,31 @@ export function DesignCanvas({
 				);
 			}}
 		>
-			<div className="view-toolbar @container/actions">
+			<div className="view-toolbar @container/actions @max-[358px]/design:gap-0 @max-[358px]/design:px-1">
+				{desktop && current && !renaming && (
+					<>
+						<button
+							{...menuButton("view")}
+							className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] hover:bg-bg-hover aria-expanded:bg-bg-hover"
+							aria-label="View"
+						>
+							View <ChevronDown size={13} className="text-fg-dim" />
+						</button>
+						{slides && !selection && (
+							<button
+								type="button"
+								aria-label="Add slide"
+								title="Add slide"
+								className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] hover:bg-bg-hover"
+								disabled={adding}
+								onClick={() => void addSlide()}
+							>
+								<Plus size={16} />{" "}
+								<span className="@max-[440px]/actions:hidden">Add slide</span>
+							</button>
+						)}
+					</>
+				)}
 				{renaming ? (
 					<TextField
 						label="Design name"
@@ -819,10 +1011,26 @@ export function DesignCanvas({
 				) : (
 					<button
 						{...menuButton("designs")}
-						className="-ml-2 flex h-7 min-w-12 max-w-[32%] items-center gap-1 rounded-md px-2 hover:bg-bg-hover"
+						title={name}
+						aria-label={name}
+						className={`flex h-7 min-w-12 max-w-[32%] items-center gap-1 rounded-md px-2 hover:bg-bg-hover ${desktop && current ? "text-fg-dim @max-[500px]/actions:min-w-6 @max-[500px]/actions:px-1" : "-ml-2"}`}
 					>
-						<span className="truncate">{name}</span>
-						<ChevronDown size={13} className="shrink-0 text-fg-dim" />
+						<span
+							className={
+								desktop && current
+									? "truncate @max-[500px]/actions:hidden"
+									: "truncate"
+							}
+						>
+							{name}
+						</span>
+						{desktop && current && (
+							<LayoutGrid size={15} className="@min-[500px]/actions:hidden" />
+						)}
+						<ChevronDown
+							size={13}
+							className={`shrink-0 text-fg-dim ${desktop && current ? "@max-[500px]/actions:hidden" : ""}`}
+						/>
 					</button>
 				)}
 				<div className="flex-1" />
@@ -852,6 +1060,16 @@ export function DesignCanvas({
 				>
 					<Play size={15} />
 				</button>
+				{slides && (
+					<button
+						{...menuButton("present")}
+						className="toolbar-button -ml-1 w-4!"
+						title="Presentation options"
+						aria-label="Presentation options"
+					>
+						<ChevronDown size={12} />
+					</button>
+				)}
 				<button
 					type="button"
 					className="toolbar-button"
@@ -873,6 +1091,21 @@ export function DesignCanvas({
 				>
 					<SlidersHorizontal size={15} />
 				</button>
+				{desktop && current && (
+					<button
+						type="button"
+						className="toolbar-button"
+						title="Comment (C)"
+						aria-label="Comment"
+						aria-pressed={chosenTool === "comment"}
+						onClick={() => {
+							setTool(chosenTool === "comment" ? "select" : "comment");
+							if (selection && chosenTool !== "comment") setCommenting(true);
+						}}
+					>
+						<MessageCircle size={15} />
+					</button>
+				)}
 				<button
 					{...menuButton("export")}
 					className="toolbar-button"
@@ -884,13 +1117,54 @@ export function DesignCanvas({
 				</button>
 			</div>
 			<FloatingMenu
-				open={menu !== null}
+				open={menu !== null && menu !== "view"}
 				onOpenChange={(open) => !open && setMenu(null)}
 				reference={menuAnchor}
 				placement={menu === "artboard" ? "top" : "bottom-start"}
 				label="Design actions"
 				className={menuClass}
 			>
+				{menu === "present" && current && (
+					<>
+						{item("Full screen", Expand, () => {
+							setFullScreen(true);
+							setPresenting(current.path);
+						})}
+						{item("This window", Play, () => setPresenting(current.path))}
+						{typeof BroadcastChannel !== "undefined" &&
+							item(
+								"New window",
+								AppWindow,
+								() =>
+									void run(async () => {
+										const id = crypto.randomUUID();
+										await openNewWindow(id);
+										setAudience(id);
+										setPresenting(current.path);
+									}),
+							)}
+						<MenuSeparator />
+						{item("From the beginning", Play, () =>
+							setPresenting(boards[0].path),
+						)}
+						<MenuSeparator />
+						<button
+							type="button"
+							role="menuitemcheckbox"
+							aria-checked={presentNotes}
+							className="flex h-8 w-full items-center gap-2.5 rounded-lg px-2.5 text-[13px] hover:bg-bg-hover"
+							onClick={() => {
+								setPresentNotes(!presentNotes);
+								setMenu(null);
+							}}
+						>
+							<StickyNote size={15} /> Speaker notes{" "}
+							<span className="ml-auto text-xs text-fg-dim">
+								{presentNotes ? "On" : "Off"}
+							</span>
+						</button>
+					</>
+				)}
 				{menu === "designs" && (
 					<>
 						{item("All designs", LayoutGrid, onHome)}
@@ -929,9 +1203,20 @@ export function DesignCanvas({
 						{item("Open in browser", ArrowUpRight, () =>
 							window.open(workspaceFilePreviewURL(current.path), "_blank"),
 						)}
+						{slides && (
+							<MenuItem
+								icon={<Download size={15} />}
+								label="Download slide deck"
+								hint={`${boards.length} ${boards.length === 1 ? "slide" : "slides"} · HTML`}
+								onClick={() => {
+									setMenu(null);
+									void download();
+								}}
+							/>
+						)}
 						<MenuItem
 							icon={<Download size={15} />}
-							label="Download HTML"
+							label={slides ? "Download this slide" : "Download HTML"}
 							hint={current.name}
 							onClick={() => {
 								setMenu(null);
@@ -963,8 +1248,16 @@ export function DesignCanvas({
 					{design.unreadable.join(", ")}
 				</p>
 			)}
-			<div className="flex min-h-0 flex-1">
-				<div className="@container relative min-w-0 flex-1">
+			<div className="relative flex min-h-0 flex-1">
+				{view.thumbnails && current && (
+					<div className="flex w-[160px] shrink-0 overflow-hidden border-r border-border bg-bg-surface @max-[480px]/design:absolute @max-[480px]/design:inset-y-0 @max-[480px]/design:left-0 @max-[480px]/design:z-20 @max-[480px]/design:shadow-lg">
+						<Thumbnails {...navigation} />
+					</div>
+				)}
+				<div data-design-stage className="@container relative min-w-0 flex-1">
+					{view.single && !view.thumbnails && boards.length > 1 && (
+						<SlideRail {...navigation} />
+					)}
 					{error && !design ? (
 						<p role="alert" className="p-6 text-center text-danger">
 							{errorText(error)}
@@ -1005,11 +1298,29 @@ export function DesignCanvas({
 								)
 							}
 							fitKey={focused?.path ?? boards.length}
+							plain={view.single}
+							bottomInset={desktop ? 48 : 0}
+							rulers={view.rulers}
+							controls={
+								desktop
+									? menu === "view" &&
+										menuAnchor && (
+											<CanvasViewMenu
+												anchor={menuAnchor}
+												onClose={() => setMenu(null)}
+												slides={slides}
+												view={view}
+												onView={setView}
+											/>
+										)
+									: undefined
+							}
 							dragExclude={tool === "hand" ? undefined : "[data-artboard]"}
 							onBackgroundClick={clear}
 							hud={hud}
 						>
 							{boards.map((board, index) => {
+								if (view.single && current.path !== board.path) return null;
 								const moved = offset?.path === board.path ? offset : undefined;
 								return (
 									<div
@@ -1024,6 +1335,7 @@ export function DesignCanvas({
 										}}
 									>
 										<div
+											data-artboard-header
 											className="absolute bottom-full left-0 flex h-8 origin-bottom-left items-center text-[12.5px] text-fg-muted"
 											style={{
 												width: `calc(${board.width}px * var(--canvas-zoom))`,
@@ -1171,6 +1483,7 @@ export function DesignCanvas({
 												return () => void pages.current.delete(board.path);
 											}}
 											board={declared(board)}
+											fixedHeight={slides}
 											assets={design?.assets ?? 0}
 											editing={editing?.path === board.path}
 											onLayout={(layout, loaded) =>
@@ -1213,7 +1526,7 @@ export function DesignCanvas({
 													void insert(
 														board,
 														sized
-															? `<div style="position: absolute; left: ${Math.round(box.x)}px; top: ${Math.round(box.y)}px; width: ${Math.round(box.width)}px; height: ${Math.round(box.height)}px; background: #d4d4d4"></div>`
+															? shapeMarkup(shape, box)
 															: `<p style="position: absolute; left: ${Math.round(box.x)}px; top: ${Math.round(box.y)}px; margin: 0; font-size: 24px">Text</p>`,
 														!sized,
 													)
@@ -1291,6 +1604,23 @@ export function DesignCanvas({
 					</aside>
 				)}
 			</div>
+			{slides && current && view.notes && (
+				<SpeakerNotes
+					key={current.path}
+					board={current}
+					draft={notesDrafts[current.path]}
+					setDraft={(next) =>
+						setNotesDrafts((prev) => ({ ...prev, [current.path]: next }))
+					}
+					onSave={(text, revision) =>
+						change(current.path, (html) => setSpeakerNotes(html, text), {
+							revision,
+							live: true,
+						})
+					}
+					onClose={() => setView({ notes: false })}
+				/>
+			)}
 			<Dialog
 				open={deleting !== null}
 				title="Delete artboard?"

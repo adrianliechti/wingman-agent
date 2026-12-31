@@ -51,6 +51,7 @@ export function SelectionBar({
 		<div
 			role="group"
 			aria-label="Selected element"
+			data-selection-tools={element.text ? "text" : "fill"}
 			className="flex min-w-0 items-center gap-1 overflow-x-auto"
 		>
 			{element.text ? (

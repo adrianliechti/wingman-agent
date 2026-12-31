@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "../components/ui/Feedback";
 import { addWorkspaceFile } from "../api/files";
+import { composerGitQuery } from "../api/git";
 import { queryKeys } from "../api/query";
 import { hiddenFile } from "../state/fileClient";
 import type { DroppedItem } from "../utils/fileDrag";
@@ -22,6 +23,10 @@ export function useAddFiles() {
 				tone: "error",
 			});
 		}
+		if (added.length)
+			void queryClient.invalidateQueries({
+				queryKey: composerGitQuery.queryKey,
+			});
 		await queryClient.invalidateQueries({ queryKey: queryKeys.files.all });
 		return added;
 	};

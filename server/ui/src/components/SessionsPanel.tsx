@@ -1,23 +1,21 @@
 import {
-	Archive,
-	ArchiveRestore,
 	Bell,
 	BellOff,
+	Clock3,
 	ChevronDown,
 	ChevronRight,
 	CircleAlert,
 	CircleHelp,
-	Eye,
-	EyeOff,
 	FolderOpen,
 	GitFork,
 	Loader2,
 	MessageSquare,
 	MoreHorizontal,
+	Palette,
+	Plug,
 	Plus,
 	Search,
 	Settings,
-	Trash2,
 	X,
 } from "lucide-react";
 import {
@@ -33,17 +31,17 @@ import {
 } from "react";
 import { useAgents } from "../hooks/useAgents.ts";
 import {
-	keepUnread,
 	useFleet,
 	useFleetView,
 	useListAgents,
 	useHere,
 	useNotificationSetting,
 	useNow,
+	useSessionPins,
 	useFleetSettings,
 	type SessionListSettings,
 } from "../hooks/useFleet.ts";
-import { useSessionAction } from "../hooks/useSessions.ts";
+
 import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo.ts";
 import {
 	activityStart,
@@ -65,9 +63,10 @@ import type { SessionTarget } from "../mainLayout";
 import { formatAgentName } from "../utils/agents";
 import { IS_MAC } from "../utils/platform";
 import { AgentIcon } from "./AgentIcon";
+import { ComposerFolderPicker } from "./ComposerFolderPicker";
 import { SessionSectionMenu } from "./SessionSectionMenu";
 import { useToast } from "./ui/Feedback";
-import { FloatingMenu } from "./ui/Floating";
+import { SessionActions, type RenameTarget } from "./SessionActions";
 
 interface Props {
 	/** The chat on screen, which the list marks as current. */
@@ -76,6 +75,7 @@ interface Props {
 	onSessionSelect: (id: string) => void;
 	onResumeDraft: (draft: SessionTarget) => void;
 	onSessionDelete?: (id: string, title: string) => void;
+	onSessionRename?: (target: RenameTarget) => void;
 	onSessionFork?: (id: string) => void;
 	/** Shows another project in the window, by its URI. */
 	onOpenProject?: (uri: string, name: string) => void;
@@ -84,7 +84,13 @@ interface Props {
 	preview?: boolean;
 	onSearch: () => void;
 	onNewSession?: () => void;
-	onOpenFolder?: () => void;
+	newSession?: boolean;
+	onOpenFolder?: (folder?: string | null) => void;
+	onDesign?: () => void;
+	designOpen?: boolean;
+	onTasks?: () => void;
+	onIntegrations?: () => void;
+	switching?: boolean;
 }
 
 /** How many sessions a group shows before it asks, and how many more each time. */
@@ -208,18 +214,21 @@ function SessionShortcut({
 	label,
 	onSelect,
 	dialog,
+	current,
 	children,
 }: {
 	label?: string;
 	onSelect?: () => void;
 	dialog?: boolean;
+	current?: boolean;
 	children: ReactNode;
 }) {
 	if (!onSelect) return null;
 	return (
 		<button
 			type="button"
-			className="flex min-h-[34px] w-full items-center gap-2.5 rounded-lg px-2.5 text-sm text-fg hover:bg-bg-hover active:bg-bg-active"
+			className="flex min-h-[34px] w-full items-center gap-2.5 rounded-lg px-2.5 text-sm text-fg hover:bg-bg-hover active:bg-bg-active aria-[current=page]:bg-bg-active"
+			aria-current={current ? "page" : undefined}
 			aria-label={label}
 			aria-haspopup={dialog ? "dialog" : undefined}
 			onClick={(event) => {
@@ -241,20 +250,28 @@ export function SessionsPanel({
 	onSessionSelect,
 	onResumeDraft,
 	onSessionDelete,
+	onSessionRename,
 	onSessionFork,
 	onOpenProject,
 	touch = false,
 	preview = false,
 	onSearch,
 	onNewSession,
+	newSession,
 	onOpenFolder,
+	onDesign,
+	designOpen,
+	onTasks,
+	onIntegrations,
+	switching = false,
 }: Props) {
 	const client = workspaceClient();
-	const act = useSessionAction();
+	const { value: pinned } = useSessionPins();
 	const { backend, composerDrafts: drafts } = useWorkspace();
 	const agents = useAgents();
 	const { sessions, loaded: listed, error } = useFleet();
-	const ownName = useWorkspaceInfo()?.name;
+	const workspace = useWorkspaceInfo();
+	const ownName = workspace?.name;
 	const settings = useFleetSettings();
 	const loaded = listed && !settings.isPending;
 	const { groupBy, sections: sectionViews } = settings;
@@ -287,6 +304,7 @@ export function SessionsPanel({
 	const groups = useMemo(
 		() =>
 			groupFleet(sessions, {
+				pinned: onSessionRename ? pinned : undefined,
 				archived,
 				groupBy,
 				agentName,
@@ -295,7 +313,18 @@ export function SessionsPanel({
 				ownName,
 				now,
 			}),
-		[sessions, archived, groupBy, agentName, here, client, ownName, now],
+		[
+			sessions,
+			archived,
+			groupBy,
+			agentName,
+			here,
+			client,
+			ownName,
+			now,
+			pinned,
+			onSessionRename,
+		],
 	);
 	const expanded = (group: FleetGroup) =>
 		LIVE_GROUPS.has(group.id) ||
@@ -315,7 +344,7 @@ export function SessionsPanel({
 		) => setMenu({ session, chat, x: event.clientX, y: event.clientY }),
 		[],
 	);
-	const menuFork = !!menu && menu.chat.id !== menu.session.id;
+
 	const { listedGroups, hiddenProjects } = useMemo(() => {
 		const listed = shownGroups(groups, allProjects ? Infinity : PROJECT_GROUPS);
 		return {
@@ -383,14 +412,37 @@ export function SessionsPanel({
 				</div>
 			) : (
 				<div className="shrink-0 px-2 pt-2 pb-4">
-					<SessionShortcut label="New session" onSelect={onNewSession}>
+					<SessionShortcut
+						label="New session"
+						onSelect={onNewSession}
+						current={newSession && !designOpen}
+					>
 						<Plus size={17} /> New
 					</SessionShortcut>
 					<SessionShortcut label="Search sessions" onSelect={onSearch} dialog>
 						<Search size={17} /> Search
 					</SessionShortcut>
-					<SessionShortcut onSelect={onOpenFolder}>
-						<FolderOpen size={17} /> Open folder
+					{onOpenFolder && workspace && (
+						<ComposerFolderPicker
+							sidebar
+							workspace={workspace}
+							onChangeFolder={onOpenFolder}
+							onBrowseFiles={() => onOpenFolder()}
+							switching={switching}
+						/>
+					)}
+					<SessionShortcut
+						label="Design mode"
+						onSelect={onDesign}
+						current={designOpen}
+					>
+						<Palette size={17} /> Design
+					</SessionShortcut>
+					<SessionShortcut onSelect={onTasks}>
+						<Clock3 size={17} /> Tasks
+					</SessionShortcut>
+					<SessionShortcut onSelect={onIntegrations} dialog>
+						<Plug size={17} /> Integrations
 					</SessionShortcut>
 				</div>
 			)}
@@ -552,83 +604,17 @@ export function SessionsPanel({
 				)}
 			</div>
 			{menu && (
-				<FloatingMenu
-					open
-					onOpenChange={(open) => !open && setMenu(null)}
+				<SessionActions
+					session={menu.session}
+					chat={menu.chat}
 					reference={{ x: menu.x, y: menu.y }}
-					label={`Actions for ${menu.chat.title}`}
-					className={`${touch ? "z-[160]" : "z-[100]"} min-w-[160px] rounded-md border border-border bg-bg-elevated py-1 shadow-xl`}
-				>
-					<MenuItem
-						icon={<MessageSquare size={12} />}
-						label={menuFork ? "Open fork" : "Open session"}
-						onSelect={() => {
-							onSessionSelect(menu.chat.id);
-							setMenu(null);
-						}}
-					/>
-					<MenuItem
-						icon={menu.chat.unread ? <Eye size={12} /> : <EyeOff size={12} />}
-						label={menu.chat.unread ? "Mark as read" : "Mark as unread"}
-						onSelect={() => {
-							const { chat, session } = menu;
-							setMenu(null);
-							if (!chat.unread) keepUnread(chat.id);
-							void act(() =>
-								client.markRead(
-									menuFork ? chat.id : session.session,
-									chat.unread,
-								),
-							);
-						}}
-					/>
-					{!menuFork && (
-						<MenuItem
-							icon={
-								menu.session.archived ? (
-									<ArchiveRestore size={12} />
-								) : (
-									<Archive size={12} />
-								)
-							}
-							label={menu.session.archived ? "Unarchive" : "Archive"}
-							onSelect={() => {
-								const { session } = menu;
-								setMenu(null);
-								void act(() =>
-									client.archive(session.session, !session.archived),
-								);
-							}}
-						/>
-					)}
-					{onSessionFork &&
-						client.canFork(menu.session.provider) &&
-						menu.chat.state !== "working" &&
-						menu.chat.state !== "needs-input" && (
-							<MenuItem
-								icon={<GitFork size={12} />}
-								label="Fork chat"
-								onSelect={() => {
-									onSessionFork(menu.chat.id);
-									setMenu(null);
-								}}
-							/>
-						)}
-					{onSessionDelete && (
-						<>
-							<div className="my-1 border-t border-border-subtle" />
-							<MenuItem
-								icon={<Trash2 size={12} />}
-								label={menuFork ? "Delete fork" : "Delete session"}
-								danger
-								onSelect={() => {
-									onSessionDelete(menu.chat.id, menu.chat.title);
-									setMenu(null);
-								}}
-							/>
-						</>
-					)}
-				</FloatingMenu>
+					onClose={() => setMenu(null)}
+					touch={touch}
+					onOpen={onSessionSelect}
+					onRename={onSessionRename}
+					onFork={onSessionFork}
+					onDelete={onSessionDelete}
+				/>
 			)}
 		</nav>
 	);
@@ -720,30 +706,6 @@ function SectionHeading({
 				)}
 			</div>
 		</div>
-	);
-}
-
-function MenuItem({
-	icon,
-	label,
-	danger,
-	onSelect,
-}: {
-	icon: ReactNode;
-	label: string;
-	danger?: boolean;
-	onSelect: () => void;
-}) {
-	return (
-		<button
-			type="button"
-			role="menuitem"
-			onClick={onSelect}
-			className={`flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-[12px] text-fg-muted transition-colors hover:bg-bg-hover ${danger ? "hover:text-danger" : "hover:text-fg"}`}
-		>
-			<span className="shrink-0">{icon}</span>
-			{label}
-		</button>
 	);
 }
 

@@ -1,6 +1,6 @@
 # Reviewing changes
 
-Use `/diff` in the terminal UI or **Changes** in the browser workspace to
+Use `/diff` in the terminal UI or **Changes** in the desktop or web workspace to
 inspect the working tree. In a Git repository, the **…** menu in the
 **Changes** toolbar holds **Pull**, **Push** and **Worktrees**, and collapses or
 expands all files.
@@ -21,6 +21,28 @@ that turn in **Changes**, or select a file to open its diff directly. **Show
 more** expands the list. The diff uses the versions recorded during the turn,
 so later edits do not change it. Choose **All changes** to return to the
 working tree.
+
+## Desktop review
+
+Open the scope menu at the start of the toolbar. **Uncommitted changes**
+shows the index and working tree. **All changes** includes commits from
+the common ancestor with a local branch. Use **Compare against** to pick
+another branch without checking it out. A new [worktree](agents.md#for-a-session)
+opens on **All changes** against its starting branch. If that branch has been
+deleted, Wingman uses the original starting commit. Switch to **Uncommitted
+changes** to stage files or commit.
+
+- Use **Find in changes** (`⌘F` or `Ctrl+F`) to search paths and changed lines.
+  Enter moves forward, Shift+Enter moves back and Escape closes Find.
+- Open **…** to switch between unified and side-by-side diffs, wrap lines,
+  hide whitespace changes or move the file list. The list normally sits on
+  the right in a split view and the left in fullscreen. Below 640 px it opens
+  over the diff. Side-by-side needs 480 px of space for the diff itself.
+- Use the circle in a file header to mark it as viewed. A new revision
+  clears that mark. The file menu can show the whole file, open it, copy
+  its path or attach it to the conversation.
+- Use **… → Worktrees** to [review and apply selected files](agents.md#recover-agent-changes)
+  from another checkout. The back arrow returns to Changes.
 
 ## Ask for a change
 
