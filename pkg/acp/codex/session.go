@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/adrianliechti/wingman-agent/internal/acpjson"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
@@ -110,6 +112,14 @@ func (s *session) interrupt(ctx context.Context, cc *codexClient) {
 	}
 }
 
+func (a *Agent) SteerSession(ctx context.Context, p acp.PromptRequest) (bool, error) {
+	err := a.Steer(ctx, p.SessionId, p.Prompt, uuid.NewString())
+	if errors.Is(err, code.ErrNoActiveTurn) || errors.Is(err, code.ErrTurnNotSteerable) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (s *session) steer(ctx context.Context, cc *codexClient, prompt []acp.ContentBlock, messageID string) error {
 	s.mu.Lock()
 	turnID := s.currentTurnID
@@ -130,13 +140,11 @@ func classifySteerError(err error) error {
 		return err
 	}
 	switch {
-	case rpcErr.Message == "no active turn to steer":
-		return code.ErrNoActiveTurn
-	case strings.HasPrefix(rpcErr.Message, "expected active turn id "):
-		// The backend advanced to another turn before it processed this steer.
-		// Nothing was accepted, so preserve the input as a normal follow-up.
-		return code.ErrNoActiveTurn
-	case strings.HasPrefix(rpcErr.Message, "cannot steer a "):
+	case rpcErr.Message == "no active turn to steer",
+		strings.HasPrefix(rpcErr.Message, "expected active turn id "),
+		strings.HasPrefix(rpcErr.Message, "cannot steer a "):
+		// Codex rejected input for a known turn. Preserve it as a follow-up.
+		// ErrNoActiveTurn would wait for another update that may never arrive.
 		return fmt.Errorf("%w: %s", code.ErrTurnNotSteerable, rpcErr.Message)
 	default:
 		return err

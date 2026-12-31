@@ -209,7 +209,9 @@ func TestPiContractHelper(t *testing.T) {
 
 func runPiContractHelper() {
 	sessionID := contractSessionID
-	if os.Getenv("ACP_TCK_AGENT") == "1" {
+	// Each new stored session needs a distinct id, even when another
+	// window's first turn is still running and has no session file yet.
+	if os.Getenv(contractSessionsEnv) != "" || os.Getenv("ACP_TCK_AGENT") == "1" {
 		sessionID = uuid.NewString()
 	}
 	if i := slices.Index(os.Args, "--extension"); i >= 0 && i+1 < len(os.Args) {

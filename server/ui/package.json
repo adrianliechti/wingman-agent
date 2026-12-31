@@ -11,8 +11,9 @@
 		"fmt": "oxfmt",
 		"fmt:check": "oxfmt --check",
 		"preview": "vite preview",
-		"test:e2e": "npm run test:cli && npm run test:web",
+		"test:e2e": "npm run test:cli && npm run test:web && npm run test:desktop",
 		"test:cli": "go test -tags=e2e -run TestTUIE2E -count=1 -v ../../pkg/tui/code",
+		"test:desktop": "go test -tags=e2e -run TestDesktop -count=1 -v ../../app",
 		"test:web": "go test -tags=e2e -run TestWebUIE2E -count=1 -v .."
 	},
 	"dependencies": {

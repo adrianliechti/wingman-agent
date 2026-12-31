@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
 
@@ -82,6 +85,77 @@ func (s *session) cancelled(t *testing.T, done <-chan promptOutcome) {
 		}
 	case <-s.ctx.Done():
 		t.Fatal("the interrupted turn did not end")
+	}
+}
+
+// Retrying a lost acknowledgement must neither steer the live turn nor
+// add a second prompt to run once that turn has finished.
+func testRetryDuringTurnContract(t *testing.T, factory Factory) {
+	testenv.WingmanHome(t)
+	s := startSession(t, factory)
+	p := s.request(CancelPrompt)
+	key := uuid.NewString()
+	p.IdempotencyKey = &key
+	first, err := s.conn.SendPrompt(s.ctx, p)
+	if err != nil || !s.client.waitForText(s.ctx, CancelText) {
+		t.Fatalf("start blocking prompt: %v, %v", err, s.ctx.Err())
+	}
+	retry := func() {
+		t.Helper()
+		ack, err := s.conn.SendPrompt(s.ctx, p)
+		if err != nil || ack.MessageId != first.MessageId {
+			t.Fatalf("retry = %q, %v, want %q", ack.MessageId, err, first.MessageId)
+		}
+	}
+	retry()
+	if err := s.conn.Cancel(s.ctx, acp.CancelNotification{SessionId: s.id}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.client.waitForIdle(s.ctx, s.id, 1) {
+		t.Fatal("the original turn did not end")
+	}
+	retry()
+	last, err := s.conn.SendPrompt(s.ctx, s.request(NormalPrompt))
+	if err != nil || !s.client.waitForIdle(s.ctx, s.id, 2) {
+		t.Fatalf("fresh prompt after retries: %v, %v", err, s.ctx.Err())
+	}
+	validateTurns(t, s.client.snapshot(), []acp.MessageId{first.MessageId, last.MessageId}, []acp.StopReason{acp.StopReasonCancelled, acp.StopReasonEndTurn})
+}
+
+// Two windows can submit the same client-generated key. One session's
+// receipt, running turn and cancellation must not reach the other session.
+func testConcurrentSessionsContract(t *testing.T, factory Factory) {
+	testenv.WingmanHome(t)
+	s := startSession(t, factory)
+	other, err := s.conn.NewSession(s.ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
+	if err != nil || other.SessionId == s.id {
+		t.Fatalf("second session = %q, %v", other.SessionId, err)
+	}
+	key := uuid.NewString()
+	p := s.request(CancelPrompt)
+	p.IdempotencyKey = &key
+	first, err := s.conn.SendPrompt(s.ctx, p)
+	if err != nil || !s.client.waitForText(s.ctx, CancelText) {
+		t.Fatalf("start first session: %v, %v", err, s.ctx.Err())
+	}
+	q := s.request(NormalPrompt)
+	q.SessionId, q.IdempotencyKey = other.SessionId, &key
+	second, err := s.conn.SendPrompt(s.ctx, q)
+	if err != nil || !s.client.waitForIdle(s.ctx, other.SessionId, 1) {
+		t.Fatalf("second session blocked behind first: %v, %v", err, s.ctx.Err())
+	}
+	if err := s.conn.Cancel(s.ctx, acp.CancelNotification{SessionId: s.id}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.client.waitForIdle(s.ctx, s.id, 1) {
+		t.Fatal("first session did not cancel")
+	}
+	updates := s.client.snapshot()
+	a, b := updatesForSession(updates, s.id), updatesForSession(updates, other.SessionId)
+	validateTurns(t, a, []acp.MessageId{first.MessageId}, []acp.StopReason{acp.StopReasonCancelled})
+	validateTurns(t, b, []acp.MessageId{second.MessageId}, []acp.StopReason{acp.StopReasonEndTurn})
+	if containsText(a, NormalText) || !containsText(b, NormalText) || containsText(b, CancelText) {
+		t.Fatal("session output was missing or crossed between sessions")
 	}
 }
 

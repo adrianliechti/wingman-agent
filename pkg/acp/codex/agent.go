@@ -54,6 +54,7 @@ var (
 	_ acp.Agent          = (*Agent)(nil)
 	_ acp.SessionDeleter = (*Agent)(nil)
 	_ acp.SessionForker  = (*Agent)(nil)
+	_ acp.SessionSteerer = (*Agent)(nil)
 )
 
 func newAgent(codex *codexClient, model, effort string) *Agent {
@@ -228,6 +229,7 @@ func (a *Agent) Initialize(ctx context.Context, req acp.InitializeRequest) (acp.
 	}
 
 	return acp.InitializeResponse{
+		Meta: acp.Meta{acp.SteeringMetaKey: acp.Meta{"supported": true}},
 		Info: acp.Implementation{
 			Name:    "codex-acp",
 			Title:   new("Codex (ACP)"),

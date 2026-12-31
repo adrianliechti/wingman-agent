@@ -549,7 +549,8 @@ func TestInitializeReturnsStandardCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if init.Meta != nil {
+	steering, _ := init.Meta[acp.SteeringMetaKey].(acp.Meta)
+	if len(init.Meta) != 1 || len(steering) != 1 || steering["supported"] != true {
 		t.Fatalf("unexpected initialize metadata: %#v", init.Meta)
 	}
 	session, err := agent.NewSession(context.Background(), acp.NewSessionRequest{Cwd: contractCwd, McpServers: []acp.McpServer{}})

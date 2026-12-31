@@ -124,6 +124,12 @@ func TestCancelAndSteerDuringApprovalAllowNextPrompt(t *testing.T) {
 	if err := a.Steer(ctx, "thread-1", []acp.ContentBlock{acp.TextBlock("also check tests")}, "steer-1"); err != nil {
 		t.Fatal(err)
 	}
+	steered, err := acp.SendRequest[acp.SteeringResponse](cc.Connection(), ctx, acp.MethodSessionSteering, acp.PromptRequest{
+		SessionId: "thread-1", Prompt: []acp.ContentBlock{acp.TextBlock("include the result")},
+	})
+	if err != nil || steered.Outcome != "injected" {
+		t.Fatalf("steering over ACP during approval = %+v, %v", steered, err)
+	}
 	if permissionCtx.Err() != nil {
 		t.Fatal("steering cancelled the open approval")
 	}

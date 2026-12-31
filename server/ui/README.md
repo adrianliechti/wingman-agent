@@ -70,6 +70,18 @@ E2E_GREP='chat scroll:|chat settings:|preserves the visible reply|long transcrip
 For WebKit, install it with `npx playwright install webkit` and prefix
 the same command with `E2E_BROWSER=webkit`.
 
+After building the assets, run `E2E_BROWSER=webkit npm run test:desktop`
+to drive the desktop UI through the launcher and workspace host. The
+tests use installed CLIs with temporary profiles and local model fixtures.
+Each test skips if its CLI is missing. Codex runs twice, once through
+the built-in adapter and once through a fresh build of `wingman acp codex`.
+
+The tests hold the first response open while **Alt+Enter** queues a
+follow-up and **Enter** sends a correction. Codex must take the correction
+in its active turn. The Claude, Antigravity, Copilot and Pi adapters queue
+it behind the follow-up. The tests check model inputs, turn counts and the
+transcript after a page reload and a workspace host restart.
+
 The scrolling tests check the last visible entry as well as the browser's
 scroll limit. Checking the limit alone would miss empty space after the last
 message. One test streams text between real tool calls without any user

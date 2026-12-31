@@ -95,11 +95,18 @@ tasks:
     cmds:
       - npm run test:web
 
+  test:desktop:
+    desc: Test the desktop chat with installed ACP agents
+    dir: server/ui
+    cmds:
+      - npm run test:desktop
+
   test:e2e:
-    desc: Run all terminal and browser end-to-end tests
+    desc: Run terminal, browser and desktop end-to-end tests
     cmds:
       - task: test:cli
       - task: test:web
+      - task: test:desktop
 
   run:cli:
     desc: Run the agent TUI

@@ -48,6 +48,7 @@ type Agent struct {
 	serverW    io.Closer
 	cleanup    func() error
 	steer      func(context.Context, acp.SessionId, []acp.ContentBlock, string) error
+	steerKey   string
 
 	caps   acp.SessionCapabilities
 	bridge *hostmcp.Bridge // only when a host can share tools with this agent
@@ -115,11 +116,13 @@ func newSessionState(id acp.SessionId) *sessionState {
 }
 
 type turn struct {
-	ctx      context.Context
-	events   chan *event
-	done     chan struct{}
-	cancel   context.CancelFunc
-	updateMu sync.Mutex
+	ctx       context.Context
+	events    chan *event
+	done      chan struct{}
+	ready     chan struct{}
+	markReady func()
+	cancel    context.CancelFunc
+	updateMu  sync.Mutex
 	// A history load reads snapshots of emitted, so its events only say that something changed.
 	replay bool
 	// A turn the user started shows the input itself, not the agent's echo of it.
@@ -334,8 +337,8 @@ func NewInProcess(ctx context.Context, ws *code.Workspace, def code.AgentDef, ag
 	if err != nil {
 		return nil, err
 	}
-	// Steering has no ACP method: an agent that can take input during a turn
-	// is asked directly.
+	// Prefer the adapter's direct call when available. It can carry our
+	// input ID all the way to the backend.
 	if s, ok := agent.(interface {
 		Steer(context.Context, acp.SessionId, []acp.ContentBlock, string) error
 	}); ok {
@@ -413,6 +416,9 @@ func (a *Agent) connect(ctx context.Context) error {
 		return err
 	}
 	a.caps = *resp.Capabilities.Session
+	if a.steerKey = steeringKey(resp); a.steerKey != "" {
+		a.steer = a.steerRemote
+	}
 	a.login = loginHint(resp.AuthMethods)
 	for _, method := range resp.AuthMethods {
 		if method.Agent != nil {
@@ -1100,6 +1106,10 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 		cancel:            cancel,
 		ignoreUserUpdates: true,
 	}
+	if a.steer != nil {
+		t.ready = make(chan struct{})
+		t.markReady = sync.OnceFunc(func() { close(t.ready) })
+	}
 	inputID := harness.InputIDFromContext(ctx)
 	sess.mu.Lock()
 	if sess.inflight != nil {
@@ -1142,6 +1152,9 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 			}
 			sess.entities[entityKey(userMessage, messageID)] = shown
 			sess.mu.Unlock()
+			if t.markReady != nil {
+				t.markReady()
+			}
 		})
 		sess.endHostTurn(t)
 		var refused *acp.RequestError
@@ -1191,8 +1204,14 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 			}
 			return true
 		}
+		// Retry waiting input on the stream consumer, in sequence with messages.
+		// The ACP reader must stay free to process the steering response.
+		ready := t.ready
 		for {
 			select {
+			case <-ready:
+				ready = nil
+				harness.EmitStreamEvent(ctx, harness.StreamEventReady)
 			case <-sendCtx.Done():
 				if flushCancelled() {
 					t.mu.Lock()
@@ -1206,6 +1225,11 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 				return
 			case ev := <-t.events:
 				if ev.done {
+					// A silent turn may finish before the select takes the
+					// acceptance signal. Resolve waiting corrections once.
+					if ready != nil && ev.err == nil && sendCtx.Err() == nil {
+						harness.EmitStreamEvent(ctx, harness.StreamEventReady)
+					}
 					if !flushCancelled() {
 						return
 					}
@@ -1286,6 +1310,54 @@ func (a *Agent) TurnFeatures(string) code.TurnFeatures {
 	return code.TurnFeatures{Steer: a.steer != nil}
 }
 
+func steeringKey(resp acp.InitializeResponse) string {
+	if ext, ok := resp.Meta[acp.SteeringMetaKey].(acp.Meta); ok && ext["supported"] == true {
+		return acp.SteeringMetaKey
+	}
+	steering, _ := resp.Meta["steering"].(acp.Meta)
+	if steering["supported"] != true {
+		return ""
+	}
+	// Older codex-acp versions advertised steering but could start a turn
+	// outside the host's prompt lifecycle if the active turn just ended.
+	if resp.Info.Name == "@agentclientprotocol/codex-acp" {
+		var major, minor int
+		_, err := fmt.Sscanf(strings.TrimPrefix(resp.Info.Version, "v"), "%d.%d", &major, &minor)
+		if err != nil || major < 2 || major == 2 && minor < 4 {
+			return ""
+		}
+	}
+	return "steering"
+}
+
+// steerRemote uses the advertised ACP extension. Only the original prompt
+// owns the session's idle notification, so leave any new turn to TurnManager.
+func (a *Agent) steerRemote(ctx context.Context, id acp.SessionId, prompt []acp.ContentBlock, _ string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	result, err := acp.SendRequest[acp.SteeringResponse](a.conn.Connection(), ctx, acp.MethodSessionSteering, acp.PromptRequest{
+		SessionId: id, Prompt: prompt,
+		Meta: acp.Meta{a.steerKey: acp.Meta{"idleBehavior": "promptRequired"}},
+	})
+	if err != nil {
+		if rpc, ok := errors.AsType[*acp.RequestError](err); ok && rpc.Code == acp.CodeMethodNotFound {
+			return code.ErrTurnNotSteerable
+		}
+		return err
+	}
+	switch result.Outcome {
+	case "injected", "startedNewTurn":
+		// Even a peer that ignored idleBehavior has taken the message.
+		return nil
+	case "promptRequired":
+		return code.ErrTurnNotSteerable
+	case "failed":
+		return errors.New("the ACP agent could not steer the turn")
+	default:
+		return fmt.Errorf("unknown ACP steering outcome %q", result.Outcome)
+	}
+}
+
 func (a *Agent) Steer(ctx context.Context, id string, input code.TurnInput) error {
 	if a.steer == nil {
 		return code.ErrNoActiveTurn
@@ -1300,8 +1372,22 @@ func (a *Agent) Steer(ctx context.Context, id string, input code.TurnInput) erro
 	if t == nil {
 		return code.ErrNoActiveTurn
 	}
+	// A correction may arrive before the prompt has even left our process.
+	// Hold it until the peer reports a running turn or acknowledges the prompt.
+	if t.ready != nil {
+		select {
+		case <-t.ready:
+		default:
+			return code.ErrNoActiveTurn
+		}
+	}
 	input.Content = harness.CloneContent(input.Content)
 	if err := a.steer(ctx, sess.id, acp.ContentToBlocks(input.Content), input.ID); err != nil {
+		if t.ready != nil && errors.Is(err, code.ErrNoActiveTurn) {
+			// The backend already accepted this prompt, so a missing
+			// turn now means it ended or is waiting for a plan decision.
+			return code.ErrTurnNotSteerable
+		}
 		return err
 	}
 	sess.mu.Lock()

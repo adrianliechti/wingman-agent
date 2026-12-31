@@ -399,6 +399,81 @@ func TestV2HeldPromptsRunInArrivalOrder(t *testing.T) {
 	}
 }
 
+type steeringAgent struct {
+	*versionedAgent
+	entered chan string
+	release chan struct{}
+}
+
+func (a *steeringAgent) SteerSession(ctx context.Context, p acp.PromptRequest) (bool, error) {
+	text := p.Prompt[0].Text.Text
+	a.entered <- string(p.SessionId) + "/" + text
+	if text == "held" {
+		select {
+		case <-a.release:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+	return true, nil
+}
+
+func TestV2SteeringOrderAndSessionIsolation(t *testing.T) {
+	agent := &steeringAgent{versionedAgent: &versionedAgent{model: "one"}, entered: make(chan string, 8), release: make(chan struct{})}
+	agent.prompt = func(ctx context.Context, _ acp.PromptRequest) (acp.TurnResult, error) {
+		acp.PromptAccepted(ctx, "")
+		<-ctx.Done()
+		return acp.TurnResult{}, ctx.Err()
+	}
+	release := sync.OnceFunc(func() { close(agent.release) })
+	t.Cleanup(release)
+	w := newWireClient(t, agent)
+	w.initialize()
+	w.send("resume", "session/resume", acp.ResumeSessionRequest{SessionId: "other", Cwd: t.TempDir()})
+	w.response("resume")
+	w.send("start", "session/prompt", textPrompt("start"))
+	w.response("start")
+	w.send("other", "session/prompt", acp.PromptRequest{SessionId: "other", Prompt: []acp.ContentBlock{acp.TextBlock("other")}})
+	w.response("other")
+	// A notification cannot deliver input. Hold the first real request
+	// until another session has steered and one queued request is withdrawn.
+	w.send("", acp.MethodSessionSteering, textPrompt("notification"))
+	w.send("held", acp.MethodSessionSteering, textPrompt("held"))
+	select {
+	case got := <-agent.entered:
+		if got != "s/held" {
+			t.Fatalf("unexpected first steer %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("first steer did not start")
+	}
+	for _, id := range []string{"a", "withdrawn", "b"} {
+		w.send(id, acp.MethodSessionSteering, textPrompt(id))
+	}
+	w.send("independent", acp.MethodSessionSteering, acp.PromptRequest{SessionId: "other", Prompt: []acp.ContentBlock{acp.TextBlock("c")}})
+	result, _ := w.response("independent")["result"].(map[string]any)
+	if result["outcome"] != "injected" || len(agent.entered) != 1 || <-agent.entered != "other/c" {
+		t.Fatalf("steering leaked across sessions or overtook the held request: %v", w.log)
+	}
+	w.send("", "$/cancel_request", map[string]any{"requestId": "withdrawn"})
+	if code := errorCode(w.response("withdrawn")); code != acp.CodeRequestCancelled {
+		t.Fatalf("cancelled steer: code %d", code)
+	}
+	release()
+	for range 3 {
+		if frame := w.next(); frame["result"] == nil {
+			t.Fatalf("unexpected steering response: %v", frame)
+		}
+	}
+	if len(agent.entered) != 2 || <-agent.entered != "s/a" || <-agent.entered != "s/b" {
+		t.Fatalf("corrections delivered out of order: %v", w.log)
+	}
+	for _, id := range []acp.SessionId{"s", "other"} {
+		w.send("", "session/cancel", acp.CancelNotification{SessionId: id})
+		w.idle()
+	}
+}
+
 // A backend that does not say when it took the prompt has it accepted by its
 // first output: the prompt is answered before that output is sent.
 func TestV2FirstOutputAcceptsThePrompt(t *testing.T) {

@@ -15,6 +15,9 @@ const (
 	// history. It can occur during a response, before its terminal event.
 	// A later retry reset must not discard output preceding this checkpoint.
 	StreamEventCommit
+	// StreamEventReady reports that the backend has accepted the prompt.
+	// The turn can take input even if the model has yet to produce output.
+	StreamEventReady
 )
 
 // StreamEventHandlers declares the lifecycle operations a stream consumer can
@@ -25,6 +28,7 @@ type StreamEventHandlers struct {
 	Reset  func()
 	Commit func()
 	Retry  func(RetryInfo)
+	Ready  func()
 }
 
 type streamEventHandlersKey struct{}
@@ -41,7 +45,7 @@ func WithoutToolCallPreviews(ctx context.Context) context.Context {
 // WithStreamEventHandlers installs synchronous lifecycle operations for an
 // Agent.Send consumer. Handlers must return quickly.
 func WithStreamEventHandlers(ctx context.Context, handlers StreamEventHandlers) context.Context {
-	if handlers.Reset == nil && handlers.Commit == nil && handlers.Retry == nil {
+	if handlers.Reset == nil && handlers.Commit == nil && handlers.Retry == nil && handlers.Ready == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, streamEventHandlersKey{}, handlers)
@@ -58,6 +62,8 @@ func EmitStreamEvent(ctx context.Context, event StreamEvent) bool {
 		handler = handlers.Reset
 	case StreamEventCommit:
 		handler = handlers.Commit
+	case StreamEventReady:
+		handler = handlers.Ready
 	}
 	if handler == nil {
 		return false

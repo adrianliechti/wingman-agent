@@ -7,10 +7,54 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
+	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 )
+
+func TestACPSteeringRequiresAnActiveSessionAndTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client := acptest.Connect(t, newContractAgent(t), &liveClient{})
+	init, err := client.Initialize(ctx, acp.InitializeRequest{Info: liveClientInfo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caps, _ := init.Meta[acp.SteeringMetaKey].(acp.Meta); caps["supported"] != true {
+		t.Fatalf("steering capability missing: %+v", init.Meta)
+	}
+	session, err := client.NewSession(ctx, acp.NewSessionRequest{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.SessionId
+	content := []acp.ContentBlock{acp.TextBlock("correction")}
+	send := func(p acp.PromptRequest) (acp.SteeringResponse, error) {
+		return acp.SendRequest[acp.SteeringResponse](client.Connection(), ctx, acp.MethodSessionSteering, p)
+	}
+	req := acp.PromptRequest{SessionId: id, Prompt: content}
+	if reply, err := send(req); err != nil || reply.Outcome != "promptRequired" || reply.Reason != "noRunningTurn" {
+		t.Fatalf("idle steer = %+v, %v", reply, err)
+	}
+	checkError := func(p acp.PromptRequest, want int) {
+		t.Helper()
+		_, err := send(p)
+		if rpc, ok := errors.AsType[*acp.RequestError](err); !ok || rpc.Code != want {
+			t.Fatalf("steering %+v: got %v, want RPC error %d", p, err, want)
+		}
+	}
+	checkError(acp.PromptRequest{SessionId: "unknown", Prompt: content}, acp.CodeResourceNotFound)
+	checkError(acp.PromptRequest{SessionId: id}, acp.CodeInvalidParams)
+	checkError(acp.PromptRequest{Prompt: content}, acp.CodeInvalidParams)
+	checkError(acp.PromptRequest{SessionId: id, Prompt: content,
+		Meta: acp.Meta{acp.SteeringMetaKey: acp.Meta{"idleBehavior": "start"}}}, acp.CodeInvalidParams)
+	if _, err := client.CloseSession(ctx, acp.CloseSessionRequest{SessionId: id}); err != nil {
+		t.Fatal(err)
+	}
+	checkError(req, acp.CodeResourceNotFound)
+}
 
 func TestSessionSteerCorrelatesWithActiveCodexTurn(t *testing.T) {
 	agentIO, serverIO := net.Pipe()
@@ -74,14 +118,19 @@ func TestSessionSteerRequiresActiveTurn(t *testing.T) {
 }
 
 func TestClassifySteerError(t *testing.T) {
-	if err := classifySteerError(&rpcError{Code: -32600, Message: "no active turn to steer"}); !errors.Is(err, code.ErrNoActiveTurn) {
-		t.Fatalf("no-active error = %v", err)
+	for _, message := range []string{
+		"no active turn to steer",
+		"expected active turn id `old` but found `new`",
+		"cannot steer a review turn",
+		"cannot steer a compact turn",
+	} {
+		err := classifySteerError(&rpcError{Code: -32600, Message: message})
+		if !errors.Is(err, code.ErrTurnNotSteerable) {
+			t.Fatalf("%q should become a follow-up, got %v", message, err)
+		}
 	}
-	if err := classifySteerError(&rpcError{Code: -32600, Message: "cannot steer a review turn"}); !errors.Is(err, code.ErrTurnNotSteerable) {
-		t.Fatalf("non-steerable error = %v", err)
-	}
-	original := &rpcError{Code: -32600, Message: "expected active turn id `old` but found `new`"}
-	if err := classifySteerError(original); !errors.Is(err, code.ErrNoActiveTurn) {
-		t.Fatalf("turn mismatch error = %v", err)
+	original := &rpcError{Code: -32603, Message: "internal error"}
+	if err := classifySteerError(original); err != original {
+		t.Fatalf("unexpected error should not retry the message, got %v", err)
 	}
 }

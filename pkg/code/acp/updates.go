@@ -32,6 +32,12 @@ func (a *Agent) SessionUpdate(_ context.Context, n acp.SessionNotification) erro
 		return nil
 	}
 	switch {
+	case u.StateUpdate != nil && u.StateUpdate.State == acp.SessionStateRunning:
+		sess.mu.Lock()
+		if t := sess.inflight; t != nil && t.markReady != nil {
+			t.markReady()
+		}
+		sess.mu.Unlock()
 	case u.Notice != nil:
 		if sess.initialNotices != nil {
 			sess.initialNotices()

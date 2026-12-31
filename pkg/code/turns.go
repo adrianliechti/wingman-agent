@@ -586,6 +586,9 @@ func (m *TurnManager) executeInput(ctx context.Context, sessionID string, s *man
 	steerCtx := ctx
 	ctx = harness.WithInputID(ctx, item.input.ID)
 	ctx = harness.WithStreamEventHandlers(ctx, harness.StreamEventHandlers{
+		Ready: func() {
+			m.steerWaiting(steerCtx, sessionID, s)
+		},
 		Retry: func(info harness.RetryInfo) {
 			m.emit(TurnEvent{SessionID: sessionID, InputID: item.input.ID, Retry: &info})
 		},

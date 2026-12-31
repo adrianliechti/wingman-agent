@@ -137,6 +137,23 @@ Custom ACP agents can be registered in `agents.json`. `pkg/acp/copilot` adds a
 sign-in that runs `copilot login`. Copilot offers no model choice over ACP; it
 uses the one set in its own settings.
 
+In the desktop app, press **Enter** during a reply to steer the current
+turn, or **Alt+Enter** to queue a separate follow-up. The built-in Codex
+adapter sends the correction to the active Codex turn. For external ACP v2
+agents, Wingman checks for the advertised `_session/steering` extension and
+asks to handle idle prompts itself. This requires version 2.4 or later
+for `@agentclientprotocol/codex-acp`. If steering is unavailable or the
+turn explicitly rejects the input, Wingman queues it as a follow-up.
+
+`wingman acp codex` advertises this extension in the `initialize` response
+under `_meta["com.adrianliechti.wingman-agent/steering"].supported`. Call
+`_session/steering` with the same `sessionId` and `prompt` blocks as
+`session/prompt`. The response has `outcome: "injected"` if Codex took the
+correction. If the turn cannot take it, the response has
+`outcome: "promptRequired"`. The client can then send a separate
+`session/prompt` in queue order. On a timeout or an ambiguous reply,
+Wingman reports the error without resending the correction.
+
 With Wingman's built-in agent, results of background subagents, background
 commands, and scheduled tasks reach the model inside a prompt. One that arrives
 during a turn joins that turn. One that arrives while the session is idle is
@@ -181,6 +198,21 @@ Run the bridge and agent-host regressions with:
 ```bash
 go test ./pkg/acp/... ./pkg/code/... ./pkg/external/... ./server
 ```
+
+The shared contract suite checks queue order, cancellation, duplicate
+prompt keys and concurrent sessions. It also verifies how each adapter
+handles corrections during a running turn. The Codex tests exercise both
+the in-process adapter and ACP requests, including late corrections,
+pending permissions and mismatched turn IDs. To repeat these cases with
+the race detector, run
+
+```bash
+go test -race -count=3 -run 'Steer|TestACPContract/(steering|retry_during_turn|concurrent_sessions)' ./pkg/acp/... ./pkg/code/acp ./pkg/code
+```
+
+The [desktop tests](../../server/ui/README.md#checks) exercise the full
+path from the composer to the installed Codex, Claude, Antigravity,
+Copilot and Pi CLIs.
 
 The gateway smoke test runs the three installed CLIs in temporary profiles
 and workspaces. It uses the same `WINGMAN_URL`, `WINGMAN_TOKEN` and CLI path

@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/internal/acptest"
 )
 
@@ -23,13 +24,46 @@ func TestACPLoginContract(t *testing.T) {
 	acptest.RunLogin(t, func(t *testing.T) acptest.Agent { return contractAgent(t, "openai") })
 }
 
+func TestACPSteeringContract(t *testing.T) {
+	for _, transport := range []string{"direct", "wire"} {
+		t.Run(transport, func(t *testing.T) {
+			acptest.RunSteering(t, func(t *testing.T, result acptest.SteerResult) (acptest.Agent, func()) {
+				s := &contractAppServer{provider: "contract", steer: result, blocked: make(chan turnCompleted, 1)}
+				agent := s.start(t)
+				var backend acp.Agent = agent
+				if transport == "wire" {
+					// Hide the in-process Steer shortcut, as with wingman acp codex.
+					backend = struct {
+						acp.Agent
+						acp.SessionSteerer
+					}{agent, agent}
+				}
+				return backend, func() {
+					select {
+					case end := <-s.blocked:
+						s.notify("turn/completed", end)
+					default:
+						t.Fatal("no blocking turn to finish")
+					}
+				}
+			})
+		})
+	}
+}
+
 func newContractAgent(t *testing.T) acptest.Agent { return contractAgent(t, "contract") }
 
 func contractAgent(t *testing.T, provider string) acptest.Agent {
+	return (&contractAppServer{provider: provider}).start(t)
+}
+
+func (s *contractAppServer) start(t *testing.T) *Agent {
 	t.Helper()
 	agentIO, serverIO := net.Pipe()
-	server := &contractAppServer{conn: serverIO, provider: provider, threads: map[string]threadInfo{}}
-	go server.run()
+	s.conn = serverIO
+	s.threads = map[string]threadInfo{}
+	s.active = map[string]string{}
+	go s.run()
 	t.Cleanup(func() {
 		_ = serverIO.Close()
 		_ = agentIO.Close()
@@ -47,6 +81,9 @@ type contractAppServer struct {
 	initialized bool
 	provider    string
 	threads     map[string]threadInfo
+	active      map[string]string
+	steer       acptest.SteerResult
+	blocked     chan turnCompleted
 }
 
 func (s *contractAppServer) run() {
@@ -124,6 +161,10 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 		s.notify("item/agentMessage/delta", map[string]any{"threadId": p.ThreadID, "itemId": itemID, "delta": ""})
 		text := strings.Join(inputTexts(p.Input), " ")
 		if strings.Contains(text, acptest.CancelPrompt) {
+			s.active[p.ThreadID] = turnID
+			if s.blocked != nil {
+				s.blocked <- turnCompleted{ThreadID: p.ThreadID, Turn: turn{ID: turnID, Status: "completed"}}
+			}
 			s.notify("item/agentMessage/delta", map[string]any{"threadId": p.ThreadID, "itemId": itemID, "delta": acptest.CancelText})
 			return
 		}
@@ -149,7 +190,28 @@ func (s *contractAppServer) handle(msg rpcMessage) {
 		thread.Turns = append(thread.Turns, rawTurn{ID: turnID, Items: []json.RawMessage{question, answer}})
 		s.threads[p.ThreadID] = thread
 		s.notify("turn/completed", map[string]any{"threadId": p.ThreadID, "turn": map[string]any{"id": turnID, "status": "completed"}})
+	case "turn/steer":
+		var p turnSteerParams
+		if json.Unmarshal(msg.Params, &p) != nil || p.ExpectedTurnID == "" || p.ExpectedTurnID != s.active[p.ThreadID] || p.ClientUserMessageID == "" || len(p.Input) == 0 {
+			s.respondError(msg, -32602, "invalid steering request")
+			return
+		}
+		switch s.steer {
+		case acptest.SteerTooLate:
+			s.respondError(msg, -32600, "no active turn to steer")
+		case acptest.SteerRejected:
+			s.respondError(msg, -32600, "cannot steer a review turn")
+		case acptest.SteerUnknown:
+			s.respondError(msg, -32603, "internal error")
+		case acptest.SteerWrongTurn:
+			s.respond(msg, turnSteerResponse{TurnID: "a-different-turn"})
+		default:
+			s.respond(msg, turnSteerResponse{TurnID: p.ExpectedTurnID})
+		}
 	case "turn/interrupt":
+		var p turnInterruptParams
+		_ = json.Unmarshal(msg.Params, &p)
+		delete(s.active, p.ThreadID)
 		s.respond(msg, map[string]any{})
 	case "thread/list":
 		var list threadListParams

@@ -659,7 +659,14 @@ func (c *codexClient) turnInterrupt(ctx context.Context, p turnInterruptParams) 
 
 func (c *codexClient) turnSteer(ctx context.Context, p turnSteerParams) error {
 	var out turnSteerResponse
-	return c.rpc.call(ctx, "turn/steer", p, &out)
+	if err := c.rpc.call(ctx, "turn/steer", p, &out); err != nil {
+		return err
+	}
+	if out.TurnID != p.ExpectedTurnID {
+		// Delivery is ambiguous, so the host must not resend the input.
+		return fmt.Errorf("turn/steer acknowledged turn %q, expected %q", out.TurnID, p.ExpectedTurnID)
+	}
+	return nil
 }
 
 func (c *codexClient) threadResume(ctx context.Context, p threadResumeParams) (threadResumeResponse, error) {

@@ -36,8 +36,8 @@ type AgentConnection struct {
 	initializing bool
 	used         bool
 
-	// previousPrompt is closed once the prompt request before the one being
-	// read has taken its place in its session's queue. Only the reading
+	// previousPrompt is closed once the previous prompt or steering
+	// request has taken its place in its session's queue. Only the reading
 	// goroutine touches it.
 	previousPrompt <-chan struct{}
 }
@@ -89,6 +89,7 @@ type agentSession struct {
 
 type agentTurn struct {
 	interactions   sync.WaitGroup
+	lastSteer      <-chan struct{}
 	start          chan struct{}
 	accept         func(string)
 	ctx            context.Context
@@ -133,7 +134,7 @@ func (c *AgentConnection) Done() <-chan struct{} { return c.rpc.Done() }
 func (c *AgentConnection) SetLogger(logger *slog.Logger) { c.rpc.SetLogger(logger) }
 
 func (c *AgentConnection) accept(ctx context.Context, method string) context.Context {
-	if method != MethodSessionPrompt || Arrival(ctx) == 0 {
+	if method != MethodSessionPrompt && method != MethodSessionSteering || Arrival(ctx) == 0 {
 		return ctx
 	}
 	registered := make(chan struct{})
@@ -160,7 +161,7 @@ func (c *AgentConnection) dispatch(ctx context.Context, method string, raw json.
 	}
 	// Methods that return a result must never be invoked as notifications:
 	// a malformed frame must not create or delete a session.
-	if d, ok := ctx.Value(deliveryKey{}).(*delivery); ok && !strings.HasPrefix(method, "_") {
+	if d, ok := ctx.Value(deliveryKey{}).(*delivery); ok && (!strings.HasPrefix(method, "_") || method == MethodSessionSteering) {
 		if d.notification != 0 && method != MethodSessionCancel {
 			return nil, nil
 		}
@@ -242,7 +243,12 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 			return nil, NewMethodNotFound(method)
 		}
 		return c.setup(ctx, method, raw)
-	case MethodSessionPrompt:
+	case MethodSessionPrompt, MethodSessionSteering:
+		steerer, ok := c.agent.(SessionSteerer)
+		if method == MethodSessionSteering && !ok {
+			registerPrompt(ctx)
+			return c.extension(ctx, method, raw)
+		}
 		p, err := decodeRequest[PromptRequest](raw)
 		if err != nil {
 			return nil, err
@@ -261,6 +267,9 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 			if block.Image != nil && (prompt == nil || prompt.Image == nil) || block.Resource != nil && (prompt == nil || prompt.EmbeddedContext == nil) {
 				return nil, NewInvalidParams(map[string]any{"reason": "prompt content was not advertised"})
 			}
+		}
+		if method == MethodSessionSteering {
+			return c.steer(ctx, steerer, p)
 		}
 		var key string
 		if p.IdempotencyKey != nil {
@@ -343,10 +352,14 @@ func (c *AgentConnection) handle(ctx context.Context, method string, raw json.Ra
 		}
 		return callRequest(ctx, raw, provider.AuthStatus)
 	default:
-		if len(method) > 0 && method[0] == '_' {
-			if agent, ok := c.agent.(ExtensionMethodHandler); ok {
-				return agent.HandleExtensionMethod(ctx, method, raw)
-			}
+		return c.extension(ctx, method, raw)
+	}
+}
+
+func (c *AgentConnection) extension(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if strings.HasPrefix(method, "_") {
+		if agent, ok := c.agent.(ExtensionMethodHandler); ok {
+			return agent.HandleExtensionMethod(ctx, method, raw)
 		}
 	}
 	return nil, NewMethodNotFound(method)
@@ -920,8 +933,8 @@ func (c *AgentConnection) prompt(ctx context.Context, p PromptRequest, key strin
 		c.retireTip(c.ctx, id, s)
 		_ = c.sendLocked(c.ctx, id, SessionUpdate{UserMessage: &Message{MessageId: t.messageID, Content: PatchSet(p.Prompt)}})
 		_ = c.sendLocked(c.ctx, id, SessionUpdate{StateUpdate: &StateUpdate{State: SessionStateRunning}})
-		c.mu.Unlock()
 		close(t.accepted)
+		c.mu.Unlock()
 	}
 	if key != "" {
 		s.keyed[key] = t
@@ -984,6 +997,14 @@ func (c *AgentConnection) prompt(ctx context.Context, p PromptRequest, key strin
 		default:
 		}
 		c.mu.Lock()
+		// Seal steering before a new prompt can take this turn's place
+		// in the adapter. Wait outside the connection lock.
+		t.accept = nil
+		if last := t.lastSteer; last != nil {
+			c.mu.Unlock()
+			<-last
+			c.mu.Lock()
+		}
 		if s.turn == t && turnCtx.Err() != nil {
 			// No new foreground interaction can register after cancellation.
 			// Let any outstanding requests send $/cancel_request before idle.
