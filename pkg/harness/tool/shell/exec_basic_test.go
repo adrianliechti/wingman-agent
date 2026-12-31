@@ -16,7 +16,8 @@ func runExec(t *testing.T, command string) tool.Result {
 	t.Helper()
 	manager := NewExecManager(nil)
 	t.Cleanup(manager.Close)
-	result, err := ExecTools(manager, t.TempDir(), nil, &Options{DisableSandbox: true})[0].Execute(context.Background(), map[string]any{
+	approve := &tool.Elicitation{Confirm: func(context.Context, string) (bool, error) { return true, nil }}
+	result, err := ExecTools(manager, t.TempDir(), approve, &Options{DisableSandbox: true})[0].Execute(context.Background(), map[string]any{
 		"command": command,
 		"wait":    10,
 	})

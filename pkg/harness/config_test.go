@@ -5,10 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/settings"
 )
 
 func TestDerivedConfigScopesHooksToDelegatedAgents(t *testing.T) {
@@ -233,6 +236,7 @@ func TestCreateClientUsesOllamaWithoutOpenAIKey(t *testing.T) {
 }
 
 func TestClientConfigProviderPriorityAndFallback(t *testing.T) {
+	testenv.WingmanHome(t)
 	for _, name := range []string{
 		"WINGMAN_URL", "WINGMAN_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL",
 		"OPENROUTER_API_KEY", "OLLAMA_HOST", "OLLAMA_API_KEY",
@@ -263,6 +267,7 @@ func TestClientConfigProviderPriorityAndFallback(t *testing.T) {
 }
 
 func TestClientConfigIgnoresBlankProviders(t *testing.T) {
+	testenv.WingmanHome(t)
 	for _, name := range []string{"WINGMAN_URL", "WINGMAN_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENROUTER_API_KEY", "OLLAMA_HOST", "OLLAMA_API_KEY"} {
 		t.Setenv(name, " \t")
 	}
@@ -281,6 +286,7 @@ func TestClientConfigIgnoresBlankProviders(t *testing.T) {
 }
 
 func TestDefaultTelemetryOptionsFollowBackend(t *testing.T) {
+	testenv.WingmanHome(t)
 	for _, name := range []string{
 		"WINGMAN_URL", "WINGMAN_TOKEN", "OPENAI_API_KEY", "OPENAI_BASE_URL",
 		"OPENROUTER_API_KEY", "OLLAMA_HOST", "OLLAMA_API_KEY",
@@ -359,4 +365,36 @@ func unsetEnv(t *testing.T, name string) {
 			_ = os.Unsetenv(name)
 		}
 	})
+}
+
+func TestStoredProviderYieldsToTheEnvironment(t *testing.T) {
+	home := testenv.WingmanHome(t)
+	for _, name := range []string{"WINGMAN_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENROUTER_API_KEY", "OLLAMA_HOST", "OLLAMA_API_KEY"} {
+		unsetEnv(t, name)
+	}
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+	if err := settings.SaveProvider(&settings.Provider{Type: "openai", URL: "https://stored.test/v1", Token: "stored"}); err != nil {
+		t.Fatal(err)
+	}
+	assertClientConfig(t, "https://stored.test/v1", "stored")
+	if opts := defaultTelemetryOptions(); opts.ProviderName != "openai" || opts.ServerAddress != "stored.test" {
+		t.Errorf("telemetry options = %+v", opts)
+	}
+	if _, _, ok := ProviderFromEnvironment(); ok {
+		t.Error("the environment names no provider")
+	}
+
+	if err := os.WriteFile(filepath.Join(home, "provider.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ConfigFromEnvironment(); err == nil {
+		t.Error("ignored a broken provider file")
+	}
+	t.Setenv("OLLAMA_API_KEY", "env")
+	if variable, _, ok := ProviderFromEnvironment(); !ok || variable != "OLLAMA_API_KEY" {
+		t.Errorf("variable %q", variable)
+	}
+	if _, err := ConfigFromEnvironment(); err != nil {
+		t.Errorf("a provider of the environment needs no file: %v", err)
+	}
 }

@@ -4,24 +4,29 @@ import (
 	"context"
 	"testing"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/tui"
 )
 
 func TestCtrlPOpensGroupedCommandCenterAndCtrlKStillEdits(t *testing.T) {
 	a := &App{ctx: context.Background(), queue: make(chan func(), 64), agent: newUITestAgent(nil), editor: NewEditor()}
 	a.editor.SetText("keep remove")
 	a.editor.cursor = 4
-	a.handleKey(inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'k'})
+	a.handleKey(tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'k'})
 	if got := a.editor.Text(); got != "keep" {
 		t.Fatalf("ctrl+k text = %q", got)
 	}
 
-	a.handleKey(inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'p'})
+	a.handleKey(tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'p'})
 	if a.popup == nil || a.popup.kind != popupPalette {
 		t.Fatal("ctrl+p did not open command center")
 	}
 	groups := map[string]bool{}
-	for _, item := range a.popup.items {
+	last := ""
+	for _, item := range a.popup.list.Items {
+		if item.Group != last && groups[item.Group] {
+			t.Errorf("%s group is split", item.Group)
+		}
+		last = item.Group
 		groups[item.Group] = true
 	}
 	for _, want := range []string{"Workspace", "Session", "Agent", "Application"} {
@@ -50,9 +55,9 @@ func TestCommandCenterRefreshesWhenBusyStateFlips(t *testing.T) {
 	a.popup.SelectID("builtin:/model")
 
 	a.phase.Store(int32(PhaseIdle))
-	a.refreshCommandCenter()
+	a.refreshPicker()
 
-	if a.popup == nil || a.popup.query != "model" {
+	if a.popup == nil || a.popup.list.Query != "model" {
 		t.Fatal("query not preserved across refresh")
 	}
 	if item := findPopupItem(a.popup, "builtin:/model"); item == nil || item.Disabled {
@@ -63,53 +68,6 @@ func TestCommandCenterRefreshesWhenBusyStateFlips(t *testing.T) {
 	}
 	if item, ok := a.popup.Current(); !ok || item.ID != "builtin:/model" {
 		t.Fatalf("selection not preserved: %+v, %v", item, ok)
-	}
-}
-
-func TestModelCommandSelectsModelThenEffort(t *testing.T) {
-	agent := newUITestAgent(nil)
-	a := &App{ctx: context.Background(), queue: make(chan func(), 64), agent: agent, editor: NewEditor()}
-
-	a.showModelPicker()
-	if item, ok := a.popup.Current(); !ok || item.ID != agent.model || !item.Checked {
-		t.Fatalf("initial model selection = %+v, %v", item, ok)
-	}
-
-	a.handlePopupKey(inline.KeyEvent{Key: inline.KeyEnter})
-	waitForSessionOperation(t, a)
-	if a.popup == nil || a.popup.title != "effort" {
-		t.Fatalf("model selection did not open effort step: %+v", a.popup)
-	}
-	if item, ok := a.popup.Current(); !ok || item.ID != "medium" || !item.Checked {
-		t.Fatalf("initial effort selection = %+v, %v", item, ok)
-	}
-
-	a.popup.SelectID("high")
-	a.handlePopupKey(inline.KeyEvent{Key: inline.KeyEnter})
-	waitForSessionOperation(t, a)
-	if a.popup != nil {
-		t.Fatal("effort selection did not close the picker")
-	}
-	if agent.effort != "high" {
-		t.Fatalf("effort = %q, want high", agent.effort)
-	}
-	if a.toast != nil {
-		t.Fatalf("model flow showed an unnecessary toast: %+v", a.toast)
-	}
-}
-
-func TestModelCommandUsesDefaultEffortFallback(t *testing.T) {
-	agent := newUITestAgent(nil)
-	agent.effort = ""
-	agent.efforts = []string{"low", "default", "high"}
-	a := &App{ctx: context.Background(), queue: make(chan func(), 64), agent: agent, editor: NewEditor()}
-
-	a.showModelPicker()
-	a.handlePopupKey(inline.KeyEvent{Key: inline.KeyEnter})
-	waitForSessionOperation(t, a)
-
-	if item, ok := a.popup.Current(); !ok || item.ID != "default" || !item.Checked {
-		t.Fatalf("fallback effort selection = %+v, %v", item, ok)
 	}
 }
 
@@ -136,9 +94,9 @@ func TestCommandCenterShowsAgentModes(t *testing.T) {
 }
 
 func findPopupItem(p *Popup, id string) *PopupItem {
-	for i := range p.items {
-		if p.items[i].ID == id {
-			return &p.items[i]
+	for i := range p.list.Items {
+		if p.list.Items[i].ID == id {
+			return &p.list.Items[i]
 		}
 	}
 	return nil

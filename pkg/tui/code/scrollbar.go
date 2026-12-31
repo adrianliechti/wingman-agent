@@ -1,7 +1,9 @@
 package code
 
 import (
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -15,17 +17,15 @@ func closeHeader(title string, width int) string {
 	if width == 1 {
 		return colored(theme.Default.Foreground, "×")
 	}
-	return ansi.Pad(ansi.Truncate(title, width-closeButtonWidth, "…"), width-closeButtonWidth) + " " + colored(theme.Default.Foreground, "×")
+	return termtext.Pad(termtext.Truncate(title, width-closeButtonWidth, "…"), width-closeButtonWidth) + " " + colored(theme.Default.Foreground, "×")
 }
 
-func scrollMarker(row, rows, offset, total int) string {
-	if total <= rows || rows <= 0 {
+// scrollMarker draws one row of a scrollbar, or nothing if everything fits.
+func scrollMarker(row int, scroll tui.Scroll) string {
+	switch from, to := scroll.Thumb(); {
+	case from == to:
 		return " "
-	}
-	thumb := max(1, rows*rows/total)
-	offset = min(max(offset, 0), total-rows)
-	start := offset * (rows - thumb) / (total - rows)
-	if row >= start && row < start+thumb {
+	case row >= from && row < to:
 		return colored(theme.Default.Foreground, "┃")
 	}
 	return colored(theme.Default.Border, "│")
@@ -36,5 +36,5 @@ func scrollbarLine(text string, width int, marker string) string {
 	if width <= 0 {
 		return ""
 	}
-	return ansi.Pad(ansi.Truncate(text, width-1, "…"), width-1) + ansi.Reset + marker
+	return termtext.Pad(termtext.Truncate(text, width-1, "…"), width-1) + ansi.Reset + marker
 }

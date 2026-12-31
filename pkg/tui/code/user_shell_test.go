@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -20,18 +20,18 @@ func TestShellComposerChromeAndEscExit(t *testing.T) {
 	if chrome.TopColor != theme.Default.Magenta {
 		t.Fatalf("TopColor = %v, want Magenta (%v)", chrome.TopColor, theme.Default.Magenta)
 	}
-	if ansi.Strip(chrome.TopLabel) != "SHELL" {
-		t.Fatalf("TopLabel = %q, want SHELL", ansi.Strip(chrome.TopLabel))
+	if termtext.Strip(chrome.TopLabel) != "SHELL" {
+		t.Fatalf("TopLabel = %q, want SHELL", termtext.Strip(chrome.TopLabel))
 	}
 
-	footer := ansi.Strip(a.footerLine(80))
+	footer := termtext.Strip(a.footerLine(80))
 	if !strings.Contains(footer, "enter run command") || !strings.Contains(footer, "esc exit shell") {
 		t.Fatalf("shell footer = %q, want run/exit hints", footer)
 	}
 
 	// Bare ! exits shell mode when Esc is pressed.
 	a.editor.SetText("!")
-	a.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+	a.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 	if a.editor.Text() != "" {
 		t.Fatalf("editor text after Esc on bare ! = %q, want empty", a.editor.Text())
 	}
@@ -48,7 +48,7 @@ func TestBareBangShowsNotice(t *testing.T) {
 	if a.editor.Text() != "" {
 		t.Fatalf("editor text = %q, want empty", a.editor.Text())
 	}
-	joined := ansi.Strip(strings.Join(a.chat, "\n"))
+	joined := termtext.Strip(strings.Join(a.chat, "\n"))
 	if !strings.Contains(joined, "Run a command with !<cmd>") {
 		t.Fatalf("chat missing notice, got:\n%s", joined)
 	}
@@ -87,7 +87,7 @@ func TestUserShellCommandExecutesPrintsOutputAndRecordsForAgent(t *testing.T) {
 		t.Fatalf("parsed output = %q, want %q", output, "hello-shell\nline-two")
 	}
 
-	chatText := ansi.Strip(strings.Join(a.chat, "\n"))
+	chatText := termtext.Strip(strings.Join(a.chat, "\n"))
 	for _, want := range []string{"$ " + command, "hello-shell", "line-two"} {
 		if !strings.Contains(chatText, want) {
 			t.Fatalf("chat missing %q:\n%s", want, chatText)
@@ -98,7 +98,7 @@ func TestUserShellCommandExecutesPrintsOutputAndRecordsForAgent(t *testing.T) {
 	if a.overlay == nil {
 		t.Fatal("showTranscript did not open transcript overlay")
 	}
-	rendered := ansi.Strip(strings.Join(a.overlay.Render(80, 20), "\n"))
+	rendered := termtext.Strip(strings.Join(a.overlay.Render(80, 20), "\n"))
 	if !strings.Contains(rendered, "$ "+command) || !strings.Contains(rendered, "hello-shell") {
 		t.Fatalf("transcript overlay missing shell output:\n%s", rendered)
 	}

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	sdk "github.com/microsoft/agent-host-protocol/clients/go/ahp"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
@@ -79,7 +80,7 @@ func TestReviewWorkspaceResourceConfinement(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(root, "leak.txt")); err != nil {
 		t.Fatal(err)
 	}
-	prefix := "file://" + filepath.ToSlash(root)
+	prefix := fileuri.FromPath(root)
 	base := filepath.Base(outside)
 	outsideURIs := []string{
 		prefix + "/../" + base + "/secret",

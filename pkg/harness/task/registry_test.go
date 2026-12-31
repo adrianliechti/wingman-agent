@@ -197,7 +197,9 @@ func TestCompletedHistoryDoesNotLimitNewRuns(t *testing.T) {
 		}
 	}
 	close(release)
-	waitEvent(t, r)
+	if ev := waitEvent(t, r); ev.ID != active.ID {
+		t.Fatalf("unexpected notification: %v", ev)
+	}
 	if running, total := r.Counts(); running != 0 || total != task.MaxHistory || r.Get(active.ID) == nil {
 		t.Fatalf("running=%d total=%d active=%v", running, total, r.Get(active.ID))
 	}

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -201,6 +202,9 @@ func TestServerOfEveryProjectOpensAnyFolderAfterItsChecks(t *testing.T) {
 	// A folder outside the one the server started in opens too.
 	if window := windowOpen(t, s, outside); window.Path != outside {
 		t.Fatalf("the other folder's window: %+v", window)
+	}
+	if runtime.GOOS == "windows" {
+		return // It does not remove open folders.
 	}
 	// Once its folder is removed it shows in no window, though its project
 	// is open still, and other folders open as before.

@@ -36,10 +36,11 @@ func (b *backendRuntime) promptCommands(sessionID string) []SkillEntry {
 func (h *Host) completions(raw json.RawMessage) (types.CompletionsResult, error) {
 	result := types.CompletionsResult{Items: []types.CompletionItem{}}
 	var p struct {
-		Channel string                   `json:"channel"`
-		Kind    types.CompletionItemKind `json:"kind"`
-		Text    *string                  `json:"text"`
-		Offset  *int64                   `json:"offset"`
+		Channel string                     `json:"channel"`
+		Kind    types.CompletionItemKind   `json:"kind"`
+		Text    *string                    `json:"text"`
+		Offset  *int64                     `json:"offset"`
+		Meta    map[string]json.RawMessage `json:"_meta"`
 	}
 	if json.Unmarshal(raw, &p) != nil || p.Text == nil || p.Offset == nil || p.Kind == "" {
 		return result, ahp.InvalidParams("completion channel, kind, text and offset required")
@@ -120,7 +121,7 @@ func (h *Host) completions(raw json.RawMessage) (types.CompletionsResult, error)
 			appendItem(command, "command")
 		}
 	}
-	for _, entry := range ch.project.skillCatalogue() {
+	for _, entry := range ch.project.skillCatalogue(terminalPrompt(p.Meta)) {
 		appendItem(entry, "skill")
 	}
 	return result, nil

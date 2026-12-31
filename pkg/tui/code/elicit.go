@@ -398,19 +398,34 @@ func fieldKind(field tool.ElicitField) string {
 
 // askLineLocked expects the prompt slot to be held by the caller.
 func (a *App) askLineLocked(ctx context.Context, prompt, placeholder string) (string, error) {
+	return a.askLocked(ctx, lineQuestion{prompt: prompt, placeholder: placeholder})
+}
+
+type lineQuestion struct {
+	prompt, placeholder string
+	text                string // the answer to start from
+	quiet               bool   // stays out of the chat, and Esc answers with nothing
+	secret              bool   // the answer shows as dots
+}
+
+func (a *App) askLocked(ctx context.Context, question lineQuestion) (string, error) {
 	response := make(chan string, 1)
 
 	ctx, finish := a.beginPrompt(ctx, func() func() {
 		draft := a.currentDraft()
 		a.saveCurrentDraft()
-		a.restoreDraft(composerState{})
+		a.editor.SetSecret(question.secret)
+		a.restoreDraft(composerState{Text: question.text})
 		a.askActive = true
+		a.askQuiet = question.quiet
 		a.askResponse = response
-		a.askMessage = prompt
-		a.askHeader = cellPrompt("", prompt, "", a.width())
-		a.editor.SetPlaceholder(placeholder)
+		a.askMessage = question.prompt
+		a.askHeader = cellPrompt("", question.prompt, "", a.width())
+		a.editor.SetPlaceholder(question.placeholder)
 		return func() {
 			a.askActive = false
+			a.askQuiet = false
+			a.editor.SetSecret(false)
 			a.askResponse = nil
 			a.askMessage = ""
 			a.askHeader = nil

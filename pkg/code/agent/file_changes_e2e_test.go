@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,8 +43,10 @@ func TestFileChangeNoticeDoesNotReopenFinishedTurnE2E(t *testing.T) {
 		n := len(bodies)
 		mu.Unlock()
 		if n == 2 || n == 3 {
-			// The file changes while the response is on its way.
-			if err := os.WriteFile(path, []byte(strings.Repeat("changed ", n)), 0644); err != nil {
+			// The file changes while the response is on its way, at once: a
+			// write in place could also be seen empty, as a change of its own.
+			next := path + ".next"
+			if err := cmp.Or(os.WriteFile(next, []byte(strings.Repeat("changed ", n)), 0644), os.Rename(next, path)); err != nil {
 				t.Error(err)
 			}
 			time.Sleep(300 * time.Millisecond)

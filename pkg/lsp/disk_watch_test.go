@@ -71,7 +71,7 @@ func TestSessionWatchesOnlyRegisteredFilesAndDiskDocuments(t *testing.T) {
 				if filepath.Ext(string(event.URI)) != ".go" {
 					t.Fatalf("unexpected notification %+v", event)
 				}
-				if string(event.URI) == fileuri.FromPath(path) && event.Type == kind {
+				if got, _ := fileuri.Path(string(event.URI)); got == path && event.Type == kind {
 					return
 				}
 			case <-timer.C:

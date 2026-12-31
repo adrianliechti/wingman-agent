@@ -1,6 +1,16 @@
 package theme
 
-import "github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
+import "github.com/adrianliechti/go-cli/ansi"
+
+// LogoLines is the plain WINGMAN wordmark; consumers color and center it.
+var LogoLines = []string{
+	"██╗    ██╗██╗███╗   ██╗ ██████╗ ███╗   ███╗ █████╗ ███╗   ██╗",
+	"██║    ██║██║████╗  ██║██╔════╝ ████╗ ████║██╔══██╗████╗  ██║",
+	"██║ █╗ ██║██║██╔██╗ ██║██║  ███╗██╔████╔██║███████║██╔██╗ ██║",
+	"██║███╗██║██║██║╚██╗██║██║   ██║██║╚██╔╝██║██╔══██║██║╚██╗██║",
+	"╚███╔███╔╝██║██║ ╚████║╚██████╔╝██║ ╚═╝ ██║██║  ██║██║ ╚████║",
+	" ╚══╝╚══╝ ╚═╝╚═╝  ╚═══╝ ╚═════╝ ╚═╝     ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝",
+}
 
 // LogoColors are the wordmark's monochrome gradient stops from top highlight to
 // bottom shadow.

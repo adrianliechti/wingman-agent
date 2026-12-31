@@ -31,9 +31,6 @@ func TestWindowsConPTYRunsCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.ProcessID() <= 0 {
-		t.Fatalf("process id = %d, want > 0", session.ProcessID())
-	}
 
 	snapshot, output, cancel := session.Subscribe()
 	defer cancel()

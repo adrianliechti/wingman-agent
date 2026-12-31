@@ -25,6 +25,18 @@ func TestWindowsDriveURIs(t *testing.T) {
 	}
 }
 
+func TestDriveLettersAreAlike(t *testing.T) {
+	const want = "file:///C:/a%20b/main.go"
+	if uri := fileuri.FromPath("c:/a b/main.go"); uri != want {
+		t.Errorf("FromPath() = %q, want %q", uri, want)
+	}
+	for _, uri := range []string{want, "file:///c%3A/a%20b/main.go", "file:///c:/a%20b/main.go"} {
+		if path, ok := fileuri.Path(uri); !ok || path != filepath.FromSlash("C:/a b/main.go") {
+			t.Errorf("Path(%q) = %q, %v", uri, path, ok)
+		}
+	}
+}
+
 func TestRoundTrip(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix-specific paths")

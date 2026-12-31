@@ -9,6 +9,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 )
 
 func TestScheduleRunnerDeliversSessionNotification(t *testing.T) {
@@ -17,6 +18,8 @@ func TestScheduleRunnerDeliversSessionNotification(t *testing.T) {
 		parent:    &Agent{workspace: &code.Workspace{RootPath: t.TempDir()}},
 		resources: sessionResources{tasks: task.NewRegistry()},
 		schedules: schedule.NewMemoryStore(),
+
+		scriptOptions: &schedule.Options{Shell: &shell.Options{DisableSandbox: noSandbox}},
 	}
 	defer s.resources.tasks.Close()
 	if err := s.schedules.Mutate(func(tasks []schedule.Task) ([]schedule.Task, error) {

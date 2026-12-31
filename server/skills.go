@@ -1,5 +1,11 @@
 package server
 
+import "encoding/json"
+
+func terminalPrompt(meta map[string]json.RawMessage) bool {
+	return string(meta["wingman.tui"]) == "true"
+}
+
 type SkillEntry struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
@@ -8,12 +14,16 @@ type SkillEntry struct {
 }
 
 // The catalogue belongs to the workspace. Listing it never starts a backend.
-func (s *Project) skillCatalogue() []SkillEntry {
+func (s *Project) skillCatalogue(tui bool) []SkillEntry {
 	if s.workspace == nil {
 		return []SkillEntry{}
 	}
 	s.refreshSkills()
-	skills := s.workspace.Skills()
+	catalog := s.workspace.Skills
+	if tui {
+		catalog = s.workspace.TerminalSkills
+	}
+	skills := catalog()
 	result := make([]SkillEntry, 0, len(skills))
 	for _, sk := range skills {
 		hint := sk.InvocationHint()

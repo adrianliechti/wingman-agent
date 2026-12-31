@@ -84,6 +84,11 @@ func (r *repository) addWorktree(ctx context.Context, root, commit, branch strin
 	if err := manager.Add(wt, name, linked.WithCommit(plumbing.NewHash(commit)), linked.WithDetachedHead()); err != nil {
 		return err
 	}
+	// go-git writes backslashes on Windows, where Git looks for "/.git".
+	link := filepath.ToSlash(filepath.Join(root, ".git")) + "\n"
+	if err := os.WriteFile(filepath.Join(r.state.CommonDir, "worktrees", name, "gitdir"), []byte(link), 0o644); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

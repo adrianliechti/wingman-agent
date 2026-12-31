@@ -391,6 +391,7 @@ func TestClassifierSecurityCredentialStoreReadsRequireApproval(t *testing.T) {
 		`cat ~/.ssh/id_ed25519`,
 		`head -1 "$HOME/.aws/credentials"`,
 		`cat ~/.wingman/device.json`,
+		`cat ~/.wingman/provider.json`,
 		`grep token ~/.config/gh/hosts.yml`,
 		`base64 ~/.docker/config.json`,
 		`sed -n '1,10p' ~/.kube/config`,
@@ -409,7 +410,9 @@ func TestClassifierSecurityCredentialStoreReadsRequireApproval(t *testing.T) {
 func TestClassifierSecurityBenignCounterexamplesStayQuiet(t *testing.T) {
 	// POSIX-syntax rows run against the bash classifier on every platform.
 	posixOnly := map[string]bool{
+		"numeric arithmetic":                  true,
 		"numeric shift arithmetic":            true,
+		"ordinary exported value":             true,
 		"numeric double bracket arithmetic":   true,
 		"hash joined to word by continuation": true,
 	}

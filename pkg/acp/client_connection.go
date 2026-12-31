@@ -271,7 +271,8 @@ func (c *ClientSideConnection) Prompt(ctx context.Context, p PromptRequest, acce
 		return end.result, end.err
 	case <-ctx.Done():
 		return TurnResult{}, ctx.Err()
-	case <-c.Done():
+	case <-c.rpc.inbound.Done():
+		// The peer is gone, and the updates it sent before are handled.
 		select {
 		case end := <-idle:
 			return end.result, end.err

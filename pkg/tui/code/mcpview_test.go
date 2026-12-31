@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func TestMCPServerLinesShowStateOriginAndTools(t *testing.T) {
@@ -29,12 +29,12 @@ func TestMCPServerLinesShowStateOriginAndTools(t *testing.T) {
 
 	lines := mcpServerLines(servers, 60)
 	for _, line := range lines {
-		if strings.Contains(ansi.Strip(line), "\x1b") {
+		if strings.Contains(termtext.Strip(line), "\x1b") {
 			t.Fatalf("server text reached the terminal unsanitized: %q", line)
 		}
 	}
 
-	text := ansi.Strip(strings.Join(lines, "\n"))
+	text := termtext.Strip(strings.Join(lines, "\n"))
 	for _, want := range []string{
 		"● docs  connected · 2 tools",
 		"http · global · https://mcp.example.com/mcp",
@@ -67,7 +67,7 @@ func TestMCPCommandOpensOverlayOnlyWithServers(t *testing.T) {
 	if a.overlay != nil {
 		t.Fatal("overlay opened without servers")
 	}
-	if chat := ansi.Strip(strings.Join(a.chat, "\n")); !strings.Contains(chat, "wingman mcp add") {
+	if chat := termtext.Strip(strings.Join(a.chat, "\n")); !strings.Contains(chat, "wingman mcp add") {
 		t.Fatalf("chat = %q", chat)
 	}
 
@@ -79,13 +79,13 @@ func TestMCPCommandOpensOverlayOnlyWithServers(t *testing.T) {
 	if a.overlay == nil {
 		t.Fatal("overlay did not open")
 	}
-	screen := ansi.Strip(strings.Join(a.overlay.Render(80, 12), "\n"))
+	screen := termtext.Strip(strings.Join(a.overlay.Render(80, 12), "\n"))
 	for _, want := range []string{"MCP servers · 0 of 1 connected", "○ docs  not started", "stdio · global · docs-server"} {
 		if !strings.Contains(screen, want) {
 			t.Errorf("missing %q in:\n%s", want, screen)
 		}
 	}
-	if !a.overlay.HandleKey(inline.KeyEvent{Key: inline.KeyEsc}) {
+	if !a.overlay.HandleKey(tui.KeyEvent{Key: tui.KeyEsc}) {
 		t.Fatal("esc did not close the overlay")
 	}
 }

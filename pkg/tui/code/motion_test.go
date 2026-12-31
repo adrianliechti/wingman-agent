@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -59,7 +59,7 @@ func TestSparklePreservesComposerAndStopsSchedulingWhenHidden(t *testing.T) {
 		lines := slices.Clone(baseline)
 		a.motion.nextFrame = 0
 		a.renderComposerSparkle(lines, cursor, 100, start.Add(time.Duration(tick)*150*time.Millisecond))
-		if lines[0] != baseline[0] || lines[len(lines)-1] != baseline[len(baseline)-1] || !strings.HasPrefix(lines[1], baseline[1]) || ansi.Width(lines[1]) > 100 {
+		if lines[0] != baseline[0] || lines[len(lines)-1] != baseline[len(baseline)-1] || !strings.HasPrefix(lines[1], baseline[1]) || termtext.Width(lines[1]) > 100 {
 			t.Fatalf("sparkle altered composer content or geometry: %q", lines)
 		}
 		visible = visible || strings.ContainsAny(lines[1], "⠁⠂⠄⠈⠐⠠⡀⢀")
@@ -92,7 +92,7 @@ func TestMotionOptOutAndShimmerPreserveText(t *testing.T) {
 	const label = "Checking 日本語 é 🦋"
 	first := shimmerStatus(label, 200*time.Millisecond, theme.Default.Cyan)
 	second := shimmerStatus(label, time.Second, theme.Default.Cyan)
-	if first == second || ansi.Strip(first) != label || ansi.Strip(second) != label || ansi.Width(first) != ansi.Width(label) {
+	if first == second || termtext.Strip(first) != label || termtext.Strip(second) != label || termtext.Width(first) != termtext.Width(label) {
 		t.Fatal("shimmer did not animate or changed grapheme content/width")
 	}
 }

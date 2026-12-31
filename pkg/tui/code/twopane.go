@@ -3,10 +3,10 @@ package code
 import (
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -22,114 +22,69 @@ type twoPaneOverlay struct {
 	title  string
 	status string
 
-	items      func(selected bool, index int) string
-	count      int
+	item       func(selected bool, index int) string
 	content    func(index int) []string
 	searchText func(index int) string
 
-	filtered []int
-	selected int
+	list   tui.List[int]
+	detail []string
+	scroll tui.Scroll // of the detail
 
 	focusRight bool
 	detailView bool
 	narrow     bool
-	listOffset int
-
-	detailOffset int
-	detail       []string
-	height       int
-
-	query     string
-	searching bool
+	searching  bool
 }
 
 func newTwoPaneOverlay(title, status string, count int, item func(selected bool, index int) string, content func(index int) []string, search func(index int) string) *twoPaneOverlay {
-	o := &twoPaneOverlay{
-		title: title, status: status, items: item, count: count,
-		content: content, searchText: search,
-	}
-	o.applyFilter()
+	o := &twoPaneOverlay{title: title, status: status, item: item, content: content, searchText: search}
+	o.list.Items = make([]int, count)
+	o.list.Find = o.find
+	o.loadDetail()
 	return o
 }
 
-func (o *twoPaneOverlay) sourceIndex() int {
-	if o.selected < 0 || o.selected >= len(o.filtered) {
-		return -1
+func (o *twoPaneOverlay) find(query string) []int {
+	query = strings.ToLower(strings.TrimSpace(query))
+	var found []int
+	for i := range o.list.Items {
+		if query == "" || o.searchText != nil && strings.Contains(strings.ToLower(o.searchText(i)), query) {
+			found = append(found, i)
+		}
 	}
-	return o.filtered[o.selected]
+	return found
 }
 
-func (o *twoPaneOverlay) applyFilter() {
-	currentSource := o.sourceIndex()
-	o.filtered = o.filtered[:0]
-	query := strings.ToLower(strings.TrimSpace(o.query))
-	for i := 0; i < o.count; i++ {
-		text := ""
-		if o.searchText != nil {
-			text = o.searchText(i)
-		}
-		if query == "" || strings.Contains(strings.ToLower(text), query) {
-			o.filtered = append(o.filtered, i)
-		}
-	}
-	o.selected = 0
-	if currentSource >= 0 {
-		for i, source := range o.filtered {
-			if source == currentSource {
-				o.selected = i
-				break
-			}
-		}
-	}
-	if len(o.filtered) == 0 {
-		o.selected = -1
-	}
-	o.listOffset = 0
+func (o *twoPaneOverlay) search(query string) {
+	current := o.list.Current()
+	o.list.Search(query)
+	o.list.Select(current)
 	o.loadDetail()
 }
 
 func (o *twoPaneOverlay) loadDetail() {
 	o.detail = nil
-	o.detailOffset = 0
-	if index := o.sourceIndex(); index >= 0 && o.content != nil {
+	o.scroll.Offset = 0
+	if index := o.list.Current(); index >= 0 && o.content != nil {
 		o.detail = o.content(index)
 	}
+	o.scroll.Resize(o.scroll.Rows, len(o.detail))
 }
 
-func (o *twoPaneOverlay) moveSelection(delta int) {
-	next := o.selected + delta
-	if next < 0 || next >= len(o.filtered) {
-		return
-	}
-	o.selected = next
-	o.loadDetail()
-}
+func (o *twoPaneOverlay) showsDetail() bool { return o.detailView || o.focusRight }
 
-func (o *twoPaneOverlay) scrollDetail(delta int) {
-	rows := max(1, o.height-3)
-	o.detailOffset += delta
-	o.detailOffset = min(o.detailOffset, max(0, len(o.detail)-rows))
-	o.detailOffset = max(o.detailOffset, 0)
-}
-
-func (o *twoPaneOverlay) handleSearchKey(ev inline.KeyEvent) {
+func (o *twoPaneOverlay) handleSearchKey(ev tui.KeyEvent) {
 	switch ev.Key {
-	case inline.KeyEnter:
+	case tui.KeyEnter:
 		o.searching = false
-	case inline.KeyEsc:
-		o.query = ""
+	case tui.KeyEsc:
 		o.searching = false
-		o.applyFilter()
-	case inline.KeyBackspace:
-		if o.query != "" {
-			_, size := utf8.DecodeLastRuneInString(o.query)
-			o.query = o.query[:len(o.query)-size]
-			o.applyFilter()
-		}
-	case inline.KeyRune:
+		o.search("")
+	case tui.KeyBackspace:
+		o.search(termtext.TrimLast(o.list.Query))
+	case tui.KeyRune:
 		if !ev.Alt {
-			o.query += string(ev.Rune)
-			o.applyFilter()
+			o.search(o.list.Query + string(ev.Rune))
 		}
 	}
 }
@@ -138,13 +93,12 @@ func (o *twoPaneOverlay) HandlePaste(text string) bool {
 	if !o.searching {
 		return false
 	}
-	o.query = appendPastedSearchQuery(o.query, text)
-	o.applyFilter()
+	o.search(appendPastedSearchQuery(o.list.Query, text))
 	return true
 }
 
-func (o *twoPaneOverlay) HandleKey(ev inline.KeyEvent) bool {
-	if ev.Key == inline.KeyCtrl && ev.Rune == 'c' {
+func (o *twoPaneOverlay) HandleKey(ev tui.KeyEvent) bool {
+	if ev.Key == tui.KeyCtrl && ev.Rune == 'c' {
 		return true
 	}
 	if o.searching {
@@ -152,150 +106,95 @@ func (o *twoPaneOverlay) HandleKey(ev inline.KeyEvent) bool {
 		return false
 	}
 
-	rows := max(1, o.height-3)
 	switch ev.Key {
-	case inline.KeyEsc:
-		if o.query != "" {
-			o.query = ""
-			o.applyFilter()
-			return false
-		}
-		if o.narrow && o.detailView {
+	case tui.KeyEsc:
+		switch {
+		case o.list.Query != "":
+			o.search("")
+		case o.narrow && o.detailView:
 			o.detailView = false
-			return false
+		default:
+			return true
 		}
-		return true
-	case inline.KeyTab:
+		return false
+	case tui.KeyTab:
 		if o.narrow {
-			o.detailView = !o.detailView && o.sourceIndex() >= 0
+			o.detailView = !o.detailView && o.list.Current() >= 0
 		} else {
 			o.focusRight = !o.focusRight
 		}
-	case inline.KeyRight, inline.KeyEnter:
-		if o.narrow && o.sourceIndex() >= 0 {
-			o.detailView = true
-		} else if !o.narrow {
+		return false
+	case tui.KeyRight, tui.KeyEnter:
+		if o.narrow {
+			o.detailView = o.detailView || o.list.Current() >= 0
+		} else {
 			o.focusRight = true
 		}
-	case inline.KeyLeft:
-		if o.narrow {
-			o.detailView = false
-		} else {
-			o.focusRight = false
-		}
-	case inline.KeyUp:
-		if o.detailView || o.focusRight {
-			o.scrollDetail(-1)
-		} else {
-			o.moveSelection(-1)
-		}
-	case inline.KeyDown:
-		if o.detailView || o.focusRight {
-			o.scrollDetail(1)
-		} else {
-			o.moveSelection(1)
-		}
-	case inline.KeyPgUp:
-		if o.detailView || o.focusRight {
-			o.scrollDetail(-rows)
-		} else {
-			for range rows {
-				o.moveSelection(-1)
-			}
-		}
-	case inline.KeyPgDn:
-		if o.detailView || o.focusRight {
-			o.scrollDetail(rows)
-		} else {
-			for range rows {
-				o.moveSelection(1)
-			}
-		}
-	case inline.KeyRune:
+		return false
+	case tui.KeyLeft:
+		o.detailView = false
+		o.focusRight = false
+		return false
+	case tui.KeyRune:
 		switch ev.Rune {
 		case '/':
 			o.searching = true
-			o.query = ""
-			o.applyFilter()
-			if o.narrow {
-				o.detailView = false
-			}
+			o.detailView = false
+			o.search("")
+			return false
 		case 'q':
 			return true
-		case 'j':
-			if o.detailView || o.focusRight {
-				o.scrollDetail(1)
-			} else {
-				o.moveSelection(1)
-			}
-		case 'k':
-			if o.detailView || o.focusRight {
-				o.scrollDetail(-1)
-			} else {
-				o.moveSelection(-1)
-			}
-		case 'g':
-			if o.detailView || o.focusRight {
-				o.scrollDetail(-len(o.detail))
-			} else if len(o.filtered) > 0 {
-				o.selected = 0
-				o.loadDetail()
-			}
-		case 'G':
-			if o.detailView || o.focusRight {
-				o.scrollDetail(len(o.detail))
-			} else if len(o.filtered) > 0 {
-				o.selected = len(o.filtered) - 1
-				o.loadDetail()
-			}
 		}
+	}
+
+	ev = pagingKey(ev)
+	if o.showsDetail() {
+		o.scroll.HandleKey(ev)
+	} else if ev.Key != tui.KeyRune && ev.Key != tui.KeyBackspace {
+		o.move(func() { o.list.HandleKey(ev) })
 	}
 	return false
 }
 
-func (o *twoPaneOverlay) HandleMouse(ev inline.MouseEvent) {
-	if ev.Kind != inline.MouseWheel {
-		return
+func (o *twoPaneOverlay) move(change func()) {
+	previous := o.list.Current()
+	change()
+	if o.list.Current() != previous {
+		o.loadDetail()
 	}
-	if o.detailView || o.focusRight {
-		o.scrollDetail(ev.WheelDelta * 3)
-		return
-	}
-	delta := ev.WheelDelta
-	if delta < 0 {
-		for range -delta * 2 {
-			o.moveSelection(-1)
-		}
+}
+
+func (o *twoPaneOverlay) HandleMouse(ev tui.MouseEvent) {
+	if o.showsDetail() {
+		o.scroll.HandleMouse(ev)
 	} else {
-		for range delta * 2 {
-			o.moveSelection(1)
-		}
+		o.move(func() { o.list.HandleMouse(ev) })
 	}
 }
 
 func (o *twoPaneOverlay) renderHeader(width int, detail bool) []string {
 	title := bold(o.title)
 	if detail {
-		if index := o.sourceIndex(); index >= 0 && o.searchText != nil {
+		if index := o.list.Current(); index >= 0 && o.searchText != nil {
 			label, _, _ := strings.Cut(o.searchText(index), "\n")
-			title += dim(" › ") + ansi.Truncate(label, max(10, width/2), "…")
+			title += dim(" › ") + termtext.Truncate(label, max(10, width/2), "…")
 		}
 	} else {
 		title += "  " + o.status
 	}
-	if o.searching || o.query != "" {
-		title += colored(theme.Default.Cyan, "  /"+o.query)
-		if o.query != "" {
-			title += dim(" · " + strconv.Itoa(len(o.filtered)) + " matches")
+	if o.searching || o.list.Query != "" {
+		title += colored(theme.Default.Cyan, "  /"+o.list.Query)
+		if o.list.Query != "" {
+			title += dim(" · " + strconv.Itoa(o.list.Len()) + " matches")
 		}
 	}
 	return []string{closeHeader(title, width), ""}
 }
 
 func (o *twoPaneOverlay) Render(width, height int) []string {
-	o.height = height
 	o.narrow = width < twoPaneBreakpoint
 	rows := max(0, height-3)
+	o.scroll.Resize(rows, len(o.detail))
 
 	if o.narrow {
 		return o.renderNarrow(width, height, rows)
@@ -307,35 +206,11 @@ func (o *twoPaneOverlay) renderWide(width, height, rows int) []string {
 	listWidth := min(paneListWidth, max(28, width*36/100))
 	detailWidth := max(10, width-listWidth-3)
 
-	if o.selected < o.listOffset {
-		o.listOffset = o.selected
-	}
-	if o.selected >= o.listOffset+rows {
-		o.listOffset = o.selected - rows + 1
-	}
-	o.listOffset = max(0, o.listOffset)
-
 	lines := o.renderHeader(width, false)
-	for row := range rows {
-		var left, right string
-		position := o.listOffset + row
-		if position >= 0 && position < len(o.filtered) {
-			left = o.items(position == o.selected && !o.focusRight, o.filtered[position])
-			left = ansi.Pad(ansi.Truncate(left, listWidth-1, "…"), listWidth-1)
-			if position == o.selected && !o.focusRight {
-				left = selectionLine(left, listWidth-1)
-			}
-		} else {
-			left = strings.Repeat(" ", listWidth-1)
-		}
-		left = scrollbarLine(left, listWidth, scrollMarker(row, rows, o.listOffset, len(o.filtered)))
-		if index := o.detailOffset + row; index < len(o.detail) {
-			right = o.detail[index]
-		}
-		marker := scrollMarker(row, rows, o.detailOffset, len(o.detail))
-		right = " " + ansi.Pad(ansi.Truncate(right, detailWidth, "…"), detailWidth) + marker
+	for row, left := range o.listLines(listWidth, rows) {
+		right := " " + scrollbarLine(o.detailLine(row), detailWidth+1, scrollMarker(row, o.scroll))
 		line := left + ansi.Reset + " " + panelLine(right, detailWidth+2)
-		lines = append(lines, ansi.Truncate(line, width, "…"))
+		lines = append(lines, termtext.Truncate(line, width, "…"))
 	}
 	hints := "↑↓/jk select · enter/right detail · tab switch · / filter · esc close"
 	if o.focusRight {
@@ -344,47 +219,47 @@ func (o *twoPaneOverlay) renderWide(width, height, rows int) []string {
 	if o.searching {
 		hints = "type to filter · enter accept · esc clear"
 	}
-	lines = append(lines, ansi.Truncate(dim(hints), width, "…"))
+	lines = append(lines, termtext.Truncate(dim(hints), width, "…"))
 	return lines[:min(len(lines), height)]
 }
 
 func (o *twoPaneOverlay) renderNarrow(width, height, rows int) []string {
 	lines := o.renderHeader(width, o.detailView)
 	if !o.detailView {
-		if o.selected < o.listOffset {
-			o.listOffset = o.selected
-		}
-		if o.selected >= o.listOffset+rows {
-			o.listOffset = o.selected - rows + 1
-		}
-		o.listOffset = max(0, o.listOffset)
-		for row := range rows {
-			position := o.listOffset + row
-			line := ""
-			if position >= 0 && position < len(o.filtered) {
-				line = o.items(position == o.selected, o.filtered[position])
-				if position == o.selected {
-					line = selectionLine(line, max(0, width-1))
-				}
-			}
-			lines = append(lines, scrollbarLine(line, width, scrollMarker(row, rows, o.listOffset, len(o.filtered))))
-		}
+		lines = append(lines, o.listLines(width, rows)...)
 		hints := "↑↓/jk select · enter/right open · / filter · esc close"
 		if o.searching {
 			hints = "type to filter · enter accept · esc clear"
 		}
-		lines = append(lines, ansi.Truncate(dim(hints), width, "…"))
+		lines = append(lines, termtext.Truncate(dim(hints), width, "…"))
 		return lines[:min(len(lines), height)]
 	}
 
 	for row := range rows {
-		line := ""
-		if index := o.detailOffset + row; index < len(o.detail) {
-			line = o.detail[index]
-		}
-		marker := scrollMarker(row, rows, o.detailOffset, len(o.detail))
-		lines = append(lines, scrollbarLine(line, width, marker))
+		lines = append(lines, scrollbarLine(o.detailLine(row), width, scrollMarker(row, o.scroll)))
 	}
-	lines = append(lines, ansi.Truncate(dim("↑↓/jk scroll · g/G top/bottom · left/esc back"), width, "…"))
+	lines = append(lines, termtext.Truncate(dim("↑↓/jk scroll · g/G top/bottom · left/esc back"), width, "…"))
 	return lines[:min(len(lines), height)]
+}
+
+func (o *twoPaneOverlay) listLines(width, rows int) []string {
+	lines := make([]string, rows)
+	for row, index := range o.list.Visible(rows) {
+		selected := index == o.list.Current() && !o.showsDetail()
+		lines[row] = o.item(selected, index)
+		if selected {
+			lines[row] = selectionLine(lines[row], max(0, width-1))
+		}
+	}
+	for row, line := range lines {
+		lines[row] = scrollbarLine(line, width, scrollMarker(row, o.list.Scroll))
+	}
+	return lines
+}
+
+func (o *twoPaneOverlay) detailLine(row int) string {
+	if index := o.scroll.Offset + row; index < len(o.detail) {
+		return o.detail[index]
+	}
+	return ""
 }

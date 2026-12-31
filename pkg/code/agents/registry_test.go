@@ -56,16 +56,33 @@ func TestNativeOptionsPreserveEnvironmentWithoutProviderOverrides(t *testing.T) 
 	if claude.Stderr != io.Discard {
 		t.Fatalf("nativeClaudeOptions().Stderr = %T, want io.Discard", claude.Stderr)
 	}
+	var settings struct{ Permissions struct{ Ask, Allow []string } }
+	if len(claude.Args) != 5 || claude.Args[0] != "--settings" || json.Unmarshal([]byte(claude.Args[1]), &settings) != nil ||
+		!slices.Equal(settings.Permissions.Ask, []string{"mcp__wingman_host__*"}) || len(settings.Permissions.Allow) != 0 ||
+		!slices.Equal(claude.Args[2:], []string{"--no-chrome", "--disallowedTools", "mcp__computer-use__*"}) {
+		t.Fatalf("unexpected native Claude tool settings: %q", claude.Args)
+	}
 
 	codex := nativeCodexOptions("/workspace", env)
 	if codex.Dir != "/workspace" || !slices.Equal(codex.Env, env) {
 		t.Fatalf("nativeCodexOptions() = %#v", codex)
 	}
-	if len(codex.ExtraArgs) != 0 {
-		t.Fatalf("nativeCodexOptions().ExtraArgs = %q, want no provider overrides", codex.ExtraArgs)
+	if !slices.Equal(codex.ExtraArgs, []string{
+		"--config", "features.browser_use=false", "--config", "features.browser_use_external=false",
+		"--config", "features.browser_use_full_cdp_access=false", "--config", "features.computer_use=false",
+	}) {
+		t.Fatalf("unexpected native Codex tool settings: %q", codex.ExtraArgs)
 	}
 	if codex.Stderr != io.Discard {
 		t.Fatalf("nativeCodexOptions().Stderr = %T, want io.Discard", codex.Stderr)
+	}
+
+	copilot := nativeCopilotOptions("/bin/copilot", "/workspace", env)
+	if copilot.Path != "/bin/copilot" || copilot.Dir != "/workspace" || !slices.Equal(copilot.Env, env) || !slices.Equal(copilot.ExtraArgs, []string{
+		"--disable-mcp-server=browser-use", "--disable-mcp-server=github-copilot-browser",
+		"--disable-mcp-server=computer-use",
+	}) {
+		t.Fatalf("nativeCopilotOptions() = %#v", copilot)
 	}
 
 	pi := nativePiOptions(env)
@@ -74,6 +91,21 @@ func TestNativeOptionsPreserveEnvironmentWithoutProviderOverrides(t *testing.T) 
 	}
 	if pi.Stderr != io.Discard {
 		t.Fatalf("nativePiOptions().Stderr = %T, want io.Discard", pi.Stderr)
+	}
+}
+
+func TestNativeOpenCodePreservesPermissionOrder(t *testing.T) {
+	for _, test := range []struct{ input, want string }{
+		{"", `{"browser":"deny"}`},
+		{`{"browser":"allow","*":"ask","webfetch":"allow","bash":{"*":"deny","git *":"ask"}}`,
+			`{"*":"ask","webfetch":"allow","bash":{"*":"deny","git *":"ask"},"browser":"deny"}`},
+		{`{"foo*":"deny","foo":"ask","browser":{"*":"allow"}}`, `{"foo*":"deny","foo":"ask","browser":"deny"}`},
+		{`{"broken"`, ""},
+		{`"ask"`, ""},
+	} {
+		if got := nativeOpenCodeEnv(test.input)["OPENCODE_PERMISSION"]; got != test.want {
+			t.Errorf("permission for %q = %q, want %q", test.input, got, test.want)
+		}
 	}
 }
 

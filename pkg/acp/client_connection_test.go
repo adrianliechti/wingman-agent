@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -477,6 +478,42 @@ func TestClientPromptFailsWhenTheAgentDisconnects(t *testing.T) {
 	}
 	if _, err := conn.SendPrompt(t.Context(), acp.PromptRequest{SessionId: session, Prompt: []acp.ContentBlock{acp.TextBlock("hi")}}); err == nil {
 		t.Fatal("a prompt on a closed connection succeeded")
+	}
+}
+
+// slowClient handles an update only once the agent's end of the stream was seen.
+type slowClient struct {
+	testClient
+	gone <-chan struct{}
+}
+
+func (c *slowClient) SessionUpdate(ctx context.Context, p acp.SessionNotification) error {
+	<-c.gone
+	time.Sleep(20 * time.Millisecond)
+	return c.testClient.SessionUpdate(ctx, p)
+}
+
+func TestClientPromptEndsWithAnUpdateReadBeforeTheDisconnect(t *testing.T) {
+	agentIn, clientOut := io.Pipe()
+	clientIn, agentOut := io.Pipe()
+	defer clientOut.Close()
+	go func() {
+		defer agentOut.Close()
+		var request struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.NewDecoder(agentIn).Decode(&request) != nil {
+			return
+		}
+		fmt.Fprintf(agentOut, `{"jsonrpc":"2.0","id":%s,"result":{"messageId":"m"}}`+"\n", request.ID)
+		fmt.Fprintln(agentOut, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}}}`)
+	}()
+	gone := make(chan struct{})
+	conn := acp.NewClientSideConnection(&slowClient{gone: gone}, clientOut, clientIn)
+	go func() { <-conn.Done(); close(gone) }()
+	result, err := conn.Prompt(deadline(t), acp.PromptRequest{SessionId: "s", Prompt: []acp.ContentBlock{acp.TextBlock("hi")}}, nil)
+	if err != nil || result.StopReason != acp.StopReasonEndTurn {
+		t.Fatalf("turn = %+v, %v", result, err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
+	"github.com/adrianliechti/wingman-agent/pkg/settings"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
@@ -271,8 +273,14 @@ func (c *Config) Realtime(model string) *audio.Realtime {
 	return &audio.Realtime{Client: *c.client, Model: model}
 }
 
-// ConfigFromEnvironment builds a config from the environment; the caller owns its Telemetry.
+// ConfigFromEnvironment builds a config from the environment, and the provider
+// of the settings if the environment names none. The caller owns its Telemetry.
 func ConfigFromEnvironment() (*Config, error) {
+	if _, _, ok := ProviderFromEnvironment(); !ok {
+		if _, err := settings.LoadProvider(); err != nil {
+			return nil, err
+		}
+	}
 	client := createClient()
 	cfg := &Config{client: &client, DecisionModel: strings.TrimSpace(os.Getenv("WINGMAN_MODEL_DECISION"))}
 	if value := strings.TrimSpace(os.Getenv("WINGMAN_OUTPUT_TOKEN_BUDGET")); value != "" {
@@ -314,6 +322,10 @@ func defaultTelemetryOptions() telemetry.Options {
 		provider = "openrouter"
 	case envPresent("OLLAMA_HOST") || envPresent("OLLAMA_API_KEY"):
 		provider = "ollama"
+	default:
+		if stored, _ := settings.LoadProvider(); stored != nil && stored.Type != "" {
+			provider = stored.Type
+		}
 	}
 
 	opts := telemetry.Options{
@@ -398,18 +410,45 @@ func createClient() openai.Client {
 	return provider.NewOpenAIClient(baseURL, token)
 }
 
-func clientConfig() (baseURL, token string) {
-	providers := []func() (string, string, bool){
-		wingmanConfig,
-		openAIConfig,
-		openRouterConfig,
-		ollamaConfig,
-	}
+var environmentProviders = []struct {
+	variables []string
+	config    func() (baseURL, token string, ok bool)
+}{
+	{[]string{"WINGMAN_URL"}, wingmanConfig},
+	{[]string{"OPENAI_API_KEY"}, openAIConfig},
+	{[]string{"OPENROUTER_API_KEY"}, openRouterConfig},
+	{[]string{"OLLAMA_HOST", "OLLAMA_API_KEY"}, ollamaConfig},
+}
 
-	for _, config := range providers {
-		if baseURL, token, ok := config(); ok {
+// ProviderFromEnvironment returns the variable that chooses the provider,
+// whatever the settings say.
+func ProviderFromEnvironment() (variable, baseURL string, ok bool) {
+	for _, provider := range environmentProviders {
+		if baseURL, _, ok := provider.config(); ok {
+			i := slices.IndexFunc(provider.variables, envPresent)
+			return provider.variables[max(i, 0)], baseURL, true
+		}
+	}
+	return "", "", false
+}
+
+// CheckProvider reports why a provider cannot be used.
+func CheckProvider(ctx context.Context, value settings.Provider) error {
+	ids, err := provider.ModelIDs(ctx, provider.NewOpenAIClient(value.URL, cmp.Or(value.Token, "-")))
+	if err == nil && len(ids) == 0 {
+		err = errors.New("it offers no models")
+	}
+	return err
+}
+
+func clientConfig() (baseURL, token string) {
+	for _, provider := range environmentProviders {
+		if baseURL, token, ok := provider.config(); ok {
 			return baseURL, token
 		}
+	}
+	if stored, _ := settings.LoadProvider(); stored != nil {
+		return stored.URL, cmp.Or(stored.Token, "-")
 	}
 
 	baseURL, token = provider.Wingman("", "")

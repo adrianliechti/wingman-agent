@@ -211,6 +211,10 @@ func (b *backendRuntime) listing(id string) (string, time.Time) {
 	return title, updated
 }
 
+// changedSince compares when an agent saved a session with the change that was
+// seen here, which it saves a moment later.
+func changedSince(saved, seen time.Time) bool { return saved.Sub(seen) > time.Second }
+
 // attachSession projects a native session as an AHP session and returns its default chat.
 func (p *Project) attachSession(c *sessionController, resource, title string, updated time.Time) (*Chat, error) {
 	c.mu.Lock()
@@ -227,7 +231,7 @@ func (p *Project) attachSession(c *sessionController, resource, title string, up
 		return c.chat, nil
 	}
 	alias := p.host.aliases[resource]
-	if alias.Modified.After(updated) {
+	if !changedSince(updated, alias.Modified) {
 		updated = alias.Modified
 	}
 	a := newSession(p, resource, c.backend.id, title, cmp.Or(alias.Created, updated), updated, alias.flags())
@@ -665,7 +669,7 @@ func (h *Host) listedSummaryLocked(native listedNative, saved map[nativeKey]sess
 		if alias.CreationError != "" {
 			return types.SessionSummary{}, false
 		}
-		if session.UpdatedAt.After(alias.Modified) {
+		if changedSince(session.UpdatedAt, alias.Modified) {
 			alias.Modified = session.UpdatedAt
 		}
 		seen[resource] = true

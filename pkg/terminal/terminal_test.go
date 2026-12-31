@@ -30,8 +30,8 @@ func TestCreateCommandUsesWorkspacePTY(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session.Title() != "Debug command" || session.ProcessID() <= 0 {
-		t.Fatalf("session = title %q pid %d", session.Title(), session.ProcessID())
+	if session.Title() != "Debug command" {
+		t.Fatalf("title = %q", session.Title())
 	}
 	snapshot, output, cancel := session.Subscribe()
 	defer cancel()

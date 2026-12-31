@@ -84,6 +84,11 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 		if control, enabled := provider.BrowserTool(controller); enabled {
 			live.control = control
 		}
+	} else if c.bridgesHostTools() {
+		live.control = controller.Tool(&tool.Elicitation{Confirm: c.backend.Confirm})
+		if !feature.BrowserInput() {
+			live.control = web.ViewOnly(live.control)
+		}
 	}
 
 	h := c.backend.Project.host

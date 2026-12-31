@@ -3,6 +3,7 @@ package fs
 import (
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -61,7 +62,7 @@ func TestMatchFileTargetJudgesClimbingRelativePathsByTheirAbsoluteForm(t *testin
 	sibling := filepath.Join(parent, "sibling")
 
 	_, err := matchFileTarget("../sibling/notes.md", workspace, nil, "read file")
-	if err == nil || !strings.Contains(err.Error(), "outside workspace and allowed roots") || !strings.Contains(err.Error(), filepath.Join(sibling, "notes.md")) {
+	if err == nil || !strings.Contains(err.Error(), "outside workspace and allowed roots") || !strings.Contains(err.Error(), strconv.Quote(filepath.Join(sibling, "notes.md"))) {
 		t.Fatalf("climbing path error = %v, want the outside-roots error naming the resolved path", err)
 	}
 

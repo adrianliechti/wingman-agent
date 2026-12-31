@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/internal/provider"
 	"github.com/openai/openai-go/v4/option"
 
 	"github.com/adrianliechti/wingman-agent/pkg/audio"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 type voiceTestAgent struct {
@@ -68,7 +68,7 @@ func newVoiceTest(t *testing.T, transcript string) *voiceTest {
 
 func (vt *voiceTest) key(after time.Duration, r rune) {
 	vt.now = vt.now.Add(after)
-	vt.app.handleKey(inline.KeyEvent{Key: inline.KeyRune, Rune: r})
+	vt.app.handleKey(tui.KeyEvent{Key: tui.KeyRune, Rune: r})
 }
 
 // hold replays a held Space: the press, the OS repeat delay, then rapid repeats.
@@ -256,7 +256,7 @@ func TestVoiceEscCancelsWithoutTranscribing(t *testing.T) {
 	vt.app.editor.SetText("draft")
 
 	vt.hold(3)
-	vt.app.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+	vt.app.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 	if vt.app.voice.session != nil {
 		t.Fatal("Esc did not end voice input")
 	}

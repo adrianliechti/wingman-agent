@@ -46,7 +46,7 @@ func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
 	t.Setenv("WINGMAN_TASK_MAX_TOKENS", "")
 	t.Setenv("WINGMAN_TASK_TIMEOUT", "")
 
-	host, err := newAgentHost(t.Context(), t.TempDir(), code.BuiltinAgentName, "")
+	host, err := newAgentHost(t.Context(), t.TempDir(), code.BuiltinAgentName, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestExternalAgentStartupDoesNotLoadBuiltinConfig(t *testing.T) {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
 	t.Setenv("WINGMAN_OUTPUT_TOKEN_BUDGET", "invalid")
-	_, err := newAgentHost(context.Background(), t.TempDir(), "missing-agent-for-test", "")
+	_, err := newAgentHost(context.Background(), t.TempDir(), "missing-agent-for-test", "", false)
 	if err == nil || !strings.Contains(err.Error(), `unknown agent "missing-agent-for-test"`) {
 		t.Fatalf("external startup unexpectedly loaded built-in config: %v", err)
 	}

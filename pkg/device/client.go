@@ -336,14 +336,21 @@ func (c *Client) Meet(ctx context.Context, ids []ID) []ID {
 // relay did not hear of it. This device also deletes its key.
 func (c *Client) Remove(ctx context.Context, id ID, password string) (confirmed []ID, untold, err error) {
 	s, untold := c.connected(ctx)
-	if err := c.device.Remove(id, password); err != nil {
+	removal, err := c.device.signRemoval(id, password)
+	if err != nil {
 		return nil, nil, err
 	}
+	var online []ID
 	if untold == nil {
-		online := s.others(id)
-		untold = s.send(ctx, message{Type: typeLearn, Statements: c.device.Group.Statements(false)})
-		confirmed = c.Meet(ctx, online)
+		online = s.others(id)
+		// The relay comes first: a device that knows of its own removal ends
+		// the session with the next message that it gets.
+		untold = s.send(ctx, message{Type: typeLearn, Statements: append(c.device.Group.Statements(false), removal)})
 	}
+	if err := c.device.learn([]Signed{removal}); err != nil {
+		return nil, untold, err
+	}
+	confirmed = c.Meet(ctx, online)
 	if id == c.device.ID {
 		err = c.device.Forget()
 	}

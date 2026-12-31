@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func TestCopyPickerCopiesSelectedBlockFromSource(t *testing.T) {
@@ -16,14 +16,16 @@ func TestCopyPickerCopiesSelectedBlockFromSource(t *testing.T) {
 	var copied string
 	a := &App{
 		agent:          newUITestAgent([]harness.Message{{Role: harness.RoleAssistant, Content: []harness.Content{{Text: response}}}}),
-		clipboardWrite: func(text string) error { copied = text; return nil },
+		clipboardWrite: func(text string) (bool, error) { copied = text; return true, nil },
+		queue:          make(chan func(), 1),
 	}
 	a.showCopyPicker()
-	if a.popup == nil || len(a.popup.items) != 3 {
+	if a.popup == nil || len(a.popup.list.Items) != 3 {
 		t.Fatal("copy menu did not expose response, code, and quote")
 	}
-	a.handleKey(inline.KeyEvent{Key: inline.KeyDown})
-	a.handleKey(inline.KeyEvent{Key: inline.KeyEnter})
+	a.handleKey(tui.KeyEvent{Key: tui.KeyDown})
+	a.handleKey(tui.KeyEvent{Key: tui.KeyEnter})
+	finishCopy(t, a)
 	if copied != "\tprintln(\"hello\")  \n" || a.popup != nil {
 		t.Fatalf("selected copy = %q; popup = %v", copied, a.popup)
 	}

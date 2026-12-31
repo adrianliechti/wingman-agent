@@ -34,7 +34,7 @@ func TestExecCommandReportsExitStatusPastLeftoverChild(t *testing.T) {
 		t.Run(fmt.Sprintf("timeout=%d", timeout), func(t *testing.T) {
 			m := NewExecManager(nil)
 			defer m.Close()
-			result, err := executeExecCommand(t.Context(), m, t.TempDir(), nil, nil, map[string]any{
+			result, err := executeExecCommand(t.Context(), m, t.TempDir(), nil, &Options{DisableSandbox: true}, map[string]any{
 				"command": `sleep 30 & echo "child $!"; echo hi`, "wait": 20, "timeout": timeout,
 			})
 			if err != nil {
@@ -72,7 +72,7 @@ func TestExecKillLetsTheCommandHandleSIGTERM(t *testing.T) {
 			dir := t.TempDir()
 			m := NewExecManager(nil)
 			defer m.Close()
-			out, err := executeExecCommand(t.Context(), m, dir, nil, nil, map[string]any{"command": tc.command, "wait": 1})
+			out, err := executeExecCommand(t.Context(), m, dir, nil, &Options{DisableSandbox: true}, map[string]any{"command": tc.command, "wait": 1})
 			if err != nil || !strings.Contains(out.Content.Text(), "ready") {
 				t.Fatalf("start = %+v, %v", out, err)
 			}
@@ -102,3 +102,6 @@ func waitGone(t *testing.T, pid int) {
 	}
 	t.Fatalf("process %d is still running", pid)
 }
+
+// needSandbox has nothing to check here: the tests try their backend out.
+func needSandbox(*testing.T) {}

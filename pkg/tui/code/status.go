@@ -5,13 +5,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
-	"github.com/adrianliechti/wingman-agent/pkg/tui"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/wingman-agent/pkg/text"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -79,7 +79,7 @@ func (a *App) activityStatus(width int) string {
 			suffix += " · enter steer · alt+enter queue"
 		}
 	}
-	label = ansi.Truncate(label, max(width-ansi.Width(suffix)-2, 1), "…")
+	label = termtext.Truncate(label, max(width-termtext.Width(suffix)-2, 1), "…")
 	styled := colored(color, label)
 	if a.motion.enabled && a.termFocused && !a.selecting && !a.selActive {
 		styled = shimmerStatus(label, time.Since(a.phaseStart), color)
@@ -168,7 +168,7 @@ func (a *App) footerLine(width int) string {
 
 	showFreshUsage := a.getPhase() == PhaseIdle && time.Now().Before(a.usageVisibleUntil)
 	if showFreshUsage && (a.inputTokens > 0 || a.outputTokens > 0) {
-		tokens := fmt.Sprintf("↑%s ↓%s", tui.FormatTokens(a.inputTokens), tui.FormatTokens(a.outputTokens))
+		tokens := fmt.Sprintf("↑%s ↓%s", text.FormatTokens(a.inputTokens), text.FormatTokens(a.outputTokens))
 		right = append(right, dim(tokens))
 	}
 
@@ -186,11 +186,11 @@ func (a *App) footerLine(width int) string {
 
 	rightText := strings.Join(right, dim(" · "))
 	withRight := func(left string) string {
-		gap := width - 2*len(cellIndent) - ansi.Width(left) - ansi.Width(rightText)
+		gap := width - 2*len(cellIndent) - termtext.Width(left) - termtext.Width(rightText)
 		if gap >= 2 {
 			return cellIndent + left + strings.Repeat(" ", gap) + rightText
 		}
-		return cellIndent + ansi.Truncate(left, width-len(cellIndent), "…")
+		return cellIndent + termtext.Truncate(left, width-len(cellIndent), "…")
 	}
 
 	if status := a.voiceStatus(); status != "" {
@@ -215,7 +215,7 @@ func (a *App) footerLine(width int) string {
 		}
 		return withRight(colored(color, label+" · Esc cancels"))
 	}
-	if activity := a.activityStatus(width - 2*len(cellIndent) - ansi.Width(rightText)); activity != "" {
+	if activity := a.activityStatus(width - 2*len(cellIndent) - termtext.Width(rightText)); activity != "" {
 		return withRight(activity)
 	}
 
@@ -225,29 +225,29 @@ func (a *App) footerLine(width int) string {
 
 	type footerCommand struct {
 		text string
-		key  inline.KeyEvent
+		key  tui.KeyEvent
 	}
-	hint := func(key, label string, event inline.KeyEvent) footerCommand {
+	hint := func(key, label string, event tui.KeyEvent) footerCommand {
 		return footerCommand{text: dim(key) + " " + colored(t.Foreground, label), key: event}
 	}
-	hints := []footerCommand{hint("ctrl+p", "commands", inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'p'})}
+	hints := []footerCommand{hint("ctrl+p", "commands", tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'p'})}
 	if _, remote := a.remote(); !remote {
-		hints = append(hints, hint("@", "files", inline.KeyEvent{Key: inline.KeyRune, Rune: '@'}))
+		hints = append(hints, hint("@", "files", tui.KeyEvent{Key: tui.KeyRune, Rune: '@'}))
 	}
 	other := "plan"
 	if _, current := a.agent.Modes(a.sessionID); current == code.PlanModeID {
 		other = "agent"
 	}
 	hints = append(hints,
-		hint("tab", other, inline.KeyEvent{Key: inline.KeyTab}),
-		hint("ctrl+o", "transcript", inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'o'}),
+		hint("tab", other, tui.KeyEvent{Key: tui.KeyTab}),
+		hint("ctrl+o", "transcript", tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'o'}),
 	)
-	if a.editor != nil && len(a.editor.pastes) > 0 {
-		hints = append([]footerCommand{hint("alt+e", "expand paste", inline.KeyEvent{Key: inline.KeyRune, Rune: 'e', Alt: true})}, hints...)
+	if a.editor != nil && a.editor.hasLongPaste() {
+		hints = append([]footerCommand{hint("alt+e", "expand paste", tui.KeyEvent{Key: tui.KeyRune, Rune: 'e', Alt: true})}, hints...)
 	}
 
 	sep := dim("  ")
-	rightWidth := ansi.Width(rightText)
+	rightWidth := termtext.Width(rightText)
 
 	// The branch, or the agent of another computer, is worth showing only beside every hint.
 	place := ""
@@ -257,16 +257,16 @@ func (a *App) footerLine(width int) string {
 		place = "⎇ " + a.branch
 	}
 	if place != "" {
-		text := dim(ansi.Truncate(place, 34, "…"))
+		text := dim(termtext.Truncate(place, 34, "…"))
 		if rightText != "" {
 			text = rightText + dim(" · ") + text
 		}
 		full := 0
 		for _, hint := range hints {
-			full += ansi.Width(hint.text) + ansi.Width(sep)
+			full += termtext.Width(hint.text) + termtext.Width(sep)
 		}
-		if width-2*len(cellIndent)-full-ansi.Width(text) >= 2 {
-			rightText, rightWidth = text, ansi.Width(text)
+		if width-2*len(cellIndent)-full-termtext.Width(text) >= 2 {
+			rightText, rightWidth = text, termtext.Width(text)
 		}
 	}
 
@@ -276,18 +276,18 @@ func (a *App) footerLine(width int) string {
 			parts[i] = hints[i].text
 		}
 		leftText := strings.Join(parts, sep)
-		gap := width - 2*len(cellIndent) - ansi.Width(leftText) - rightWidth
+		gap := width - 2*len(cellIndent) - termtext.Width(leftText) - rightWidth
 
 		if gap >= 2 {
-			x := ansi.Width(cellIndent)
+			x := termtext.Width(cellIndent)
 			for _, hint := range hints[:n] {
-				w := ansi.Width(hint.text)
+				w := termtext.Width(hint.text)
 				a.mouse.footer = append(a.mouse.footer, mouseAction{bounds: mouseRect{x: x, width: w, height: 1}, key: hint.key})
-				x += w + ansi.Width(sep)
+				x += w + termtext.Width(sep)
 			}
 			return cellIndent + leftText + strings.Repeat(" ", gap) + rightText
 		}
 	}
 
-	return cellIndent + ansi.Truncate(rightText, width-len(cellIndent), "…")
+	return cellIndent + termtext.Truncate(rightText, width-len(cellIndent), "…")
 }

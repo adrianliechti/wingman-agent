@@ -179,6 +179,10 @@ func (p *process) setHandler(h func(json.RawMessage)) {
 	p.mu.Unlock()
 }
 
+// writeGrace is how long a cancelled write may still take. After that, its line
+// counts as cut off, which ends the process.
+const writeGrace = 100 * time.Millisecond
+
 func (p *process) writeLine(v any) error {
 	return p.writeLineContext(context.Background(), v)
 }
@@ -200,13 +204,24 @@ func (p *process) writeLineContext(ctx context.Context, v any) error {
 	default:
 	}
 
-	_, err = acp.Call(ctx, func() (int, error) {
+	written := make(chan error, 1)
+	go func() {
 		n, err := p.stdin.Write(append(data, '\n'))
 		if err == nil && n != len(data)+1 {
 			err = io.ErrShortWrite
 		}
-		return n, err
-	})
+		written <- err
+	}()
+	select {
+	case err = <-written:
+	case <-ctx.Done():
+		// The answer to the line can cancel ctx before the write has returned.
+		select {
+		case err = <-written:
+		case <-time.After(writeGrace):
+			err = ctx.Err()
+		}
+	}
 	if err != nil {
 		// The frame may be partial. Close before allowing another writer in.
 		_ = p.stdin.Close()

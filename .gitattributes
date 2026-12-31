@@ -1,2 +1,5 @@
+# The prompts are part of the program, so they have the same line endings everywhere.
+* text=auto eol=lf
+
 # Production bundles contain whitespace inside third-party string literals.
 server/static/** linguist-generated=true -whitespace

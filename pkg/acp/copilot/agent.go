@@ -28,6 +28,8 @@ type Options struct {
 	Path string
 	Dir  string
 	Env  []string
+	// ExtraArgs apply only to the ACP server, never to login.
+	ExtraArgs []string
 
 	Stderr io.Writer
 }
@@ -43,7 +45,7 @@ var _ acp.AuthStatusProvider = (*Agent)(nil)
 func New(opts Options) *Agent {
 	opts.Path = cmp.Or(opts.Path, "copilot")
 	return &Agent{opts: opts, Agent: v1.New(v1.Options{
-		Name: "copilot", Path: opts.Path, Args: []string{"--acp", "--stdio"}, Dir: opts.Dir, Env: opts.Env, Stderr: opts.Stderr,
+		Name: "copilot", Path: opts.Path, Args: append([]string{"--acp", "--stdio"}, opts.ExtraArgs...), Dir: opts.Dir, Env: opts.Env, Stderr: opts.Stderr,
 	})}
 }
 

@@ -3,12 +3,11 @@ module github.com/adrianliechti/wingman-agent
 go 1.27.5
 
 require (
-	github.com/adrianliechti/go-cli v0.2.0
+	github.com/adrianliechti/go-cli v0.2.2-0.20261231112408-d2cd8dc4fca1
 	github.com/adrianliechti/go-extract v0.0.0-20261222180625-334f7638f80d
 	github.com/adrianliechti/go-shell v0.1.13-0.20261229190258-630fce16249d
 	github.com/adrianliechti/scout v0.3.6
 	github.com/adrianliechti/terminal v0.0.0-20261229082907-d3c5075afb8d
-	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bmatcuk/doublestar/v4 v4.10.8
 	github.com/coder/websocket v1.8.17
 	github.com/fswatcher/fswatcher v0.1.0
@@ -24,7 +23,6 @@ require (
 	github.com/robfig/cron/v3 v3.0.1
 	github.com/rogpeppe/go-internal v1.16.0
 	github.com/sergi/go-diff v1.4.5
-	github.com/yuin/goldmark v1.8.8
 	go.lsp.dev/jsonrpc2 v1.0.1
 	go.lsp.dev/protocol v1.0.1
 	go.lsp.dev/uri v1.0.1
@@ -55,7 +53,6 @@ require (
 	github.com/cenkalti/backoff/v7 v7.1.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
-	github.com/dlclark/regexp2/v2 v2.16.0 // indirect
 	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/go-git/gcfg/v2 v2.0.3 // indirect

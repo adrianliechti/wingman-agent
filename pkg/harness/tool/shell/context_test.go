@@ -3,7 +3,6 @@ package shell
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +20,7 @@ func TestExecAdvertisesSupportedParameters(t *testing.T) {
 		exec := ExecTools(manager, root, nil, opts)[0]
 		props := exec.Parameters["properties"].(map[string]any)
 		for name, want := range map[string]bool{
-			"tty":                 runtime.GOOS != "windows",
+			"tty":                 true,
 			"sandbox_permissions": workspaceSandboxEnabled(opts),
 			"writable_roots":      workspaceSandboxEnabled(opts),
 			"network":             workspaceSandboxEnabled(opts),
@@ -170,9 +169,6 @@ func TestSandboxDenialNoticeNamesTheNextStep(t *testing.T) {
 	manager := NewExecManager(nil)
 	defer manager.Close()
 	properties := ExecTools(manager, t.TempDir(), nil, nil)[0].Parameters["properties"].(map[string]any)
-	if _, offered := properties["tty"]; offered != (runtime.GOOS != "windows") {
-		t.Errorf("tty offered=%v on %s", offered, runtime.GOOS)
-	}
 	modes := properties["sandbox_permissions"].(map[string]any)["enum"].([]string)
 	if !slices.Contains(modes, "require_permissions") || properties["network"] == nil || properties["writable_roots"] == nil {
 		t.Fatalf("exec schema lacks scoped permissions: %v", properties)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
@@ -15,6 +16,7 @@ import (
 type workingDirectory struct {
 	path string
 	info os.FileInfo
+	open *os.File
 }
 
 func newWorkingDirectory(dir string) workingDirectory {
@@ -23,11 +25,30 @@ func newWorkingDirectory(dir string) workingDirectory {
 	} else if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
-	info, err := os.Stat(dir)
+	f, err := os.Open(dir)
 	if err != nil {
 		return workingDirectory{}
 	}
-	return workingDirectory{path: dir, info: info}
+	// Stat on the open directory reads its identity now. On Windows, os.Stat
+	// leaves that until the first comparison, when it may be another directory.
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return workingDirectory{}
+	}
+	if runtime.GOOS == "windows" {
+		// An open directory cannot be deleted there, and its identity is not reused.
+		_ = f.Close()
+		return workingDirectory{path: dir, info: info}
+	}
+	// A new directory could get the identity of a deleted one that nobody holds open.
+	return workingDirectory{path: dir, info: info, open: f}
+}
+
+func (w workingDirectory) close() {
+	if w.open != nil {
+		_ = w.open.Close()
+	}
 }
 
 // A directory recreated at the same path counts too: the process still runs in the deleted one.

@@ -62,6 +62,7 @@ func Spawn(ctx context.Context, opts Options) (*Agent, error) {
 	cmd.Stdout = stdoutWriter
 	workDir := newWorkingDirectory(cmd.Dir)
 	if err := cmd.Start(); err != nil {
+		workDir.close()
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stdoutWriter.Close()
@@ -88,6 +89,7 @@ func Spawn(ctx context.Context, opts Options) (*Agent, error) {
 		case <-time.After(100 * time.Millisecond):
 			rpc.close(errors.Join(fmt.Errorf("app-server process exited"), a.processErr))
 		}
+		workDir.close()
 	}()
 	return a, nil
 }

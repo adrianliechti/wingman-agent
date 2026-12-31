@@ -1,11 +1,6 @@
 package theme
 
-import (
-	"fmt"
-	"strings"
-
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-)
+import "github.com/adrianliechti/go-cli/ansi"
 
 var Default Theme
 
@@ -17,6 +12,7 @@ func Auto() {
 	}
 }
 
+// Theme is comparable, so a cache can tell when the colors change.
 type Theme struct {
 	IsLight    bool
 	Background ansi.Color
@@ -41,21 +37,6 @@ type Theme struct {
 	BrMagenta  ansi.Color
 	BrCyan     ansi.Color
 	BrWhite    ansi.Color
-}
-
-// Signature identifies every palette value so render caches can detect when
-// the terminal-aware palette has been reinitialized.
-func (t Theme) Signature() string {
-	var signature strings.Builder
-	fmt.Fprintf(&signature, "%t", t.IsLight)
-	for _, color := range []ansi.Color{
-		t.Background, t.Foreground, t.Surface, t.Selection, t.Border, t.Cursor,
-		t.Black, t.Red, t.Green, t.Yellow, t.Blue, t.Magenta, t.Cyan, t.White,
-		t.BrBlack, t.BrRed, t.BrGreen, t.BrYellow, t.BrBlue, t.BrMagenta, t.BrCyan, t.BrWhite,
-	} {
-		fmt.Fprintf(&signature, ":%06x", color.Hex())
-	}
-	return signature.String()
 }
 
 func SetDark() {

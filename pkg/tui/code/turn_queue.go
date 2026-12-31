@@ -149,15 +149,14 @@ func (a *App) editQueuedInput(input code.TurnInput) {
 		a.pendingFiles = slices.Clone(input.Display.Files)
 		a.pendingChats = slices.Clone(input.Display.Chats)
 	}
-	a.pendingContent = nil
+	var images []harness.Content
 	for _, part := range input.Content {
 		if part.File != nil {
-			if part.File.Name != "" && slices.Contains(a.pendingFiles, part.File.Name) {
-				continue
-			}
-			a.pendingContent = append(a.pendingContent, harness.CloneContent([]harness.Content{part})...)
+			a.pendingFiles = slices.DeleteFunc(a.pendingFiles, func(name string) bool { return name == part.File.Name })
+			images = append(images, part)
 		}
 	}
+	a.editor.AttachImages(images)
 	a.showToast("Editing queued input · Enter updates · Esc cancels", theme.Default.Cyan)
 }
 

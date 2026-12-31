@@ -26,9 +26,9 @@ type agentHost struct {
 }
 
 // newAgentHost starts an agent. A sessionID is that of a session to continue.
-func newAgentHost(ctx context.Context, workDir, name, sessionID string) (*agentHost, error) {
+func newAgentHost(ctx context.Context, workDir, name, sessionID string, tui bool) (*agentHost, error) {
 	if name, ok := parseRemoteName(name); ok {
-		return newRemoteHost(ctx, workDir, name, sessionID != "" && sessionID != "latest")
+		return newRemoteHost(ctx, workDir, name, sessionID != "" && sessionID != "latest", tui)
 	}
 	ws, err := code.NewWorkspace(workDir)
 	if err != nil {

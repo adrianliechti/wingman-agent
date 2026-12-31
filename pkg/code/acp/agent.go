@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostmcp"
 	"github.com/adrianliechti/wingman-agent/internal/process"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
@@ -48,7 +49,8 @@ type Agent struct {
 	cleanup    func() error
 	steer      func(context.Context, acp.SessionId, []acp.ContentBlock, string) error
 
-	caps acp.SessionCapabilities
+	caps   acp.SessionCapabilities
+	bridge *hostmcp.Bridge // only when a host can share tools with this agent
 
 	uiMu          sync.RWMutex
 	ui            code.UI
@@ -76,6 +78,8 @@ var (
 	_ code.HistorySnapshotProvider = (*Agent)(nil)
 	_ code.HistoryVersionProvider  = (*Agent)(nil)
 	_ code.LoginAgent              = (*Agent)(nil)
+	_ code.HostToolBridge          = (*Agent)(nil)
+	_ code.HostContextAgent        = (*Agent)(nil)
 )
 
 type sessionState struct {
@@ -94,6 +98,7 @@ type sessionState struct {
 	usage    harness.Usage
 	inflight *turn
 	loaded   bool
+	host     *sessionHost
 
 	// The lists are replaced as a whole and never changed in place.
 	config    []acp.SessionConfigOption
@@ -129,6 +134,7 @@ type turn struct {
 	// retained says that emitted is part of the session's history now.
 	retained  bool
 	streamErr error
+	host      *hostTurn // protected by sessionState.mu
 }
 
 // send drops the message once the turn is finished.
@@ -712,19 +718,32 @@ func (a *Agent) listSessions(ctx context.Context, cwd *string) ([]code.SessionIn
 }
 
 func (a *Agent) NewSession(ctx context.Context) (string, error) {
-	resp, err := a.conn.NewSession(ctx, acp.NewSessionRequest{Cwd: a.workspace.RootPath, ConfigOptions: a.initialConfig()})
+	sess := newSessionState("")
+	servers := a.registerHostTools(sess)
+	resp, err := a.conn.NewSession(ctx, acp.NewSessionRequest{
+		Cwd: a.workspace.RootPath, ConfigOptions: a.initialConfig(), McpServers: servers,
+	})
 	if err != nil {
+		sess.revokeHostTools()
 		return "", a.loginError(err)
 	}
 	if resp.SessionId == "" {
+		sess.revokeHostTools()
 		return "", errors.New("ACP agent returned an empty session ID")
 	}
 
 	id := string(resp.SessionId)
-	sess := newSessionState(resp.SessionId)
+	sess.id = resp.SessionId
 	sess.loaded = true
 	a.applySetup(sess, resp.ConfigOptions, resp.AvailableCommands)
 	a.mu.Lock()
+	if a.sessions[id] != nil {
+		// A new chat cannot take over the previous chat's callbacks or
+		// leave an unreachable MCP registration behind.
+		a.mu.Unlock()
+		sess.revokeHostTools()
+		return "", errors.New("ACP agent reused an open session ID")
+	}
 	// What the agent reported of the session before the host knew it is
 	// newer than its answer.
 	a.applyPendingLocked(id, sess)
@@ -734,6 +753,7 @@ func (a *Agent) NewSession(ctx context.Context) (string, error) {
 		sess.initialNotices()
 	}
 	if err := a.applySessionDefaults(ctx, sess); err != nil {
+		sess.revokeHostTools()
 		a.mu.Lock()
 		delete(a.sessions, id)
 		a.mu.Unlock()
@@ -876,6 +896,7 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 		sess.inflight = t
 		sess.mu.Unlock()
 
+		servers := a.registerHostTools(sess)
 		rpcCtx, cancelRPC := context.WithCancel(context.WithoutCancel(loadCtx))
 		responseDone := make(chan struct{})
 		cleanupDone := a.drainTurn(t, sess.id, responseDone, cancelRPC, false)
@@ -887,6 +908,10 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 			sess.toolCallsMu.Lock()
 			clear(sess.toolCalls)
 			sess.toolCallsMu.Unlock()
+			if !ok {
+				// Revoke before a retry can register another server.
+				sess.revokeHostTools()
+			}
 			sess.mu.Lock()
 			if sess.inflight == t {
 				sess.inflight = nil
@@ -908,6 +933,7 @@ func (a *Agent) loadSessionStream(ctx context.Context, id string, snapshots bool
 			resp, err := a.conn.ResumeSession(rpcCtx, acp.ResumeSessionRequest{
 				SessionId:  acp.SessionId(id),
 				Cwd:        a.workspace.RootPath,
+				McpServers: servers,
 				ReplayFrom: &acp.ReplayFrom{Start: &acp.ReplayFromStart{}},
 			})
 			if err == nil {
@@ -977,8 +1003,12 @@ func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 	}
 	if err == nil {
 		a.mu.Lock()
+		sess := a.sessions[id]
 		delete(a.sessions, id)
 		a.mu.Unlock()
+		if sess != nil {
+			sess.revokeHostTools()
+		}
 	}
 	return err
 }
@@ -1051,6 +1081,8 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 	if len(input) == 0 {
 		return nil, code.ErrEmptyInput
 	}
+	// A backend's slash commands can require a single unmodified prompt.
+	shareTools := a.bridge != nil && !code.IsAgentCommand(a, id, input[0].Text)
 	// The external agent reads attached context with the input.
 	input = harness.ContextContent(harness.InputContextFromContext(ctx), harness.CloneContent(input))
 	a.mu.Lock()
@@ -1092,7 +1124,11 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 	cleanupDone := a.drainTurn(t, sess.id, responseDone, cancelRPC, true)
 	go func() {
 		defer cancelRPC()
-		request := acp.PromptRequest{SessionId: sess.id, Prompt: acp.ContentToBlocks(input)}
+		prompt := input
+		if shareTools {
+			prompt = sess.shareHostTools(t, input)
+		}
+		request := acp.PromptRequest{SessionId: sess.id, Prompt: acp.ContentToBlocks(prompt)}
 		if inputID != "" {
 			// The agent tells a repeated request from a new prompt by its key.
 			request.IdempotencyKey = &inputID
@@ -1107,6 +1143,7 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 			sess.entities[entityKey(userMessage, messageID)] = shown
 			sess.mu.Unlock()
 		})
+		sess.endHostTurn(t)
 		var refused *acp.RequestError
 		switch {
 		case err == nil && result.StopReason == acp.StopReasonCancelled:
@@ -1319,6 +1356,12 @@ func (a *Agent) shutdown() {
 		}
 		a.mu.Unlock()
 
+		if a.bridge != nil {
+			for _, sess := range sessions {
+				sess.revokeHostTools()
+			}
+			a.bridge.Close()
+		}
 		if a.conn != nil && len(sessions) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()

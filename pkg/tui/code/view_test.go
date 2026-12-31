@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -55,13 +55,13 @@ func TestComposerMovesIdentityToBottomRail(t *testing.T) {
 	a := &App{agent: &namedUITestAgent{newUITestAgent(nil)}, sessionID: "session", editor: NewEditor()}
 
 	normal, _ := a.editor.Render(64, 5, a.composerChrome(64))
-	normalPlain := ansi.Strip(strings.Join(normal, "\n"))
+	normalPlain := termtext.Strip(strings.Join(normal, "\n"))
 	for _, unwanted := range []string{"AGENT", "codex"} {
 		if strings.Contains(normalPlain, unwanted) {
 			t.Fatalf("normal composer still shows %s: %q", unwanted, normalPlain)
 		}
 	}
-	bottom := ansi.Strip(normal[len(normal)-1])
+	bottom := termtext.Strip(normal[len(normal)-1])
 	for _, want := range []string{"GPT 5.6 Sol", "medium"} {
 		if !strings.Contains(bottom, want) {
 			t.Errorf("bottom rail missing %q: %q", want, bottom)
@@ -74,8 +74,8 @@ func TestComposerMovesIdentityToBottomRail(t *testing.T) {
 	a.agent.(*namedUITestAgent).mode = "plan"
 	planChrome := a.composerChrome(64)
 	plan, _ := a.editor.Render(64, 5, planChrome)
-	planTop := ansi.Strip(plan[0])
-	planBottom := ansi.Strip(plan[len(plan)-1])
+	planTop := termtext.Strip(plan[0])
+	planBottom := termtext.Strip(plan[len(plan)-1])
 	if !strings.Contains(planTop, "PLAN") {
 		t.Fatalf("PLAN is not on the upper rail: %q", planTop)
 	}
@@ -103,14 +103,14 @@ func TestComposerHidesDefaultIdentity(t *testing.T) {
 	agent.effort = "default"
 	a := &App{agent: agent, sessionID: "session", editor: NewEditor()}
 
-	if got := ansi.Strip(a.composerChrome(64).BottomRight); got != "" {
+	if got := termtext.Strip(a.composerChrome(64).BottomRight); got != "" {
 		t.Fatalf("defaults should be hidden, got %q", got)
 	}
 }
 
 func TestWelcomeStaysMinimal(t *testing.T) {
 	a := &App{agent: newUITestAgent(nil), sessionID: "new"}
-	plain := ansi.Strip(strings.Join(a.welcomeLines(100), "\n"))
+	plain := termtext.Strip(strings.Join(a.welcomeLines(100), "\n"))
 	if !strings.Contains(plain, "/workspace") {
 		t.Fatalf("welcome missing workspace: %s", plain)
 	}
@@ -125,16 +125,16 @@ func TestSurfacesFitResponsiveWidths(t *testing.T) {
 	a := &App{
 		ctx: context.Background(), agent: newUITestAgent(nil), sessionID: "session",
 		editor:          NewEditor(),
-		pendingContent:  []harness.Content{{File: &harness.File{Data: "image"}}},
 		pendingFiles:    []string{"pkg/tui/code/view.go"},
 		lastInputTokens: 35, contextWindow: 100,
 	}
 	a.editor.SetText("A composer draft that wraps cleanly on narrow terminal windows")
+	a.editor.InsertImage(&harness.File{Name: "docs/a picture with a rather long name for narrow windows.png", Data: "image"})
 
 	check := func(surface string, width int, lines []string) {
 		t.Helper()
 		for row, line := range lines {
-			if got := ansi.Width(line); got > width {
+			if got := termtext.Width(line); got > width {
 				t.Fatalf("%s at width %d row %d overflowed to %d: %q", surface, width, row, got, line)
 			}
 		}
@@ -155,9 +155,8 @@ func TestSurfacesFitResponsiveWidths(t *testing.T) {
 
 func TestCommandFilteringKeepsComposerAndChatAnchored(t *testing.T) {
 	for _, height := range []int{8, 24} {
-		term := inline.NewTerminal(inline.WithIO(strings.NewReader(""), io.Discard, func() (int, int) { return 80, height }))
+		term := tui.NewVirtualTerminal(strings.NewReader(""), io.Discard, 80, height)
 		term.Resized(80, height)
-		term.EnterAlt()
 		a := &App{ctx: context.Background(), agent: newUITestAgent(nil), editor: NewEditor()}
 		a.WithTerminal(term)
 		a.editor.SetText("/")
@@ -184,9 +183,8 @@ func TestCommandFilteringKeepsComposerAndChatAnchored(t *testing.T) {
 
 func TestChatScrollIndicatorOnFullWidthRow(t *testing.T) {
 	var out strings.Builder
-	term := inline.NewTerminal(inline.WithIO(strings.NewReader(""), &out, func() (int, int) { return 40, 10 }))
+	term := tui.NewVirtualTerminal(strings.NewReader(""), &out, 40, 10)
 	term.Resized(40, 10)
-	term.EnterAlt()
 
 	a := &App{ctx: context.Background(), agent: newUITestAgent(nil), sessionID: "session", editor: NewEditor()}
 	a.WithTerminal(term)
@@ -198,7 +196,7 @@ func TestChatScrollIndicatorOnFullWidthRow(t *testing.T) {
 	a.chatScroll = 0
 	a.render()
 
-	plain := ansi.Strip(out.String())
+	plain := termtext.Strip(out.String())
 	if !strings.Contains(plain, "↓ ") || !strings.Contains(plain, "more") {
 		t.Fatalf("scroll indicator missing from frame: %q", plain)
 	}

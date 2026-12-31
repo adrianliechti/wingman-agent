@@ -22,8 +22,8 @@ const (
 
 func (a *Agent) TurnFeatures(string) code.TurnFeatures { return code.TurnFeatures{Steer: true} }
 
-func newMessage(contexts []string, input []harness.Content) types.Message {
-	message := types.Message{Origin: types.MessageOrigin{Kind: types.MessageKindUser}}
+func (a *Agent) newMessage(contexts []string, input []harness.Content) types.Message {
+	message := types.Message{Origin: types.MessageOrigin{Kind: types.MessageKindUser}, Meta: a.promptMeta()}
 	attach := func(value *types.SimpleMessageAttachment) {
 		value.Type = types.MessageAttachmentKindSimple
 		message.Attachments = append(message.Attachments, types.MessageAttachment{Value: value})
@@ -87,7 +87,7 @@ func (a *Agent) Send(ctx context.Context, id string, input []harness.Content) (i
 	}
 	s.streaming, s.streamed, s.unused = turn, 0, false
 	a.mu.Unlock()
-	message := newMessage(harness.InputContextFromContext(ctx), input)
+	message := a.newMessage(harness.InputContextFromContext(ctx), input)
 	if err := a.deliver(ctx, s, pendingMessage(types.PendingMessageKindQueued, turn, message)); err != nil {
 		if ctx.Err() != nil {
 			a.takeBack(ctx, s, turn)
@@ -331,7 +331,7 @@ func (a *Agent) Steer(ctx context.Context, id string, input code.TurnInput) erro
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, steerTimeout)
 	defer cancel()
-	message := newMessage(nil, input.Content)
+	message := a.newMessage(nil, input.Content)
 	if err := a.dispatch(ctx, chat, pendingMessage(types.PendingMessageKindSteering, input.ID, message)); err != nil {
 		return err
 	}

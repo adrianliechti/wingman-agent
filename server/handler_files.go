@@ -94,7 +94,11 @@ func (s *Server) handleFileUpload(w http.ResponseWriter, r *http.Request) {
 		} else {
 			f, err = root.OpenFile(rel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		}
-		if !errors.Is(err, fs.ErrExist) || n > 50 {
+		if err == nil || n > 50 {
+			break
+		}
+		// Not every system says ErrExist when a folder has the file's name.
+		if _, missing := root.Lstat(rel); missing != nil {
 			break
 		}
 		rel = stem + " copy" + ext

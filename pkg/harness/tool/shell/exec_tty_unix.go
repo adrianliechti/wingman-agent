@@ -3,13 +3,20 @@
 package shell
 
 import (
-	"os"
+	"context"
+	"io"
 	"os/exec"
 
 	"github.com/adrianliechti/go-cli/pty"
 )
 
-func startTTY(cmd *exec.Cmd) (*os.File, error) {
-	cmd.Env = append(cmd.Env, "TERM=dumb")
-	return pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 120})
+const (
+	ttyInSandbox = true
+	ttyEOF       = "\x04"
+)
+
+// startTTY returns the terminal of cmd and what waits for cmd to end.
+func startTTY(_ context.Context, cmd *exec.Cmd) (io.ReadWriteCloser, func() error, error) {
+	master, err := pty.StartWithSize(cmd, &ttySize)
+	return master, cmd.Wait, err
 }

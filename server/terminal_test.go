@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +42,7 @@ func testAHPTerminalLifecycleAndOwnership(t *testing.T, scheme string) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	input := types.StateAction{Value: &types.TerminalInputAction{Type: types.ActionTypeTerminalInput, Data: "printf 'ahp-terminal-ok\\n'; exit 7\n"}}
+	input := types.StateAction{Value: &types.TerminalInputAction{Type: types.ActionTypeTerminalInput, Data: "echo ahp-terminal-ok; exit 7\r"}}
 	if err := second.Notify(t.Context(), "dispatchAction", types.DispatchActionParams{Channel: uri, ClientSeq: 1, Action: input}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,16 @@ func createTestTerminal(t *testing.T, client *ahp.Client, uri, owner string) {
 	}
 }
 
+// needPOSIXShell skips a test that runs POSIX commands in its terminal.
+func needPOSIXShell(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+}
+
 func TestAHPTerminalTrimsWithoutResettingClients(t *testing.T) {
+	needPOSIXShell(t)
 	s, _, _, endpoint := protocolTestServer(t)
 	s.Project.terminals = terminal.NewManager(t.TempDir())
 	client := protocolTestClient(t, endpoint, "terminal-owner")

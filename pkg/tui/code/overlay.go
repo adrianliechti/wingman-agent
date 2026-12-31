@@ -5,18 +5,18 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
 // Overlay is a full-screen view replacing the chat frame. HandleKey returns
 // true when the overlay should close.
 type Overlay interface {
-	HandleKey(ev inline.KeyEvent) bool
+	HandleKey(ev tui.KeyEvent) bool
 	Render(width, height int) []string
 }
 
@@ -39,97 +39,67 @@ type pager struct {
 	lines []string
 	hints string
 
-	offset int
+	scroll tui.Scroll
 }
 
-func (p *pager) contentRows(height int) int {
-	rows := max(height-3, 0)
-	return rows
-}
+func (p *pager) resize(height int) { p.scroll.Resize(height-3, len(p.lines)) }
 
-func (p *pager) clamp(height int) {
-	maxOffset := len(p.lines) - p.contentRows(height)
-	if p.offset > maxOffset {
-		p.offset = maxOffset
-	}
-	if p.offset < 0 {
-		p.offset = 0
-	}
-}
-
-func (p *pager) HandleKey(ev inline.KeyEvent, height int) bool {
-	switch ev.Key {
-	case inline.KeyEsc:
-		return true
-	case inline.KeyUp:
-		p.offset--
-	case inline.KeyDown:
-		p.offset++
-	case inline.KeyPgUp:
-		p.offset -= p.contentRows(height)
-	case inline.KeyPgDn:
-		p.offset += p.contentRows(height)
-	case inline.KeyHome:
-		p.offset = 0
-	case inline.KeyEnd:
-		p.offset = len(p.lines)
-	case inline.KeyCtrl:
-		if ev.Rune == 'c' {
-			return true
-		}
-	case inline.KeyRune:
+// pagingKey maps the movement keys of vi and less to the usual ones.
+func pagingKey(ev tui.KeyEvent) tui.KeyEvent {
+	if ev.Key == tui.KeyRune {
 		switch ev.Rune {
-		case 'q':
-			return true
 		case 'j':
-			p.offset++
+			return tui.KeyEvent{Key: tui.KeyDown}
 		case 'k':
-			p.offset--
+			return tui.KeyEvent{Key: tui.KeyUp}
 		case 'g':
-			p.offset = 0
+			return tui.KeyEvent{Key: tui.KeyHome}
 		case 'G':
-			p.offset = len(p.lines)
+			return tui.KeyEvent{Key: tui.KeyEnd}
 		}
 	}
+	return ev
+}
 
-	p.clamp(height)
+func (p *pager) HandleKey(ev tui.KeyEvent, height int) bool {
+	if ev.Key == tui.KeyEsc || ev.Key == tui.KeyCtrl && ev.Rune == 'c' || ev.Key == tui.KeyRune && ev.Rune == 'q' {
+		return true
+	}
+	p.resize(height)
+	p.scroll.HandleKey(pagingKey(ev))
 	return false
 }
 
-func (p *pager) HandleMouse(ev inline.MouseEvent, height int) {
-	if ev.Kind == inline.MouseWheel {
-		p.offset += ev.WheelDelta * 3
-		p.clamp(height)
-	}
+func (p *pager) HandleMouse(ev tui.MouseEvent, height int) {
+	p.resize(height)
+	p.scroll.HandleMouse(ev)
 }
 
 func (p *pager) Render(width, height int) []string {
 	t := theme.Default
-	p.clamp(height)
+	p.resize(height)
+	rows := p.scroll.Rows
 
 	percent := 100
-	rows := p.contentRows(height)
-	if len(p.lines) > rows {
-		percent = (p.offset + rows) * 100 / len(p.lines)
+	if !p.scroll.AtEnd() {
+		percent = (p.scroll.Offset + rows) * 100 / len(p.lines)
 	}
 
 	head := closeHeader(cellIndent+bold(p.title), width)
 	ruleWidth := max(width-2*len(cellIndent), 10)
 	pct := fmt.Sprintf(" %d%% ", percent)
-	rule := colored(t.Border, strings.Repeat("─", ruleWidth-ansi.Width(pct)-2)) + dim(pct) + colored(t.Border, "──")
+	rule := colored(t.Border, strings.Repeat("─", ruleWidth-termtext.Width(pct)-2)) + dim(pct) + colored(t.Border, "──")
 
 	lines := []string{head, cellIndent + rule}
-
-	end := min(p.offset+rows, len(p.lines))
 
 	// Lines were wrapped at open time; a narrower terminal since then must
 	// not leak over-wide lines into the renderer.
 	for row := range rows {
 		line := ""
-		if index := p.offset + row; index < end {
+		if index := p.scroll.Offset + row; index < len(p.lines) {
 			line = p.lines[index]
 		}
-		lines = append(lines, scrollbarLine(line, width, scrollMarker(row, rows, p.offset, len(p.lines))))
+		lines = append(lines, scrollbarLine(line, width, scrollMarker(row, p.scroll)))
 	}
 
 	lines = append(lines, cellIndent+p.hints)
@@ -156,11 +126,11 @@ func (o *infoOverlay) Render(width, height int) []string {
 	return o.pager.Render(width, height)
 }
 
-func (o *infoOverlay) HandleKey(ev inline.KeyEvent) bool {
+func (o *infoOverlay) HandleKey(ev tui.KeyEvent) bool {
 	return o.pager.HandleKey(ev, o.height)
 }
 
-func (o *infoOverlay) HandleMouse(ev inline.MouseEvent) {
+func (o *infoOverlay) HandleMouse(ev tui.MouseEvent) {
 	o.pager.HandleMouse(ev, o.height)
 }
 
@@ -197,7 +167,7 @@ func transcriptLines(messages []harness.Message, width int, isToolHidden func(st
 						lines = append(lines, cellUser(c.AsText(), width)...)
 					}
 				case harness.RoleAssistant:
-					lines = append(lines, cellAssistant(c.AsText(), width, theme.Default.Green)...)
+					lines = append(lines, cellAssistant(c.AsText(), width, theme.Default.Green, "")...)
 				}
 			}
 		}
@@ -244,7 +214,7 @@ func (o *taskOverlay) rebuild(width int, status task.Status) {
 	}
 	o.pager.lines = lines
 	if o.follow {
-		o.pager.offset = len(lines)
+		o.pager.scroll.Offset = len(lines)
 	}
 }
 
@@ -265,19 +235,19 @@ func (o *taskOverlay) Render(width, height int) []string {
 	return o.pager.Render(width, height)
 }
 
-func (o *taskOverlay) HandleKey(ev inline.KeyEvent) bool {
+func (o *taskOverlay) HandleKey(ev tui.KeyEvent) bool {
 	switch {
-	case ev.Key == inline.KeyEnd, ev.Key == inline.KeyRune && ev.Rune == 'G':
+	case ev.Key == tui.KeyEnd, ev.Key == tui.KeyRune && ev.Rune == 'G':
 		o.follow = true
-	case ev.Key == inline.KeyUp, ev.Key == inline.KeyPgUp, ev.Key == inline.KeyHome,
-		ev.Key == inline.KeyRune && (ev.Rune == 'k' || ev.Rune == 'g'):
+	case ev.Key == tui.KeyUp, ev.Key == tui.KeyPgUp, ev.Key == tui.KeyHome,
+		ev.Key == tui.KeyRune && (ev.Rune == 'k' || ev.Rune == 'g'):
 		o.follow = false
 	}
 	return o.pager.HandleKey(ev, o.height)
 }
 
-func (o *taskOverlay) HandleMouse(ev inline.MouseEvent) {
-	if ev.Kind == inline.MouseWheel && ev.WheelDelta < 0 {
+func (o *taskOverlay) HandleMouse(ev tui.MouseEvent) {
+	if ev.Kind == tui.MouseWheel && ev.WheelDelta < 0 {
 		o.follow = false
 	}
 	o.pager.HandleMouse(ev, o.height)

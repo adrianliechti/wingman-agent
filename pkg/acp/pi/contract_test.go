@@ -212,7 +212,8 @@ func runPiContractHelper() {
 	if os.Getenv("ACP_TCK_AGENT") == "1" {
 		sessionID = uuid.NewString()
 	}
-	if data, err := os.ReadFile(os.Getenv(mcpConfigEnv)); err == nil {
+	if i := slices.Index(os.Args, "--extension"); i >= 0 && i+1 < len(os.Args) {
+		data, _ := os.ReadFile(filepath.Join(filepath.Dir(os.Args[i+1]), "mcp.json"))
 		var config mcpBridgeConfig
 		if json.Unmarshal(data, &config) == nil {
 			_ = os.WriteFile(config.StatusPath, []byte(`{"ready":true}`), 0o600)
@@ -398,8 +399,8 @@ func TestLiveForkSessionWithInstalledPi(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	env := setEnvValue(os.Environ(), "PI_CODING_AGENT_DIR", agentDir)
-	agent := New(Options{Path: piPath, Env: env, SessionsDir: sessionsDir})
+	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
+	agent := New(Options{Path: piPath, Env: os.Environ(), SessionsDir: sessionsDir})
 	defer agent.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

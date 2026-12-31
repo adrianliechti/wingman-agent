@@ -1,6 +1,6 @@
 package code
 
-import "github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+import "github.com/adrianliechti/go-cli/tui"
 
 // Mouse reports are one-based; rendered hit areas use zero-based cells.
 type mouseRect struct {
@@ -21,15 +21,15 @@ type mouseLayout struct {
 
 type mouseAction struct {
 	bounds mouseRect
-	key    inline.KeyEvent
+	key    tui.KeyEvent
 }
 
-func (a *App) handleMouseControls(ev inline.MouseEvent) bool {
+func (a *App) handleMouseControls(ev tui.MouseEvent) bool {
 	x, y := ev.X-1, ev.Y-1
 	p := &a.diffPanel
 	if p.resizing {
 		switch ev.Kind {
-		case inline.MouseDrag, inline.MouseRelease:
+		case tui.MouseDrag, tui.MouseRelease:
 			w, _ := a.term.Size()
 			if a.diffPanelWidth(w) > 0 {
 				width := min(max(diffPanelMinWidth, p.resizeWidth+p.resizeX-x), w-diffPanelChatMinWidth-2)
@@ -38,7 +38,7 @@ func (a *App) handleMouseControls(ev inline.MouseEvent) bool {
 					a.rebuildChat()
 				}
 			}
-			if ev.Kind == inline.MouseRelease {
+			if ev.Kind == tui.MouseRelease {
 				p.resizing = false
 			}
 		}
@@ -49,13 +49,13 @@ func (a *App) handleMouseControls(ev inline.MouseEvent) bool {
 		w, h := a.term.Size()
 		panelWidth := a.diffPanelWidth(w)
 		if panelWidth > 0 && y >= 0 && y < h {
-			if ev.Kind == inline.MousePress && y == 0 && x >= w-closeButtonWidth && x < w {
+			if ev.Kind == tui.MousePress && y == 0 && x >= w-closeButtonWidth && x < w {
 				a.clearSelection()
 				a.toggleDiffPanel()
 				return true
 			}
 			chatWidth := w - panelWidth - 2
-			if ev.Kind == inline.MousePress && x >= chatWidth && x < chatWidth+2 {
+			if ev.Kind == tui.MousePress && x >= chatWidth && x < chatWidth+2 {
 				a.clearSelection()
 				p.resizing, p.resizeX, p.resizeWidth = true, x, panelWidth
 				a.invalidate()
@@ -66,11 +66,18 @@ func (a *App) handleMouseControls(ev inline.MouseEvent) bool {
 
 	if popup := a.popup; popup != nil && popup == a.mouse.popup && a.mouse.popupBounds.contains(x, y) {
 		switch ev.Kind {
-		case inline.MouseWheel:
-			popup.index = min(max(popup.index+ev.WheelDelta*3, 0), max(len(popup.filtered)-1, 0))
-		case inline.MousePress:
+		case tui.MouseWheel:
+			popup.list.HandleMouse(ev)
+		case tui.MousePress:
 			if y-a.mouse.popupStart == popup.closeRow && x >= a.mouse.popupBounds.width-closeButtonWidth {
 				a.closePopup()
+				a.invalidate()
+				return true
+			}
+			if popup.kind == popupPalette && y-a.mouse.popupStart == popup.closeRow {
+				for range popup.levelsAbove(x) {
+					a.closePopup()
+				}
 				a.invalidate()
 				return true
 			}
@@ -79,12 +86,12 @@ func (a *App) handleMouseControls(ev inline.MouseEvent) bool {
 				return true
 			}
 			if index, ok := popup.mouseRows[y-a.mouse.popupStart]; ok {
-				popup.index = index
+				popup.list.Move(index - popup.list.Row())
 				if item, ok := popup.Current(); ok && !item.Disabled {
 					if popup.multi {
-						popup.SetSelected(item.ID, !popup.selected[item.ID])
+						popup.toggleCurrent()
 					} else {
-						a.handlePopupKey(inline.KeyEvent{Key: inline.KeyEnter})
+						a.handlePopupKey(tui.KeyEvent{Key: tui.KeyEnter})
 					}
 				}
 			}
@@ -92,16 +99,16 @@ func (a *App) handleMouseControls(ev inline.MouseEvent) bool {
 		a.invalidate()
 		return true
 	}
-	if a.popup != nil && (a.popup.kind == popupList || a.popup.kind == popupPalette) {
+	if a.popup != nil && a.popup.standalone() {
 		// Standalone pickers capture mouse input just as they capture keys.
 		return true
 	}
-	if ev.Kind == inline.MousePress && a.popup == nil {
+	if ev.Kind == tui.MousePress && a.popup == nil {
 		for _, action := range a.mouse.footer {
 			if action.bounds.contains(x, y) {
 				a.clearSelection()
 				// File attachment is available between turns, just like @.
-				if action.key.Key != inline.KeyRune || action.key.Rune != '@' || !a.isStreaming() {
+				if action.key.Key != tui.KeyRune || action.key.Rune != '@' || !a.isStreaming() {
 					a.handleKey(action.key)
 				}
 				a.invalidate()
@@ -109,9 +116,9 @@ func (a *App) handleMouseControls(ev inline.MouseEvent) bool {
 			}
 		}
 	}
-	if ev.Kind == inline.MousePress && a.mouse.model.contains(x, y) {
+	if ev.Kind == tui.MousePress && a.mouse.model.contains(x, y) {
 		a.clearSelection()
-		a.showModelPicker()
+		a.showModelPicker(pickerPath{})
 		a.invalidate()
 		return true
 	}

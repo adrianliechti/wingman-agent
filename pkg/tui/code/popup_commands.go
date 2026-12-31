@@ -1,11 +1,12 @@
 package code
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -14,7 +15,7 @@ func (p *Popup) commandList() bool {
 }
 
 func commandLine(text string) string {
-	return strings.Join(strings.Fields(markdown.Sanitize(text)), " ")
+	return strings.Join(strings.Fields(termtext.Sanitize(text)), " ")
 }
 
 // Prefer a command name over an incidental match in its description. Ranking
@@ -54,33 +55,26 @@ func (p *Popup) renderCommands(width int) []string {
 		heading := "  " + dim(commandLine(p.title))
 		if p.kind == popupPalette {
 			query := dim("type to search")
-			if p.query != "" {
-				query = colored(t.Foreground, commandLine(p.query))
+			if p.list.Query != "" {
+				query = colored(t.Foreground, commandLine(p.list.Query))
 			}
-			heading += "  " + query
+			heading = "  " + breadcrumb(p.title) + "   " + query
 		}
 		p.closeRow = len(lines)
 		lines = append(lines, closeHeader(" "+cellIndent+heading, width))
+		if p.kind == popupPalette && p.maxRows >= popupMaxRows {
+			lines = append(lines, "")
+		}
 	}
 
-	visible := p.maxRows
-	if visible <= 0 {
-		visible = popupMaxRows
-	}
-	visible = max(1, min(visible, len(p.items)))
-	if p.index < p.offset {
-		p.offset = p.index
-	}
-	if p.index >= p.offset+visible {
-		p.offset = p.index - visible + 1
-	}
-	p.offset = min(max(p.offset, 0), max(len(p.filtered)-visible, 0))
+	visible := max(1, min(p.maxRows, len(p.list.Items)))
 
 	// Measure the complete catalog, not the current matches or scroll window.
-	labelWidth, shortcutWidth := 0, 0
-	for _, item := range p.items {
-		labelWidth = max(labelWidth, ansi.Width(commandLine(item.Label)))
-		shortcutWidth = max(shortcutWidth, ansi.Width(commandLine(item.Shortcut)))
+	labelWidth, valueWidth, shortcutWidth := 0, 0, 0
+	for _, item := range p.list.Items {
+		labelWidth = max(labelWidth, termtext.Width(commandLine(item.Label)))
+		valueWidth = max(valueWidth, termtext.Width(commandLine(item.Value)))
+		shortcutWidth = max(shortcutWidth, termtext.Width(commandLine(item.Shortcut)))
 	}
 	if inner < 70 {
 		shortcutWidth = 0
@@ -89,46 +83,54 @@ func (p *Popup) renderCommands(width int) []string {
 	if shortcutWidth > 0 {
 		shortcutSpace = min(shortcutWidth, 14) + 2
 	}
+	valueSpace := 0
+	if valueWidth > 0 {
+		valueSpace = min(valueWidth, 30, inner/2) + 2
+	}
 	labelWidth = min(labelWidth, min(30, inner/3))
-	detailWidth := inner - 4 - labelWidth - 2 - shortcutSpace
+	detailWidth := inner - 4 - labelWidth - valueSpace - 2 - shortcutSpace
 	if inner < 60 || detailWidth < 16 {
 		detailWidth = 0
-		labelWidth = max(inner-4-shortcutSpace, 0)
+		if valueSpace == 0 {
+			labelWidth = max(inner-4-shortcutSpace, 0)
+		}
 	}
 
-	for row := range visible {
-		i := p.offset + row
-		if i >= len(p.filtered) {
-			if row == 0 {
-				lines = append(lines, popupRow(cellIndent+dim("    No matching commands"), width, false, " "))
-			} else {
-				lines = append(lines, popupRow("", width, false, " "))
-			}
-			continue
-		}
-		item := p.items[p.filtered[i]]
+	for row, index := range p.list.Visible(visible) {
+		item := p.list.Items[index]
+		current := index == p.list.Current()
 		color := t.Foreground
 		if item.Disabled {
 			color = t.BrBlack
 		}
 		line := "  "
-		if i == p.index {
+		if current {
 			line = fg(t.Cyan) + "› "
 		}
 		check := "  "
 		if item.Checked {
 			check = colored(t.Cyan, "✓ ")
 		}
-		line += fg(t.BrBlack) + check + fg(color) + ansi.Pad(ansi.Truncate(commandLine(item.Label), labelWidth, "…"), labelWidth)
+		line += fg(t.BrBlack) + check + fg(color) + termtext.Pad(termtext.Truncate(commandLine(item.Label), labelWidth, "…"), labelWidth)
+		if valueSpace > 0 {
+			line += "  " + fg(t.Cyan) + termtext.Pad(termtext.Truncate(commandLine(item.Value), valueSpace-2, "…"), valueSpace-2)
+		}
 		if detailWidth > 0 {
-			line += "  " + fg(t.BrBlack) + ansi.Pad(ansi.Truncate(commandLine(item.Detail), detailWidth, "…"), detailWidth)
+			line += "  " + fg(t.BrBlack) + termtext.Pad(termtext.Truncate(commandLine(item.Detail), detailWidth, "…"), detailWidth)
 		}
 		if shortcutSpace > 0 {
-			shortcut := ansi.Truncate(commandLine(item.Shortcut), shortcutSpace-2, "…")
-			line += "  " + fg(t.BrBlack) + strings.Repeat(" ", max(shortcutSpace-2-ansi.Width(shortcut), 0)) + shortcut
+			shortcut := termtext.Truncate(commandLine(item.Shortcut), shortcutSpace-2, "…")
+			line += "  " + fg(t.BrBlack) + strings.Repeat(" ", max(shortcutSpace-2-termtext.Width(shortcut), 0)) + shortcut
 		}
-		p.mouseRows[len(lines)] = i
-		lines = append(lines, popupRow(cellIndent+line, width, i == p.index, scrollMarker(row, visible, p.offset, len(p.filtered))))
+		p.mouseRows[len(lines)] = p.list.Scroll.Offset + row
+		lines = append(lines, popupRow(cellIndent+line, width, current, scrollMarker(row, p.list.Scroll)))
+	}
+	for row := p.list.Len(); row < visible; row++ {
+		text := ""
+		if row == 0 {
+			text = cellIndent + dim("    No matching commands")
+		}
+		lines = append(lines, popupRow(text, width, false, " "))
 	}
 
 	metadata := ""
@@ -142,17 +144,23 @@ func (p *Popup) renderCommands(width int) []string {
 		}
 	}
 	position := "0 matches"
-	if len(p.filtered) > 0 {
-		position = fmt.Sprintf("%d/%d", p.index+1, len(p.filtered))
+	if p.list.Len() > 0 {
+		position = fmt.Sprintf("%d/%d", p.list.Row()+1, p.list.Len())
+	}
+	if p.kind == popupPalette {
+		if len(p.list.Items) <= visible {
+			position = ""
+		}
+		return append(lines, borderLine(commandLine(metadata), position, width))
 	}
 	footerWidth := width - len(cellIndent) - 2
 	if p.title == "" {
 		footerWidth -= closeButtonWidth
 	}
-	leftWidth := max(footerWidth-ansi.Width(position)-2, 0)
+	leftWidth := max(footerWidth-termtext.Width(position)-2, 0)
 	left := ""
 	if leftWidth > 0 {
-		left = ansi.Pad(ansi.Truncate("    "+commandLine(metadata), leftWidth, "…"), leftWidth) + "  "
+		left = termtext.Pad(termtext.Truncate("    "+commandLine(metadata), leftWidth, "…"), leftWidth) + "  "
 	}
 	if p.title == "" {
 		p.closeRow = len(lines)
@@ -161,4 +169,72 @@ func (p *Popup) renderCommands(width int) []string {
 		appendLine(dim(left + position))
 	}
 	return lines
+}
+
+const breadcrumbSeparator = " › "
+
+// breadcrumb sets the current level of a title apart from those above it.
+func breadcrumb(title string) string {
+	above, current := "", commandLine(title)
+	if i := strings.LastIndex(current, breadcrumbSeparator); i >= 0 {
+		i += len(breadcrumbSeparator)
+		above, current = dim(current[:i]), current[i:]
+	}
+	return above + bold(current)
+}
+
+// levelsAbove returns how many levels a click on the breadcrumb goes back.
+func (p *Popup) levelsAbove(x int) int {
+	levels := strings.Split(commandLine(p.title), breadcrumbSeparator)
+	end := len(" "+cellIndent) + 2
+	for i, level := range levels {
+		if x < end {
+			break
+		}
+		end += termtext.Width(level)
+		if x < end {
+			return len(levels) - 1 - i
+		}
+		end += termtext.Width(breadcrumbSeparator)
+	}
+	return 0
+}
+
+// borderLine ends a picker like the composer, with what is worth knowing
+// about the current item on the right.
+func borderLine(detail, position string, width int) string {
+	if detail != "" && position != "" {
+		position = " · " + position
+	}
+	text := termtext.Truncate(detail, max(width-4-termtext.Width(position), 0), "…") + position
+	if text != "" {
+		text = " " + text
+	}
+	text = termtext.Truncate(text, width, "")
+	return colored(theme.Default.Border, strings.Repeat("─", max(width-termtext.Width(text), 0))) + dim(text)
+}
+
+// hintLine shows the keys of a picker, or the message of the moment.
+func (a *App) hintLine(p *Popup, width int) string {
+	if a.toast != nil {
+		return termtext.Truncate(colored(a.toast.color, a.toast.message), width, "…")
+	}
+	hints := []string{"↑↓", "select"}
+	if p.onStep != nil {
+		hints = append(hints, "←→", "change")
+	}
+	hints = append(hints, "enter", cmp.Or(p.action, "open"), "esc")
+	if p.onCancel != nil {
+		hints = append(hints, "back")
+	} else {
+		hints = append(hints, "close")
+	}
+	var line strings.Builder
+	for i := 0; i < len(hints); i += 2 {
+		if i > 0 {
+			line.WriteString("  ")
+		}
+		line.WriteString(dim(hints[i]) + " " + colored(theme.Default.Foreground, hints[i+1]))
+	}
+	return termtext.Truncate(line.String(), width, "…")
 }

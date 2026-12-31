@@ -7,9 +7,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 var diffPanelFixture = []changes.FileDiff{
@@ -45,9 +45,8 @@ var diffPanelFixture = []changes.FileDiff{
 func newDiffPanelTestApp(t *testing.T, width, height int) (*App, *strings.Builder) {
 	t.Helper()
 	var out strings.Builder
-	term := inline.NewTerminal(inline.WithIO(strings.NewReader(""), &out, func() (int, int) { return width, height }))
+	term := tui.NewVirtualTerminal(strings.NewReader(""), &out, width, height)
 	term.Resized(width, height)
-	term.EnterAlt()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -71,12 +70,12 @@ func TestDiffPanelLinesShowStatsAndFileLineNumbers(t *testing.T) {
 	header, lines, sections := renderDiffPanelLines(diffPanelFixture, nil, width)
 	plain := make([]string, len(lines))
 	for i, line := range lines {
-		plain[i] = ansi.Strip(line)
-		if got := ansi.Width(line); got > width {
+		plain[i] = termtext.Strip(line)
+		if got := termtext.Width(line); got > width {
 			t.Fatalf("line %d width = %d, want <= %d: %q", i, got, width, plain[i])
 		}
 	}
-	text := ansi.Strip(header) + "\n" + strings.Join(plain, "\n")
+	text := termtext.Strip(header) + "\n" + strings.Join(plain, "\n")
 	if len(sections) != 2 || sections[0].path != "pkg/agent/client.go" || plain[sections[0].nameRow] != "pkg/agent/client.go" {
 		t.Fatalf("sections = %+v", sections)
 	}
@@ -132,7 +131,7 @@ func TestRenderSplitsWideTerminalForDiffPanel(t *testing.T) {
 	if !a.diffPanelShowing {
 		t.Fatal("render did not mark the panel as showing")
 	}
-	text := ansi.Strip(out.String())
+	text := termtext.Strip(out.String())
 	if !strings.Contains(text, "2 files changed") || strings.Contains(text, "hide diff") {
 		t.Fatalf("frame lacks the panel or restored the removed footer hint:\n%s", text)
 	}
@@ -161,7 +160,7 @@ func TestDiffPanelStaysOffNarrowTerminals(t *testing.T) {
 		t.Fatal("narrow terminal toggled the panel instead of falling back to the overlay")
 	}
 	a.render()
-	if strings.Contains(ansi.Strip(out.String()), "files changed") {
+	if strings.Contains(termtext.Strip(out.String()), "files changed") {
 		t.Fatal("narrow frame rendered the diff panel")
 	}
 }
@@ -173,7 +172,7 @@ func TestDiffPanelWheelScrollsPanelOnly(t *testing.T) {
 	finishDiffPanel(t, a)
 	a.render()
 
-	a.handleMouse(inline.MouseEvent{Kind: inline.MouseWheel, WheelDelta: 1, X: 179, Y: 5})
+	a.handleMouse(tui.MouseEvent{Kind: tui.MouseWheel, WheelDelta: 1, X: 179, Y: 5})
 	if a.diffPanel.offset != 3 {
 		t.Fatalf("panel offset = %d, want 3", a.diffPanel.offset)
 	}
@@ -187,10 +186,10 @@ func TestDiffPanelPinsSummaryAndCurrentFile(t *testing.T) {
 	p.header, p.lines, p.sections = renderDiffPanelLines(p.diffs, nil, 69)
 
 	top := p.render(70, 8)
-	if len(top) != 8 || !strings.Contains(ansi.Strip(top[0]), "2 files changed") {
-		t.Fatalf("top frame = %q", ansi.Strip(strings.Join(top, "\n")))
+	if len(top) != 8 || !strings.Contains(termtext.Strip(top[0]), "2 files changed") {
+		t.Fatalf("top frame = %q", termtext.Strip(strings.Join(top, "\n")))
 	}
-	if strings.Contains(ansi.Strip(top[1]), "pkg/agent/client.go") && ansi.Strip(top[2]) == strings.Repeat("─", 70) {
+	if strings.Contains(termtext.Strip(top[1]), "pkg/agent/client.go") && termtext.Strip(top[2]) == strings.Repeat("─", 70) {
 		t.Fatal("file name pinned before its own row scrolled away")
 	}
 
@@ -199,23 +198,23 @@ func TestDiffPanelPinsSummaryAndCurrentFile(t *testing.T) {
 	if len(scrolled) != 8 {
 		t.Fatalf("scrolled frame rows = %d", len(scrolled))
 	}
-	if !strings.Contains(ansi.Strip(scrolled[0]), "2 files changed") {
-		t.Fatalf("summary not pinned: %q", ansi.Strip(scrolled[0]))
+	if !strings.Contains(termtext.Strip(scrolled[0]), "2 files changed") {
+		t.Fatalf("summary not pinned: %q", termtext.Strip(scrolled[0]))
 	}
-	if got := strings.TrimSpace(ansi.CutPlain(scrolled[1], 0, 69)); got != "pkg/agent/client.go" {
+	if got := strings.TrimSpace(termtext.Strip(termtext.Slice(scrolled[1], 0, 69))); got != "pkg/agent/client.go" {
 		t.Fatalf("pinned file = %q", got)
 	}
-	if !strings.Contains(ansi.Strip(scrolled[3]), " 135 +") {
-		t.Fatalf("content under pinned header = %q", ansi.Strip(scrolled[3]))
+	if !strings.Contains(termtext.Strip(scrolled[3]), " 135 +") {
+		t.Fatalf("content under pinned header = %q", termtext.Strip(scrolled[3]))
 	}
 	for i, line := range scrolled {
-		if got := ansi.Width(line); got != 70 {
+		if got := termtext.Width(line); got != 70 {
 			t.Fatalf("row %d width = %d", i, got)
 		}
 	}
 
 	p.offset = p.sections[1].nameRow + 1
-	if got := strings.TrimSpace(ansi.CutPlain(p.render(70, 4)[1], 0, 69)); got != "notes.txt" {
+	if got := strings.TrimSpace(termtext.Strip(termtext.Slice(p.render(70, 4)[1], 0, 69))); got != "notes.txt" {
 		t.Fatalf("pinned file after second section = %q", got)
 	}
 }
@@ -229,16 +228,16 @@ func TestDiffPanelFormatsWithoutBlockingInput(t *testing.T) {
 			t.Fatal("render formatted the diff on the input loop")
 		}
 		for _, r := range "hello" {
-			a.handleEvent(inline.KeyEvent{Key: inline.KeyRune, Rune: r})
+			a.handleEvent(tui.KeyEvent{Key: tui.KeyRune, Rune: r})
 		}
 		a.render()
-		if a.editor.Text() != "hello" || !strings.Contains(ansi.Strip(out.String()), "hello") {
+		if a.editor.Text() != "hello" || !strings.Contains(termtext.Strip(out.String()), "hello") {
 			t.Fatal("chat input was not rendered while the diff was formatting")
 		}
 		synctest.Wait()
 		finishDiffPanel(t, a)
 		a.render()
-		if a.diffPanel.formatting || !strings.Contains(ansi.Strip(out.String()), "1 file changed") {
+		if a.diffPanel.formatting || !strings.Contains(termtext.Strip(out.String()), "1 file changed") {
 			t.Fatal("completed diff was not rendered")
 		}
 	})
@@ -261,7 +260,7 @@ func TestDiffPanelDiscardsOutdatedFormatting(t *testing.T) {
 		synctest.Wait()
 		finishDiffPanel(t, a)
 		a.render()
-		if a.diffPanel.linesWidth != a.diffPanelWidth(160) || !strings.Contains(ansi.Strip(out.String()), "latest.txt") {
+		if a.diffPanel.linesWidth != a.diffPanelWidth(160) || !strings.Contains(termtext.Strip(out.String()), "latest.txt") {
 			t.Fatal("latest diff did not render at the resized width")
 		}
 	})
@@ -273,7 +272,7 @@ func TestDiffPanelCapsVeryLongLines(t *testing.T) {
 	if len(lines) > 20 {
 		t.Fatalf("a 20000 char line produced %d rows", len(lines))
 	}
-	if !strings.Contains(ansi.Strip(strings.Join(lines, "\n")), "19000 more chars") {
-		t.Fatalf("missing truncation marker:\n%s", ansi.Strip(strings.Join(lines, "\n")))
+	if !strings.Contains(termtext.Strip(strings.Join(lines, "\n")), "19000 more chars") {
+		t.Fatalf("missing truncation marker:\n%s", termtext.Strip(strings.Join(lines, "\n")))
 	}
 }

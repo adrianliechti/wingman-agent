@@ -417,6 +417,7 @@ func TestReviewExtraPolicyComesOnlyFromUserSettings(t *testing.T) {
 
 // A denied risky command reaches the reviewer with its sandbox policy and never runs.
 func TestSandboxedExecSendsExecutionPolicyToReviewerAndHonoursDenial(t *testing.T) {
+	needSandbox(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX script")
 	}

@@ -48,6 +48,7 @@ type Config struct {
 	// Folder is where to work, as that computer names it. Without one, only
 	// sessions that exist can be opened, whatever folder they are in.
 	Folder string
+	TUI    bool // ask the host for the terminal's skills
 }
 
 // Agent implements code.Agent for an agent of another computer.
@@ -124,6 +125,15 @@ func New(ctx context.Context, config Config) (*Agent, error) {
 
 func (a *Agent) Name() string               { return a.config.Provider + "@" + a.config.Computer }
 func (a *Agent) Workspace() *code.Workspace { return &a.workspace }
+
+// The host resolves skills for both completions and messages. Other clients
+// in the same chat can have a different set of skills.
+func (a *Agent) promptMeta() map[string]json.RawMessage {
+	if a.config.TUI {
+		return map[string]json.RawMessage{"wingman.tui": json.RawMessage("true")}
+	}
+	return nil
+}
 
 // Location is where the agent works.
 func (a *Agent) Location() (computer, folder string) {
@@ -788,7 +798,7 @@ func (a *Agent) refreshCommands(s *session) {
 	}
 	a.work.Go(func() {
 		var result types.CompletionsResult
-		err := a.request(a.ctx, "completions", types.CompletionsParams{Channel: chat, Kind: types.CompletionItemKindUserMessage, Text: "/", Offset: 1}, &result)
+		err := a.request(a.ctx, "completions", types.CompletionsParams{Channel: chat, Kind: types.CompletionItemKindUserMessage, Text: "/", Offset: 1, Meta: a.promptMeta()}, &result)
 		var commands []code.Command
 		for _, item := range result.Items {
 			attachment, ok := item.Attachment.Value.(*types.SimpleMessageAttachment)

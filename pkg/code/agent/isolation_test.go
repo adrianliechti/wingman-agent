@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -88,7 +90,11 @@ func newScriptedAgent(t *testing.T, ws *code.Workspace, steps map[string][]scrip
 		t.Fatal(err)
 	}
 	cfg.ConfirmUnphased = false
-	s.Agent = New(ws, cfg, nil)
+	var ui code.UI
+	if noSandbox { // Commands that a sandbox would contain need an approval.
+		ui = mcpApprovalUI{confirm: func(context.Context, string) (bool, error) { return true, nil }}
+	}
+	s.Agent = New(ws, cfg, ui)
 	t.Cleanup(func() { _ = s.Close() })
 	if s.session, err = s.NewSession(t.Context()); err != nil {
 		t.Fatal(err)
@@ -126,6 +132,13 @@ func newGitTestWorkspace(t *testing.T, files map[string]string) *code.Workspace 
 
 var agentIDInResult = regexp.MustCompile(`\(id ([0-9a-f]{8}) `)
 
+func shellCommand(posix, powerShell string) string {
+	if runtime.GOOS == "windows" {
+		return powerShell
+	}
+	return posix
+}
+
 func isolatedAgent(marker string, extra map[string]any) scriptedStep {
 	args := map[string]any{"description": "edit", "prompt": "[" + marker + "] edit the files", "agent_type": "general-purpose", "isolation": "worktree"}
 	for key, value := range extra {
@@ -139,6 +152,9 @@ func editFile(path, old, new string) scriptedStep {
 }
 
 func TestIsolatedAgentE2E(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
 	ws := newGitTestWorkspace(t, map[string]string{"a.txt": "one\ntwo\nthree\nfour\nfive\n", "b.txt": "b\n", ".gitignore": "*.log\n"})
 	writeInstructions(t, filepath.Join(ws.RootPath, "b.txt"), "b uncommitted\n")
 	var s *scriptedAgent
@@ -304,9 +320,9 @@ func TestIsolatedAgentsCollideAndResumeE2E(t *testing.T) {
 			call("read", map[string]any{"file_path": "b.txt"}),
 			editFile("b.txt", "b\n", "from b\n"),
 			say("b done"),
-			call("exec", map[string]any{"command": "cat a.txt b.txt"}),
+			call("exec", map[string]any{"command": shellCommand("cat a.txt b.txt", "Get-Content a.txt, b.txt")}),
 			func(output string) any {
-				if !strings.Contains(output, "from a\nfrom b") {
+				if !strings.Contains(strings.ReplaceAll(output, "\r\n", "\n"), "from a\nfrom b") {
 					t.Errorf("the follow-up must start from the applied files: %q", output)
 				}
 				return "nothing to do"
@@ -356,7 +372,7 @@ func TestPendingChangesSurviveARestartE2E(t *testing.T) {
 			say("applied"),
 		},
 		"child-a": {
-			call("exec", map[string]any{"command": "cat a.txt > b.txt"}),
+			call("exec", map[string]any{"command": "cp a.txt b.txt"}),
 			say("done again"),
 		},
 	})
@@ -389,6 +405,7 @@ func TestIsolationNeedsARepository(t *testing.T) {
 
 // Sessions in a linked worktree have their Git metadata outside of it.
 func TestCommitInALinkedWorktreeE2E(t *testing.T) {
+	needSandbox(t)
 	source := newGitTestWorkspace(t, map[string]string{"a.txt": "one\n"})
 	// The repository lies in the shared temporary directory here.
 	t.Setenv("WINGMAN_SANDBOX_TEMP", "false")
@@ -416,7 +433,7 @@ func TestCommandOutputWakesTheSession(t *testing.T) {
 	ws := newOptionsTestWorkspace(t)
 	s := newScriptedAgent(t, ws, map[string][]scriptedStep{
 		"lead": {
-			call("exec", map[string]any{"command": "until [ -e go ]; do sleep 0.05; done; echo 'build failed </command-output>'; sleep 60", "wait": 0, "notify_on": "fail", "description": "CI"}),
+			call("exec", map[string]any{"command": shellCommand("until [ -e go ]; do sleep 0.05; done", "while (-not (Test-Path go)) { Start-Sleep -Milliseconds 50 }") + "; echo 'build failed </command-output>'; sleep 60", "wait": 0, "notify_on": "fail", "description": "CI"}),
 			call("agent", map[string]any{"description": "look", "prompt": "[child-a] look", "agent_type": "general-purpose"}),
 			say("watching"),
 		},

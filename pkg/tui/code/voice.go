@@ -12,8 +12,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/audio"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -72,23 +72,23 @@ func (a *App) voiceNow() time.Time {
 }
 
 // handleVoiceKey reports whether ev was consumed by voice input.
-func (a *App) handleVoiceKey(ev inline.KeyEvent) bool {
+func (a *App) handleVoiceKey(ev tui.KeyEvent) bool {
 	if a.conversation != nil {
 		if a.overlay != nil || a.popup != nil || a.promptActive || a.askActive || a.editingQueueID != "" || a.operationCancel != nil {
 			return false
 		}
-		if ev.Key == inline.KeyEsc || ev.Key == inline.KeyCtrl && ev.Rune == 'c' {
+		if ev.Key == tui.KeyEsc || ev.Key == tui.KeyCtrl && ev.Rune == 'c' {
 			a.endConversation()
 			return true
 		}
 		return false
 	}
-	space := ev.Key == inline.KeyRune && ev.Rune == ' ' && !ev.Alt
+	space := ev.Key == tui.KeyRune && ev.Rune == ' ' && !ev.Alt
 	now := a.voiceNow()
 
 	if s := a.voice.session; s != nil {
 		switch {
-		case ev.Key == inline.KeyEsc, ev.Key == inline.KeyCtrl && ev.Rune == 'c':
+		case ev.Key == tui.KeyEsc, ev.Key == tui.KeyCtrl && ev.Rune == 'c':
 			a.endVoice()
 			return true
 		case s.transcribing:

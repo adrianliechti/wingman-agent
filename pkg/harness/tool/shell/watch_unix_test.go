@@ -129,7 +129,7 @@ func TestPollingTakesPrecedenceOverNotifications(t *testing.T) {
 // Output that matches all the time must not turn into a stream of model turns.
 func TestFloodIsBatchedAtGrowingIntervals(t *testing.T) {
 	tools, output, _ := watchedTools(t)
-	runTool(t, tools[0], map[string]any{"command": "while true; do echo tick; sleep 0.005; done", "wait": 0, "notify_on": "."})
+	runTool(t, tools[0], map[string]any{"command": `while true; do printf 'tick\ntick\ntick\ntick\ntick\ntick\ntick\ntick\n'; sleep 0.005; done`, "wait": 0, "notify_on": "."})
 	deadline := time.After(1500 * time.Millisecond)
 	var reports []ExecOutput
 	for done := false; !done; {

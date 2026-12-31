@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -18,7 +18,7 @@ func (a *App) showCopyPicker() {
 		a.showToast("No assistant response to copy", theme.Default.Yellow)
 		return
 	}
-	targets := append([]markdown.CopyTarget{{Label: "Whole response", Text: response}}, markdown.CopyTargets(response)...)
+	targets := append([]copyTarget{{Label: "Whole response", Text: response}}, copyTargets(response)...)
 	items := make([]PopupItem, len(targets))
 	byID := make(map[string]string, len(targets))
 	for i, target := range targets {
@@ -27,7 +27,7 @@ func (a *App) showCopyPicker() {
 		if line, _, ok := strings.Cut(preview, "\n"); ok {
 			preview = line
 		}
-		items[i] = PopupItem{ID: id, Label: target.Label, Detail: markdown.Sanitize(preview)}
+		items[i] = PopupItem{ID: id, Label: target.Label, Detail: termtext.Sanitize(preview)}
 		byID[id] = target.Text
 	}
 	a.popup = newPopup(popupList, "copy to clipboard", items, func(ids []string) {
@@ -119,7 +119,7 @@ func transcriptMarkdown(messages []harness.Message, isToolHidden func(string) bo
 				if isToolHidden != nil && isToolHidden(result.Name) {
 					continue
 				}
-				fmt.Fprintf(&body, "### Tool: %s\n\n", markdown.Sanitize(result.Name))
+				fmt.Fprintf(&body, "### Tool: %s\n\n", termtext.Sanitize(result.Name))
 				if result.Args != "" {
 					body.WriteString(exportFence(result.Args, "json"))
 				}
@@ -136,7 +136,7 @@ func transcriptMarkdown(messages []harness.Message, isToolHidden func(string) bo
 				if name == "" {
 					name = "image"
 				}
-				fmt.Fprintf(&body, "Attachment: %s\n\n", markdown.Sanitize(name))
+				fmt.Fprintf(&body, "Attachment: %s\n\n", termtext.Sanitize(name))
 			default:
 				if text := content.AsText(); strings.TrimSpace(text) != "" {
 					body.WriteString(text + "\n\n")

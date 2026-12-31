@@ -3,14 +3,16 @@ package terminal
 import (
 	"errors"
 	"testing"
+
+	"github.com/adrianliechti/go-cli/pty"
 )
 
 type retryResizeTerminal struct {
-	Terminal
+	program
 	calls int
 }
 
-func (p *retryResizeTerminal) Resize(int, int) error {
+func (p *retryResizeTerminal) Resize(pty.Winsize) error {
 	p.calls++
 	if p.calls == 1 {
 		return errors.New("temporary resize failure")

@@ -17,6 +17,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	"github.com/coder/websocket"
@@ -228,7 +229,7 @@ func TestAHPResourcesConfinedToWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := protocolTestClient(t, endpoint, "files")
-	uri := func(p string) string { return (&url.URL{Scheme: "file", Path: p}).String() }
+	uri := fileuri.FromPath
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	result, err := client.ResourceRead(ctx, types.ResourceReadParams{Uri: uri(filepath.Join(root, "hello.txt"))})

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -539,11 +540,19 @@ func lockCheckout(root string) (unlock func(), err error) {
 		return nil, ErrInUse
 	}
 	return func() {
-		if _, err := os.Stat(root); os.IsNotExist(err) {
+		_, err := os.Stat(root)
+		drop := os.IsNotExist(err)
+		// Windows does not delete open files. So it needs no lock to keep the
+		// file of another process that opens it in between.
+		late := runtime.GOOS == "windows"
+		if drop && !late {
 			dropLock(root)
 		}
 		release()
 		file.Close()
+		if drop && late {
+			dropLock(root)
+		}
 	}, nil
 }
 

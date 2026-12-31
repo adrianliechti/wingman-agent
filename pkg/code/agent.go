@@ -158,11 +158,24 @@ type Compactor interface {
 }
 
 // HostToolAgent runs tools for a session that its host executes, such as those
-// of a connected client. The agent asks for them when a turn starts; they
-// replace its own tools of the same name.
+// of a connected client. The agent asks for them when a turn starts. The
+// built-in agent replaces its own tools of the same name. An external agent
+// receives a separate MCP server.
 type HostToolAgent interface {
 	SetHostTools(sessionID string, tools func() []tool.Tool) error
 }
+
+// HostToolBridge needs advance notice that the host can share tools. Some
+// agents discover their MCP servers before the first chat is attached.
+type HostToolBridge interface {
+	HostToolAgent
+	EnableHostTools()
+	HostToolsEnabled(sessionID string) bool
+}
+
+// HostToolCallPrefix distinguishes calls made by a host tool bridge from
+// similarly named tools run by the external agent itself.
+const HostToolCallPrefix = "wingman-host-"
 
 // HostContextAgent refreshes chat-local host state at model request boundaries.
 type HostContextAgent interface {

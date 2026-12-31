@@ -91,6 +91,7 @@ func TestWindowsSandboxHomePolicy(t *testing.T) {
 }
 
 func TestWindowsSandboxDriveWorkspace(t *testing.T) {
+	needSandbox(t)
 	t.Setenv(workspaceSandboxActiveEnv, "")
 	root := filepath.VolumeName(t.TempDir()) + `\`
 	if err := CheckSandbox(root); err != nil {
@@ -106,6 +107,7 @@ func TestWindowsSandboxDriveWorkspace(t *testing.T) {
 }
 
 func TestWindowsSandboxDoesNotRunFromFallbackDirectory(t *testing.T) {
+	needSandbox(t)
 	t.Setenv(workspaceSandboxActiveEnv, "")
 	home := sandboxTestHome(t)
 	hidden := filepath.Join(home, ".ssh")
@@ -126,6 +128,7 @@ func TestWindowsSandboxDoesNotRunFromFallbackDirectory(t *testing.T) {
 }
 
 func TestWindowsSandboxLaunchesWithNetworkOff(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	cmd, err := buildCommandWithEnvironment(t.Context(), "exit 0", workspace, os.Environ(), &sandboxOptions{WorkspaceDir: workspace})
@@ -151,6 +154,7 @@ func TestWindowsSandboxUnsupportedFailsBeforeLaunch(t *testing.T) {
 }
 
 func TestWindowsSandboxNetworkPolicy(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
@@ -186,6 +190,7 @@ func TestWindowsSandboxNetworkPolicy(t *testing.T) {
 }
 
 func TestWindowsSandboxLaunchFailureDoesNotChangeSecurity(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	before := sandboxSecuritySnapshot(t, workspace)
@@ -203,6 +208,7 @@ func TestWindowsSandboxLaunchFailureDoesNotChangeSecurity(t *testing.T) {
 }
 
 func TestWindowsSandboxSecurityEditBoundaries(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	for _, location := range []string{"workspace", "protected", "outside"} {
 		t.Run(location, func(t *testing.T) {
@@ -240,6 +246,7 @@ func TestWindowsSandboxSecurityEditBoundaries(t *testing.T) {
 }
 
 func TestWindowsSandboxRejectsJunctionAndHardlinkEscapes(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	outside := t.TempDir()
@@ -290,6 +297,7 @@ func TestWindowsSandboxRejectsJunctionAndHardlinkEscapes(t *testing.T) {
 }
 
 func TestWindowsSandboxForcedHelperKillReapsChildren(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	before := sandboxSecuritySnapshot(t, workspace)
@@ -349,6 +357,7 @@ func TestWindowsSandboxForcedHelperKillReapsChildren(t *testing.T) {
 }
 
 func TestWindowsSandboxRejectsLowEveryoneWritableOutside(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	outside := t.TempDir()
@@ -411,6 +420,7 @@ func assertSandboxSecurityUnchanged(t *testing.T, before map[string]string) {
 }
 
 func TestWindowsSandboxPowerShellStartup(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	for _, name := range []string{"pwsh.exe", "powershell.exe"} {
 		t.Run(name, func(t *testing.T) {
@@ -442,6 +452,7 @@ func TestWindowsSandboxPowerShellStartup(t *testing.T) {
 }
 
 func TestWindowsSandboxPreservesUserStderrAndExitCode(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	warmWindowsSandbox(t, workspace)
@@ -474,6 +485,7 @@ func TestWindowsSandboxPreservesUserStderrAndExitCode(t *testing.T) {
 }
 
 func TestWindowsSandboxEnforcesPolicy(t *testing.T) {
+	needSandbox(t)
 	t.Setenv(workspaceSandboxActiveEnv, "")
 	home := sandboxTestHome(t)
 	workspace := canonicalPath(t.TempDir())
@@ -551,6 +563,7 @@ func TestWindowsSandboxEnforcesPolicy(t *testing.T) {
 }
 
 func TestWindowsSandboxDoesNotGrantOtherWorkspace(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	outside := t.TempDir()
@@ -568,6 +581,7 @@ func TestWindowsSandboxDoesNotGrantOtherWorkspace(t *testing.T) {
 }
 
 func TestWindowsSandboxCancellationKillsBackgroundChildren(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	before := sandboxSecuritySnapshot(t, workspace)
@@ -637,6 +651,7 @@ func warmWindowsSandbox(t *testing.T, workspace string) {
 }
 
 func TestWindowsSandboxReadsGitWorktree(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	git, err := exec.LookPath("git.exe")
 	if err != nil {
@@ -675,6 +690,7 @@ func TestWindowsSandboxReadsGitWorktree(t *testing.T) {
 }
 
 func TestWindowsSandboxKillsBackgroundChildren(t *testing.T) {
+	needSandbox(t)
 	t.Setenv(workspaceSandboxActiveEnv, "")
 	sandboxTestHome(t)
 	workspace := canonicalPath(t.TempDir())
@@ -697,6 +713,7 @@ func TestWindowsSandboxKillsBackgroundChildren(t *testing.T) {
 }
 
 func TestWindowsSandboxReusedEnvironmentDoesNotLeakHandles(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	run := func() {
@@ -724,9 +741,7 @@ func TestWindowsSandboxReusedEnvironmentDoesNotLeakHandles(t *testing.T) {
 }
 
 func TestWindowsSandboxCacheRetainsActiveEnvironment(t *testing.T) {
-	if err := checkNativeSandboxSupport(); err != nil {
-		t.Skip(err)
-	}
+	needSandbox(t)
 	workspace := t.TempDir()
 	policy := nativeFilesystemPolicy{ReadWrite: []string{workspace}}
 	handle, release, err := acquireNativeSandboxEnvironment(policy)
@@ -767,6 +782,7 @@ func sandboxHandleCount(t *testing.T) uint32 {
 
 // Cached volume reads go stale; launches must keep working regardless.
 func TestWindowsSandboxRecoversFromStaleVolumeReads(t *testing.T) {
+	needSandbox(t)
 	sandboxTestHome(t)
 	workspace := t.TempDir()
 	revoked := filepath.Join(t.TempDir(), "revoked")
@@ -793,5 +809,13 @@ func TestWindowsSandboxRecoversFromStaleVolumeReads(t *testing.T) {
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("sandboxed command after a stale volume cache: %v %s", err, out)
+	}
+}
+
+// needSandbox skips a test on a Windows build without the native sandbox.
+func needSandbox(t *testing.T) {
+	t.Helper()
+	if err := checkNativeSandboxSupport(); err != nil {
+		t.Skip(err)
 	}
 }

@@ -181,6 +181,7 @@ func TestSandboxWorkspaceRootBoundaries(t *testing.T) {
 }
 
 func TestSandboxHomeWorkspace(t *testing.T) {
+	needSandbox(t)
 	t.Setenv(workspaceSandboxActiveEnv, "")
 	home := canonicalPath(testenv.UserHome(t))
 	t.Setenv("WINGMAN_HOME", filepath.Join(home, ".wingman"))
@@ -244,6 +245,7 @@ func TestSandboxHomeWorkspace(t *testing.T) {
 }
 
 func TestExecSandboxConfinesWritesToWorkspace(t *testing.T) {
+	needSandbox(t)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		t.Skip("no sandbox backend on this platform")
 	}
@@ -320,6 +322,7 @@ func TestExecEscalationRunsOutsideSandboxAfterApproval(t *testing.T) {
 
 // A command the sandbox blocks is re-run outside it once that is approved.
 func TestExecRetriesSandboxDenialOutsideSandbox(t *testing.T) {
+	needSandbox(t)
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		t.Skip("no sandbox backend on this platform")
 	}

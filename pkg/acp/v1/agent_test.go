@@ -22,7 +22,7 @@ func TestV1ContractHelper(t *testing.T) {
 		return
 	}
 	(&acptest.V1Agent{
-		Copilot: true, Modes: os.Getenv("V1_MODES") != "", Login: os.Getenv("V1_LOGIN"), Dir: os.Getenv("V1_DIR"),
+		Copilot: os.Getenv("V1_NO_INFO") == "", Modes: os.Getenv("V1_MODES") != "", Login: os.Getenv("V1_LOGIN"), Dir: os.Getenv("V1_DIR"),
 	}).Serve()
 	os.Exit(0)
 }
@@ -163,6 +163,49 @@ func TestASessionKeepsItsModeAfterTheAgentExited(t *testing.T) {
 	}
 	if _, err := conn.Prompt(ctx, prompt(acptest.V1ModePrompt, session.SessionId), nil); err != nil {
 		t.Fatalf("the agent is not in the mode the user chose: %v", err)
+	}
+}
+
+func TestOpenCodeIsolatesSessionsWithMCP(t *testing.T) {
+	// The helper stores mode process-wide, just as OpenCode stores MCP servers.
+	script, _, env := acptest.CommandHelper(t, "TestV1ContractHelper", "V1_CONTRACT_HELPER")
+	a := New(Options{Name: "opencode", Path: script, Env: append(env, "V1_DIR="+t.TempDir(), "V1_NO_INFO=1", "V1_MODES=1")})
+	ctx, _, conn, _ := connect(t, a)
+	req := acp.NewSessionRequest{Cwd: t.TempDir(), McpServers: []acp.McpServer{
+		{Stdio: &acp.McpServerStdio{Name: "host", Command: script}},
+	}}
+	first, err := conn.NewSession(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.SetSessionConfigOption(ctx, acp.SetSessionConfigOptionRequest{ValueId: &acp.SetSessionConfigOptionValueId{
+		SessionId: first.SessionId, ConfigId: acp.ModeConfigID, Value: "plan",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := conn.NewSession(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ConfigOptions[0].Select.CurrentValue != "agent" {
+		t.Fatal("second chat inherited the first chat's process state")
+	}
+	if _, err := conn.Prompt(ctx, prompt(acptest.V1ExitPrompt, first.SessionId), nil); err == nil {
+		t.Fatal("the turn outlived its process")
+	}
+	if _, err := conn.Prompt(ctx, prompt(acptest.V1ModePrompt, first.SessionId), nil); err != nil {
+		t.Fatalf("reopening the first chat: %v", err)
+	}
+	if _, err := conn.CloseSession(ctx, acp.CloseSessionRequest{SessionId: first.SessionId}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Prompt(ctx, prompt(acptest.NormalPrompt, second.SessionId), nil); err != nil {
+		t.Fatal(err)
+	}
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+	if len(a.workers) != 1 {
+		t.Fatalf("got %d private processes, want just the second chat", len(a.workers))
 	}
 }
 

@@ -10,7 +10,7 @@ import (
 )
 
 func TestHostToolsJoinTheSessionNotItsSubagents(t *testing.T) {
-	a := New(newOptionsTestWorkspace(t), Config{}, nil)
+	a := New(newOptionsTestWorkspace(t), Config{Options: Options{DisableSandbox: noSandbox}}, nil)
 	defer a.Close()
 	id, err := a.NewSession(t.Context())
 	if err != nil {

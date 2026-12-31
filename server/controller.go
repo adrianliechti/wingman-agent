@@ -11,7 +11,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui"
+	"github.com/adrianliechti/wingman-agent/pkg/text"
 	"github.com/google/uuid"
 )
 
@@ -268,7 +268,7 @@ func (b *backendRuntime) setSessionPhase(sid, phase string) {
 }
 
 func (c *sessionController) compactedLocked(inputID string, result harness.CompactResult) {
-	notice := TranscriptEntry{ID: "notice:" + inputID, Type: "notice", Content: fmt.Sprintf("Context compacted · ~%s → ~%s tokens", tui.FormatTokens(result.TokensBefore), tui.FormatTokens(result.TokensAfter))}
+	notice := TranscriptEntry{ID: "notice:" + inputID, Type: "notice", Content: fmt.Sprintf("Context compacted · ~%s → ~%s tokens", text.FormatTokens(result.TokensBefore), text.FormatTokens(result.TokensAfter))}
 	if n := len(c.hostTurns); n > 0 && c.hostTurns[n-1].entries[0].InputID == inputID {
 		c.hostTurns[n-1].entries = append(c.hostTurns[n-1].entries, notice)
 	}

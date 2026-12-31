@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -40,6 +41,7 @@ type Agent struct {
 
 	startMu sync.Mutex
 	proc    *process
+	workers map[*process]struct{} // processes with a session's private MCP configuration
 
 	mu       sync.Mutex
 	sessions map[acp.SessionId]*session
@@ -84,12 +86,18 @@ func (a *Agent) SetClientConnection(conn acp.ClientConnection) { a.conn = conn }
 
 func (a *Agent) Close() error {
 	a.startMu.Lock()
-	p := a.proc
+	p, workers := a.proc, a.workers
 	a.proc = nil
+	a.workers = nil
 	a.startMu.Unlock()
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Go(worker.stop)
+	}
 	if p != nil {
 		p.stop()
 	}
+	wg.Wait()
 	return nil
 }
 
@@ -161,6 +169,24 @@ func (a *Agent) setup(p *process, id acp.SessionId, cwd string, directories []st
 // Copilot does: where the user makes the login in a terminal, the agent is
 // started again and the request runs once more.
 func (a *Agent) openSession(ctx context.Context, p *process, method string, params setupParams) (v1Session, *process, error) {
+	// OpenCode registers MCP servers by name for the whole process. Another
+	// chat in the same directory would replace the first chat's credentials.
+	// Keep listing and authentication on the shared process.
+	name := a.opts.Name
+	if info := p.init.Info; info != nil && info.Name != "" {
+		name = info.Name
+	}
+	if len(params.McpServers) > 0 && strings.EqualFold(name, "opencode") {
+		worker, err := a.startWorker(ctx, p)
+		if err != nil {
+			return v1Session{}, nil, err
+		}
+		resp, err := acp.SendRequest[v1Session](worker.conn, ctx, method, params)
+		if err != nil {
+			a.releaseWorker(worker)
+		}
+		return resp, worker, err
+	}
 	resp, err := acp.SendRequest[v1Session](p.conn, ctx, method, params)
 	refused, ok := errors.AsType[*acp.RequestError](err)
 	if !ok || refused.Code != acp.CodeAuthRequired || !slices.ContainsFunc(p.init.AuthMethods, v1AuthMethod.inTerminal) || !a.stopIdle(p) {
@@ -172,6 +198,35 @@ func (a *Agent) openSession(ctx context.Context, p *process, method string, para
 	}
 	resp, err = acp.SendRequest[v1Session](next.conn, ctx, method, params)
 	return resp, next, err
+}
+
+func (a *Agent) startWorker(ctx context.Context, parent *process) (*process, error) {
+	p, err := a.spawn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	a.startMu.Lock()
+	if a.proc != parent { // closed or restarted during startup
+		a.startMu.Unlock()
+		p.stop()
+		return nil, io.ErrClosedPipe
+	}
+	if a.workers == nil {
+		a.workers = make(map[*process]struct{})
+	}
+	a.workers[p] = struct{}{}
+	a.startMu.Unlock()
+	return p, nil
+}
+
+func (a *Agent) releaseWorker(p *process) {
+	a.startMu.Lock()
+	_, owned := a.workers[p]
+	delete(a.workers, p)
+	a.startMu.Unlock()
+	if owned {
+		p.stop()
+	}
 }
 
 // Restart has the next request start the agent again, unless a turn runs.
@@ -226,13 +281,13 @@ func (a *Agent) ResumeSession(ctx context.Context, params acp.ResumeSessionReque
 	if err != nil {
 		return acp.ResumeSessionResponse{}, err
 	}
-	config, err := a.reopen(ctx, p, setup, params.ReplayFrom != nil)
+	config, _, err := a.reopen(ctx, p, setup, params.ReplayFrom != nil)
 	return acp.ResumeSessionResponse{ConfigOptions: config}, err
 }
 
 // reopen opens a saved session. In v1, session/load always replays the
 // history and session/resume, which not every agent has, never does.
-func (a *Agent) reopen(ctx context.Context, p *process, setup setupParams, replay bool) ([]acp.SessionConfigOption, error) {
+func (a *Agent) reopen(ctx context.Context, p *process, setup setupParams, replay bool) ([]acp.SessionConfigOption, *process, error) {
 	method := "session/load"
 	next := &session{proc: p, setup: setup}
 	if replay {
@@ -243,7 +298,7 @@ func (a *Agent) reopen(ctx context.Context, p *process, setup setupParams, repla
 		next.reopening = true
 	}
 	if method == "session/load" && !p.init.Capabilities.LoadSession {
-		return nil, acp.NewMethodNotFound(acp.MethodSessionResume)
+		return nil, nil, acp.NewMethodNotFound(acp.MethodSessionResume)
 	}
 	a.mu.Lock()
 	previous := a.sessions[setup.SessionID]
@@ -258,9 +313,12 @@ func (a *Agent) reopen(ctx context.Context, p *process, setup setupParams, repla
 			delete(a.sessions, setup.SessionID)
 		}
 		a.mu.Unlock()
-		return nil, err
+		return nil, nil, err
 	}
-	return a.opened(p, setup, resp), nil
+	if previous != nil && previous.proc != p {
+		a.releaseWorker(previous.proc)
+	}
+	return a.opened(p, setup, resp), p, nil
 }
 
 // open returns the process that has the session open. It opens the session
@@ -276,11 +334,22 @@ func (a *Agent) open(ctx context.Context, id acp.SessionId) (*process, error) {
 	if s == nil {
 		return nil, acp.SessionNotFound(id)
 	}
+	a.startMu.Lock()
+	_, private := a.workers[s.proc]
+	a.startMu.Unlock()
+	if private {
+		select {
+		case <-s.proc.conn.Done():
+			a.releaseWorker(s.proc)
+		default:
+			return s.proc, nil
+		}
+	}
 	p, err := a.process(ctx)
 	if err != nil || s.proc == p {
 		return p, err
 	}
-	config, err := a.reopen(ctx, p, s.setup, false)
+	config, p, err := a.reopen(ctx, p, s.setup, false)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +420,11 @@ func (a *Agent) CloseSession(ctx context.Context, params acp.CloseSessionRequest
 	s := a.sessions[params.SessionId]
 	delete(a.sessions, params.SessionId)
 	a.mu.Unlock()
-	if s == nil || s.proc.init.Capabilities.Session.Close == nil {
+	if s == nil {
+		return acp.CloseSessionResponse{}, nil
+	}
+	defer a.releaseWorker(s.proc)
+	if s.proc.init.Capabilities.Session.Close == nil {
 		return acp.CloseSessionResponse{}, nil
 	}
 	select {
@@ -470,6 +543,14 @@ func (a *Agent) process(ctx context.Context) (*process, error) {
 		a.proc = nil
 	}
 
+	p, err := a.spawn(ctx)
+	if err == nil {
+		a.proc = p
+	}
+	return p, err
+}
+
+func (a *Agent) spawn(ctx context.Context) (*process, error) {
 	cmd := exec.Command(a.opts.Path, a.opts.Args...)
 	cmd.WaitDelay = 2 * time.Second
 	subprocess.Hide(cmd)
@@ -504,7 +585,6 @@ func (a *Agent) process(ctx context.Context) (*process, error) {
 	if a.opts.AssumeCapabilities {
 		p.init.assumeCapabilities()
 	}
-	a.proc = p
 	return p, nil
 }
 

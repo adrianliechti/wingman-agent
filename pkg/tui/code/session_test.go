@@ -5,19 +5,19 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func newStreamTestApp(messages []harness.Message) (*App, *uiTestAgent) {
 	testAgent := newUITestAgent(messages)
 	return &App{
 		ctx: context.Background(), agent: testAgent, sessionID: "session",
-		term: inline.NewTerminal(), queue: make(chan func(), 64), quit: make(chan struct{}),
+		term: tui.NewTerminal(), queue: make(chan func(), 64), quit: make(chan struct{}),
 		renderRequests: make(chan struct{}, 1),
 	}, testAgent
 }
@@ -38,7 +38,7 @@ func TestSyncMessagesReconcilesNativeCommittedStream(t *testing.T) {
 	}})
 	a.syncMessages()
 
-	if tail := ansi.Strip(strings.Join(a.streamCells(100), "\n")); strings.Contains(tail, "Planning the edit") || strings.Contains(tail, "Let me inspect the file.") {
+	if tail := termtext.Strip(strings.Join(a.streamCells(100), "\n")); strings.Contains(tail, "Planning the edit") || strings.Contains(tail, "Let me inspect the file.") {
 		t.Fatalf("committed response remained in live tail: %q", tail)
 	}
 
@@ -50,7 +50,7 @@ func TestSyncMessagesReconcilesNativeCommittedStream(t *testing.T) {
 	testAgent.messages = append(testAgent.messages, harness.Message{Role: harness.RoleAssistant, Content: []harness.Content{{ToolResult: result}}})
 	a.syncMessages()
 
-	out := ansi.Strip(strings.Join(a.chatViewLines(100), "\n"))
+	out := termtext.Strip(strings.Join(a.chatViewLines(100), "\n"))
 	if count := strings.Count(out, "Let me inspect the file."); count != 1 {
 		t.Fatalf("assistant response rendered %d times: %q", count, out)
 	}
@@ -73,7 +73,7 @@ func TestSyncMessagesRebuildsRewrittenHistory(t *testing.T) {
 	testAgent.revision++
 	a.syncMessages()
 
-	out := ansi.Strip(strings.Join(a.chatViewLines(100), "\n"))
+	out := termtext.Strip(strings.Join(a.chatViewLines(100), "\n"))
 	if strings.Contains(out, "old history") || strings.Count(out, "compacted history") != 1 {
 		t.Fatalf("history rewrite was appended instead of rebuilt: %q", out)
 	}
@@ -104,7 +104,7 @@ func TestStreamResetDropsOnlyFailedAttemptOutput(t *testing.T) {
 	a.handleStreamMessage(harness.Message{Role: harness.RoleAssistant, Content: []harness.Content{{Text: "failed partial"}}})
 	a.handleTurnEvent(code.TurnEvent{SessionID: "session", StreamEvent: harness.StreamEventReset})
 
-	tail := ansi.Strip(strings.Join(a.streamCells(100), "\n"))
+	tail := termtext.Strip(strings.Join(a.streamCells(100), "\n"))
 	if strings.Contains(tail, "failed partial") || !strings.Contains(tail, "keep this guidance") {
 		t.Fatalf("retry reset removed the wrong live content: %q", tail)
 	}
@@ -121,7 +121,7 @@ func TestStreamResetPreservesCommittedEarlierRound(t *testing.T) {
 	}}})
 	a.handleTurnEvent(code.TurnEvent{SessionID: "session", StreamEvent: harness.StreamEventReset})
 
-	tail := ansi.Strip(strings.Join(a.streamCells(100), "\n"))
+	tail := termtext.Strip(strings.Join(a.streamCells(100), "\n"))
 	if !strings.Contains(tail, "accepted output") || strings.Contains(tail, "failed output") {
 		t.Fatalf("retry reset crossed the committed attempt boundary: %q", tail)
 	}
@@ -215,7 +215,7 @@ func TestCommittedTextReconcilesByMessageID(t *testing.T) {
 	}}})
 	a.syncMessages()
 
-	out := ansi.Strip(strings.Join(a.chatViewLines(100), "\n"))
+	out := termtext.Strip(strings.Join(a.chatViewLines(100), "\n"))
 	if strings.Contains(out, "partial rendering") || strings.Count(out, "authoritative retained text") != 1 {
 		t.Fatalf("stable text ID did not reconcile live and retained content: %q", out)
 	}
@@ -232,7 +232,7 @@ func TestRefusalRendersOnceAfterCommit(t *testing.T) {
 	}
 	testAgent.messages = append(testAgent.messages, message)
 	a.syncMessages()
-	if out := ansi.Strip(strings.Join(a.chatViewLines(100), "\n")); strings.Count(out, "I cannot help with that.") != 1 {
+	if out := termtext.Strip(strings.Join(a.chatViewLines(100), "\n")); strings.Count(out, "I cannot help with that.") != 1 {
 		t.Fatalf("committed refusal should replace the live text: %q", out)
 	}
 	inspector := &transcriptOverlay{app: a, selected: -1, expanded: map[string]bool{}, cache: map[string]transcriptCache{}}
@@ -240,7 +240,7 @@ func TestRefusalRendersOnceAfterCommit(t *testing.T) {
 	if len(inspector.entries) != 1 {
 		t.Fatalf("refusal produced %d transcript entries", len(inspector.entries))
 	}
-	if out := ansi.Strip(strings.Join(inspector.entryLines(inspector.entries[0], 100, false), "\n")); !strings.Contains(out, "I cannot help with that.") {
+	if out := termtext.Strip(strings.Join(inspector.entryLines(inspector.entries[0], 100, false), "\n")); !strings.Contains(out, "I cannot help with that.") {
 		t.Fatalf("transcript omitted refusal: %q", out)
 	}
 }

@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/internal/provider"
 	"github.com/adrianliechti/wingman-agent/pkg/audio"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -198,7 +198,7 @@ func TestConversationTerminalCleanup(t *testing.T) {
 					t.Fatalf("upstream failure disappeared silently: %+v", app.toast)
 				}
 			case "escape":
-				app.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+				app.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 			case "switch session":
 				app.activateSession("new")
 			case "headphone interruption":
@@ -324,14 +324,14 @@ func TestConversationEscapeRespectsFocusedPopupAndQueueEdit(t *testing.T) {
 			} else {
 				app.runQueueCommand("edit x")
 			}
-			app.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+			app.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 			if app.conversation == nil || ctx.Err() != nil {
 				t.Fatal("Escape ended voice instead of closing the focused UI")
 			}
 			if app.popup != nil || app.editingQueueID != "" {
 				t.Fatal("Escape did not close the focused UI")
 			}
-			app.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+			app.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 			if app.conversation != nil || ctx.Err() == nil {
 				t.Fatal("Escape in the composer did not end voice")
 			}
@@ -355,7 +355,7 @@ func TestConversationEscapeRespectsApproval(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("approval did not open")
 	}
-	app.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+	app.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 	if app.conversation == nil || ctx.Err() != nil || app.popup != nil {
 		t.Fatal("Escape must close approval and preserve voice")
 	}

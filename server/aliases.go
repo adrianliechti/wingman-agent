@@ -293,7 +293,9 @@ func (h *Host) forksLocked(resource string) []sessionAlias {
 			forks = append(forks, alias)
 		}
 	}
-	slices.SortFunc(forks, func(a, b sessionAlias) int { return a.Created.Compare(b.Created) })
+	slices.SortFunc(forks, func(a, b sessionAlias) int {
+		return cmp.Or(a.Created.Compare(b.Created), strings.Compare(a.Chat, b.Chat))
+	})
 	return forks
 }
 

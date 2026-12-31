@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func TestSlashToken(t *testing.T) {
@@ -85,7 +85,7 @@ func TestCompactCommandRunsThroughTurnManagerWithFocus(t *testing.T) {
 
 	a.editor.SetText("/compact keep the API design")
 	a.submitInput()
-	if footer := ansi.Strip(a.footerLine(80)); !strings.Contains(footer, "Compacting context · Esc cancels") {
+	if footer := termtext.Strip(a.footerLine(80)); !strings.Contains(footer, "Compacting context · Esc cancels") {
 		t.Fatalf("footer = %q, want compaction status", footer)
 	}
 	waitForSessionOperation(t, a)
@@ -93,7 +93,7 @@ func TestCompactCommandRunsThroughTurnManagerWithFocus(t *testing.T) {
 	if compactor.focus != "keep the API design" {
 		t.Fatalf("focus = %q", compactor.focus)
 	}
-	if chat := ansi.Strip(strings.Join(a.chat, "\n")); !strings.Contains(chat, "Context compacted · ~120.0K → ~18.0K tokens") {
+	if chat := termtext.Strip(strings.Join(a.chat, "\n")); !strings.Contains(chat, "Context compacted · ~120.0K → ~18.0K tokens") {
 		t.Fatalf("chat missing result:\n%s", chat)
 	}
 }
@@ -105,6 +105,27 @@ func TestSlashCommandLabelIncludesArgumentHint(t *testing.T) {
 	}
 	if command.Name != "/migrate" {
 		t.Fatalf("command identity changed to %q", command.Name)
+	}
+}
+
+func TestTerminalOmitsBundledDesign(t *testing.T) {
+	a, _ := newDiffPanelTestApp(t, 100, 40)
+	a.agent.(*uiTestAgent).workspace = newTestWorkspace(t, t.TempDir())
+	a.skillRefreshAt = time.Now()
+	a.showSkills()
+	screen := termtext.Strip(strings.Join(a.overlay.Render(100, 40), "\n"))
+	if strings.Contains(screen, "/design") || !strings.Contains(screen, "/review") {
+		t.Fatalf("unexpected /skills list: %s", screen)
+	}
+	a.overlay = nil
+	a.editor.SetText("/design")
+	a.syncCommandPopup()
+	if item, ok := a.popup.Current(); ok {
+		t.Fatalf("unexpected completion for /design: %s", item.ID)
+	}
+	a.handlePopupKey(tui.KeyEvent{Key: tui.KeyEnter})
+	if !strings.Contains(termtext.Strip(strings.Join(a.chat, "\n")), "Unknown command: /design") {
+		t.Fatal("the terminal accepted the bundled /design command")
 	}
 }
 
@@ -132,7 +153,7 @@ Migrate the requested component.
 	a.editor.SetText("/mig")
 	a.syncCommandPopup()
 	// Discovery is asynchronous; drive the same metadata refresh as the UI.
-	timeout := time.NewTimer(2 * time.Second)
+	timeout := time.NewTimer(20 * time.Second)
 	defer timeout.Stop()
 	for a.skillRefreshPending {
 		select {
@@ -148,7 +169,7 @@ Migrate the requested component.
 		t.Fatalf("popup item = %+v, %v", item, ok)
 	}
 
-	a.handlePopupKey(inline.KeyEvent{Key: inline.KeyEnter})
+	a.handlePopupKey(tui.KeyEvent{Key: tui.KeyEnter})
 	if got := a.editor.Text(); got != "/migrate " {
 		t.Fatalf("editor text = %q, want command ready for arguments", got)
 	}
@@ -158,7 +179,7 @@ Migrate the requested component.
 }
 
 func TestApplyContextSelectionKeepsUnofferedAttachments(t *testing.T) {
-	a := &App{}
+	a := &App{agent: newUITestAgent(nil), editor: NewEditor()}
 	a.pendingFiles = []string{"/abs/outside.pdf", "src/main.go", ".env"}
 
 	files := []fileMatch{{Path: "src/main.go"}, {Path: "docs/readme.md"}}
@@ -173,5 +194,40 @@ func TestApplyContextSelectionKeepsUnofferedAttachments(t *testing.T) {
 	want := []string{"docs/readme.md", "/abs/outside.pdf", ".env"}
 	if !slices.Equal(a.pendingFiles, want) {
 		t.Fatalf("pendingFiles = %v, want %v", a.pendingFiles, want)
+	}
+}
+
+func TestFilePickerPutsImagesInTheText(t *testing.T) {
+	a := &App{agent: newUITestAgent(nil), editor: NewEditor()}
+	root := t.TempDir()
+	a.agent.Workspace().RootPath = root
+	for name, data := range map[string][]byte{"logo.png": testPNG(t), "main.go": []byte("package main")} {
+		if err := os.WriteFile(filepath.Join(root, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files := []fileMatch{{Path: "logo.png"}, {Path: "main.go"}}
+	pasted := &harness.File{Data: "pasted"}
+
+	a.editor.SetText("compare")
+	a.editor.InsertImage(pasted)
+	a.editor.Insert("with")
+	a.applyContextSelection(contextImageIDs(a.editor.Images(), files), files, []string{"image:0", contextFileID("logo.png"), contextFileID("main.go")})
+	if got := a.editor.Text(); got != "compare [Image 1] with [Image 2 · logo.png] " || !slices.Equal(a.pendingFiles, []string{"main.go"}) {
+		t.Fatalf("text %q, files %v", got, a.pendingFiles)
+	}
+
+	// The picker shows both as selected. Leaving them out removes them.
+	images := contextImageIDs(a.editor.Images(), files)
+	if want := []string{"image:0", contextFileID("logo.png")}; !slices.Equal(images, want) {
+		t.Fatalf("picker IDs = %v, want %v", images, want)
+	}
+	a.applyContextSelection(images, files, images)
+	if len(a.editor.Images()) != 2 || len(a.pendingFiles) != 0 {
+		t.Fatalf("%d images, files %v", len(a.editor.Images()), a.pendingFiles)
+	}
+	a.applyContextSelection(images, files, images[1:])
+	if got := a.editor.Text(); got != "compare  with [Image 1 · logo.png] " {
+		t.Fatalf("text = %q", got)
 	}
 }

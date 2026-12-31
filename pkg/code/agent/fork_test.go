@@ -27,7 +27,7 @@ func seedForkSource(t *testing.T, a *Agent, id string) {
 }
 
 func TestForkSessionBeforeFirstPrompt(t *testing.T) {
-	a := New(newOptionsTestWorkspace(t), Config{}, nil)
+	a := New(newOptionsTestWorkspace(t), Config{Options: Options{DisableSandbox: noSandbox}}, nil)
 	defer a.Close()
 	id, err := a.NewSession(t.Context())
 	if err != nil {
@@ -56,7 +56,7 @@ func TestForkSessionBeforeFirstPrompt(t *testing.T) {
 
 func TestForkSessionCarriesHistorySettingsAndMode(t *testing.T) {
 	ws := newOptionsTestWorkspace(t)
-	a := New(ws, Config{Options: Options{IsolateSessions: true}}, nil)
+	a := New(ws, Config{Options: Options{IsolateSessions: true, DisableSandbox: noSandbox}}, nil)
 	defer a.Close()
 
 	const id = "fork-source"
@@ -186,7 +186,7 @@ func TestForkSessionRefusesRunningTurn(t *testing.T) {
 }
 
 func TestTruncateSessionRewindsALoadedSession(t *testing.T) {
-	a := New(newOptionsTestWorkspace(t), Config{Options: Options{IsolateSessions: true}}, nil)
+	a := New(newOptionsTestWorkspace(t), Config{Options: Options{IsolateSessions: true, DisableSandbox: noSandbox}}, nil)
 	defer a.Close()
 	const id = "truncate-source"
 	var events []harness.RuntimeEvent

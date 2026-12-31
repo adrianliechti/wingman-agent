@@ -5,10 +5,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/markdown"
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -61,15 +62,15 @@ func cellUser(text string, width int) []string {
 	lines := []string{spacer}
 	first := true
 
-	for line := range strings.SplitSeq(strings.TrimRight(markdown.Sanitize(text), "\n"), "\n") {
-		for _, wl := range ansi.Wrap(line, inner) {
+	for line := range strings.SplitSeq(strings.TrimRight(termtext.Sanitize(text), "\n"), "\n") {
+		for _, wl := range termtext.WrapMarked(line, inner) {
 			prefix := "  "
 			if first {
 				prefix = "› "
 				first = false
 			}
-			pad := max(inner-ansi.Width(wl), 0)
-			lines = append(lines, cellIndent+band+fg(t.BrBlack)+prefix+fg(t.Foreground)+wl+strings.Repeat(" ", pad+1)+ansi.Reset)
+			pad := max(inner-termtext.Width(wl), 0)
+			lines = append(lines, cellIndent+band+fg(t.BrBlack)+prefix+fg(t.Foreground)+termtext.TextStart+wl+strings.Repeat(" ", pad+1)+ansi.Reset)
 		}
 	}
 
@@ -88,40 +89,34 @@ func isCommandEcho(text string) bool {
 func cellCommand(text string, width int) []string {
 	t := theme.Default
 
-	name, args, _ := strings.Cut(markdown.Sanitize(text), " ")
+	name, args, _ := strings.Cut(termtext.Sanitize(text), " ")
 	line := colored(t.Cyan, "› "+name)
 	if args != "" {
 		line += " " + dim(args)
 	}
 
-	return []string{cellIndent + ansi.Truncate(line, width-len(cellIndent), "…") + ansi.Reset, ""}
+	return []string{cellIndent + termtext.Truncate(line, width-len(cellIndent), "…") + ansi.Reset, ""}
 }
 
 // cellAssistant renders assistant markdown behind a status circle: dim while
 // streaming, green when committed, red on failure.
-func cellAssistant(text string, width int, circle ansi.Color, directory ...string) []string {
-	inner := max(width-len(cellIndent)-2, 1)
-	options := markdown.Options{Width: inner}
-	if len(directory) > 0 {
-		options.Directory = directory[0]
+func cellAssistant(text string, width int, circle ansi.Color, directory string) []string {
+	return assistantLines(newMarkdown(width-2, directory), text, circle)
+}
+
+func assistantLines(renderer *markdown.Renderer, text string, circle ansi.Color) []string {
+	lines := renderer.Render(text)
+	if len(lines) == 0 {
+		lines = []string{""}
 	}
-
-	var lines []string
-	first := true
-
-	for line := range strings.SplitSeq(strings.TrimRight(markdown.Render(text, options), "\n"), "\n") {
-		for _, wl := range ansi.Wrap(line, inner) {
-			prefix := "  "
-			if first {
-				prefix = colored(circle, "● ")
-				first = false
-			}
-			lines = append(lines, cellIndent+prefix+wl)
+	for i, line := range lines {
+		if i == 0 {
+			lines[i] = colored(circle, "● ") + termtext.TextStart + line
+		} else if line != "" {
+			lines[i] = "  " + termtext.TextStart + line
 		}
 	}
-
-	lines = append(lines, "")
-	return lines
+	return append(lines, "")
 }
 
 func cellReasoning(summary string, width int, full bool) []string {
@@ -129,31 +124,21 @@ func cellReasoning(summary string, width int, full bool) []string {
 	style := fg(t.BrBlack) + ansi.Italic
 
 	if !full {
-		tail := lastNonEmptyLine(markdown.Sanitize(summary))
+		tail := lastNonEmptyLine(termtext.Sanitize(summary))
 		line := style + "• " + tail
-		return []string{cellIndent + ansi.Truncate(line, width-len(cellIndent), "…") + ansi.Reset}
+		return []string{cellIndent + termtext.Truncate(line, width-len(cellIndent), "…") + ansi.Reset}
 	}
-
-	inner := max(width-len(cellIndent)-2, 10)
 
 	// Markdown accents survive, but every reset falls back to the dim italic
 	// base so the whole thought keeps its muted look.
-	rendered := strings.ReplaceAll(markdown.Render(summary, markdown.Options{Width: inner}), ansi.Reset, ansi.Reset+style)
-
-	var lines []string
-	first := true
-
-	for line := range strings.SplitSeq(strings.TrimRight(rendered, "\n"), "\n") {
-		for _, wl := range ansi.Wrap(style+line, inner) {
-			prefix := "  "
-			if first {
-				prefix = style + "• "
-				first = false
-			}
-			lines = append(lines, cellIndent+prefix+wl+ansi.Reset)
+	lines := newMarkdown(max(width-2, 10), "").Render(summary)
+	for i, line := range lines {
+		prefix := "  "
+		if i == 0 {
+			prefix = "• "
 		}
+		lines[i] = style + prefix + strings.ReplaceAll(line, ansi.Reset, ansi.Reset+style) + ansi.Reset
 	}
-
 	return lines
 }
 
@@ -204,7 +189,7 @@ func extractReasoningHeadings(summary string) string {
 }
 
 func normalizeReasoningHeading(heading string) string {
-	return strings.Join(strings.Fields(markdown.Sanitize(heading)), " ")
+	return strings.Join(strings.Fields(termtext.Sanitize(heading)), " ")
 }
 
 func lastNonEmptyLine(s string) string {
@@ -250,7 +235,7 @@ func isMutationTool(name string) bool {
 // marker to red.
 func toolTitleLine(name, hint, info string, width int, running, errored bool) string {
 	t := theme.Default
-	hint = markdown.Sanitize(strings.ReplaceAll(hint, "\n", " "))
+	hint = termtext.Sanitize(strings.ReplaceAll(hint, "\n", " "))
 
 	marker := t.BrBlack
 	if errored {
@@ -275,14 +260,14 @@ func toolTitleLine(name, hint, info string, width int, running, errored bool) st
 	}
 
 	if info != "" {
-		line += dim(" · " + markdown.Sanitize(strings.ReplaceAll(info, "\n", " ")))
+		line += dim(" · " + termtext.Sanitize(strings.ReplaceAll(info, "\n", " ")))
 	}
 
 	if running {
 		line += dim(" …")
 	}
 
-	return cellIndent + ansi.Truncate(line, width-len(cellIndent), "…") + ansi.Reset
+	return cellIndent + termtext.Truncate(line, width-len(cellIndent), "…") + ansi.Reset
 }
 
 // tailPreview keeps the last n lines — command verdicts live at the end.
@@ -297,10 +282,10 @@ func tailPreview(lines []string, n int) []string {
 // trimBlankLines keeps padding from taking up space in activity previews.
 // Content indentation and blank lines inside the output stay intact.
 func trimBlankLines(lines []string) []string {
-	for len(lines) > 0 && strings.TrimSpace(markdown.Sanitize(lines[0])) == "" {
+	for len(lines) > 0 && strings.TrimSpace(termtext.Sanitize(lines[0])) == "" {
 		lines = lines[1:]
 	}
-	for len(lines) > 0 && strings.TrimSpace(markdown.Sanitize(lines[len(lines)-1])) == "" {
+	for len(lines) > 0 && strings.TrimSpace(termtext.Sanitize(lines[len(lines)-1])) == "" {
 		lines = lines[:len(lines)-1]
 	}
 	return lines
@@ -346,7 +331,7 @@ func cellTool(result *harness.ToolResult, width int, full bool) []string {
 	}
 	errored := result.IsError || strings.HasPrefix(output, "error:")
 
-	colorize := func(s string) string { return dim(markdown.Sanitize(s)) }
+	colorize := func(s string) string { return dim(termtext.Sanitize(s)) }
 	preview := strings.Split(output, "\n")
 	if !full {
 		preview = trimBlankLines(preview)
@@ -365,11 +350,11 @@ func cellTool(result *harness.ToolResult, width int, full bool) []string {
 		colorize = func(s string) string {
 			switch {
 			case strings.HasPrefix(s, "+"):
-				return colored(t.Green, markdown.Sanitize(s))
+				return colored(t.Green, termtext.Sanitize(s))
 			case strings.HasPrefix(s, "-"):
-				return colored(t.Red, markdown.Sanitize(s))
+				return colored(t.Red, termtext.Sanitize(s))
 			}
-			return dim(markdown.Sanitize(s))
+			return dim(termtext.Sanitize(s))
 		}
 		if !full {
 			body = headPreview(preview, 5)
@@ -412,7 +397,7 @@ func cellUserShell(command, output string, exitCode int, width int, full bool) [
 	}
 
 	lines := []string{toolTitleLine("exec", command, info, width, false, errored)}
-	colorize := func(s string) string { return dim(markdown.Sanitize(s)) }
+	colorize := func(s string) string { return dim(termtext.Sanitize(s)) }
 
 	if output != "" {
 		body := strings.Split(output, "\n")
@@ -432,16 +417,16 @@ func cellUserShell(command, output string, exitCode int, width int, full bool) [
 func cellToolProgress(name, hint, progress string, width int) []string {
 	lines := []string{toolTitleLine(name, hint, "", width, true, false)}
 
-	if text := strings.TrimSpace(markdown.Sanitize(strings.ReplaceAll(progress, "\n", " "))); text != "" {
+	if text := strings.TrimSpace(termtext.Sanitize(strings.ReplaceAll(progress, "\n", " "))); text != "" {
 		inner := max(width-len(cellIndent)-2, 1)
-		lines = append(lines, cellIndent+"  "+dim(ansi.Truncate(text, inner, "…")))
+		lines = append(lines, cellIndent+"  "+dim(termtext.Truncate(text, inner, "…")))
 	}
 
 	return lines
 }
 
 func cellNotice(message string, color ansi.Color, width int) []string {
-	lines := indentWrap(colored(color, markdown.Sanitize(message)), width)
+	lines := indentWrap(colored(color, termtext.Sanitize(message)), width)
 	lines = append(lines, "")
 	return lines
 }
@@ -454,7 +439,7 @@ func cellError(title, message string, width int) []string {
 	var lines []string
 	first := true
 
-	for _, wl := range ansi.Wrap(fg(t.Red)+ansi.Bold+markdown.Sanitize(title), inner) {
+	for _, wl := range termtext.Wrap(fg(t.Red)+ansi.Bold+termtext.Sanitize(title), inner) {
 		prefix := "  "
 		if first {
 			prefix = colored(t.Red, "● ")
@@ -467,7 +452,7 @@ func cellError(title, message string, width int) []string {
 		if line == "" {
 			continue
 		}
-		for _, wl := range ansi.Wrap(dim(markdown.Sanitize(line)), inner) {
+		for _, wl := range termtext.Wrap(dim(termtext.Sanitize(line)), inner) {
 			lines = append(lines, cellIndent+"  "+wl)
 		}
 	}
@@ -487,14 +472,14 @@ func cellPrompt(title, message, hint string, width int) []string {
 	var lines []string
 
 	if title != "" {
-		for _, wl := range ansi.Wrap(ansi.Bold+markdown.Sanitize(title), inner) {
+		for _, wl := range termtext.Wrap(ansi.Bold+termtext.Sanitize(title), inner) {
 			lines = append(lines, cellIndent+bar+wl+ansi.Reset)
 		}
 		lines = append(lines, cellIndent+strings.TrimRight(bar, " "))
 	}
 
 	for line := range strings.SplitSeq(strings.TrimRight(message, "\n"), "\n") {
-		for _, wl := range ansi.Wrap(markdown.Sanitize(line), inner) {
+		for _, wl := range termtext.Wrap(termtext.Sanitize(line), inner) {
 			lines = append(lines, cellIndent+bar+wl+ansi.Reset)
 		}
 	}
@@ -533,10 +518,10 @@ func cellTurnSeparator(elapsed string, tools, thoughts int, width int) []string 
 	inner := max(width-2*len(cellIndent), 10)
 
 	var line string
-	if label == "" || ansi.Width(label)+8 > inner {
+	if label == "" || termtext.Width(label)+8 > inner {
 		line = colored(theme.Default.Border, strings.Repeat("─", inner))
 	} else {
-		rest := inner - ansi.Width(label) - 5
+		rest := inner - termtext.Width(label) - 5
 		line = colored(theme.Default.Border, "── ") + dim(label) + colored(theme.Default.Border, " "+strings.Repeat("─", rest))
 	}
 

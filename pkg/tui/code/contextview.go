@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/ansi"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
+	"github.com/adrianliechti/wingman-agent/pkg/text"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -78,20 +78,20 @@ func cellContextStats(stats harness.ContextStats, width int) []string {
 	legend = append(legend,
 		bold("Context Usage"),
 		dim(stats.Model),
-		fmt.Sprintf("%s/%s tokens (%s)", tui.FormatTokens(current), tui.FormatTokens(window), pct(current)),
+		fmt.Sprintf("%s/%s tokens (%s)", text.FormatTokens(current), text.FormatTokens(window), pct(current)),
 		"",
 		dim("Estimated usage by category"),
 	)
 	for _, c := range categories {
-		legend = append(legend, fmt.Sprintf("%s %s: %s (%s)", colored(c.color, "■"), c.label, tui.FormatTokens(c.tokens), pct(c.tokens)))
+		legend = append(legend, fmt.Sprintf("%s %s: %s (%s)", colored(c.color, "■"), c.label, text.FormatTokens(c.tokens), pct(c.tokens)))
 	}
-	legend = append(legend, fmt.Sprintf("%s Free space: %s (%s)", dim("□"), tui.FormatTokens(free), pct(free)))
+	legend = append(legend, fmt.Sprintf("%s Free space: %s (%s)", dim("□"), text.FormatTokens(free), pct(free)))
 
 	var footer []string
 	if len(stats.ToolStats) > 0 {
 		var parts []string
 		for _, ts := range stats.ToolStats[:min(5, len(stats.ToolStats))] {
-			parts = append(parts, fmt.Sprintf("%s ~%s", ts.Name, tui.FormatTokens(int64(ts.Tokens))))
+			parts = append(parts, fmt.Sprintf("%s ~%s", ts.Name, text.FormatTokens(int64(ts.Tokens))))
 		}
 		footer = append(footer, "", dim("largest tools: "+strings.Join(parts, " · ")))
 	}

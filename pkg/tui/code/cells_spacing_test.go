@@ -5,12 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 )
 
 func newTestWorkspace(t *testing.T, path string) *code.Workspace {
@@ -90,13 +90,13 @@ func TestCellUserHasTopAndBottomBandSpacing(t *testing.T) {
 	if len(lines) != 4 {
 		t.Fatalf("cellUser line count = %d, want 4 (top pad, content, bottom pad, trailing blank): %q", len(lines), lines)
 	}
-	if strings.TrimSpace(ansi.Strip(lines[0])) != "" || !strings.Contains(lines[0], "\x1b[") {
+	if strings.TrimSpace(termtext.Strip(lines[0])) != "" || !strings.Contains(lines[0], "\x1b[") {
 		t.Fatalf("top row is not a painted band spacer: %q", lines[0])
 	}
-	if !strings.Contains(ansi.Strip(lines[1]), "› hi") {
-		t.Fatalf("content row = %q, want › hi", ansi.Strip(lines[1]))
+	if !strings.Contains(termtext.Strip(lines[1]), "› hi") {
+		t.Fatalf("content row = %q, want › hi", termtext.Strip(lines[1]))
 	}
-	if strings.TrimSpace(ansi.Strip(lines[2])) != "" || !strings.Contains(lines[2], "\x1b[") {
+	if strings.TrimSpace(termtext.Strip(lines[2])) != "" || !strings.Contains(lines[2], "\x1b[") {
 		t.Fatalf("bottom row is not a painted band spacer: %q", lines[2])
 	}
 	if lines[3] != "" {
@@ -117,14 +117,14 @@ func TestStreamingReasoningUsesStableChatHeading(t *testing.T) {
 	}})
 	a.setPhase(PhaseThinking)
 
-	tail := ansi.Strip(strings.Join(a.streamCells(80), "\n"))
+	tail := termtext.Strip(strings.Join(a.streamCells(80), "\n"))
 	if !strings.Contains(tail, "streamed answer") {
 		t.Fatalf("tail lost streamed assistant text: %q", tail)
 	}
 	if !strings.Contains(tail, "Planning the next step") || strings.Contains(tail, "more detail") {
 		t.Fatalf("tail did not isolate the stable reasoning heading: %q", tail)
 	}
-	footer := ansi.Strip(a.footerLine(80))
+	footer := termtext.Strip(a.footerLine(80))
 	if !strings.Contains(footer, "Planning the next step") || strings.Contains(footer, "more detail") {
 		t.Fatalf("footer did not use the stable reasoning heading: %q", footer)
 	}
@@ -135,14 +135,14 @@ func TestReasoningHeadingWaitsForCompleteBoldText(t *testing.T) {
 	a.handleStreamMessage(harness.Message{Role: harness.RoleAssistant, Content: []harness.Content{{
 		Reasoning: &harness.Reasoning{ID: "reason-1", Summary: "**Checking"},
 	}}})
-	if tail := ansi.Strip(strings.Join(a.streamCells(80), "\n")); strings.Contains(tail, "Checking") {
+	if tail := termtext.Strip(strings.Join(a.streamCells(80), "\n")); strings.Contains(tail, "Checking") {
 		t.Fatalf("partial reasoning heading became visible: %q", tail)
 	}
 
 	a.handleStreamMessage(harness.Message{Role: harness.RoleAssistant, Content: []harness.Content{{
 		Reasoning: &harness.Reasoning{ID: "reason-1", Summary: " files** and reading details"},
 	}}})
-	tail := ansi.Strip(strings.Join(a.streamCells(80), "\n"))
+	tail := termtext.Strip(strings.Join(a.streamCells(80), "\n"))
 	if !strings.Contains(tail, "Checking files") || strings.Contains(tail, "reading details") {
 		t.Fatalf("completed heading was not isolated from reasoning tokens: %q", tail)
 	}
@@ -157,7 +157,7 @@ func TestReasoningHeadingsAccumulateAcrossPartBoundaries(t *testing.T) {
 		Reasoning: &harness.Reasoning{ID: "reason-1", Part: 1, Summary: "**Planning changes** body"},
 	}}})
 
-	tail := ansi.Strip(strings.Join(a.streamCells(80), "\n"))
+	tail := termtext.Strip(strings.Join(a.streamCells(80), "\n"))
 	if !strings.Contains(tail, "Inspecting files") || !strings.Contains(tail, "Planning changes") {
 		t.Fatalf("reasoning headings were not preserved across parts: %q", tail)
 	}
@@ -215,7 +215,7 @@ func TestStreamTailRetainsIntermediateACPCells(t *testing.T) {
 		t.Errorf("live cells are out of event order: %q", tail)
 	}
 	for _, line := range tail {
-		plain := ansi.Strip(line)
+		plain := termtext.Strip(line)
 		if strings.Contains(plain, "one.go") && strings.Contains(plain, " …") {
 			t.Errorf("completed ACP tool still looks active: %q", plain)
 		}

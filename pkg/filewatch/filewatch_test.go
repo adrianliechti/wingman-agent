@@ -61,12 +61,21 @@ func TestScannerScopesToItsRoot(t *testing.T) {
 	start := time.Now().Add(-time.Hour)
 	write(t, root, "src/top.go", "a", start)
 	write(t, root, "src/nested/deep.go", "a", start)
+	// Windows can count the write to a file as a change of its folder.
+	keepTime := func() {
+		t.Helper()
+		if err := os.Chtimes(filepath.Join(root, "src/nested"), start, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keepTime()
 	scanner := NewScanner(os.DirFS(root), "src", Options{})
 	if _, err := scanner.Changes(ctx); err != nil {
 		t.Fatal(err)
 	}
 	write(t, root, "src/top.go", "b", start.Add(time.Minute))
 	write(t, root, "src/nested/deep.go", "b", start.Add(time.Minute))
+	keepTime()
 	changes, err := scanner.Changes(ctx)
 	if err != nil || len(changes) != 1 || changes[0] != (Change{Path: "src/top.go", Type: Changed}) {
 		t.Fatalf("non-recursive changes = %v, %v", changes, err)

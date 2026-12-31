@@ -495,6 +495,7 @@ func (a *Chat) run(command Command, model *types.ModelSelection) error {
 }
 
 func (p *Project) attachments(message types.Message, command *Command) error {
+	command.tui = terminalPrompt(message.Meta)
 	for _, attachment := range message.Attachments {
 		switch a := attachment.Value.(type) {
 		case *types.SimpleMessageAttachment:

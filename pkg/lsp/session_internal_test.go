@@ -207,7 +207,7 @@ func TestFilesChangedReportsRegisteredWatchers(t *testing.T) {
 	if err := session.FilesChanged(ctx, changes); err != nil {
 		t.Fatal(err)
 	}
-	if len(rpc.events) != 2 || string(rpc.events[0].URI) != fileuri.FromPath(path("pkg/main.go")) || rpc.events[1].Type != protocol.FileChangeTypeDeleted {
+	if len(rpc.events) != 2 || rpc.events[0].URI != lspuri.MustParse(fileuri.FromPath(path("pkg/main.go"))) || rpc.events[1].Type != protocol.FileChangeTypeDeleted {
 		t.Fatalf("events = %+v, want the .go creation and the go.mod deletion", rpc.events)
 	}
 	if err := client.UnregisterCapability(ctx, &protocol.UnregistrationParams{Unregisterations: []protocol.Unregistration{{ID: "go", Method: "workspace/didChangeWatchedFiles"}}}); err != nil {
@@ -264,6 +264,7 @@ func TestCommandEditReviewDoesNotBlockTheServersMessages(t *testing.T) {
 	defer server.Close()
 
 	review := make(chan bool)
+	defer close(review) // conn.Close waits for the review.
 	reviewing := make(chan struct{})
 	session.applyEdit = func(CommandWorkspaceEdit) bool {
 		close(reviewing)
@@ -276,7 +277,11 @@ func TestCommandEditReviewDoesNotBlockTheServersMessages(t *testing.T) {
 		_, _ = server.Call(ctx, "workspace/applyEdit", protocol.ApplyWorkspaceEditParams{Edit: protocol.WorkspaceEdit{Changes: map[lspuri.URI][]protocol.TextEdit{lspuri.MustParse(uri): {{NewText: "x"}}}}}, &result)
 		applied <- result
 	}()
-	<-reviewing
+	select {
+	case <-reviewing:
+	case result := <-applied:
+		t.Fatalf("the edit was answered without a review: %+v", result)
+	}
 	if err := server.Notify(ctx, "textDocument/publishDiagnostics", protocol.PublishDiagnosticsParams{URI: lspuri.MustParse(uri), Diagnostics: []protocol.Diagnostic{{Message: protocol.String("pending review")}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -524,5 +529,18 @@ func TestCancellingFirstCallerDoesNotCancelSharedSessionStart(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("shared session start did not finish")
+	}
+}
+
+// Servers on Windows write file:///c%3A/ for what is file:///C:/ here.
+func TestDiagnosticsReachTheDocumentOfAWindowsPath(t *testing.T) {
+	doc := &document{opened: true}
+	session := &Session{documents: map[string]*document{fileuri.FromPath("C:/src/main.go"): doc}}
+	params := &protocol.PublishDiagnosticsParams{URI: lspuri.MustParse("file:///c%3A/src/main.go"), Diagnostics: []protocol.Diagnostic{{}}}
+	if err := (&sessionClient{session: session}).PublishDiagnostics(t.Context(), params); err != nil {
+		t.Fatal(err)
+	}
+	if !doc.published || len(doc.wireDiagnostics) != 1 {
+		t.Fatalf("documents = %+v", session.documents)
 	}
 }

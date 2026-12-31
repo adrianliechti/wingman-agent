@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -339,7 +340,7 @@ func TestMissingServerIsReportedWithTheFallback(t *testing.T) {
 	}
 	for file, want := range map[string]string{
 		"notes.txt": "no language server is configured for .txt files",
-		"one.mock":  "language server absent for .mock files is not installed: \"" + missing + "\" not found on PATH",
+		"one.mock":  "language server absent for .mock files is not installed: " + strconv.Quote(missing) + " not found on PATH",
 	} {
 		result, err := inspect.Execute(t.Context(), map[string]any{"operation": "hover", "filePath": file, "line": 1, "character": 1})
 		if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "grep") {

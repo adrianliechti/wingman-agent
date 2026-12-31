@@ -19,7 +19,11 @@ func (s *backendRuntime) buildInput(sessionID string, msg Command) ([]harness.Co
 	if msg.Text != "" {
 		input = append(input, harness.Content{Text: msg.Text})
 		if !code.IsAgentCommand(s.agent, sessionID, msg.Text) {
-			expanded, changed, err := s.Project.workspace.ExpandSkills(msg.Text, input)
+			expand := s.Project.workspace.ExpandSkills
+			if msg.tui {
+				expand = s.Project.workspace.ExpandTerminalSkills
+			}
+			expanded, changed, err := expand(msg.Text, input)
 			if changed {
 				s.Project.workspaceChanged(Frame{Type: EvtSkillsChanged})
 			}

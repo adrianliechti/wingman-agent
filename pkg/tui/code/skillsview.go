@@ -4,22 +4,21 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
 func (a *App) showSkills() {
 	workspace := a.agent.Workspace()
 	a.requestSkillRefresh()
-	if len(workspace.Skills()) == 0 {
+	if len(workspace.TerminalSkills()) == 0 {
 		a.appendChat(cellNotice("No skills available", theme.Default.Yellow, a.width()))
 		return
 	}
 
 	a.showInfo(func(width int) (string, []string) {
-		skills := workspace.Skills()
+		skills := workspace.TerminalSkills()
 		return fmt.Sprintf("Skills · %d available", len(skills)), skillLines(skills, width)
 	})
 }
@@ -51,20 +50,20 @@ func skillLines(skills []skill.Skill, width int) []string {
 				heading = true
 			}
 
-			head := "/" + markdown.Sanitize(skillCommandName(s, skills))
+			head := "/" + termtext.Sanitize(skillCommandName(s, skills))
 			if hint := s.InvocationHint(); hint != "" {
-				head += " " + dim(markdown.Sanitize(hint))
+				head += " " + dim(termtext.Sanitize(hint))
 			}
 			if s.Plugin != "" {
-				head += "  " + dim(markdown.Sanitize(s.Plugin))
+				head += "  " + dim(termtext.Sanitize(s.Plugin))
 			}
 			lines = append(lines, cellIndent+"  "+head)
 
-			description := strings.Join(strings.Fields(markdown.Sanitize(s.Description)), " ")
+			description := strings.Join(strings.Fields(termtext.Sanitize(s.Description)), " ")
 			if description == "" {
 				continue
 			}
-			for _, line := range ansi.Wrap(dim(description), max(width-len(cellIndent)-5, 10)) {
+			for _, line := range termtext.Wrap(dim(description), max(width-len(cellIndent)-5, 10)) {
 				lines = append(lines, cellIndent+"    "+line)
 			}
 		}

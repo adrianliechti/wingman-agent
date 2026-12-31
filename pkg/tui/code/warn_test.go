@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 )
 
 func TestWarnShowsAgentWarningInVisibleSession(t *testing.T) {
@@ -19,7 +19,7 @@ func TestWarnShowsAgentWarningInVisibleSession(t *testing.T) {
 		(<-a.queue)()
 	}
 
-	chat := func() string { return ansi.Strip(strings.Join(a.chatViewLines(100), "\n")) }
+	chat := func() string { return termtext.Strip(strings.Join(a.chatViewLines(100), "\n")) }
 	if out := chat(); strings.Count(out, "Warning: "+warning) != 1 || strings.Contains(out, "not shown") {
 		t.Fatalf("chat = %q", out)
 	}

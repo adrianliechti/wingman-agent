@@ -358,6 +358,39 @@ func TestRemovalCutsLiveConnections(t *testing.T) {
 	})
 }
 
+func TestLeavingIsToldWhileTheGroupChanges(t *testing.T) {
+	relay, home, office, _ := pair(t)
+	c := client(t, office)
+	if _, err := c.Online(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	relay.relay.mu.Lock()
+	group := relay.relay.groups[home.Group.ID()]
+	relay.relay.mu.Unlock()
+	// Saving takes a while, and a message about the group arrives meanwhile.
+	locked, saved := make(chan struct{}), make(chan error, 1)
+	go func() {
+		saved <- lockState(office.path, func() error {
+			close(locked)
+			time.Sleep(100 * time.Millisecond)
+			relay.relay.changed(group)
+			time.Sleep(100 * time.Millisecond)
+			return nil
+		})
+	}()
+	<-locked
+	if _, untold, err := c.Remove(t.Context(), office.ID, ""); untold != nil || err != nil {
+		t.Fatalf("untold %v, %v", untold, err)
+	}
+	if err := <-saved; err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the relay to know", func() bool {
+		_, ok := group.members.Role(office.ID)
+		return !ok
+	})
+}
+
 func TestWorkersOutliveTheRelayAndNotTheirKey(t *testing.T) {
 	relay, home, office, password := pair(t)
 	key, err := home.NewWorkerKey(password, "ci", time.Hour)

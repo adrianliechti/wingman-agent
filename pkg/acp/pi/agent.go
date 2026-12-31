@@ -449,7 +449,7 @@ func (a *Agent) publishInitialUsage(s *session) {
 }
 
 func (a *Agent) spawnSessionProcess(ctx context.Context, cwd string, extraArgs []string, servers []acp.McpServer) (*process, *preparedMCPBridge, error) {
-	bridge, err := prepareMCPBridge(cwd, a.opts.Env, servers)
+	bridge, err := prepareMCPBridge(cwd, servers)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -457,7 +457,7 @@ func (a *Agent) spawnSessionProcess(ctx context.Context, cwd string, extraArgs [
 	args := append([]string(nil), a.opts.Args...)
 	args = append(args, extraArgs...)
 	args = append(args, bridge.args...)
-	proc, err := spawn(spawnOptions{Path: a.opts.Path, Dir: cwd, Env: bridge.env, Args: args, Stderr: a.opts.Stderr})
+	proc, err := spawn(spawnOptions{Path: a.opts.Path, Dir: cwd, Env: a.opts.Env, Args: args, Stderr: a.opts.Stderr})
 	if err != nil {
 		bridge.cleanup()
 		return nil, nil, err

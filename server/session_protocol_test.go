@@ -183,7 +183,7 @@ func protocolRequest(t *testing.T, s *Server, path string, command Command) *htt
 
 func waitProtocol(t *testing.T, predicate func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(10 * time.Second) // the server looks at some things every 2 seconds
 	for !predicate() {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out")

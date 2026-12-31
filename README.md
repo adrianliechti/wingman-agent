@@ -84,6 +84,9 @@ cd your-project
 wingman
 ```
 
+Without these variables, choose a provider with `/settings provider` in the
+terminal UI.
+
 Try asking: “Explain how this project works”, “Fix the failing tests”, or
 “Add input validation to the signup form”. Risky actions are reviewed automatically before they run; you decide what the reviewer declines.
 Use Plan mode to explore an approach before making changes.
@@ -243,7 +246,26 @@ After a turn edits files, select the [change summary](docs/reviewing-changes.md)
 to inspect that turn in **Changes**. Select a file to jump to its diff.
 
 Choose **Design** to create pages, slides and data dashboards on a
-[canvas](docs/design.md) that you and the agent edit together.
+[canvas](docs/design.md) that you and the agent edit together. Any agent
+that can edit the project files can use the canvas instructions.
+
+### Shared tools for external agents
+
+Wingman supplies Browser, Computer and [tools shared by a connected
+client](docs/ahp.md) to Codex, Claude Code, Pi and other ACP agents that
+accept MCP servers. Wingman starts a private `wingman_host` server for
+the chat automatically. The agent may ask you to approve its use.
+The standalone terminal UI has no browser tab or screen picker. A terminal
+connected to an existing chat can use tools shared with that chat.
+
+For automatically detected Codex, Claude Code and Copilot launches,
+Wingman turns off their overlapping browser and computer integrations
+where supported. For OpenCode it sets a browser deny rule and runs
+each chat with shared tools in its own process. These changes apply
+only to Wingman launches. Custom commands in `agents.json` and separately
+installed extensions keep their own settings.
+
+### Browser
 
 Choose **Browser** in the workspace or **New Browser** in **Search** to open
 [Scout](https://github.com/adrianliechti/scout) for the current chat. Enter an
@@ -251,12 +273,12 @@ HTTP or HTTPS address, including a local development server such as
 `localhost:3000`. Scout runs in the desktop window or on the Wingman server
 when using the web UI. File URLs are disabled in both.
 The chat that opened the tab can read and control it. The tab shows **No agent
-access** if its agent cannot. The built-in agent gets the `browser` tool on its
+access** if its agent cannot. The agent gets the `browser` tool on its
 next turn and can inspect the page, take screenshots, navigate, scroll, click
 and fill forms. Hiding the workspace keeps the browser connected. Closing the tab or disconnecting ends access
 and discards the browser session.
 
-The built-in agent receives a short update when Browser or Computer
+At the next turn the agent receives a short update when Browser or Computer
 opens, sharing changes or a tab closes in its chat. It can tell which
 tool to use and whether a window or display is shared. The update
 omits page addresses, window titles, screenshots and permission details.
@@ -268,8 +290,8 @@ Other windows use the same image stream as the web UI.
 
 Pages can load from, link to and redirect to any site, including addresses on the
 machine Scout runs on and its private network. Agent visits to new origins and
-form interactions go through Wingman's review policy. External agents can use
-their own tools but cannot drive this tab.
+form interactions go through Wingman's review policy. For external agents
+Wingman asks you to confirm these actions.
 
 Use the `browser` tool's `read` action to read the current tab as Markdown
 without reloading it. Use `find`, `offset` and `limit` for numbered excerpts.
@@ -300,9 +322,10 @@ The tab shows the latest screenshot the agent took, with the pointer and
 its numbered clicks, scrolls and drags drawn where they were aimed. The
 history lists every step in this chat with its screenshot, including
 keystrokes, app launches and failed steps. Select one to see what the agent
-acted on. The history is read from the saved session, so it is still there
-after you stop sharing or restart, and is deleted with the session. Typed
-text appears as a character count.
+acted on. The built-in agent saves this history with the session. For
+external agents, the Computer tab shows the steps recorded while the chat
+is loaded. The external agent controls which results it saves to disk.
+Typed text appears as a character count in the Computer tab.
 
 Each batch of clicks and keystrokes goes to one visible window. Wingman
 brings it forward and checks its focus before typing. On a display,
@@ -340,7 +363,10 @@ add the exact copy you run and select the target again.
 The built-in agent uses the OpenAI Responses `computer` tool with the
 Wingman gateway or a compatible endpoint. No MCP server is required.
 Set `WINGMAN_COMPUTER_USE=function` for endpoints that support ordinary
-function tools with image results.
+function tools with image results. External agents use MCP and need a
+model that can read images in tool results. If you configure Copilot CLI
+with your own provider through environment variables, set
+`COPILOT_PROVIDER_VISION=true` for a model that accepts screenshots.
 
 Set `WINGMAN_COMPUTER=view` to let the agent take screenshots of what you
 share without clicking or typing, or `WINGMAN_COMPUTER=off` to remove the tab.
@@ -430,6 +456,7 @@ In the terminal UI, use `@` to attach files and `Ctrl+P` to find commands.
 | `Ctrl+C` | Clear the draft, interrupt work, or close a menu |
 | `Ctrl+C` twice with an empty draft | Exit |
 | `/model` | Choose a model and reasoning effort |
+| `/settings` | Change model, effort, mode and unattended, and set up the provider, MCP, plugins and devices |
 | `/agent` or `/plan` | Switch to Agent or Plan mode |
 | `/agents` | Watch agents and view scheduled tasks |
 | `/chat` | Add another chat as context for the next message |
@@ -506,8 +533,11 @@ The built-in Wingman agent reads provider settings from environment variables:
 | `WINGMAN_COMPUTER` | `view`: agents see a shared window or display but cannot click or type; `off`: no Computer tab at all |
 | `WINGMAN_RELAY` | `off`: do not let this device use [your other devices](docs/devices.md), or them use it |
 
-Provider priority is `WINGMAN_URL`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, then
-Ollama. With none set, Wingman uses `http://localhost:4242/v1`. A gateway must run
+Provider priority is `WINGMAN_URL`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`,
+Ollama, then the provider chosen with `/settings provider` in the terminal UI. That
+choice also counts for the desktop app and other commands once they start again, and
+is stored with its key in `~/.wingman/provider.json`, which only you can read. With
+none set, Wingman uses `http://localhost:4242/v1`. A gateway must run
 separately; `wingman server` starts the web UI.
 
 Start voice with the send button in an empty web or desktop composer, or run
@@ -558,6 +588,8 @@ for command options.
 - **Plugins:** place a plugin directory in `.wingman/plugins/` or
   `~/.wingman/plugins/` to add its skills, MCP servers, and hooks. A plugin in
   `~/.wingman/plugins/` can also add [language servers](#language-servers).
+  In the terminal UI, `/settings plugins` installs personal plugins from a Git
+  repository and removes them.
 - **Custom agents:** add specialist instructions in `.wingman/agents/*.md` or
   `~/.wingman/agents/`. With `isolation: worktree` in its front matter, an agent
   works in a [private worktree](docs/agents.md#worktrees).
@@ -567,8 +599,9 @@ The only built-in listed is `skill-creator`. Ask Wingman to create, improve, or
 install a skill in plain language, or invoke `/skill-creator` or `$skill-creator`.
 For example, `/skill-creator install the skill from ../shared/skills/checklist`
 installs it in this project. Ask for a personal installation to use it across projects.
-The other built-ins, `/design`, `/init`, `/simplify`, and `/review`, run only
-when invoked with `/` or `$`. Use `/skills` to see the full list.
+The built-ins `/init`, `/simplify` and `/review` run only when invoked with
+`/` or `$`. The desktop and web apps also offer `/design` for the canvas.
+Use `/skills` in the terminal UI to see the skills available there.
 
 `/review` covers local changes, a base branch, a commit, or a specific request
 such as `/review create a threat model for the login flow` or
@@ -593,6 +626,9 @@ signs in to them, and switches them on or off for the current project. Changes
 apply right away, without a restart. After editing `mcp.json` yourself, select
 **Reload** there. These servers are for the Wingman agent; other agents use
 their own MCP settings.
+
+In the terminal UI, `/settings mcp` adds and removes personal servers, signs in to
+servers, and switches them on or off for the current project.
 
 To see which servers are connected and the tools each one offers, run `/mcp`
 in the terminal UI. A server that failed to start is listed with its error.

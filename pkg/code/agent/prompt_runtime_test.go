@@ -28,6 +28,9 @@ func TestSessionContextDescribesConfiguredAccess(t *testing.T) {
 		{name: "shell disabled", options: Options{DisableShell: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if !tc.options.DisableSandbox && !tc.options.DisableShell {
+				needSandbox(t)
+			}
 			a := New(newOptionsTestWorkspace(t), Config{Options: tc.options}, nil)
 			t.Cleanup(func() { _ = a.Close() })
 			id, err := a.NewSession(t.Context())
@@ -264,7 +267,7 @@ func TestPromptGuidanceFollowsConfiguredTools(t *testing.T) {
 		name    string
 		options Options
 	}{
-		{name: "all"},
+		{name: "all", options: Options{DisableSandbox: noSandbox}},
 		{name: "no shell", options: Options{DisableShell: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

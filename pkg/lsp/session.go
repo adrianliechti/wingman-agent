@@ -153,7 +153,11 @@ func (c *sessionClient) WorkspaceFolders(context.Context) ([]protocol.WorkspaceF
 
 func (c *sessionClient) PublishDiagnostics(_ context.Context, params *protocol.PublishDiagnosticsParams) error {
 	version, _ := params.Version.Get()
+	// Servers write the same address in different ways.
 	uri := params.URI.String()
+	if path, ok := fileuri.Path(uri); ok {
+		uri = fileuri.FromPath(path)
+	}
 	c.session.mu.Lock()
 	if doc := c.session.document(uri); version == 0 || int(version) >= doc.version {
 		doc.wireDiagnostics = slices.Clone(params.Diagnostics)

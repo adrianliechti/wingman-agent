@@ -12,17 +12,17 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/clipboard"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
-	"github.com/adrianliechti/wingman-agent/pkg/tui"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/clipboard"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
+	"github.com/adrianliechti/wingman-agent/pkg/text"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -31,7 +31,7 @@ var _ code.UI = (*App)(nil)
 type App struct {
 	ctx   context.Context
 	agent code.Agent
-	term  *inline.Terminal
+	term  *tui.Terminal
 
 	queue    chan func()
 	quit     chan struct{}
@@ -68,6 +68,7 @@ type App struct {
 	branchAt time.Time
 
 	agents    *AgentSource
+	devices   *DeviceSource
 	following bool // a turn of another device
 
 	showWelcome bool
@@ -117,6 +118,7 @@ type App struct {
 	dismissPrompt func()
 	promptActive  bool
 	askActive     bool
+	askQuiet      bool // see lineQuestion
 	askMessage    string
 	askHeader     []string
 	askResponse   chan string
@@ -127,14 +129,16 @@ type App struct {
 	contextWindow     int64
 	usageVisibleUntil time.Time
 
-	pendingContent []harness.Content
-	pendingFiles   []string
-	pendingChats   []code.ChatRef
+	pendingFiles []string
+	pendingChats []code.ChatRef
 
 	// Clipboard functions are injectable so UI behavior can be tested without
 	// reading from or writing to the host clipboard.
-	clipboardRead  func() ([]clipboard.Content, error)
-	clipboardWrite func(string) error
+	clipboardRead  func() (clipboard.Content, error)
+	clipboardWrite func(string) (confirmed bool, err error)
+	copies         sync.WaitGroup
+	copying        sync.Mutex
+	copyID         atomic.Int64
 
 	voice        voiceState
 	conversation *tuiConversation
@@ -215,7 +219,7 @@ func New(ctx context.Context, coderAgent code.Agent, sessionID string) *App {
 	a := &App{
 		ctx:   ctx,
 		agent: coderAgent,
-		term:  inline.NewTerminal(),
+		term:  tui.NewTerminal(),
 
 		queue:          make(chan func(), 64),
 		quit:           make(chan struct{}),
@@ -278,7 +282,7 @@ func (a *App) onToolProgress(ctx context.Context, callID, text string) {
 }
 
 // WithTerminal replaces the terminal, used by tests.
-func (a *App) WithTerminal(t *inline.Terminal) {
+func (a *App) WithTerminal(t *tui.Terminal) {
 	a.term = t
 }
 
@@ -351,7 +355,7 @@ func (a *App) refreshMetadata() {
 	}
 	a.refreshUsage()
 	a.followTurn()
-	a.refreshCommandCenter()
+	a.refreshPicker()
 	if a.popup != nil && a.popup.kind == popupCommands && a.editor != nil {
 		a.popup = nil
 		a.syncCommandPopup()
@@ -665,7 +669,6 @@ func (a *App) Run() error {
 	}
 
 	defer a.term.Stop()
-	a.term.EnterAlt()
 	a.term.SetTitle(a.terminalTitle())
 	a.term.EnableMouse(true)
 
@@ -683,7 +686,11 @@ func (a *App) Run() error {
 			if startupCtx.Err() == nil {
 				a.post(func() {
 					if err != nil {
-						a.appendChat(cellError("Model discovery failed", err.Error(), a.width()))
+						message := err.Error()
+						if _, remote := a.remote(); !remote && providerInUse() == "" {
+							message += "\n\nChoose a provider with /settings provider."
+						}
+						a.appendChat(cellError("Model discovery failed", message, a.width()))
 					}
 					a.invalidate()
 				})
@@ -696,7 +703,7 @@ func (a *App) Run() error {
 		a.followTurn()
 		agent.Show(a.sessionID)
 	} else {
-		a.agent.Workspace().SetMCPChangedHandler(a.requestRender)
+		a.agent.Workspace().SetMCPChangedHandler(a.mcpChanged)
 		startup.Go(func() {
 			a.agent.Workspace().WarmUp()
 			a.post(func() { a.pollDiffPanel(false) })
@@ -801,7 +808,7 @@ func (a *App) Run() error {
 
 		if busy := a.isStreaming(); busy != a.wasStreaming {
 			a.wasStreaming = busy
-			a.refreshCommandCenter()
+			a.refreshPicker()
 		}
 
 		if a.dirty {
@@ -820,6 +827,7 @@ func (a *App) Run() error {
 func (a *App) shutdown() {
 	a.stop()
 	a.term.Stop()
+	a.copies.Wait()
 	a.endVoice()
 	a.endConversation()
 	if a.operationCancel != nil {
@@ -852,9 +860,9 @@ func (a *App) shutdown() {
 	if len(messages) > 0 {
 		fmt.Fprintf(os.Stderr, "\n")
 		if usage.CacheReadInputTokens > 0 {
-			fmt.Fprintf(os.Stderr, "  Tokens: ↑%s (%s cached) ↓%s\n", tui.FormatTokens(usage.InputTokens), tui.FormatTokens(usage.CacheReadInputTokens), tui.FormatTokens(usage.OutputTokens))
+			fmt.Fprintf(os.Stderr, "  Tokens: ↑%s (%s cached) ↓%s\n", text.FormatTokens(usage.InputTokens), text.FormatTokens(usage.CacheReadInputTokens), text.FormatTokens(usage.OutputTokens))
 		} else {
-			fmt.Fprintf(os.Stderr, "  Tokens: ↑%s ↓%s\n", tui.FormatTokens(usage.InputTokens), tui.FormatTokens(usage.OutputTokens))
+			fmt.Fprintf(os.Stderr, "  Tokens: ↑%s ↓%s\n", text.FormatTokens(usage.InputTokens), text.FormatTokens(usage.OutputTokens))
 		}
 		if name != "" && name != code.BuiltinAgentName {
 			fmt.Fprintf(os.Stderr, "  Resume: wingman --agent %s --resume %s\n", shellQuote(name), a.sessionID)
@@ -963,22 +971,22 @@ func (p selPos) before(q selPos) bool {
 
 // handleMouse routes wheel to chat scrolling and left-button drags to
 // text selection; the two coexist without a mode switch.
-func (a *App) handleMouse(ev inline.MouseEvent) {
+func (a *App) handleMouse(ev tui.MouseEvent) {
 	if a.handleMouseControls(ev) {
 		return
 	}
 	if a.diffPanelShowing && ev.X-1 > a.width() {
-		if ev.Kind == inline.MouseWheel {
+		if ev.Kind == tui.MouseWheel {
 			a.scrollDiffPanel(ev.WheelDelta * 3)
 		}
 		return
 	}
 
 	switch ev.Kind {
-	case inline.MouseWheel:
+	case tui.MouseWheel:
 		a.scrollChat(ev.WheelDelta * 3)
 
-	case inline.MousePress:
+	case tui.MousePress:
 		a.clearSelection()
 		row := ev.Y - 1
 		line := a.chatScroll + row - a.lastTopPad
@@ -989,7 +997,7 @@ func (a *App) handleMouse(ev inline.MouseEvent) {
 		}
 		a.invalidate()
 
-	case inline.MouseDrag:
+	case tui.MouseDrag:
 		if !a.selecting {
 			return
 		}
@@ -1002,7 +1010,7 @@ func (a *App) handleMouse(ev inline.MouseEvent) {
 		a.selActive = true
 		a.invalidate()
 
-	case inline.MouseRelease:
+	case tui.MouseRelease:
 		if a.selecting {
 			a.selecting = false
 			if a.selActive {
@@ -1068,12 +1076,12 @@ func (a *App) chatViewLines(width int) []string {
 	if len(stream) > 0 || len(pending) > 0 {
 		view = append(append([]string(nil), a.chat...), stream...)
 		for _, item := range pending {
-			text := markdown.Sanitize(strings.ReplaceAll(item.Text, "\n", " "))
+			text := termtext.Sanitize(strings.ReplaceAll(item.Text, "\n", " "))
 			state := "queued"
 			if item.State == code.TurnInputSteered {
 				state = "steered"
 			}
-			view = append(view, cellIndent+dim(ansi.Truncate("› "+text, width-10, "…")+" ("+state+")"))
+			view = append(view, cellIndent+dim(termtext.Truncate("› "+text, width-10, "…")+" ("+state+")"))
 		}
 	}
 
@@ -1085,26 +1093,15 @@ func (a *App) copySelection() {
 	start, end := a.orderedSelection()
 	view := a.chatViewLines(a.width())
 
-	var parts []string
-	for l := start.Line; l <= end.Line && l < len(view); l++ {
-		from, to := 0, int(^uint(0)>>1)
-		if l == start.Line {
-			from = start.Col
-		}
-		if l == end.Line {
-			to = end.Col + 1
-		}
-		parts = append(parts, strings.TrimRight(ansi.CutPlain(view[l], from, to), " "))
+	if start.Line >= len(view) {
+		return
 	}
-
-	text := strings.Join(parts, "\n")
+	text := termtext.Unwrap(view[start.Line:min(end.Line+1, len(view))], start.Col, end.Col+1)
 	if strings.TrimSpace(text) == "" {
 		return
 	}
 
-	if err := a.writeClipboardText(text); err != nil {
-		a.appendChat(cellNotice(fmt.Sprintf("Clipboard copy failed: %v", err), theme.Default.Red, a.width()))
-	}
+	a.copyTextToClipboard(text)
 }
 
 // scrollChat adjusts the chat viewport; render() clamps and re-engages
@@ -1125,26 +1122,26 @@ func (a *App) isStreaming() bool {
 	return a.getPhase() != PhaseIdle
 }
 
-func (a *App) handleEvent(ev inline.Event) {
+func (a *App) handleEvent(ev tui.Event) {
 	defer a.markDraftChanged()
 	switch ev := ev.(type) {
-	case inline.FocusEvent:
+	case tui.FocusEvent:
 		a.termFocused = ev.Focused
 		a.invalidate()
 
-	case inline.ResizeEvent:
+	case tui.ResizeEvent:
 		a.diffPanel.resizing = false
 		a.term.Resized(ev.Width, ev.Height)
 		a.rebuildChat()
 
-	case inline.MouseEvent:
+	case tui.MouseEvent:
 		if a.overlay != nil {
 			w, _ := a.term.Size()
-			if ev.Kind == inline.MousePress && ev.Y == 1 && ev.X > w-closeButtonWidth && ev.X <= w {
+			if ev.Kind == tui.MousePress && ev.Y == 1 && ev.X > w-closeButtonWidth && ev.X <= w {
 				a.closeOverlay()
 				return
 			}
-			if m, ok := a.overlay.(interface{ HandleMouse(inline.MouseEvent) }); ok {
+			if m, ok := a.overlay.(interface{ HandleMouse(tui.MouseEvent) }); ok {
 				m.HandleMouse(ev)
 				a.invalidate()
 			}
@@ -1152,11 +1149,14 @@ func (a *App) handleEvent(ev inline.Event) {
 		}
 		a.handleMouse(ev)
 
-	case inline.PasteEvent:
+	case tui.PasteEvent:
+		if ev.Text == "" && a.acceptsClipboardAttachments() {
+			a.pasteFromClipboard(true)
+		}
 		a.handlePaste(ev.Text)
 		a.invalidate()
 
-	case inline.KeyEvent:
+	case tui.KeyEvent:
 		a.handleKey(ev)
 		a.invalidate()
 	}
@@ -1193,8 +1193,8 @@ func (a *App) handlePaste(text string) {
 	}
 
 	a.disarmQuitGate()
-	if a.popup != nil && (a.popup.kind == popupList || a.popup.kind == popupPalette) {
-		if query := appendPastedSearchQuery(a.popup.query, text); query != a.popup.query {
+	if a.popup != nil && a.popup.standalone() {
+		if query := appendPastedSearchQuery(a.popup.list.Query, text); query != a.popup.list.Query {
 			a.popup.SetQuery(query)
 		}
 		return
@@ -1204,39 +1204,31 @@ func (a *App) handlePaste(text string) {
 		return
 	}
 
-	paths := detectFilePaths(text, a.agent.Workspace().RootPath)
-	if _, remote := a.remote(); remote && !a.pasteImages(paths) {
-		paths = nil
-	} else if remote {
-		return
+	if !a.pasteFiles(detectFilePaths(text, a.agent.Workspace().RootPath)) {
+		a.editor.InsertPaste(text)
 	}
-	if len(paths) > 0 {
-		before := len(a.pendingFiles)
-		for _, p := range paths {
-			a.addFileToContext(normalizeFilePath(p, a.agent.Workspace().RootPath))
-		}
-		if added := len(a.pendingFiles) - before; added > 0 {
-			a.showToast(fmt.Sprintf("Attached %d file(s)", added), theme.Default.Cyan)
-		}
-		return
-	}
-
-	a.editor.InsertPaste(text)
 	a.syncCommandPopup()
 }
 
-func (a *App) handleKey(ev inline.KeyEvent) {
+func (a *App) handleKey(ev tui.KeyEvent) {
 	defer a.markDraftChanged()
 	if a.handleVoiceKey(ev) {
 		return
 	}
-	if ev.Key != inline.KeyCtrl || ev.Rune != 'c' {
+	if ev.Key != tui.KeyCtrl || ev.Rune != 'c' {
 		a.disarmQuitGate()
+	}
+	if ev.Key == tui.KeyCtrl && ev.Rune == 'z' {
+		if err := a.term.Suspend(); err != nil && !errors.Is(err, errors.ErrUnsupported) {
+			a.showToast(err.Error(), theme.Default.Red)
+		}
+		a.invalidate()
+		return
 	}
 	// Clipboard shortcuts and terminal paste must use the same focused target,
 	// including picker queries and overlay search fields.
-	if ev.Key == inline.KeyCtrl && ev.Rune == 'v' {
-		a.pasteFromClipboard()
+	if ev.Key == tui.KeyCtrl && ev.Rune == 'v' {
+		a.pasteFromClipboard(false)
 		return
 	}
 
@@ -1249,14 +1241,14 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 
 	// A picker owns Enter while it is open. Modified Enter must not submit
 	// the composer's draft or accept a selection behind that focused picker.
-	if ev.Key == inline.KeyEnter && (ev.Alt || ev.Shift) && a.popup != nil && (a.popup.kind == popupList || a.popup.kind == popupPalette) {
+	if ev.Key == tui.KeyEnter && (ev.Alt || ev.Shift) && a.popup != nil && a.popup.standalone() {
 		return
 	}
-	if ev.Key == inline.KeyEnter && ev.Alt && !ev.Shift && !a.promptActive && !a.askActive {
+	if ev.Key == tui.KeyEnter && ev.Alt && !ev.Shift && !a.promptActive && !a.askActive {
 		a.submitInputIntent(code.TurnInputFollowUp)
 		return
 	}
-	if ev.Key == inline.KeyEnter && ev.Shift {
+	if ev.Key == tui.KeyEnter && ev.Shift {
 		a.editor.HandleKey(ev)
 		a.syncCommandPopup()
 		return
@@ -1268,8 +1260,18 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 		}
 	}
 
+	// A question of the settings, which no turn waits for.
+	if a.askActive && a.askQuiet && (ev.Key == tui.KeyEsc || ev.Key == tui.KeyCtrl && ev.Rune == 'c') {
+		a.editor.SetText("")
+		select {
+		case a.askResponse <- "":
+		default:
+		}
+		return
+	}
+
 	switch ev.Key {
-	case inline.KeyEsc:
+	case tui.KeyEsc:
 		if a.operationCancel != nil {
 			a.operationCancel()
 			return
@@ -1290,7 +1292,7 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 		a.showToast("Draft kept · /discard clears it", theme.Default.BrBlack)
 		return
 
-	case inline.KeyCtrl:
+	case tui.KeyCtrl:
 		switch ev.Rune {
 		case 'c':
 			// Never trap the user: during startup, or on a second press
@@ -1307,7 +1309,7 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 				a.cancelStream()
 				return
 			}
-			if a.editor.Text() != "" || len(a.pendingContent) > 0 || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
+			if a.editor.Text() != "" || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
 				a.disarmQuitGate()
 				a.editor.SetText("")
 				a.clearPendingContent()
@@ -1335,19 +1337,19 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 			return
 		}
 
-	case inline.KeyTab:
+	case tui.KeyTab:
 		if a.popup == nil {
 			a.togglePlanMode()
 			return
 		}
 
-	case inline.KeyBacktab:
+	case tui.KeyBacktab:
 		if a.popup == nil {
 			a.toggleUnattendedMode()
 			return
 		}
 
-	case inline.KeyEnter:
+	case tui.KeyEnter:
 		if a.askActive {
 			a.answerPrompt()
 			return
@@ -1355,30 +1357,30 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 		a.submitInput()
 		return
 
-	case inline.KeyUp:
+	case tui.KeyUp:
 		if a.editor.HandleKey(ev) {
 			return
 		}
 		a.editor.HistoryPrev()
 		return
 
-	case inline.KeyDown:
+	case tui.KeyDown:
 		if a.editor.HandleKey(ev) {
 			return
 		}
 		a.editor.HistoryNext()
 		return
 
-	case inline.KeyPgUp:
+	case tui.KeyPgUp:
 		a.scrollChat(-max(1, a.lastChatRows-1))
 		return
 
-	case inline.KeyPgDn:
+	case tui.KeyPgDn:
 		a.scrollChat(max(1, a.lastChatRows-1))
 		return
 	}
 
-	if _, remote := a.remote(); !remote && ev.Key == inline.KeyRune && ev.Rune == '@' && !ev.Alt && a.popup == nil && !a.isStreaming() && !a.isShellInput() {
+	if _, remote := a.remote(); !remote && ev.Key == tui.KeyRune && ev.Rune == '@' && !ev.Alt && !a.askActive && a.popup == nil && !a.isStreaming() && !a.isShellInput() {
 		a.showFilePicker()
 		return
 	}
@@ -1389,17 +1391,17 @@ func (a *App) handleKey(ev inline.KeyEvent) {
 }
 
 // handlePopupKey routes keys to the active popup; returns true when consumed.
-func (a *App) handlePopupKey(ev inline.KeyEvent) bool {
+func (a *App) handlePopupKey(ev tui.KeyEvent) bool {
 	popup := a.popup
 	if popup.kind == popupPalette {
-		if ev.Key == inline.KeyCtrl && ev.Rune == 'p' {
+		if ev.Key == tui.KeyCtrl && ev.Rune == 'p' {
 			// Ctrl+P toggles the whole command center, even from a nested
 			// picker; Escape/empty Backspace retain breadcrumb behavior.
 			popup.onCancel = nil
 			a.closePopup()
 			return true
 		}
-		if ev.Key == inline.KeyBackspace && popup.query == "" {
+		if ev.Key == tui.KeyBackspace && popup.list.Query == "" {
 			a.closePopup()
 			return true
 		}
@@ -1407,12 +1409,12 @@ func (a *App) handlePopupKey(ev inline.KeyEvent) bool {
 
 	if popup.kind == popupCommands {
 		switch ev.Key {
-		case inline.KeyTab:
+		case tui.KeyTab:
 			if item, ok := popup.Current(); ok {
 				a.completeCommand(item.ID)
 			}
 			return true
-		case inline.KeyEnter:
+		case tui.KeyEnter:
 			// A lone leading command completes and submits in one press;
 			// hinted skills complete with a trailing space so the user can enter
 			// their arguments. Elsewhere Enter completes the token, and submits
@@ -1437,10 +1439,10 @@ func (a *App) handlePopupKey(ev inline.KeyEvent) bool {
 				a.submitInput()
 			}
 			return true
-		case inline.KeyEsc:
+		case tui.KeyEsc:
 			a.closePopup()
 			return true
-		case inline.KeyUp, inline.KeyDown, inline.KeyPgUp, inline.KeyPgDn:
+		case tui.KeyUp, tui.KeyDown, tui.KeyPgUp, tui.KeyPgDn:
 			consumed, _ := popup.HandleKey(ev)
 			return consumed
 		}
@@ -1470,9 +1472,11 @@ func (a *App) answerPrompt() {
 			return
 		}
 		a.editor.SetText("")
-		a.flushToolGap()
-		a.appendChat(cellPrompt("", a.askMessage, "", a.width()))
-		a.appendChat(cellUser(text, a.width()))
+		if !a.askQuiet {
+			a.flushToolGap()
+			a.appendChat(cellPrompt("", a.askMessage, "", a.width()))
+			a.appendChat(cellUser(text, a.width()))
+		}
 		select {
 		case a.askResponse <- text:
 		default:
@@ -1499,21 +1503,8 @@ func (a *App) cancelStream() {
 }
 
 func (a *App) clearPendingContent() {
-	a.pendingContent = nil
 	a.pendingFiles = nil
 	a.pendingChats = nil
-}
-
-func (a *App) countPendingImages() int {
-	count := 0
-
-	for _, c := range a.pendingContent {
-		if c.File != nil {
-			count++
-		}
-	}
-
-	return count
 }
 
 func (a *App) clearChat() {
@@ -1624,7 +1615,7 @@ func (a *App) compactContext(focus string) {
 				a.appendChat(cellNotice(fmt.Sprintf("Compaction failed: %v", err), theme.Default.Yellow, a.width()))
 			default:
 				a.refreshUsage()
-				a.appendChat(cellNotice(fmt.Sprintf("Context compacted · ~%s → ~%s tokens", tui.FormatTokens(result.TokensBefore), tui.FormatTokens(result.TokensAfter)), theme.Default.BrBlack, a.width()))
+				a.appendChat(cellNotice(fmt.Sprintf("Context compacted · ~%s → ~%s tokens", text.FormatTokens(result.TokensBefore), text.FormatTokens(result.TokensAfter)), theme.Default.BrBlack, a.width()))
 			}
 			a.invalidate()
 		})
@@ -1638,19 +1629,6 @@ func (a *App) compactContext(focus string) {
 	a.invalidate()
 }
 
-func (a *App) copyTextToClipboard(text string) {
-	err := a.writeClipboardText(text)
-	message := "Copied to clipboard"
-	color := theme.Default.BrBlack
-
-	if err != nil {
-		message = fmt.Sprintf("Clipboard copy failed: %v", err)
-		color = theme.Default.Red
-	}
-
-	a.showToast(message, color)
-}
-
 func (a *App) copyLastResponse() {
 	text := lastAssistantText(a.agent.Messages(a.sessionID))
 	if text == "" {
@@ -1658,74 +1636,6 @@ func (a *App) copyLastResponse() {
 		return
 	}
 	a.copyTextToClipboard(text)
-}
-
-func (a *App) pasteFromClipboard() {
-	sessionID, popup, overlay, askResponse := a.sessionID, a.popup, a.overlay, a.askResponse
-	go func() {
-		contents, err := a.readClipboard()
-
-		a.post(func() {
-			// OS clipboard access can be slow. Never deliver it to a session or
-			// prompt the user opened after pressing paste.
-			if a.sessionID != sessionID || a.popup != popup || a.overlay != overlay || a.askResponse != askResponse {
-				return
-			}
-			a.applyClipboardContents(contents, err)
-		})
-	}()
-}
-
-func (a *App) readClipboard() ([]clipboard.Content, error) {
-	if a.clipboardRead != nil {
-		return a.clipboardRead()
-	}
-	return clipboard.Read()
-}
-
-func (a *App) writeClipboardText(text string) error {
-	if a.clipboardWrite != nil {
-		return a.clipboardWrite(text)
-	}
-	return clipboard.WriteText(text)
-}
-
-func (a *App) applyClipboardContents(contents []clipboard.Content, err error) {
-	if err != nil {
-		a.showToast(fmt.Sprintf("Clipboard paste failed: %v", err), theme.Default.Red)
-		return
-	}
-	if len(contents) == 0 {
-		a.showToast("Clipboard is empty", theme.Default.Yellow)
-		return
-	}
-
-	beforeImages := a.countPendingImages()
-	beforeFiles := len(a.pendingFiles)
-	for _, content := range contents {
-		if content.Image != nil && a.acceptsClipboardAttachments() {
-			data := normalizeClipboardImage(*content.Image)
-			a.pendingContent = append(a.pendingContent, harness.Content{File: &harness.File{Data: data}})
-		}
-		if content.Text != "" {
-			a.handlePaste(content.Text)
-		}
-	}
-
-	added := a.countPendingImages() - beforeImages + len(a.pendingFiles) - beforeFiles
-	if added == 1 {
-		a.showToast("Attached 1 item", theme.Default.Cyan)
-	} else if added > 1 {
-		a.showToast(fmt.Sprintf("Attached %d items", added), theme.Default.Cyan)
-	}
-	a.invalidate()
-}
-
-func (a *App) acceptsClipboardAttachments() bool {
-	if a.overlay != nil || a.askActive {
-		return false
-	}
-	return a.popup == nil || a.popup.kind == popupCommands || a.popup.kind == popupFiles
 }
 
 func lastAssistantText(messages []harness.Message) string {

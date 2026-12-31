@@ -6,11 +6,12 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -38,7 +39,7 @@ type transcriptCache struct {
 	raw      string
 	width    int
 	expanded bool
-	theme    string
+	theme    theme.Theme
 	selected bool
 	query    string
 	lines    []string
@@ -456,34 +457,34 @@ func (o *transcriptOverlay) hintLine() string {
 	return strings.Join(parts, " · ")
 }
 
-func (o *transcriptOverlay) HandleKey(ev inline.KeyEvent) bool {
+func (o *transcriptOverlay) HandleKey(ev tui.KeyEvent) bool {
 	o.notice = ""
 
-	if ev.Key == inline.KeyCtrl && ev.Rune == 'o' {
+	if ev.Key == tui.KeyCtrl && ev.Rune == 'o' {
 		return true
 	}
 
 	if o.searching {
 		switch ev.Key {
-		case inline.KeyEnter:
+		case tui.KeyEnter:
 			o.searching = false
 			o.updateMatches(true)
-		case inline.KeyEsc:
+		case tui.KeyEsc:
 			o.query = ""
 			o.searching = false
 			o.updateMatches(false)
-		case inline.KeyBackspace:
+		case tui.KeyBackspace:
 			if o.query != "" {
 				_, size := utf8.DecodeLastRuneInString(o.query)
 				o.query = o.query[:len(o.query)-size]
 				o.updateMatches(true)
 			}
-		case inline.KeyRune:
+		case tui.KeyRune:
 			if !ev.Alt {
 				o.query += string(ev.Rune)
 				o.updateMatches(true)
 			}
-		case inline.KeyCtrl:
+		case tui.KeyCtrl:
 			if ev.Rune == 'c' {
 				return true
 			}
@@ -492,34 +493,34 @@ func (o *transcriptOverlay) HandleKey(ev inline.KeyEvent) bool {
 	}
 
 	switch ev.Key {
-	case inline.KeyEsc:
+	case tui.KeyEsc:
 		if o.query != "" {
 			o.query = ""
 			o.updateMatches(false)
 			return false
 		}
 		return true
-	case inline.KeyUp:
+	case tui.KeyUp:
 		o.step(-1)
-	case inline.KeyDown:
+	case tui.KeyDown:
 		o.step(1)
-	case inline.KeyPgUp:
+	case tui.KeyPgUp:
 		o.page(-1)
-	case inline.KeyPgDn:
+	case tui.KeyPgDn:
 		o.page(1)
-	case inline.KeyHome:
+	case tui.KeyHome:
 		o.selected = o.firstSelectable()
 		o.lineOffset = 0
 		o.follow = false
 		o.manualScroll = false
-	case inline.KeyEnd:
+	case tui.KeyEnd:
 		o.selected = o.lastSelectable()
 		o.lineOffset = 0
 		o.follow = true
 		o.manualScroll = false
-	case inline.KeyEnter:
+	case tui.KeyEnter:
 		o.toggleSelected()
-	case inline.KeyRune:
+	case tui.KeyRune:
 		switch ev.Rune {
 		case '/':
 			o.searching = true
@@ -554,7 +555,7 @@ func (o *transcriptOverlay) HandleKey(ev inline.KeyEvent) bool {
 		case 'q':
 			return true
 		}
-	case inline.KeyCtrl:
+	case tui.KeyCtrl:
 		if ev.Rune == 'c' {
 			return true
 		}
@@ -562,8 +563,8 @@ func (o *transcriptOverlay) HandleKey(ev inline.KeyEvent) bool {
 	return false
 }
 
-func (o *transcriptOverlay) HandleMouse(ev inline.MouseEvent) {
-	if ev.Kind != inline.MouseWheel {
+func (o *transcriptOverlay) HandleMouse(ev tui.MouseEvent) {
+	if ev.Kind != tui.MouseWheel {
 		return
 	}
 	delta := ev.WheelDelta
@@ -584,7 +585,7 @@ func highlightTranscriptMatch(line, query string) string {
 	if query == "" {
 		return line
 	}
-	plain := ansi.Strip(line)
+	plain := termtext.Strip(line)
 	lower := strings.ToLower(plain)
 	needle := strings.ToLower(query)
 	// Unicode case folding can change byte length. Searching still works in
@@ -597,9 +598,9 @@ func highlightTranscriptMatch(line, query string) string {
 		if index < 0 {
 			break
 		}
-		start := ansi.Width(plain[:index])
-		end := start + ansi.Width(plain[index:index+len(needle)])
-		line = ansi.Highlight(line, start, end, ansi.Underline+ansi.Bold)
+		start := termtext.Width(plain[:index])
+		end := start + termtext.Width(plain[index:index+len(needle)])
+		line = termtext.Highlight(line, start, end, ansi.Underline+ansi.Bold)
 		from = index
 	}
 	return line
@@ -607,9 +608,8 @@ func highlightTranscriptMatch(line, query string) string {
 
 func (o *transcriptOverlay) entryLines(entry transcriptEntry, width int, selected bool) []string {
 	expanded := o.expanded[entry.key]
-	signature := theme.Default.Signature()
 	if cached, ok := o.cache[entry.key]; ok && cached.raw == entry.raw && cached.width == width &&
-		cached.expanded == expanded && cached.theme == signature && cached.selected == selected && cached.query == o.query {
+		cached.expanded == expanded && cached.theme == theme.Default && cached.selected == selected && cached.query == o.query {
 		return cached.lines
 	}
 
@@ -619,7 +619,7 @@ func (o *transcriptOverlay) entryLines(entry transcriptEntry, width int, selecte
 		// Keep spacer rows truly empty. Prefixing them with the inspector gutter
 		// makes transcript spacing differ from the main chat and leaves visible
 		// selection/search artifacts on otherwise blank rows.
-		if ansi.Width(lines[i]) == 0 {
+		if termtext.Width(lines[i]) == 0 {
 			lines[i] = ""
 			continue
 		}
@@ -631,10 +631,10 @@ func (o *transcriptOverlay) entryLines(entry transcriptEntry, width int, selecte
 		if o.query != "" {
 			lines[i] = highlightTranscriptMatch(lines[i], o.query)
 		}
-		lines[i] = ansi.Truncate(lines[i], width, "…")
+		lines[i] = termtext.Truncate(lines[i], width, "…")
 	}
 	o.cache[entry.key] = transcriptCache{
-		raw: entry.raw, width: width, expanded: expanded, theme: signature,
+		raw: entry.raw, width: width, expanded: expanded, theme: theme.Default,
 		selected: selected, query: o.query, lines: lines,
 	}
 	return lines
@@ -734,23 +734,24 @@ func (o *transcriptOverlay) Render(width, height int) []string {
 		percent = min(100, (o.offset+contentRows)*100/len(body))
 	}
 	pct := fmt.Sprintf(" %d%% ", percent)
-	ruleWidth := max(10, width-ansi.Width(pct))
+	ruleWidth := max(10, width-termtext.Width(pct))
 	rule := colored(t.BrBlack, strings.Repeat("─", ruleWidth)) + dim(pct)
-	lines := []string{closeHeader(title, width), ansi.Truncate(rule, width, "…")}
+	lines := []string{closeHeader(title, width), termtext.Truncate(rule, width, "…")}
 
 	end := min(len(body), o.offset+contentRows)
+	scroll := tui.Scroll{Offset: o.offset, Rows: contentRows, Total: len(body)}
 	for row := range contentRows {
 		line := ""
 		if index := o.offset + row; index < end {
 			line = body[index]
 		}
-		lines = append(lines, scrollbarLine(line, width, scrollMarker(row, contentRows, o.offset, len(body))))
+		lines = append(lines, scrollbarLine(line, width, scrollMarker(row, scroll)))
 	}
 
 	hints := o.hintLine()
 	if o.searching {
 		hints = "type to search · enter accept · esc clear"
 	}
-	lines = append(lines, ansi.Truncate(dim(hints), width, "…"))
+	lines = append(lines, termtext.Truncate(dim(hints), width, "…"))
 	return lines
 }

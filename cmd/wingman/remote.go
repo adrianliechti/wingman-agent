@@ -29,7 +29,7 @@ func parseRemoteName(name string) (remoteName, bool) {
 
 // newRemoteHost runs an agent of another computer. An existing session brings
 // its own folder.
-func newRemoteHost(ctx context.Context, workDir string, name remoteName, existing bool) (_ *agentHost, err error) {
+func newRemoteHost(ctx context.Context, workDir string, name remoteName, existing, tui bool) (_ *agentHost, err error) {
 	devices, err := openDevices(ctx)
 	if err != nil {
 		return nil, err
@@ -52,6 +52,7 @@ func newRemoteHost(ctx context.Context, workDir string, name remoteName, existin
 	}
 	agent, err := remote.New(ctx, remote.Config{
 		Computer: computer, URL: device.URL(id), Transport: devices.Transport(), Provider: cmp.Or(agents.ID(name.agent), code.BuiltinAgentName), Folder: folder,
+		TUI: tui,
 	})
 	if err != nil {
 		return nil, err // not a nil agent in the interface

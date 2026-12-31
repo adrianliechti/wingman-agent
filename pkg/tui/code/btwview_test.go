@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 )
 
 type sideQuestionAgent struct {
@@ -53,7 +53,7 @@ func runPosted(t *testing.T, a *App) {
 }
 
 func screenOf(a *App) string {
-	return ansi.Strip(strings.Join(a.overlay.Render(80, 14), "\n"))
+	return termtext.Strip(strings.Join(a.overlay.Render(80, 14), "\n"))
 }
 
 func TestBtwAnswersInItsOwnPaneAndLeavesTheConversationAlone(t *testing.T) {
@@ -65,7 +65,7 @@ func TestBtwAnswersInItsOwnPaneAndLeavesTheConversationAlone(t *testing.T) {
 	}
 
 	a.askAside("")
-	if a.overlay != nil || !strings.Contains(ansi.Strip(strings.Join(a.chat, "\n")), "/btw <question>") {
+	if a.overlay != nil || !strings.Contains(termtext.Strip(strings.Join(a.chat, "\n")), "/btw <question>") {
 		t.Fatalf("a question is required: overlay = %v chat = %q", a.overlay, a.chat)
 	}
 	chat := len(a.chat)
@@ -94,7 +94,7 @@ func TestBtwAnswersInItsOwnPaneAndLeavesTheConversationAlone(t *testing.T) {
 		t.Fatal("the side question entered the conversation")
 	}
 
-	if !a.overlay.HandleKey(inline.KeyEvent{Key: inline.KeyRune, Rune: 'i'}) {
+	if !a.overlay.HandleKey(tui.KeyEvent{Key: tui.KeyRune, Rune: 'i'}) {
 		t.Fatal("i did not close the pane")
 	}
 	if text := a.editor.Text(); !strings.Contains(text, "why that file?") || !strings.Contains(text, "Because the build needs it.") {

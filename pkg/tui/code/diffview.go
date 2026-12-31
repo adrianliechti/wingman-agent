@@ -4,8 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/highlight"
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -70,13 +71,22 @@ func (a *App) showDiffView() {
 	}
 
 	content := func(i int) []string {
-		return strings.Split(markdown.HighlightDiff(diffs[i].Patch), "\n")
+		return patchLines(diffs[i].Patch)
 	}
 	search := func(i int) string {
 		return diffs[i].Path + "\n" + diffs[i].Patch
 	}
 
 	a.openOverlay(newTwoPaneOverlay("changes", status, len(diffs), item, content, search))
+}
+
+// patchLines colors and numbers the lines of a patch.
+func patchLines(patch string) []string {
+	lines := strings.Split(highlight.Render(termtext.Sanitize(patch), "diff", codeTheme()), "\n")
+	for i, line := range lines {
+		lines[i] = dim(fmt.Sprintf("%3d", i+1)) + " " + line
+	}
+	return lines
 }
 
 func countDiffStats(patch string) (insertions, deletions int) {

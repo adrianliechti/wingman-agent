@@ -21,9 +21,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/adrianliechti/go-cli/pty"
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 )
 
 const (
@@ -446,7 +447,7 @@ func sanitizeOutput(s string) string {
 		return s
 	}
 
-	s = ansi.Strip(s)
+	s = termtext.Strip(s)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 
 	if !strings.ContainsRune(s, '\r') {
@@ -566,15 +567,16 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 	properties := map[string]any{
 		"command":     map[string]any{"type": "string", "description": "Shell source. Expand variables here only."},
 		"validation":  map[string]any{"type": "boolean", "description": "Record check exit status."},
+		"tty":         map[string]any{"type": "boolean", "description": "Interactive PTY with echo."},
 		"description": map[string]any{"type": "string", "description": "Short UI label."},
 		"workdir":     map[string]any{"type": "string", "description": "Existing literal directory (default workspace)."},
 		"wait":        map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to background (default %d, cap %d). Omit for checks.", defaultExecWait, maxExecWait)},
 		"timeout":     map[string]any{"type": "integer", "minimum": 0, "maximum": maxExecTimeout, "description": "Seconds to kill. Omit for servers."},
 	}
-	if runtime.GOOS != "windows" {
-		properties["tty"] = map[string]any{"type": "boolean", "description": "Interactive PTY with echo."}
-	}
 	if workspaceSandboxEnabled(opts) {
+		if !ttyInSandbox {
+			properties["tty"].(map[string]any)["description"] = "Interactive PTY with echo. Needs require_escalated."
+		}
 		commandLines = append(commandLines, sandboxGuideLine(opts))
 		properties["sandbox_permissions"] = map[string]any{"type": "string", "enum": []string{"use_default", "require_permissions", "require_escalated"}, "description": "Keep defaults for host credentials. require_permissions grants requested network and/or writable_roots. Only if insufficient, require_escalated disables sandbox for this command and forbids both fields."}
 		properties["network"] = map[string]any{"type": "boolean", "description": "IP access with require_permissions only. Excludes credentials."}
@@ -703,6 +705,11 @@ func executeExecCommand(ctx context.Context, m *ExecManager, workDir string, eli
 		return tool.Result{}, err
 	}
 
+	tty, _ := args["tty"].(bool)
+	if tty && !ttyInSandbox && !escalated && workspaceSandboxEnabled(opts) {
+		return tool.Result{}, errors.New("tty does not work in the sandbox on this platform; run without tty, or with sandbox_permissions: \"require_escalated\" if the command needs a terminal")
+	}
+
 	justification, _ := args["justification"].(string)
 	validation, _ := args["validation"].(bool)
 	// A command that is reviewed up front and then blocked by the sandbox would
@@ -719,10 +726,6 @@ func executeExecCommand(ctx context.Context, m *ExecManager, workDir string, eli
 		return tool.Result{}, err
 	}
 
-	tty, _ := args["tty"].(bool)
-	if runtime.GOOS == "windows" {
-		tty = false
-	}
 	description, _ := args["description"].(string)
 
 	run := execRun{
@@ -859,6 +862,8 @@ func retryWithNetwork(ctx context.Context, m *ExecManager, elicit *tool.Elicitat
 	return result, again, nil
 }
 
+var ttySize = pty.Winsize{Rows: 24, Cols: 120}
+
 // startExec launches run and waits until it exits or moves to the background.
 // denial quotes the output of a sandboxed run that exited with a likely sandbox
 // denial; the result does not explain it yet.
@@ -916,7 +921,8 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 	}()
 
 	if run.tty {
-		master, err := startTTY(cmd)
+		cmd.Env = setEnvironment(cmd.Env, "TERM", "dumb")
+		master, wait, err := startTTY(sctx, cmd)
 		if err != nil {
 			return tool.Result{}, "", fmt.Errorf("failed to start command: %w", err)
 		}
@@ -929,7 +935,7 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 		}()
 		go func() {
 			defer cancel(nil)
-			s.recordExit(sctx, cmd, cmd.Wait())
+			s.recordExit(sctx, cmd, wait())
 			s.leftovers = stopLeftovers(cmd)
 			_ = ensurePrivateTemp(opts)
 			select {

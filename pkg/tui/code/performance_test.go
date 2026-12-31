@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func BenchmarkDiffPanelLargePatch(b *testing.B) {
@@ -39,9 +39,8 @@ func BenchmarkTUIRender(b *testing.B) {
 		{"long_stream", strings.Repeat("A **streaming reply** with `inline code` and a [link](https://example.com).\n\n", 100)},
 	} {
 		b.Run(scenario.name, func(b *testing.B) {
-			term := inline.NewTerminal(inline.WithIO(strings.NewReader(""), io.Discard, func() (int, int) { return 120, 40 }))
+			term := tui.NewVirtualTerminal(strings.NewReader(""), io.Discard, 120, 40)
 			term.Resized(120, 40)
-			term.EnterAlt()
 			a := &App{ctx: context.Background(), agent: newUITestAgent(nil), sessionID: "session", editor: NewEditor(), follow: true}
 			a.WithTerminal(term)
 			a.chat = make([]string, 10_000)

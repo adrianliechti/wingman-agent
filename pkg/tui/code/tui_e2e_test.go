@@ -16,12 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-cli/clipboard"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/clipboard"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func tuiModelServer(t *testing.T) *httptest.Server {
@@ -66,7 +66,7 @@ func (b *syncBuffer) Write(p []byte) (int, error) {
 func (b *syncBuffer) Text() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return ansi.Strip(b.buf.String())
+	return termtext.Strip(b.buf.String())
 }
 
 type tuiE2EHarness struct {
@@ -133,7 +133,7 @@ func newTUIE2EHarness(t *testing.T) *tuiE2EHarness {
 	inR, inW := io.Pipe()
 	out := &syncBuffer{}
 
-	term := inline.NewTerminal(inline.WithIO(inR, out, func() (int, int) { return 100, 35 }))
+	term := tui.NewVirtualTerminal(inR, out, 100, 35)
 	app.WithTerminal(term)
 
 	runDone := make(chan error, 1)
@@ -200,9 +200,9 @@ func TestTUIE2EPasteWaitsForExplicitSubmit(t *testing.T) {
 			h := newTUIE2EHarness(t)
 			var reads atomic.Int32
 			h.onUI(t, func() {
-				h.app.clipboardRead = func() ([]clipboard.Content, error) {
+				h.app.clipboardRead = func() (clipboard.Content, error) {
 					reads.Add(1)
-					return []clipboard.Content{{Text: pasted}}, nil
+					return clipboard.Content{Text: pasted}, nil
 				}
 			})
 			if _, err := io.WriteString(h.input, sequence); err != nil {
@@ -305,7 +305,7 @@ func TestTUIE2ENativeToolRoundKeepsOrder(t *testing.T) {
 	})
 
 	var transcript string
-	h.onUI(t, func() { transcript = ansi.Strip(strings.Join(h.app.chatViewLines(100), "\n")) })
+	h.onUI(t, func() { transcript = termtext.Strip(strings.Join(h.app.chatViewLines(100), "\n")) })
 	beforeAt := strings.Index(transcript, "Before tool.")
 	toolAt := strings.Index(transcript, "glob *")
 	afterAt := strings.Index(transcript, "After tool.")
@@ -378,7 +378,7 @@ func TestTUIE2EShortcutsWithDiffPanel(t *testing.T) {
 	h.onUI(t, func() {
 		h.app.diffPanel.hidden = false
 		h.app.diffPanel.diffs = diffPanelFixture
-		h.app.handleEvent(inline.ResizeEvent{Width: 180, Height: 35})
+		h.app.handleEvent(tui.ResizeEvent{Width: 180, Height: 35})
 	})
 	h.waitForUI(t, func() bool { return h.app.diffPanelShowing && h.app.diffPanel.lines != nil })
 	writeKeys := func(keys string) {
@@ -399,7 +399,7 @@ func TestTUIE2EShortcutsWithDiffPanel(t *testing.T) {
 	})
 	// Alt+Enter must remain scoped to the picker, even with a nonempty draft.
 	writeKeys("\x1b\rtranscript")
-	h.waitForUI(t, func() bool { return h.app.popup != nil && h.app.popup.query == "transcript" })
+	h.waitForUI(t, func() bool { return h.app.popup != nil && h.app.popup.list.Query == "transcript" })
 	h.onUI(t, func() {
 		if h.app.editor.Text() != "draft!" || len(h.agent.Messages(h.sessionID)) != 0 || len(h.app.turns.Snapshot(h.sessionID).Inputs) != 0 {
 			t.Error("Alt+Enter sent or queued the draft behind the command picker")

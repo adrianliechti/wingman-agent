@@ -71,8 +71,10 @@ func runTUI(ctx context.Context, opts tuiOptions) (err error) {
 	current, err := openAgentSession(ctx, wd, opts)
 	for err == nil && current != nil {
 		next := make(chan *agentSession, 1)
+		restart := make(chan string, 1)
 		first = cmp.Or(first, current.sessionID)
 		app := codetui.New(ctx, current.host.agent, current.sessionID)
+		app.WithDevices(deviceSource())
 		app.WithAgents(codetui.AgentSource{
 			List: listAgents,
 			Open: func(wait context.Context, choice codetui.AgentChoice) error {
@@ -93,10 +95,15 @@ func runTUI(ctx context.Context, opts tuiOptions) (err error) {
 				next <- opened
 				return nil
 			},
+			Restart: func(sessionID string) { restart <- sessionID },
 		})
 		err = errors.Join(app.Run(), current.host.Close())
 		select {
 		case current = <-next:
+		case sessionID := <-restart:
+			var failed error
+			current, failed = openAgentSession(ctx, wd, tuiOptions{SessionID: sessionID})
+			err = errors.Join(err, failed)
 		default:
 			current = nil
 		}
@@ -110,7 +117,7 @@ type agentSession struct {
 }
 
 func openAgentSession(ctx context.Context, wd string, opts tuiOptions) (_ *agentSession, err error) {
-	host, err := newAgentHost(ctx, wd, opts.Agent, opts.SessionID)
+	host, err := newAgentHost(ctx, wd, opts.Agent, opts.SessionID, true)
 	if err != nil {
 		return nil, err
 	}

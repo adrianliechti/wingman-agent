@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -31,6 +32,8 @@ func reviewWorkspaceTerminalServer(t *testing.T) (*Server, string) {
 	if !terminal.Supported() {
 		t.Skip("no PTY support")
 	}
+	// The startup files of whoever runs the test can set the terminal's title.
+	testenv.UserHome(t)
 	s, _, _, endpoint := protocolTestServer(t)
 	s.Project.terminals = terminal.NewManager(t.TempDir())
 	// Closing sessions (not the manager) first releases any PTY write a test left blocked.
@@ -127,6 +130,7 @@ func reviewWorkspaceTerminalClientGone(s *Server, id string) func() bool {
 
 // Bug: disposeTerminal waits for the terminal's opMu, which an input write blocked by a process that never reads stdin holds forever; dispose must close the PTY instead of hanging behind the write.
 func TestReviewWorkspaceTerminalDisposeNotBlockedByStalledInput(t *testing.T) {
+	needPOSIXShell(t)
 	s, endpoint := reviewWorkspaceTerminalServer(t)
 	client := protocolTestClient(t, endpoint, "owner")
 	uri := "ahp-terminal:/stalled-input"
@@ -137,7 +141,7 @@ func TestReviewWorkspaceTerminalDisposeNotBlockedByStalledInput(t *testing.T) {
 	}
 	defer sub.Close()
 	view, _ := reviewWorkspaceTerminalLookup(s, uri)
-	if reason := reviewWorkspaceTerminalDispatch(t, client, sub, "owner", uri, 1, reviewWorkspaceTerminalInput("sleep 30\n")); reason != nil {
+	if reason := reviewWorkspaceTerminalDispatch(t, client, sub, "owner", uri, 1, reviewWorkspaceTerminalInput("sleep 30\r")); reason != nil {
 		t.Fatal(*reason)
 	}
 	reviewWorkspaceTerminalEventually(t, "sleep in the foreground", view.session.HasForegroundProcess)
@@ -159,6 +163,7 @@ func TestReviewWorkspaceTerminalDisposeNotBlockedByStalledInput(t *testing.T) {
 
 // Bug: when the process exits while the host's output subscriber is a whole scrollback behind, the closed stream is taken for a clean exit and the end of the output is lost; the host must recover the session snapshot before publishing the exit.
 func TestReviewWorkspaceTerminalExitWhileBehindKeepsFinalOutput(t *testing.T) {
+	needPOSIXShell(t)
 	s, endpoint := reviewWorkspaceTerminalServer(t)
 	client := protocolTestClient(t, endpoint, "observer")
 	gate := filepath.Join(t.TempDir(), "go")
@@ -304,7 +309,7 @@ func testReviewWorkspaceTerminalOwnerReconnectAndTakeover(t *testing.T, scheme s
 	if view, _ := reviewWorkspaceTerminalLookup(s, uri); view.owner != "owner" {
 		t.Fatalf("an overlapping reconnect lost the claim to %q", view.owner)
 	}
-	if reason := reviewWorkspaceTerminalDispatch(t, second, secondSub, "owner", uri, 1, reviewWorkspaceTerminalInput("printf 'after-reconnect\\n'\n")); reason != nil {
+	if reason := reviewWorkspaceTerminalDispatch(t, second, secondSub, "owner", uri, 1, reviewWorkspaceTerminalInput("printf 'after-reconnect\\n'\r")); reason != nil {
 		t.Fatalf("reconnected owner input rejected: %s", *reason)
 	}
 	observer := protocolTestClient(t, endpoint, "observer")
@@ -331,7 +336,7 @@ func testReviewWorkspaceTerminalOwnerReconnectAndTakeover(t *testing.T, scheme s
 		t.Fatal(err)
 	}
 	defer thirdSub.Close()
-	if reason := reviewWorkspaceTerminalDispatch(t, third, thirdSub, "owner", uri, 1, reviewWorkspaceTerminalInput("echo hijack\n")); reason == nil {
+	if reason := reviewWorkspaceTerminalDispatch(t, third, thirdSub, "owner", uri, 1, reviewWorkspaceTerminalInput("echo hijack\r")); reason == nil {
 		t.Fatal("former owner wrote to a terminal it no longer owns")
 	}
 	if reason := reviewWorkspaceTerminalDispatch(t, third, thirdSub, "owner", uri, 2, reviewWorkspaceTerminalClaim("owner")); reason == nil {
@@ -346,6 +351,7 @@ func testReviewWorkspaceTerminalOwnerReconnectAndTakeover(t *testing.T, scheme s
 }
 
 func TestReviewWorkspaceTerminalSlowOwnerIsDisconnectedAndReleased(t *testing.T) {
+	needPOSIXShell(t)
 	s, endpoint := reviewWorkspaceTerminalServer(t)
 	conn, _, err := websocket.Dial(t.Context(), endpoint, nil)
 	if err != nil {
@@ -377,7 +383,7 @@ func TestReviewWorkspaceTerminalSlowOwnerIsDisconnectedAndReleased(t *testing.T)
 	call(1, "initialize", types.InitializeParams{Channel: types.RootResourceURI, ClientId: "slow", ProtocolVersions: []string{"1.0.0"}})
 	call(2, "createTerminal", types.CreateTerminalParams{Channel: uri, Claim: types.TerminalClaim{Value: &types.TerminalClientClaim{Kind: types.TerminalClaimKindClient, ClientId: "slow"}}})
 	call(3, "subscribe", types.SubscribeParams{Channel: uri})
-	flood := types.DispatchActionParams{Channel: uri, ClientSeq: 1, Action: reviewWorkspaceTerminalInput("yes slow-consumer-0123456789\n")}
+	flood := types.DispatchActionParams{Channel: uri, ClientSeq: 1, Action: reviewWorkspaceTerminalInput("yes slow-consumer-0123456789\r")}
 	if err := wsjson.Write(t.Context(), conn, map[string]any{"jsonrpc": "2.0", "method": "dispatchAction", "params": flood}); err != nil {
 		t.Fatal(err)
 	}
@@ -402,6 +408,7 @@ func TestReviewWorkspaceTerminalSlowOwnerIsDisconnectedAndReleased(t *testing.T)
 }
 
 func TestReviewWorkspaceTerminalConcurrentClaimsHaveOneWinner(t *testing.T) {
+	needPOSIXShell(t)
 	s, endpoint := reviewWorkspaceTerminalServer(t)
 	_ = protocolTestClient(t, endpoint, "starter")
 	session, err := s.Project.terminals.CreateCommand(terminal.CommandSpec{Path: "/bin/sh", Args: []string{"-c", "sleep 30"}}, 80, 24)
@@ -482,7 +489,7 @@ func testReviewWorkspaceTerminalActionValidation(t *testing.T, scheme string) {
 			t.Fatalf("%s %T: accepted=%v, reason %v", id, action.Value, reason == nil, reason)
 		}
 	}
-	for _, action := range []types.StateAction{reviewWorkspaceTerminalInput("echo x\n"), resize(100, 30), title("stolen"), clear} {
+	for _, action := range []types.StateAction{reviewWorkspaceTerminalInput("echo x\r"), resize(100, 30), title("stolen"), clear} {
 		expect(observer, observerSub, "observer", action, false)
 	}
 	for _, action := range []types.StateAction{
@@ -504,15 +511,21 @@ func testReviewWorkspaceTerminalActionValidation(t *testing.T, scheme string) {
 	if cols, rows := view.session.Size(); cols != 132 || rows != 40 {
 		t.Fatalf("PTY size %dx%d", cols, rows)
 	}
-	expect(owner, ownerSub, "owner", title("renamed"), true)
 	h := s.Project
-	h.host.mu.Lock()
-	catalogue := h.host.terminalsLocked()
-	h.host.mu.Unlock()
-	if i := slices.IndexFunc(catalogue, func(info types.TerminalInfo) bool { return info.Resource == uri }); i < 0 || catalogue[i].Title != "renamed" {
-		t.Fatalf("catalogue: %+v", catalogue)
+	// On Windows, a shell that starts sets the title too.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		expect(owner, ownerSub, "owner", title("renamed"), true)
+		h.host.mu.Lock()
+		catalogue := h.host.terminalsLocked()
+		h.host.mu.Unlock()
+		if i := slices.IndexFunc(catalogue, func(info types.TerminalInfo) bool { return info.Resource == uri }); i >= 0 && catalogue[i].Title == "renamed" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("catalogue: %+v", catalogue)
+		}
 	}
-	expect(owner, ownerSub, "owner", reviewWorkspaceTerminalInput("exit 5\n"), true)
+	expect(owner, ownerSub, "owner", reviewWorkspaceTerminalInput("exit 5\r"), true)
 	reviewWorkspaceTerminalEventually(t, "exit", func() bool {
 		view, _ := reviewWorkspaceTerminalLookup(s, uri)
 		return view.exit != nil
@@ -520,11 +533,11 @@ func testReviewWorkspaceTerminalActionValidation(t *testing.T, scheme string) {
 	if view, _ := reviewWorkspaceTerminalLookup(s, uri); view.exit.ExitCode == nil || *view.exit.ExitCode != 5 {
 		t.Fatalf("exit code: %+v", view.exit)
 	}
-	expect(owner, ownerSub, "owner", reviewWorkspaceTerminalInput("echo late\n"), false)
+	expect(owner, ownerSub, "owner", reviewWorkspaceTerminalInput("echo late\r"), false)
 	if err := owner.Request(t.Context(), "disposeTerminal", types.DisposeTerminalParams{Channel: uri}, nil); err != nil {
 		t.Fatal(err)
 	}
-	expect(owner, ownerSub, "owner", reviewWorkspaceTerminalInput("echo gone\n"), false)
+	expect(owner, ownerSub, "owner", reviewWorkspaceTerminalInput("echo gone\r"), false)
 }
 
 func TestReviewWorkspaceTerminalCreateValidation(t *testing.T) {
@@ -582,6 +595,7 @@ func testReviewWorkspaceTerminalCreateValidation(t *testing.T, scheme string) {
 }
 
 func TestReviewWorkspaceTerminalTrimKeepsValidUTF8(t *testing.T) {
+	needPOSIXShell(t)
 	s, endpoint := reviewWorkspaceTerminalServer(t)
 	client := protocolTestClient(t, endpoint, "observer")
 	gate := filepath.Join(t.TempDir(), "go")
@@ -634,6 +648,7 @@ func TestReviewWorkspaceTerminalTrimKeepsValidUTF8(t *testing.T) {
 }
 
 func TestReviewWorkspaceTerminalCatalogueRecoversFromOverflow(t *testing.T) {
+	needPOSIXShell(t)
 	s, endpoint := reviewWorkspaceTerminalServer(t)
 	_ = protocolTestClient(t, endpoint, "observer")
 	h := s.Project
@@ -678,6 +693,7 @@ func TestReviewWorkspaceTerminalCatalogueRecoversFromOverflow(t *testing.T) {
 }
 
 func TestReviewWorkspaceTerminalStatusRoute(t *testing.T) {
+	needPOSIXShell(t)
 	s, endpoint := reviewWorkspaceTerminalServer(t)
 	client := protocolTestClient(t, endpoint, "owner")
 	router := chi.NewRouter()
@@ -712,7 +728,7 @@ func TestReviewWorkspaceTerminalStatusRoute(t *testing.T) {
 	if code, busy := status(uri, s.Project.scope.InstanceID); code != http.StatusOK || busy {
 		t.Fatalf("idle shell: %d busy=%v", code, busy)
 	}
-	if reason := reviewWorkspaceTerminalDispatch(t, client, sub, "owner", uri, 1, reviewWorkspaceTerminalInput("sleep 30\n")); reason != nil {
+	if reason := reviewWorkspaceTerminalDispatch(t, client, sub, "owner", uri, 1, reviewWorkspaceTerminalInput("sleep 30\r")); reason != nil {
 		t.Fatal(*reason)
 	}
 	reviewWorkspaceTerminalEventually(t, "busy status", func() bool {

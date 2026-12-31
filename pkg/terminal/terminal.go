@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/adrianliechti/go-cli/pty"
 )
 
 const (
@@ -29,29 +33,12 @@ const (
 
 var ErrUnsupported = errors.New("terminal sessions are not supported on this platform")
 
-// Terminal is a running command attached to a Unix PTY or Windows ConPTY.
-type Terminal interface {
-	// Read and Write move terminal I/O. Read returns io.EOF (or another error)
-	// once the process exits and the master side drains.
-	Read(p []byte) (int, error)
-	Write(p []byte) (int, error)
-
-	// Resize changes the pseudo-terminal window size.
-	Resize(cols, rows int) error
-
-	// ProcessID is the child process id, or 0 before it starts.
-	ProcessID() int
-
-	// HasForegroundProcess reports whether a command other than the interactive
-	// shell currently owns the terminal foreground. Platforms without the notion
-	// return false.
-	HasForegroundProcess() bool
-
-	// Wait blocks until the process exits.
+// program is a [pty.Terminal].
+type program interface {
+	io.ReadWriteCloser
+	Resize(pty.Winsize) error
+	Foreground() int
 	Wait() error
-
-	// Close terminates the process and releases the pseudo-terminal.
-	Close() error
 }
 
 // CommandSpec describes a trusted, direct process launch inside a PTY. It is
@@ -72,7 +59,7 @@ type Session struct {
 	shell   string
 	command bool
 
-	pty Terminal
+	pty program
 
 	done   chan struct{}
 	onExit func(*Session)
@@ -91,11 +78,11 @@ type Session struct {
 }
 
 func Supported() bool {
-	return ptySupported
+	return pty.Supported
 }
 
 func newCommandSession(id string, spec CommandSpec, cols, rows int, onExit func(*Session)) (*Session, error) {
-	if !ptySupported {
+	if !pty.Supported {
 		return nil, ErrUnsupported
 	}
 
@@ -117,15 +104,10 @@ func newCommandSession(id string, spec CommandSpec, cols, rows int, onExit func(
 		return nil, fmt.Errorf("terminal command %q was not found", spec.Path)
 	}
 
-	launch := CommandSpec{
-		Path:  path,
-		Args:  spec.Args,
-		Dir:   dir,
-		Env:   spec.Env,
-		Title: spec.Title,
-	}
-
-	p, err := startPTY(launch, cols, rows)
+	cmd := exec.Command(path, spec.Args...)
+	cmd.Dir = dir
+	cmd.Env = commandEnv(spec.Env)
+	p, err := pty.StartTerminal(cmd, winsize(cols, rows))
 	if err != nil {
 		return nil, err
 	}
@@ -178,13 +160,6 @@ func (s *Session) ExitCode() (int, bool) {
 	return s.exitCode, s.exitKnown
 }
 
-func (s *Session) ProcessID() int {
-	if s.pty == nil {
-		return 0
-	}
-	return s.pty.ProcessID()
-}
-
 func (s *Session) Size() (cols, rows int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -204,13 +179,12 @@ func (s *Session) Exited() bool {
 	}
 }
 
-// HasForegroundProcess reports whether the PTY foreground process group is a
-// command rather than the interactive shell itself.
+// HasForegroundProcess reports whether the shell runs a command right now.
 func (s *Session) HasForegroundProcess() bool {
 	if s.Exited() {
 		return false
 	}
-	return s.pty.HasForegroundProcess()
+	return s.pty.Foreground() != 0
 }
 
 func (s *Session) Write(p []byte) error {
@@ -231,7 +205,7 @@ func (s *Session) Resize(cols, rows int) error {
 	}
 	// Apply and publish sizes in the same order. A failed resize must leave
 	// the last applied size intact so the same request can be retried.
-	if err := s.pty.Resize(cols, rows); err != nil {
+	if err := s.pty.Resize(winsize(cols, rows)); err != nil {
 		return err
 	}
 	s.cols, s.rows = cols, rows
@@ -491,6 +465,17 @@ func normalizeSize(cols, rows int) (int, int) {
 		rows = DefaultRows
 	}
 	return min(cols, 1000), min(rows, 1000)
+}
+
+// Clients tell only columns and rows, but programs need the size in pixels to
+// show pictures. It is the one of the web UI's terminals on a high-density
+// display.
+func winsize(cols, rows int) pty.Winsize {
+	const width, height = 15, 33
+	return pty.Winsize{
+		Cols: uint16(cols), Rows: uint16(rows),
+		X: uint16(min(cols*width, math.MaxUint16)), Y: uint16(min(rows*height, math.MaxUint16)),
+	}
 }
 
 func terminalEnv() []string {

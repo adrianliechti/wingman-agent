@@ -20,7 +20,8 @@ name. The gateway must keep the `Host` header and forward WebSockets.
 Then join on each device, with the address and one password for all of them:
 
 - **Desktop app:** Settings → Devices. It can make the password, too.
-- **Terminal:**
+- **Terminal UI:** `/settings devices`. It can make the password, too.
+- **Command line:**
 
   ```bash
   wingman relay password                         # once; keep it in your password manager
@@ -102,7 +103,7 @@ they can use nothing. The key lasts 90 days (`--days`).
 
 ## Remove one
 
-Use Settings → Devices, or:
+Use Settings → Devices, `/settings devices` in the terminal UI, or:
 
 ```bash
 wingman relay list

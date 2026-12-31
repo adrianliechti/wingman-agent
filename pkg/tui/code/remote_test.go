@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/remote"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -54,7 +54,7 @@ func TestRemoteAgentHidesWhatIsNotHere(t *testing.T) {
 	if title := app.terminalTitle(); title != "Wingman — shop @ home" {
 		t.Errorf("title %q", title)
 	}
-	if footer := ansi.Strip(app.footerLine(200)); !strings.Contains(footer, "wingman@home") {
+	if footer := termtext.Strip(app.footerLine(200)); !strings.Contains(footer, "wingman@home") {
 		t.Errorf("footer %q", footer)
 	}
 	app.editor.SetText("!touch here")

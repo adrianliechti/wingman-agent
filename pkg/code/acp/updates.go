@@ -326,6 +326,9 @@ func messageContent(kind messageKind, id acp.MessageId, blocks []acp.ContentBloc
 			continue
 		}
 		for _, c := range acp.ContentFromBlocks([]acp.ContentBlock{block}) {
+			if kind == userMessage {
+				c.Text = stripHostContext(c.Text)
+			}
 			if c.Text == "" && c.File == nil {
 				continue
 			}
@@ -508,8 +511,12 @@ func (a *Agent) updateToolCall(sess *sessionState, u acp.ToolCallUpdate) {
 // reports its progress. Outside of a turn there is no transcript to show a
 // call in.
 func (a *Agent) changeToolCall(sess *sessionState, id acp.ToolCallId, change func(*toolCall), progress func() string) {
+	if a.bridge != nil && strings.HasPrefix(string(id), code.HostToolCallPrefix) {
+		return // reserved for calls the host actually received over MCP
+	}
 	sess.mu.Lock()
 	t := sess.inflight
+	shared := t != nil && t.host != nil
 	// A tool call ends the message that chunks without an ID continue.
 	sess.lastKind = ""
 	sess.mu.Unlock()
@@ -537,6 +544,13 @@ func (a *Agent) changeToolCall(sess *sessionState, id acp.ToolCallId, change fun
 	}
 	change(call)
 	view := call.view(a.workspaceRoot())
+	if !seen && shared && view.isHostCall() {
+		// Show the host's actual call once. Replay still uses the agent's
+		// saved MCP call, since it has no local event to replace it.
+		*call = toolCall{finished: true}
+		sess.toolCallsMu.Unlock()
+		return
+	}
 	status := call.Status
 	ended := status == acp.ToolCallStatusCompleted || status == acp.ToolCallStatusFailed || status == acp.ToolCallStatusCancelled
 	var output tool.Content

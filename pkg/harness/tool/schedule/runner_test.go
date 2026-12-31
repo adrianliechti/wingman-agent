@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 )
 
 type testRunner struct {
@@ -21,7 +23,7 @@ func newTestRunner(t *testing.T) *testRunner {
 		if task.Script == "" {
 			return true, "", nil
 		}
-		return RunTaskGate(ctx, root, task, nil)
+		return RunTaskGate(ctx, root, task, &Options{Shell: &shell.Options{DisableSandbox: true}})
 	}
 	r.Deliver = func(_ context.Context, fire Fire) { r.events <- fire }
 	return r

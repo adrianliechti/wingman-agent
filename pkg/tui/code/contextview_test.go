@@ -3,8 +3,8 @@ package code
 import (
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 )
 
 func TestCellContextStatsAlignment(t *testing.T) {
@@ -25,7 +25,7 @@ func TestCellContextStatsAlignment(t *testing.T) {
 	}
 
 	for i, line := range lines[1 : 1+contextGridRows] {
-		if ansi.Width(line) < 39 {
+		if termtext.Width(line) < 39 {
 			t.Fatalf("grid row %d too narrow: %q", i, line)
 		}
 	}

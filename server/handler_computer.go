@@ -89,16 +89,20 @@ func (s *Server) handleComputer(c *sessionController, w http.ResponseWriter, r *
 	fail := func(msg string) {
 		write(computer.Update{Status: "error", Call: computer.Call{Error: msg}}, nil)
 	}
-	provider, ok := c.backend.agent.(interface {
+	var opts computer.Options
+	if provider, ok := c.backend.agent.(interface {
 		ComputerUse() (computer.Options, bool)
-	})
-	if !ok {
+	}); ok {
+		var enabled bool
+		opts, enabled = provider.ComputerUse()
+		if !enabled {
+			fail("Computer Use is disabled.")
+			return
+		}
+	} else if c.bridgesHostTools() {
+		opts = computer.Options{Function: true, ViewOnly: !feature.ComputerInput()}
+	} else {
 		fail("This agent does not support Computer Use.")
-		return
-	}
-	opts, enabled := provider.ComputerUse()
-	if !enabled {
-		fail("Computer Use is disabled.")
 		return
 	}
 	if !s.sharesComputer() {

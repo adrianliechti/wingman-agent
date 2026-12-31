@@ -17,7 +17,7 @@ import (
 func TestPrepareMCPBridgeConfiguresStdioServers(t *testing.T) {
 	cwd := t.TempDir()
 	command := filepath.Join(cwd, "server")
-	bridge, err := prepareMCPBridge(cwd, []string{"PATH=/contract/bin", "KEEP=yes"}, []acp.McpServer{{
+	bridge, err := prepareMCPBridge(cwd, []acp.McpServer{{
 		Stdio: &acp.McpServerStdio{
 			Name: "files", Command: command, Args: []string{"--root", cwd},
 			Env: []acp.EnvVariable{{Name: "TOKEN", Value: "secret"}},
@@ -35,15 +35,7 @@ func TestPrepareMCPBridgeConfiguresStdioServers(t *testing.T) {
 		t.Fatal("bridge has no readiness path")
 	}
 
-	var configPath string
-	for _, value := range bridge.env {
-		if after, ok := strings.CutPrefix(value, mcpConfigEnv+"="); ok {
-			configPath = after
-		}
-	}
-	if configPath == "" {
-		t.Fatalf("bridge env has no %s: %v", mcpConfigEnv, bridge.env)
-	}
+	configPath := filepath.Join(filepath.Dir(bridge.args[1]), "mcp.json")
 	data, err := os.ReadFile(configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +54,7 @@ func TestPrepareMCPBridgeConfiguresStdioServers(t *testing.T) {
 }
 
 func TestPrepareMCPBridgeRejectsUnsupportedTransport(t *testing.T) {
-	bridge, err := prepareMCPBridge(t.TempDir(), nil, []acp.McpServer{{
+	bridge, err := prepareMCPBridge(t.TempDir(), []acp.McpServer{{
 		Http: &acp.McpServerHttp{Name: "remote", Url: "https://example.invalid/mcp"},
 	}})
 	if bridge != nil || err == nil || !strings.Contains(err.Error(), "HTTP transport is not supported") {
@@ -79,9 +71,8 @@ func TestLiveMCPBridgeStartup(t *testing.T) {
 		t.Skipf("pi not found: %v", err)
 	}
 	serverPath, _, _ := acptest.CommandHelper(t, "TestMCPServerHelper", "ACP_LIVE_MCP_SERVER")
-	agentDir := t.TempDir()
-	env := setEnvValue(os.Environ(), "PI_CODING_AGENT_DIR", agentDir)
-	agent := New(Options{Path: piPath, Env: env})
+	t.Setenv("PI_CODING_AGENT_DIR", t.TempDir())
+	agent := New(Options{Path: piPath, Env: os.Environ()})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

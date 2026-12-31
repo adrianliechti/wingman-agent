@@ -7,9 +7,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -236,10 +238,10 @@ func (p *diffPanel) render(width, height int) []string {
 		out = append(out, line)
 	}
 	// Keep the track continuous beside pinned rows, at the final column.
-	total := len(p.lines) + height - 1 - rows
+	track := tui.Scroll{Offset: p.offset, Rows: height - 1, Total: len(p.lines) + height - 1 - rows}
 	for i := range out {
 		if i > 0 {
-			out[i] = scrollbarLine(out[i], width, scrollMarker(i-1, height-1, p.offset, total))
+			out[i] = scrollbarLine(out[i], width, scrollMarker(i-1, track))
 		}
 		out[i] = panelLine(out[i], width)
 	}
@@ -251,7 +253,7 @@ func renderDiffPanelLines(diffs []changes.FileDiff, err error, width int) (heade
 	width = max(width, 20)
 
 	if err != nil {
-		return colored(t.Yellow, ansi.Truncate(err.Error(), width, "…")), []string{}, nil
+		return colored(t.Yellow, termtext.Truncate(err.Error(), width, "…")), []string{}, nil
 	}
 
 	var totalInsertions, totalDeletions int
@@ -273,15 +275,15 @@ func renderDiffPanelLines(diffs []changes.FileDiff, err error, width int) (heade
 	for i, diff := range diffs {
 		stat := diffStatText(stats[i][0], stats[i][1])
 		rowWidth := max(10, width-1)
-		path := ansi.Truncate(colored(diffStatusColor(diff.Status), diff.Path), max(10, rowWidth-ansi.Width(stat)-1), "…")
-		gap := max(1, rowWidth-ansi.Width(path)-ansi.Width(stat))
+		path := termtext.Truncate(colored(diffStatusColor(diff.Status), diff.Path), max(10, rowWidth-termtext.Width(stat)-1), "…")
+		gap := max(1, rowWidth-termtext.Width(path)-termtext.Width(stat))
 		lines = append(lines, path+strings.Repeat(" ", gap)+stat)
 	}
 
 	for _, diff := range diffs {
 		lines = append(lines, "")
 		sections = append(sections, diffSection{path: diff.Path, nameRow: len(lines)})
-		lines = append(lines, bold(ansi.Truncate(diff.Path, width, "…")), "")
+		lines = append(lines, bold(termtext.Truncate(diff.Path, width, "…")), "")
 		lines = append(lines, renderDiffPatchLines(diff.Patch, width)...)
 	}
 
@@ -358,8 +360,8 @@ func renderDiffPatchLines(patch string, width int) []string {
 		}
 
 		body = expandTabs(body)
-		if total := ansi.Width(body); total > maxDiffLineChars {
-			body = ansi.CutPlain(body, 0, maxDiffLineChars) + fmt.Sprintf(" … [%d more chars]", total-maxDiffLineChars)
+		if total := termtext.Width(body); total > maxDiffLineChars {
+			body = termtext.Strip(termtext.Slice(body, 0, maxDiffLineChars)) + fmt.Sprintf(" … [%d more chars]", total-maxDiffLineChars)
 		}
 		for i, part := range hardWrap(body, inner) {
 			prefix := strings.Repeat(" ", 4)
@@ -380,13 +382,13 @@ func expandTabs(text string) string {
 // hardWrap splits plain text into display-width chunks; code keeps its shape
 // better than with word wrapping.
 func hardWrap(text string, width int) []string {
-	total := ansi.Width(text)
+	total := termtext.Width(text)
 	if total <= width {
 		return []string{text}
 	}
 	var parts []string
 	for col := 0; col < total; col += width {
-		parts = append(parts, ansi.CutPlain(text, col, col+width))
+		parts = append(parts, termtext.Strip(termtext.Slice(text, col, col+width)))
 	}
 	return parts
 }

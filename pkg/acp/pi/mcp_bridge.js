@@ -3,7 +3,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const config = JSON.parse(readFileSync(process.env.WINGMAN_PI_MCP_CONFIG, "utf8"));
+// Keep the private server configuration out of Pi's shell environment.
+const config = JSON.parse(readFileSync(new URL("./mcp.json", import.meta.url), "utf8"));
 const clients = [];
 
 function writeStatus(value) {

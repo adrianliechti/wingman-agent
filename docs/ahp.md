@@ -477,8 +477,24 @@ owner may dispatch `chat/toolCallContentChanged` and `chat/toolCallComplete`.
 The call fails when its owner leaves the session, the turn is stopped, or the
 agent's tool timeout passes. Wingman asks for no approval of a client's tool;
 its client does. The contributor and the structured result last for the host
-process: reloaded history keeps the result as text. External agents receive no
-client tools.
+process. Reloaded history keeps the result as text.
+
+For external agents, Wingman passes a private `wingman_host` MCP server in
+ACP `session/new` and `session/resume`. It uses loopback HTTP when the agent
+offers it, or a local stdio helper. Both transports require the agent to be
+able to reach the Wingman host. The server exposes `list_tools` and
+`call_tool` because some agents discover their MCP tools only at startup.
+It publishes the active clients' tools and this chat's shared Browser and
+Computer targets for the duration of a prompt. Closing a tab ends its
+access immediately. Sharing a different target takes effect next turn.
+No other Wingman tools or configured MCP servers are forwarded.
+
+An external agent may have a native tool with the same name as a client's
+tool. Wingman attributes the call to the client only when the agent invokes
+that client's tool through the bridge. The client runs it and reports the
+result through `chat/toolCallComplete`. The agent may also require its own
+MCP approval. In Plan mode Wingman checks each call's effect and rejects
+writes.
 
 Terminal channels share the workspace terminal manager. Following the [terminal URI specification](https://microsoft.github.io/agent-host-protocol/specification/terminal-channel.html#uri),
 Wingman accepts client-chosen schemes, including VS Code's `agenthost-terminal`
@@ -615,6 +631,11 @@ identify `skill` versus `command` with `displayKind` and carry VS Code's
 preserves those attachments through draft recovery
 and delivery. Draft chats use the workspace catalogue until a session exists.
 `/compact` is offered as a command when the backend can compact.
+
+When working on another device, the terminal UI sets `_meta["wingman.tui"]`
+to `true` on completion requests and messages. The host omits the bundled
+Design skill from those suggestions and prompt expansions. Other clients
+can use the canvas in the same chat.
 
 ## Language servers
 

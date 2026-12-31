@@ -6,10 +6,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adrianliechti/go-cli/ansi"
 	"github.com/adrianliechti/go-cli/termtext"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -33,18 +32,18 @@ func (m *tuiMotion) schedule(delay time.Duration) {
 // Draw only after the complete placeholder, keeping its spaces and the cursor
 // untouched. Sparkle stays active while the empty composer is idle, and resumes
 // when it becomes idle again. Hidden frames do not schedule animation work.
-func (a *App) renderComposerSparkle(lines []string, cursor inline.Pos, width int, now time.Time) {
+func (a *App) renderComposerSparkle(lines []string, cursor tui.Pos, width int, now time.Time) {
 	if !a.motion.enabled || !a.termFocused || a.getPhase() != PhaseIdle || len(lines) < 3 {
 		return
 	}
 	if a.popup != nil || a.overlay != nil || a.askActive || a.promptActive || a.selecting || a.selActive {
 		return
 	}
-	if len(a.editor.value) > 0 || len(a.pendingContent) > 0 || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
+	if len(a.editor.value) > 0 || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
 		return
 	}
 	end := max(width-len(cellIndent), 0)
-	start := ansi.Width(lines[1])
+	start := termtext.Width(lines[1])
 	if start >= end {
 		return
 	}
@@ -73,7 +72,7 @@ func (a *App) renderComposerSparkle(lines []string, cursor inline.Pos, width int
 // remain intact. It has no bearing on the status text or elapsed work time.
 func shimmerStatus(text string, elapsed time.Duration, foreground ansi.Color) string {
 	t := theme.Default
-	width := float64(ansi.Width(text))
+	width := float64(termtext.Width(text))
 	half := math.Max(3, width*0.1)
 	position := math.Mod(elapsed.Seconds(), 2)/2*(width+2*half) - half
 	var out strings.Builder
@@ -97,5 +96,5 @@ func shimmerStatus(text string, elapsed time.Duration, foreground ansi.Color) st
 func (a *App) reasoningStatus() string {
 	a.streamStateMu.Lock()
 	defer a.streamStateMu.Unlock()
-	return lastNonEmptyLine(markdown.Sanitize(a.streamCurrent.reasoningHeadings))
+	return lastNonEmptyLine(termtext.Sanitize(a.streamCurrent.reasoningHeadings))
 }

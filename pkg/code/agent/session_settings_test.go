@@ -53,7 +53,7 @@ func TestConcurrentLoadSessionReconcilesOnce(t *testing.T) {
 
 func TestLoadSessionRestoresSelectedModelAfterRestart(t *testing.T) {
 	ws := newOptionsTestWorkspace(t)
-	cfg := Config{Options: Options{IsolateSessions: true}}
+	cfg := Config{Options: Options{IsolateSessions: true, DisableSandbox: noSandbox}}
 
 	a := New(ws, cfg, nil)
 	const id = "persisted-settings"

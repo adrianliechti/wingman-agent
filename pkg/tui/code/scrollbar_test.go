@@ -5,24 +5,24 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 )
 
 func assertRightEdge(t *testing.T, line string, width int, suffix string) {
 	t.Helper()
-	if ansi.Width(line) != width || !strings.HasSuffix(ansi.Strip(line), suffix) {
-		t.Fatalf("want %q at column %d, got width %d: %q", suffix, width, ansi.Width(line), ansi.Strip(line))
+	if termtext.Width(line) != width || !strings.HasSuffix(termtext.Strip(line), suffix) {
+		t.Fatalf("want %q at column %d, got width %d: %q", suffix, width, termtext.Width(line), termtext.Strip(line))
 	}
 }
 
 func TestScrollbarReachesBothEnds(t *testing.T) {
 	for _, total := range []int{11, 30, 1000} {
-		assertRightEdge(t, scrollbarLine(strings.Repeat("界", 30), 40, scrollMarker(0, 10, 0, total)), 40, "┃")
-		assertRightEdge(t, scrollbarLine("last", 40, scrollMarker(9, 10, total-10, total)), 40, "┃")
-		assertRightEdge(t, scrollbarLine("", 40, scrollMarker(9, 10, 0, total)), 40, "│")
+		assertRightEdge(t, scrollbarLine(strings.Repeat("界", 30), 40, scrollMarker(0, tui.Scroll{Offset: 0, Rows: 10, Total: total})), 40, "┃")
+		assertRightEdge(t, scrollbarLine("last", 40, scrollMarker(9, tui.Scroll{Offset: total - 10, Rows: 10, Total: total})), 40, "┃")
+		assertRightEdge(t, scrollbarLine("", 40, scrollMarker(9, tui.Scroll{Offset: 0, Rows: 10, Total: total})), 40, "│")
 	}
-	assertRightEdge(t, scrollbarLine("fits", 40, scrollMarker(0, 10, 0, 2)), 40, " ")
+	assertRightEdge(t, scrollbarLine("fits", 40, scrollMarker(0, tui.Scroll{Offset: 0, Rows: 10, Total: 2})), 40, " ")
 	assertRightEdge(t, closeHeader(strings.Repeat("界", 30), 40), 40, "×")
 }
 
@@ -31,7 +31,7 @@ func TestPopupScrollbarAndCloseAtRightEdge(t *testing.T) {
 	for i := range items {
 		items[i] = PopupItem{ID: fmt.Sprint(i), Label: strings.Repeat("choice ", 20)}
 	}
-	for _, kind := range []popupKind{popupList, popupFiles, popupCommands, popupPalette} {
+	for _, kind := range []popupKind{popupList, popupCommands, popupPalette} {
 		for _, width := range []int{40, 120} {
 			p := newPopup(kind, "choices", items, nil)
 			p.maxRows = 4
@@ -54,8 +54,8 @@ func TestDiffScrollbarIncludesPinnedRowsAndFinalLine(t *testing.T) {
 	lines := p.render(70, 8)
 	assertRightEdge(t, lines[0], 70, "×")
 	for _, line := range lines[1:] {
-		plain := ansi.Strip(line)
-		if ansi.Width(line) != 70 || !(strings.HasSuffix(plain, "│") || strings.HasSuffix(plain, "┃")) {
+		plain := termtext.Strip(line)
+		if termtext.Width(line) != 70 || !(strings.HasSuffix(plain, "│") || strings.HasSuffix(plain, "┃")) {
 			t.Fatalf("pinned panel row lacks right-edge track: %q", plain)
 		}
 	}
@@ -63,8 +63,8 @@ func TestDiffScrollbarIncludesPinnedRowsAndFinalLine(t *testing.T) {
 	lines = p.render(70, 8)
 	last := lines[len(lines)-1]
 	assertRightEdge(t, last, 70, "┃")
-	if want := strings.TrimSpace(ansi.Strip(p.lines[len(p.lines)-1])); !strings.Contains(ansi.Strip(last), want) {
-		t.Fatalf("final diff line is unreachable: want %q in %q", want, ansi.Strip(last))
+	if want := strings.TrimSpace(termtext.Strip(p.lines[len(p.lines)-1])); !strings.Contains(termtext.Strip(last), want) {
+		t.Fatalf("final diff line is unreachable: want %q in %q", want, termtext.Strip(last))
 	}
 }
 
@@ -82,7 +82,7 @@ func TestOverlayScrollbarAtRightEdge(t *testing.T) {
 		assertRightEdge(t, lines[0], width, "×")
 		assertRightEdge(t, lines[2], width, "┃")
 		assertRightEdge(t, lines[10], width, "│")
-		o.scrollDetail(len(content))
+		o.scroll.By(len(content))
 		lines = o.Render(width, 12)
 		assertRightEdge(t, lines[10], width, "┃")
 	}
@@ -96,11 +96,11 @@ func TestMouseClosesOverlaysAndPickersAtFinalColumn(t *testing.T) {
 	a, _ := newDiffPanelTestApp(t, 80, 20)
 	a.showTranscript()
 	a.render()
-	a.handleEvent(inline.MouseEvent{Kind: inline.MousePress, X: 80, Y: 2})
+	a.handleEvent(tui.MouseEvent{Kind: tui.MousePress, X: 80, Y: 2})
 	if a.overlay == nil {
 		t.Fatal("click below close button closed overlay")
 	}
-	a.handleEvent(inline.MouseEvent{Kind: inline.MousePress, X: 80, Y: 1})
+	a.handleEvent(tui.MouseEvent{Kind: tui.MousePress, X: 80, Y: 1})
 	if a.overlay != nil {
 		t.Fatal("last-column close button did not close overlay")
 	}
@@ -110,7 +110,7 @@ func TestMouseClosesOverlaysAndPickersAtFinalColumn(t *testing.T) {
 		a.popup.onCancel = func() { cancelled = true }
 		a.render()
 		y := a.mouse.popupStart + a.popup.closeRow + 1
-		a.handleEvent(inline.MouseEvent{Kind: inline.MousePress, X: 80, Y: y})
+		a.handleEvent(tui.MouseEvent{Kind: tui.MousePress, X: 80, Y: y})
 		if a.popup != nil || !cancelled {
 			t.Fatal("picker close button did not cancel picker")
 		}

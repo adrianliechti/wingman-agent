@@ -4,16 +4,15 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/plugin"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
 func (a *App) showPlugins() {
 	plugins := a.agent.Workspace().Plugins
 	if len(plugins) == 0 {
-		a.appendChat(cellNotice("No plugins installed. Place one in .wingman/plugins/ or ~/.wingman/plugins/.", theme.Default.Yellow, a.width()))
+		a.appendChat(cellNotice("No plugins installed. Add one with '/settings plugins', or place it in .wingman/plugins/ or ~/.wingman/plugins/.", theme.Default.Yellow, a.width()))
 		return
 	}
 
@@ -31,9 +30,9 @@ func pluginLines(plugins []plugin.Plugin, width int) []string {
 			lines = append(lines, "")
 		}
 
-		head := bold(markdown.Sanitize(p.Name))
+		head := bold(termtext.Sanitize(p.Name))
 		if p.Manifest.Version != "" {
-			head += " " + dim(markdown.Sanitize(p.Manifest.Version))
+			head += " " + dim(termtext.Sanitize(p.Manifest.Version))
 		}
 		scope := "project"
 		if p.Personal {
@@ -41,8 +40,8 @@ func pluginLines(plugins []plugin.Plugin, width int) []string {
 		}
 		lines = append(lines, cellIndent+head+"  "+dim(scope))
 
-		if description := strings.Join(strings.Fields(markdown.Sanitize(p.Manifest.Description)), " "); description != "" {
-			for _, line := range ansi.Wrap(description, inner) {
+		if description := strings.Join(strings.Fields(termtext.Sanitize(p.Manifest.Description)), " "); description != "" {
+			for _, line := range termtext.Wrap(description, inner) {
 				lines = append(lines, cellIndent+"  "+line)
 			}
 		}

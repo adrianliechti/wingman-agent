@@ -86,6 +86,9 @@ func claimSessionFolder(dir string) (*sessionFolder, error) {
 	if !info.IsDir() {
 		return nil, errors.New("session folder is not a directory")
 	}
+	// Windows reads a directory's identity at the first comparison. Compare it
+	// now, before another directory can take its place.
+	os.SameFile(info, info)
 	file, err := os.OpenFile(dir+".lock", os.O_RDWR, 0)
 	if err != nil {
 		return nil, err

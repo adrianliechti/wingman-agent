@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func TestDraftStorePersistsAttachmentsAndDoesNotResurrectSentDraft(t *testing.T) {
@@ -95,7 +95,7 @@ func TestQuestionTemporarilyOwnsComposerAndRestoresDraft(t *testing.T) {
 		t.Error("question inherited queue edit controls")
 	}
 	app.editor.SetText("chosen target")
-	app.handleKey(inline.KeyEvent{Key: inline.KeyEnter})
+	app.handleKey(tui.KeyEvent{Key: tui.KeyEnter})
 	select {
 	case got := <-done:
 		if got != "chosen target" {

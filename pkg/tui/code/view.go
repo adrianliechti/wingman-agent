@@ -6,25 +6,26 @@ import (
 	"strings"
 	"time"
 
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/markdown"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
-	"github.com/adrianliechti/wingman-agent/pkg/tui"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
 func (a *App) welcomeLines(width int) []string {
 	center := func(text string) string {
-		pad := max((width-ansi.Width(text))/2, 0)
+		pad := max((width-termtext.Width(text))/2, 0)
 		return strings.Repeat(" ", pad) + text
 	}
 
 	var lines []string
 
 	if width > 66 {
-		for i, l := range tui.LogoLines {
+		for i, l := range theme.LogoLines {
 			lines = append(lines, center(colored(theme.LogoColors[i%len(theme.LogoColors)], l)))
 		}
 	} else {
@@ -37,7 +38,7 @@ func (a *App) welcomeLines(width int) []string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(cwd, home) {
 		cwd = "~" + strings.TrimPrefix(cwd, home)
 	}
-	lines = append(lines, center(dim(ansi.Truncate(cwd, max(10, width-4), "…"))))
+	lines = append(lines, center(dim(termtext.Truncate(cwd, max(10, width-4), "…"))))
 
 	return lines
 }
@@ -135,6 +136,7 @@ type streamCellKey struct {
 
 type streamCellCache struct {
 	key                              streamCellKey
+	markdown                         *markdown.Renderer // reuses finished blocks
 	user, tool, assistant, reasoning []string
 }
 
@@ -147,7 +149,11 @@ func (c *streamCellCache) update(snapshot streamSnapshot, width int, hidden bool
 	if c.key == key {
 		return
 	}
-	*c = streamCellCache{key: key}
+	renderer := c.markdown
+	if renderer == nil || c.key.width != width || c.key.directory != directory || c.key.theme != key.theme {
+		renderer = newMarkdown(width-2, directory)
+	}
+	*c = streamCellCache{key: key, markdown: renderer}
 	if key.user != "" {
 		if isCommandEcho(key.user) {
 			c.user = cellCommand(key.user, width)
@@ -159,7 +165,7 @@ func (c *streamCellCache) update(snapshot streamSnapshot, width int, hidden bool
 		c.tool = snapshot.toolLines(width, false)
 	}
 	if strings.TrimSpace(key.text) != "" {
-		c.assistant = cellAssistant(key.text, width, key.theme.BrBlack, key.directory)
+		c.assistant = assistantLines(renderer, key.text, key.theme.BrBlack)
 	}
 	if key.headings != "" {
 		c.reasoning = cellReasoningHeadings(key.headings, width)
@@ -246,7 +252,7 @@ func (a *App) render() {
 	}
 
 	if a.overlay != nil {
-		a.term.RenderAlt(a.overlay.Render(termWidth, height), nil)
+		a.term.Render(a.overlay.Render(termWidth, height), nil)
 		return
 	}
 
@@ -263,14 +269,14 @@ func (a *App) render() {
 
 	// Selection mode: the popup is the only live element — the composer and
 	// footer would just be noise around it.
-	listPopup := a.popup != nil && (a.popup.kind == popupList || a.popup.kind == popupPalette)
+	listPopup := a.popup != nil && a.popup.standalone()
 
 	// Bottom section, built first so the chat viewport gets the remainder.
 	var bottom []string
 	editorStart := 0
 	modelRow := -1
 	popupStart, popupRows, popupTopClip := 0, 0, 0
-	var cursor inline.Pos
+	var cursor tui.Pos
 	hasCursor := false
 
 	if listPopup {
@@ -279,15 +285,19 @@ func (a *App) render() {
 		} else {
 			a.popup.maxRows = max(5, min(14, height/2))
 		}
+		above, below := "", ""
+		if a.popup.kind == popupPalette {
+			above, below = borderLine("", "", width), a.hintLine(a.popup, width)
+		}
 		if height >= 5 {
-			bottom = append(bottom, "")
+			bottom = append(bottom, above)
 		}
 		popupStart = len(bottom)
 		popupLines := a.popup.Render(width)
 		popupRows = len(popupLines)
 		bottom = append(bottom, popupLines...)
 		if height >= 5 {
-			bottom = append(bottom, "")
+			bottom = append(bottom, below)
 		}
 
 		// A long question must not push the options off-screen: keep the
@@ -315,9 +325,7 @@ func (a *App) render() {
 		bottom = append(bottom, editorLines...)
 
 		if a.popup != nil {
-			if a.popup.kind == popupCommands {
-				a.popup.maxRows = max(1, min(popupMaxRows, height-len(bottom)-1))
-			}
+			a.popup.maxRows = max(1, min(popupMaxRows, height-len(bottom)-1))
 			popupStart = len(bottom)
 			popupLines := a.popup.Render(width)
 			popupRows = len(popupLines)
@@ -392,7 +400,7 @@ func (a *App) render() {
 		}
 
 		if showSelection && idx >= selStart.Line && idx <= selEnd.Line {
-			from, to := 0, ansi.Width(line)
+			from, to := 0, termtext.Width(line)
 			if idx == selStart.Line {
 				from = selStart.Col
 			}
@@ -402,7 +410,7 @@ func (a *App) render() {
 			if to <= from {
 				to = from + 1
 			}
-			line = ansi.Highlight(line, from, to, fg(theme.Default.Foreground)+ansi.Bg(theme.Default.Selection))
+			line = termtext.Highlight(line, from, to, fg(theme.Default.Foreground)+ansi.Bg(theme.Default.Selection))
 		}
 
 		frame = append(frame, line)
@@ -416,9 +424,9 @@ func (a *App) render() {
 		idx := chatRows + editorStart - 1
 		if idx >= 0 && idx < len(frame) {
 			indicator := dim(fmt.Sprintf("↓ %d more", hidden))
-			keep := width - ansi.Width(indicator) - 1
+			keep := width - termtext.Width(indicator) - 1
 			if keep > 0 {
-				frame[idx] = ansi.Pad(ansi.Truncate(frame[idx], keep, "…"), keep) + " " + indicator
+				frame[idx] = termtext.Pad(termtext.Truncate(frame[idx], keep, "…"), keep) + " " + indicator
 			}
 		}
 	}
@@ -431,11 +439,11 @@ func (a *App) render() {
 			frame = append(frame, "")
 		}
 		for i := range height {
-			frame[i] = ansi.Pad(ansi.Truncate(frame[i], width, "…"), width) + padding + panel[i]
+			frame[i] = termtext.Pad(termtext.Truncate(frame[i], width, "…"), width) + padding + panel[i]
 		}
 	}
 
-	var cursorPtr *inline.Pos
+	var cursorPtr *tui.Pos
 	if hasCursor {
 		cursor.Row += chatRows + editorStart
 		if cursor.Row >= 0 && cursor.Row < height {
@@ -443,5 +451,5 @@ func (a *App) render() {
 		}
 	}
 
-	a.term.RenderAlt(frame, cursorPtr)
+	a.term.Render(frame, cursorPtr)
 }

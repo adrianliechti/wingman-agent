@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostmcp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/agy"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/claude"
@@ -41,11 +43,27 @@ func ID(name string) string {
 }
 
 func nativeClaudeOptions(root string, env []string) claude.Options {
-	return claude.Options{Cwd: root, Env: env, Stderr: io.Discard}
+	return claude.Options{Cwd: root, Env: env, Args: claudecli.HostArgs(hostmcp.Name), Stderr: io.Discard}
 }
 
 func nativeCodexOptions(root string, env []string) codex.Options {
-	return codex.Options{Dir: root, Env: env, Stderr: io.Discard}
+	// Process-local overrides also apply to resumed threads. Use --config
+	// because --disable rejects feature names unknown to older Codex CLIs.
+	return codex.Options{Dir: root, Env: env, Stderr: io.Discard, ExtraArgs: []string{
+		"--config", "features.browser_use=false",
+		"--config", "features.browser_use_external=false",
+		"--config", "features.browser_use_full_cdp_access=false",
+		"--config", "features.computer_use=false",
+	}}
+}
+
+func nativeCopilotOptions(path, root string, env []string) copilot.Options {
+	// Leave the GitHub and WorkIQ servers alone. Copilot renamed its
+	// browser integration, and computer-use is a separate server.
+	return copilot.Options{Path: path, Dir: root, Env: env, Stderr: io.Discard, ExtraArgs: []string{
+		"--disable-mcp-server=browser-use", "--disable-mcp-server=github-copilot-browser",
+		"--disable-mcp-server=computer-use",
+	}}
 }
 
 func nativePiOptions(env []string) pi.Options {
@@ -55,6 +73,30 @@ func nativePiOptions(env []string) pi.Options {
 		Stderr:      io.Discard,
 		SessionsDir: picli.NativeSessionsDir(),
 	}
+}
+
+// OpenCode takes a final set of permission rules from OPENCODE_PERMISSION.
+// The last matching rule wins. Keep the order of other rules, including
+// wildcard and path rules, when replacing the built-in browser rule.
+func nativeOpenCodeEnv(permissions string) map[string]string {
+	var rules []string
+	if permissions != "" {
+		dec := json.NewDecoder(strings.NewReader(permissions))
+		if first, err := dec.Token(); err != nil || first != json.Delim('{') || !json.Valid([]byte(permissions)) {
+			return nil // leave unrecognized settings to the CLI
+		}
+		for dec.More() {
+			key, _ := dec.Token()
+			var value json.RawMessage
+			_ = dec.Decode(&value)
+			if key != "browser" {
+				name, _ := json.Marshal(key)
+				rules = append(rules, string(name)+":"+string(value))
+			}
+		}
+	}
+	rules = append(rules, `"browser":"deny"`)
+	return map[string]string{"OPENCODE_PERMISSION": "{" + strings.Join(rules, ",") + "}"}
 }
 
 // inProcessAgent is an agent's adapter that runs in this process: the host
@@ -149,12 +191,12 @@ func detected() []Registration {
 
 	if path, err := exec.LookPath(external.LookupPath("copilot", "copilot")); err == nil {
 		out = append(out, inProcess("copilot", "Copilot", func(_ context.Context, ws *code.Workspace) (inProcessAgent, error) {
-			return copilot.New(copilot.Options{Path: path, Dir: ws.RootPath, Env: os.Environ()}), nil
+			return copilot.New(nativeCopilotOptions(path, ws.RootPath, os.Environ())), nil
 		}))
 	}
 
 	for _, def := range []code.AgentDef{
-		{Name: "opencode", Command: external.LookupPath("opencode", "opencode"), Args: []string{"acp"}},
+		{Name: "opencode", Command: external.LookupPath("opencode", "opencode"), Args: []string{"acp"}, Env: nativeOpenCodeEnv(os.Getenv("OPENCODE_PERMISSION"))},
 	} {
 		path, err := exec.LookPath(def.Command)
 		if err != nil {

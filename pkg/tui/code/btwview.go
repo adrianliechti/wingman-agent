@@ -5,7 +5,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -103,8 +103,8 @@ func (o *btwOverlay) Render(width, height int) []string {
 	return o.pager.Render(width, height)
 }
 
-func (o *btwOverlay) HandleKey(ev inline.KeyEvent) bool {
-	if ev.Key == inline.KeyRune && ev.Rune == 'i' && o.done && o.err == nil && o.answer != "" {
+func (o *btwOverlay) HandleKey(ev tui.KeyEvent) bool {
+	if ev.Key == tui.KeyRune && ev.Rune == 'i' && o.done && o.err == nil && o.answer != "" {
 		o.app.editor.Insert("Side question: " + o.question + "\nAnswer: " + o.answer + "\n")
 		o.app.syncCommandPopup()
 		return true
@@ -112,6 +112,6 @@ func (o *btwOverlay) HandleKey(ev inline.KeyEvent) bool {
 	return o.pager.HandleKey(ev, o.height)
 }
 
-func (o *btwOverlay) HandleMouse(ev inline.MouseEvent) {
+func (o *btwOverlay) HandleMouse(ev tui.MouseEvent) {
 	o.pager.HandleMouse(ev, o.height)
 }

@@ -2,7 +2,6 @@ package code
 
 import (
 	"bytes"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"image"
@@ -14,11 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-cli/clipboard"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/clipboard"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func TestNormalizePastedText(t *testing.T) {
@@ -37,7 +36,7 @@ func TestHandlePasteRoutesStandalonePopupQuery(t *testing.T) {
 
 	a.handlePaste("hello\r\n world\x00")
 
-	if got := a.popup.query; got != "hello world" {
+	if got := a.popup.list.Query; got != "hello world" {
 		t.Fatalf("popup query = %q, want %q", got, "hello world")
 	}
 	if got := a.editor.Text(); got != "" {
@@ -52,7 +51,7 @@ func TestHandlePasteSeparatesExistingPopupQuery(t *testing.T) {
 
 	a.handlePaste("world")
 
-	if got := popup.query; got != "hello world" {
+	if got := popup.list.Query; got != "hello world" {
 		t.Fatalf("popup query = %q, want %q", got, "hello world")
 	}
 }
@@ -64,11 +63,11 @@ func TestHandlePasteRoutesFocusedOverlaySearch(t *testing.T) {
 
 	a.handlePaste("nee\r\ndle")
 
-	if got := overlay.query; got != "nee dle" {
+	if got := overlay.list.Query; got != "nee dle" {
 		t.Fatalf("overlay query = %q, want %q", got, "nee dle")
 	}
-	if len(overlay.filtered) != 1 {
-		t.Fatalf("filtered = %v, want one match", overlay.filtered)
+	if overlay.list.Len() != 1 {
+		t.Fatalf("%d matches, want one", overlay.list.Len())
 	}
 	if got := a.editor.Text(); got != "" {
 		t.Fatalf("editor text = %q, want empty", got)
@@ -118,15 +117,14 @@ func TestAskPasteStaysText(t *testing.T) {
 }
 
 func TestClipboardImageDoesNotAttachBehindPopup(t *testing.T) {
-	image := "data:image/png;base64,aW1hZ2U="
 	a := &App{
 		agent:  newUITestAgent(nil),
 		editor: NewEditor(),
 		popup:  newPopup(popupList, "Pick", nil, nil),
 	}
-	a.applyClipboardContents([]clipboard.Content{{Image: &image}}, nil)
-	if len(a.pendingContent) != 0 {
-		t.Fatalf("pending content = %v, want none", a.pendingContent)
+	a.applyClipboard(clipboard.Content{}, "data:image/png;base64,aW1hZ2U=", nil)
+	if a.editor.Text() != "" {
+		t.Fatalf("editor text = %q, want none", a.editor.Text())
 	}
 }
 
@@ -136,12 +134,12 @@ func TestPasteFromClipboardUsesInjectedReader(t *testing.T) {
 		editor: NewEditor(),
 		queue:  make(chan func(), 1),
 		quit:   make(chan struct{}),
-		clipboardRead: func() ([]clipboard.Content, error) {
-			return []clipboard.Content{{Text: "one\r\ntwo\x00"}}, nil
+		clipboardRead: func() (clipboard.Content, error) {
+			return clipboard.Content{Text: "one\r\ntwo\x00"}, nil
 		},
 	}
 
-	a.pasteFromClipboard()
+	a.pasteFromClipboard(false)
 	select {
 	case fn := <-a.queue:
 		fn()
@@ -161,8 +159,8 @@ func TestClipboardShortcutUsesFocusedInput(t *testing.T) {
 				a := &App{
 					agent: newUITestAgent(nil), editor: NewEditor(),
 					queue: make(chan func(), 1), quit: make(chan struct{}),
-					clipboardRead: func() ([]clipboard.Content, error) {
-						return []clipboard.Content{{Text: "hello\r\nworld"}}, nil
+					clipboardRead: func() (clipboard.Content, error) {
+						return clipboard.Content{Text: "hello\r\nworld"}, nil
 					},
 				}
 				switch target {
@@ -173,7 +171,7 @@ func TestClipboardShortcutUsesFocusedInput(t *testing.T) {
 					overlay.searching = true
 					a.overlay = overlay
 				}
-				a.handleKey(inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'v', Alt: alt})
+				a.handleKey(tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'v', Alt: alt})
 				select {
 				case fn := <-a.queue:
 					fn()
@@ -186,11 +184,11 @@ func TestClipboardShortcutUsesFocusedInput(t *testing.T) {
 						t.Fatalf("composer = %q", a.editor.Text())
 					}
 				case "picker":
-					if a.popup.query != "hello world" || a.editor.Text() != "" {
-						t.Fatalf("picker = %q; hidden composer = %q", a.popup.query, a.editor.Text())
+					if a.popup.list.Query != "hello world" || a.editor.Text() != "" {
+						t.Fatalf("picker = %q; hidden composer = %q", a.popup.list.Query, a.editor.Text())
 					}
 				case "overlay search":
-					if a.overlay.(*twoPaneOverlay).query != "hello world" || a.editor.Text() != "" {
+					if a.overlay.(*twoPaneOverlay).list.Query != "hello world" || a.editor.Text() != "" {
 						t.Fatal("paste did not stay in the focused overlay search")
 					}
 				}
@@ -206,13 +204,13 @@ func TestDelayedClipboardDoesNotPasteIntoAnotherTarget(t *testing.T) {
 			a := &App{
 				agent: newUITestAgent(nil), editor: NewEditor(), sessionID: "first",
 				queue: make(chan func(), 1), quit: make(chan struct{}),
-				clipboardRead: func() ([]clipboard.Content, error) {
+				clipboardRead: func() (clipboard.Content, error) {
 					close(started)
 					<-release
-					return []clipboard.Content{{Text: "first target only"}}, nil
+					return clipboard.Content{Text: "first target only"}, nil
 				},
 			}
-			a.pasteFromClipboard()
+			a.pasteFromClipboard(false)
 			<-started
 			switch target {
 			case "session":
@@ -232,7 +230,7 @@ func TestDelayedClipboardDoesNotPasteIntoAnotherTarget(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Fatal("paste did not complete")
 			}
-			if a.editor.Text() != "" || (a.popup != nil && a.popup.query != "") {
+			if a.editor.Text() != "" || (a.popup != nil && a.popup.list.Query != "") {
 				t.Fatal("delayed clipboard text was inserted into another target")
 			}
 		})
@@ -241,12 +239,12 @@ func TestDelayedClipboardDoesNotPasteIntoAnotherTarget(t *testing.T) {
 
 func TestApplyClipboardContentsShowsErrorsAndEmptyState(t *testing.T) {
 	a := &App{}
-	a.applyClipboardContents(nil, errors.New("unavailable"))
+	a.applyClipboard(clipboard.Content{}, "", errors.New("unavailable"))
 	if a.toast == nil || a.toast.message != "Clipboard paste failed: unavailable" {
 		t.Fatalf("error toast = %#v", a.toast)
 	}
 
-	a.applyClipboardContents(nil, nil)
+	a.applyClipboard(clipboard.Content{}, "", nil)
 	if a.toast == nil || a.toast.message != "Clipboard is empty" {
 		t.Fatalf("empty toast = %#v", a.toast)
 	}
@@ -296,13 +294,15 @@ func TestCopyLastResponseUsesInjectedWriter(t *testing.T) {
 			Role:    harness.RoleAssistant,
 			Content: []harness.Content{{Text: "first"}, {Text: "second"}},
 		}}),
-		clipboardWrite: func(text string) error {
+		clipboardWrite: func(text string) (bool, error) {
 			written = text
-			return nil
+			return true, nil
 		},
+		queue: make(chan func(), 1),
 	}
 
 	a.copyLastResponse()
+	finishCopy(t, a)
 	if written != "firstsecond" {
 		t.Fatalf("copied text = %q", written)
 	}
@@ -321,9 +321,11 @@ func TestCopyLastResponseShowsBackendError(t *testing.T) {
 		agent: newUITestAgent([]harness.Message{{
 			Role: harness.RoleAssistant, Content: []harness.Content{{Text: "answer"}},
 		}}),
-		clipboardWrite: func(string) error { return errors.New("unavailable") },
+		clipboardWrite: func(string) (bool, error) { return false, errors.New("unavailable") },
+		queue:          make(chan func(), 1),
 	}
 	a.copyLastResponse()
+	finishCopy(t, a)
 	if a.toast == nil || a.toast.message != "Clipboard copy failed: unavailable" {
 		t.Fatalf("toast = %#v", a.toast)
 	}
@@ -356,61 +358,152 @@ func TestDetectFilePathsMultiFileFormats(t *testing.T) {
 	}
 }
 
-func TestSubmitAttachedImageFileIncludesVisionContentAndAllowsEmptyPrompt(t *testing.T) {
+func TestDroppedImageIsSentWithTheTextAndComesBackForEditing(t *testing.T) {
 	a, _ := newQueueTestApp(t, 1)
-	a.agent.Workspace().RootPath = t.TempDir()
-
-	var buf bytes.Buffer
-	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-	imgPath := filepath.Join(a.agent.Workspace().RootPath, "diagram.png")
-	if err := os.WriteFile(imgPath, buf.Bytes(), 0o600); err != nil {
+	root := t.TempDir()
+	a.agent.Workspace().RootPath = root
+	path := filepath.Join(root, "diagram.png")
+	if err := os.WriteFile(path, testPNG(t), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := a.addFileToContext("diagram.png"); err != nil {
-		t.Fatal(err)
-	}
+	a.editor.Insert("explain")
+	a.handlePaste(path)
 	a.submitInputIntent(code.TurnInputFollowUp)
+	if a.editor.Text() != "" || len(a.editor.Images()) != 0 {
+		t.Fatalf("the composer still has %q", a.editor.Text())
+	}
 
 	snapshot := a.turns.Snapshot("session")
 	if len(snapshot.Inputs) != 2 {
 		t.Fatalf("queued turns = %d, want 2", len(snapshot.Inputs))
 	}
-	sub := snapshot.Inputs[1].Input
-	if sub.Display == nil || sub.Display.Text != "[diagram.png]" {
-		t.Fatalf("display = %#v, want [diagram.png]", sub.Display)
+	const text = "explain [Image 1 · diagram.png]"
+	input := snapshot.Inputs[1].Input
+	if input.Display == nil || input.Display.Text != text || len(input.Content) != 2 || input.Content[0].Text != text {
+		t.Fatalf("display %+v, content %+v", input.Display, input.Content)
 	}
-	var sawVision bool
-	for _, part := range sub.Content {
-		if part.File != nil && part.File.Name == "diagram.png" && strings.HasPrefix(part.File.Data, "data:image/png;base64,") {
-			sawVision = true
-		}
+	if file := input.Content[1].File; file == nil || file.Name != "diagram.png" || !strings.HasPrefix(file.Data, "data:image/png;base64,") {
+		t.Fatalf("file = %+v", file)
 	}
-	if !sawVision {
-		t.Fatalf("expected attached image file to include vision File content, got %#v", sub.Content)
+
+	a.editQueuedInput(input)
+	if a.editor.Text() != text || len(a.editor.Images()) != 1 || len(a.pendingFiles) != 0 {
+		t.Fatalf("edits %q with %d images, files %v", a.editor.Text(), len(a.editor.Images()), a.pendingFiles)
 	}
 }
 
-func TestApplyClipboardContentsMultiImages(t *testing.T) {
-	var buf bytes.Buffer
-	img := image.NewNRGBA(image.Rect(0, 0, 2, 2))
-	if err := png.Encode(&buf, img); err != nil {
+// finishCopy runs what the copy in the background leaves for the UI.
+func finishCopy(t *testing.T, a *App) {
+	t.Helper()
+	a.copies.Wait()
+	select {
+	case fn := <-a.queue:
+		fn()
+	default:
+		t.Fatal("copy told nothing")
+	}
+}
+
+func testPNG(t *testing.T) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	if err := png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatal(err)
 	}
-	encoded := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	return data.Bytes()
+}
 
-	a := &App{agent: newUITestAgent(nil)}
-	a.applyClipboardContents([]clipboard.Content{
-		{Image: &encoded},
-		{Image: &encoded},
-	}, nil)
-	if got := a.countPendingImages(); got != 2 {
-		t.Fatalf("countPendingImages() = %d, want 2", got)
+func TestPasteClipboard(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a file.txt")
+	if err := os.WriteFile(file, []byte("text"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if a.toast == nil || a.toast.message != "Attached 2 items" {
-		t.Fatalf("toast = %#v, want Attached 2 items", a.toast)
+	picture := testPNG(t)
+	photo := filepath.Join(t.TempDir(), "photo.png")
+	if err := os.WriteFile(photo, picture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		content       clipboard.Content
+		err           error
+		text, toast   string
+		images, files int
+		quietly       bool // also pasted if the terminal sent an empty paste
+	}{
+		"text":           {content: clipboard.Content{Text: "text"}, text: "text"},
+		"image":          {content: clipboard.Content{Image: picture}, text: "[Image 1] ", images: 1, quietly: true},
+		"image and text": {content: clipboard.Content{Text: "a\tb", Image: picture}, text: "[Image 1] a\tb", images: 1, quietly: true},
+		"file":           {content: clipboard.Content{Files: []string{file}}, files: 1, quietly: true},
+		"image file":     {content: clipboard.Content{Files: []string{file, photo}}, text: "[Image 1 · " + photo + "] ", images: 1, files: 1, quietly: true},
+		"broken image":   {content: clipboard.Content{Image: []byte("text")}, toast: "Clipboard paste failed: read image: unsupported image format \"\""},
+		"nothing":        {toast: "Clipboard is empty"},
+		"error":          {err: errors.New("unavailable"), toast: "Clipboard paste failed: unavailable"},
+		"remote":         {err: clipboard.ErrRemote, toast: "This clipboard is on another machine; paste with your terminal instead"},
+	} {
+		for _, empty := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/empty paste=%t", name, empty), func(t *testing.T) {
+				a := &App{
+					agent: newUITestAgent(nil), editor: NewEditor(),
+					queue: make(chan func(), 1), quit: make(chan struct{}),
+					clipboardRead: func() (clipboard.Content, error) { return test.content, test.err },
+				}
+				if empty {
+					a.handleEvent(tui.PasteEvent{})
+				} else {
+					a.handleKey(tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'v'})
+				}
+				select {
+				case fn := <-a.queue:
+					fn()
+				case <-time.After(time.Second):
+					t.Fatal("clipboard was not read")
+				}
+				want := test
+				if empty && !test.quietly {
+					want.text, want.toast = "", ""
+				}
+				toast := ""
+				if a.toast != nil {
+					toast = a.toast.message
+				}
+				if a.editor.Text() != want.text || len(a.editor.Images()) != want.images || len(a.pendingFiles) != want.files || toast != want.toast {
+					t.Errorf("text %q, %d images, %d files, toast %q; want %+v", a.editor.Text(), len(a.editor.Images()), len(a.pendingFiles), toast, want)
+				}
+			})
+		}
+	}
+}
+
+func TestCopyDoesNotHoldUpTheScreen(t *testing.T) {
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	var written []string
+	a := &App{
+		queue: make(chan func(), 4), quit: make(chan struct{}),
+		clipboardWrite: func(text string) (bool, error) {
+			started <- struct{}{}
+			<-release
+			written = append(written, text)
+			return false, nil
+		},
+	}
+	a.copyTextToClipboard("first")
+	<-started
+	// These wait for the first, and only the last of them still matters.
+	a.copyTextToClipboard("second")
+	a.copyTextToClipboard("third")
+	if a.toast != nil {
+		t.Fatalf("toast before the copy is done: %q", a.toast.message)
+	}
+	close(release)
+	a.copies.Wait()
+	if !reflect.DeepEqual(written, []string{"first", "third"}) {
+		t.Errorf("written = %q", written)
+	}
+	for len(a.queue) > 0 {
+		(<-a.queue)()
+	}
+	if a.toast == nil || a.toast.message != "Asked the terminal to copy" {
+		t.Errorf("toast = %#v", a.toast)
 	}
 }

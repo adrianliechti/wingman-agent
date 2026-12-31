@@ -282,6 +282,7 @@ func TestClassifierChangelogRoutineCommandsStayQuiet(t *testing.T) {
 		"safe line continuation":    true,
 		"quoted ls":                 true,
 		"git for-each-ref":          true,
+		"quoted integer literal":    true,
 	}
 	notDangerous := []struct {
 		name    string
@@ -364,10 +365,12 @@ func TestClassifierChangelogRoutineCommandsStayQuiet(t *testing.T) {
 func TestClassifierComplexValidCommandsStayQuiet(t *testing.T) {
 	// POSIX-syntax rows run against the bash classifier on every platform.
 	posixOnly := map[string]bool{
-		"format arrow unquoted":      true,
-		"loop over seq":              true,
-		"conditional with redirects": true,
-		"quoted heredoc script body": true,
+		"format arrow unquoted":       true,
+		"loop over seq":               true,
+		"conditional with redirects":  true,
+		"quoted heredoc script body":  true,
+		"quoted heredoc sudo text":    true,
+		"unquoted heredoc plain vars": true,
 	}
 	commands := []struct {
 		name    string

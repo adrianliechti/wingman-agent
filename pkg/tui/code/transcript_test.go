@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func TestTranscriptInspectorSearchAndExpansion(t *testing.T) {
@@ -50,8 +50,8 @@ func TestTranscriptInspectorSearchAndExpansion(t *testing.T) {
 
 	for _, width := range []int{40, 80, 120} {
 		for i, line := range o.Render(width, 18) {
-			if ansi.Width(line) > width {
-				t.Fatalf("width %d row %d overflowed to %d", width, i, ansi.Width(line))
+			if termtext.Width(line) > width {
+				t.Fatalf("width %d row %d overflowed to %d", width, i, termtext.Width(line))
 			}
 		}
 	}
@@ -65,7 +65,7 @@ func TestTranscriptShowsFullReasoningWhileChatShowsHeadings(t *testing.T) {
 	}
 
 	a := &App{ctx: context.Background(), agent: newUITestAgent(messages), sessionID: "session"}
-	chat := ansi.Strip(strings.Join(a.formatMessageCells(messages[0], 78), "\n"))
+	chat := termtext.Strip(strings.Join(a.formatMessageCells(messages[0], 78), "\n"))
 	if !strings.Contains(chat, "Considering the options") || strings.Contains(chat, "weighing the tradeoffs") {
 		t.Fatalf("normal chat reasoning = %q", chat)
 	}
@@ -74,7 +74,7 @@ func TestTranscriptShowsFullReasoningWhileChatShowsHeadings(t *testing.T) {
 		app: a, selected: -1, expanded: map[string]bool{}, cache: map[string]transcriptCache{},
 	}
 	o.buildEntries()
-	transcript := ansi.Strip(strings.Join(o.entryLines(o.entries[0], 80, false), "\n"))
+	transcript := termtext.Strip(strings.Join(o.entryLines(o.entries[0], 80, false), "\n"))
 	if !strings.Contains(transcript, "Considering the options") || !strings.Contains(transcript, "weighing the tradeoffs") {
 		t.Fatalf("transcript did not show full reasoning: %q", transcript)
 	}
@@ -95,7 +95,7 @@ func TestTranscriptLiveTailOrderAndVanishedSelection(t *testing.T) {
 	if o.entries[last-1].key != "live:0:text" || o.entries[last].key != "live:0:reasoning" {
 		t.Fatalf("live tail = %q, %q; want text before reasoning", o.entries[last-1].key, o.entries[last].key)
 	}
-	liveReasoning := ansi.Strip(strings.Join(o.entryLines(o.entries[last], 80, false), "\n"))
+	liveReasoning := termtext.Strip(strings.Join(o.entryLines(o.entries[last], 80, false), "\n"))
 	if !strings.Contains(liveReasoning, "Weighing options") || !strings.Contains(liveReasoning, "full live details") {
 		t.Fatalf("transcript hid live reasoning body: %q", liveReasoning)
 	}
@@ -148,12 +148,12 @@ func TestTranscriptTallEntryLineScroll(t *testing.T) {
 	}
 
 	pageRows := o.contentRows
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyPgDn})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyPgDn})
 	o.Render(80, height)
 	if o.selected != toolIndex || o.offset != starts[toolIndex]+pageRows {
 		t.Fatalf("page down did not move one viewport: selected=%d offset=%d, want %d", o.selected, o.offset, starts[toolIndex]+pageRows)
 	}
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyPgUp})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyPgUp})
 	o.Render(80, height)
 	if o.selected != toolIndex || o.offset != starts[toolIndex] {
 		t.Fatalf("page up did not return one viewport: selected=%d offset=%d, want %d", o.selected, o.offset, starts[toolIndex])
@@ -189,21 +189,21 @@ func TestTranscriptShortOverlayKeys(t *testing.T) {
 	o.selected = o.firstSelectable()
 	o.follow = false
 	o.Render(40, 4)
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyPgDn})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyPgDn})
 	if o.offset != 1 {
 		t.Fatalf("pgdn offset = %d, want one clamped page", o.offset)
 	}
 
-	hints := ansi.Strip(o.hintLine())
+	hints := termtext.Strip(o.hintLine())
 	if !strings.Contains(hints, "pgup/dn page") || strings.Contains(hints, "ctrl+u") || strings.Contains(hints, "ctrl+d") {
 		t.Fatalf("transcript hints = %q", hints)
 	}
 
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyRune, Rune: '/'})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyRune, Rune: '/'})
 	if !o.searching {
 		t.Fatal("search did not start")
 	}
-	if !o.HandleKey(inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'c'}) {
+	if !o.HandleKey(tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'c'}) {
 		t.Fatal("ctrl+c during search did not close the transcript")
 	}
 }

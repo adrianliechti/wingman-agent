@@ -185,19 +185,30 @@ func removeDevice(ctx context.Context, cmd *cli.Command) error {
 		return err
 	}
 	fmt.Fprintf(cmd.Writer, "Removed %s.\n", name)
+	if len(confirmed) > 0 {
+		fmt.Fprintf(cmd.Writer, "Confirmed by %s.\n", deviceNames(d, confirmed))
+	}
+	if warning := unconfirmed(d, name, role, confirmed); warning != "" {
+		fmt.Fprintln(cmd.Writer, warning)
+	}
+	return untold
+}
+
+// unconfirmed names the devices that would still let a removed one in.
+func unconfirmed(d *device.Device, name string, role device.Role, confirmed []device.ID) string {
+	if role != device.Control && role != device.ClientOnly {
+		return ""
+	}
 	var missing []device.ID
 	for _, other := range d.Group.Devices() {
 		if role, _ := d.Group.Role(other); (role == device.Control || role == device.Worker) && other != d.ID && !slices.Contains(confirmed, other) {
 			missing = append(missing, other)
 		}
 	}
-	if len(confirmed) > 0 {
-		fmt.Fprintf(cmd.Writer, "Confirmed by %s.\n", deviceNames(d, confirmed))
+	if len(missing) == 0 {
+		return ""
 	}
-	if len(missing) > 0 && (role == device.Control || role == device.ClientOnly) {
-		fmt.Fprintf(cmd.Writer, "Not confirmed by %s, which would let %s in until it hears of this.\n", deviceNames(d, missing), name)
-	}
-	return untold
+	return fmt.Sprintf("Not confirmed by %s, which would let %s in until it hears of this.", deviceNames(d, missing), name)
 }
 
 func forgetGroup(cmd *cli.Command, err error) error {

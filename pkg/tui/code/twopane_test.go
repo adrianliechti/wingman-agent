@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 )
 
 func TestTwoPaneResponsiveDrillDownAndFilter(t *testing.T) {
@@ -19,23 +19,23 @@ func TestTwoPaneResponsiveDrillDownAndFilter(t *testing.T) {
 	if !o.narrow || o.detailView {
 		t.Fatalf("initial narrow state = narrow:%v detail:%v", o.narrow, o.detailView)
 	}
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyEnter})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyEnter})
 	if !o.detailView {
 		t.Fatal("enter did not drill into detail")
 	}
-	if closed := o.HandleKey(inline.KeyEvent{Key: inline.KeyEsc}); closed || o.detailView {
+	if closed := o.HandleKey(tui.KeyEvent{Key: tui.KeyEsc}); closed || o.detailView {
 		t.Fatal("first escape did not return to list")
 	}
 
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyRune, Rune: '/'})
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyRune, Rune: 'b'})
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyEnter})
-	if len(o.filtered) != 1 || o.filtered[0] != 1 {
-		t.Fatalf("filtered = %v", o.filtered)
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyRune, Rune: '/'})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyRune, Rune: 'b'})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyEnter})
+	if o.list.Len() != 1 || o.list.Current() != 1 {
+		t.Fatalf("%d matches, item %d", o.list.Len(), o.list.Current())
 	}
 	for _, line := range o.Render(60, 12) {
-		if ansi.Width(line) > 60 {
-			t.Fatalf("narrow row overflow: %d", ansi.Width(line))
+		if termtext.Width(line) > 60 {
+			t.Fatalf("narrow row overflow: %d", termtext.Width(line))
 		}
 	}
 
@@ -65,12 +65,12 @@ func TestTwoPaneWideEnterAndRowWidth(t *testing.T) {
 		t.Fatal("120 columns rendered narrow")
 	}
 	for row := 2; row < len(lines)-1; row++ {
-		if got := ansi.Width(lines[row]); got != width {
+		if got := termtext.Width(lines[row]); got != width {
 			t.Fatalf("content row %d width = %d, want %d", row, got, width)
 		}
 	}
 
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyEnter})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyEnter})
 	if !o.focusRight {
 		t.Fatal("enter did not focus the detail pane")
 	}
@@ -82,11 +82,11 @@ func TestTwoPaneCtrlCClosesWhileSearching(t *testing.T) {
 		func(int) []string { return []string{"diff"} },
 		func(int) string { return "main.go" },
 	)
-	o.HandleKey(inline.KeyEvent{Key: inline.KeyRune, Rune: '/'})
+	o.HandleKey(tui.KeyEvent{Key: tui.KeyRune, Rune: '/'})
 	if !o.searching {
 		t.Fatal("search did not open")
 	}
-	if !o.HandleKey(inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'c'}) {
+	if !o.HandleKey(tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'c'}) {
 		t.Fatal("Ctrl+C was swallowed by the overlay search")
 	}
 }

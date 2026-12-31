@@ -681,10 +681,17 @@ func (r *Registry) trimHistory() {
 		return
 	}
 	slices.SortStableFunc(done, func(a, b completed) int { return a.at.Compare(b.at) })
-	for _, old := range done[:len(done)-MaxHistory] {
+	excess := len(done) - MaxHistory
+	for _, old := range done {
+		if excess == 0 {
+			break
+		}
+		// The task that finishes right now can come first, as Windows gives
+		// several the same time.
 		if r.waiting[old.task] == 0 && old.task.Status() != StatusRunning {
 			r.removeTaskLocked(old.task)
 			r.agentJournals.Delete(old.task.ID)
+			excess--
 		}
 	}
 }

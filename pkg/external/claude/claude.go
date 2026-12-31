@@ -140,14 +140,28 @@ func privacyVars() map[string]string {
 	return vars
 }
 
-func BuildArgs(cfg *ClaudeConfig) []string {
-	settings := map[string]any{
+func hostSettings() map[string]any {
+	return map[string]any{
 		"disableRemoteControl":          true,
 		"disableWorkflows":              true,
 		"ultracode":                     false,
 		"workflowKeywordTriggerEnabled": false,
 		"env":                           hostVars(),
 	}
+}
+
+// HostArgs leaves Claude's provider and other integrations alone. Ask through
+// the ACP permission channel for Wingman tools, including when the Auto mode
+// classifier is unavailable. Never grant these tools blanket permission.
+func HostArgs(server string) []string {
+	settings := hostSettings()
+	settings["permissions"] = map[string]any{"ask": []string{"mcp__" + server + "__*"}}
+	raw, _ := json.Marshal(settings)
+	return []string{"--settings", string(raw), "--no-chrome", "--disallowedTools", "mcp__computer-use__*"}
+}
+
+func BuildArgs(cfg *ClaudeConfig) []string {
+	settings := hostSettings()
 	if cfg != nil {
 		maps.Copy(settings, map[string]any{
 			"disableRemoteControl":      true,

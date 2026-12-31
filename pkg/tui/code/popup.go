@@ -1,14 +1,13 @@
 package code
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/adrianliechti/go-cli/fuzzy"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -18,7 +17,7 @@ const popupMaxRows = 8
 // scrollbar in the outermost cell.
 func popupRow(text string, width int, selected bool, marker string) string {
 	inner := max(0, width-3)
-	line := " " + ansi.Pad(ansi.Truncate(text, inner, "…"), inner) + " "
+	line := " " + termtext.Pad(termtext.Truncate(text, inner, "…"), inner) + " "
 	if selected {
 		line = selectionLine(line, max(0, width-1))
 	}
@@ -26,12 +25,13 @@ func popupRow(text string, width int, selected bool, marker string) string {
 }
 
 func popupText(text string, width int) string {
-	return ansi.Pad(ansi.Truncate(" "+text, max(0, width-1), "…"), max(0, width-1)) + " "
+	return termtext.Pad(termtext.Truncate(" "+text, max(0, width-1), "…"), max(0, width-1)) + " "
 }
 
 type PopupItem struct {
 	ID             string
 	Label          string
+	Value          string // in a column of its own
 	Detail         string
 	Group          string
 	Keywords       string
@@ -45,25 +45,20 @@ type popupKind int
 
 const (
 	popupCommands popupKind = iota
-	popupFiles
 	popupList
 	popupPalette
 )
 
-// Popup is the single list component behind slash-command completion, file
-// mentions and the model/effort pickers. It renders below the
-// composer. Standalone pickers (popupList) capture all input; the other kinds
-// filter as the user types in the editor.
+// Popup is the list behind slash-command completion, the command center and
+// the other pickers. It renders below the composer. Slash commands filter as
+// the user types in the editor; the standalone kinds capture all input.
 type Popup struct {
 	kind   popupKind
 	title  string
 	header []string
 
-	items    []PopupItem
-	search   *fuzzy.Index
-	filtered []int
-	index    int
-	offset   int
+	list   tui.List[PopupItem]
+	search *fuzzy.Index
 
 	multi       bool
 	acceptEmpty bool
@@ -71,13 +66,17 @@ type Popup struct {
 	selected    map[string]bool
 	maxRows     int
 
-	query    string
 	accepted bool
 
 	hotkeys  map[rune]string
+	action   string // what Enter does, for the hints
+	stay     bool   // onAccept closes the popup itself, when it is done
 	onAccept func(ids []string)
+	onStep   func(id string, step int) // for the left and right keys
 	onCancel func()
-	// mouseRows maps rendered rows to filtered indices; headings and padding
+	refresh  func() // opens the picker again, for what changed meanwhile
+	showsMCP bool   // refreshes when a server connects or fails
+	// mouseRows maps rendered rows to rows of the list; headings and padding
 	// are deliberately absent.
 	mouseRows map[int]int
 	closeRow  int
@@ -87,14 +86,20 @@ func newPopup(kind popupKind, title string, items []PopupItem, onAccept func(ids
 	p := &Popup{
 		kind:     kind,
 		title:    title,
-		items:    items,
 		selected: map[string]bool{},
 		onAccept: onAccept,
 		maxRows:  popupMaxRows,
 	}
-	p.SetQuery("")
+	p.list = tui.List[PopupItem]{
+		Items:    items,
+		Find:     p.find,
+		Disabled: func(item PopupItem) bool { return item.Disabled },
+	}
+	p.list.Search("")
 	return p
 }
+
+func (p *Popup) standalone() bool { return p.kind != popupCommands }
 
 func (p *Popup) searchText(item PopupItem) string {
 	if p.labelOnly {
@@ -103,87 +108,55 @@ func (p *Popup) searchText(item PopupItem) string {
 	return strings.TrimSpace(item.Label + " " + item.Detail + " " + item.Keywords + " " + item.Group)
 }
 
-func (p *Popup) SetQuery(query string) {
-	previous, hadPrevious := p.Current()
-	previousRow := p.index - p.offset
-	changed := query != p.query
-	p.query = query
-	p.filtered = p.filtered[:0]
-
-	switch {
-	case query == "":
-		for i := range p.items {
-			p.filtered = append(p.filtered, i)
-		}
-	case p.kind == popupCommands:
-		for i, item := range p.items {
+func (p *Popup) find(query string) []int {
+	if p.kind == popupCommands {
+		var found []int
+		for i, item := range p.list.Items {
 			if strings.HasPrefix(item.Label, query) {
-				p.filtered = append(p.filtered, i)
+				found = append(found, i)
 			}
 		}
-	default:
-		// labelOnly is configured after construction, before the first search.
-		if p.search == nil {
-			p.search = fuzzy.NewFunc(p.items, p.searchText)
-		}
-		p.filtered = p.search.Find(query)
-		if p.kind == popupPalette {
-			// Search filters the catalog in place, keeping familiar commands
-			// in their original order as the query grows.
-			rank := make(map[string]int, len(p.items))
-			for i, item := range p.items {
-				if _, ok := rank[item.Group]; !ok {
-					rank[item.Group] = i
-				}
-			}
-			slices.SortStableFunc(p.filtered, func(left, right int) int {
-				if order := cmp.Compare(rank[p.items[left].Group], rank[p.items[right].Group]); order != 0 {
-					return order
-				}
-				return cmp.Compare(left, right)
-			})
-		}
+		return found
 	}
+	// labelOnly is configured after construction, before the first search.
+	if p.search == nil {
+		p.search = fuzzy.NewFunc(p.list.Items, p.searchText)
+	}
+	found := p.search.Find(query)
+	if p.kind == popupPalette {
+		// Search filters the catalog in place, keeping familiar commands in
+		// their original order as the query grows. Groups are contiguous.
+		slices.Sort(found)
+	}
+	return found
+}
 
-	if changed && p.commandList() {
-		best, bestRank := -1, 3
-		for i, idx := range p.filtered {
-			item := p.items[idx]
-			if item.Disabled {
-				continue
-			}
-			rank := commandMatchRank(item.Label, query)
-			if rank < bestRank || rank == bestRank && hadPrevious && item.ID == previous.ID {
-				best, bestRank = i, rank
-			}
+func (p *Popup) SetQuery(query string) {
+	if query == p.list.Query {
+		return
+	}
+	previous, row := p.list.Current(), p.list.Row()-p.list.Scroll.Offset
+	p.list.Search(query)
+	if !p.commandList() {
+		return
+	}
+	best, bestRank := -1, 3
+	for i := range p.list.Len() {
+		item := p.list.Match(i)
+		if p.list.Items[item].Disabled {
+			continue
 		}
-		if best >= 0 {
-			p.index, p.offset = best, 0
-			if hadPrevious && p.items[p.filtered[best]].ID == previous.ID {
-				p.offset = max(best-previousRow, 0)
-			}
-			return
+		rank := commandMatchRank(p.list.Items[item].Label, query)
+		if rank < bestRank || rank == bestRank && item == previous {
+			best, bestRank = item, rank
 		}
 	}
-	if hadPrevious && !changed {
-		for i, idx := range p.filtered {
-			if p.items[idx].ID == previous.ID {
-				p.index = i
-				p.offset = max(i-previousRow, 0)
-				return
-			}
-		}
+	if best >= 0 {
+		p.list.Select(best)
 	}
-	if changed || p.index < 0 || p.index >= len(p.filtered) {
-		p.index = 0
-		for i, idx := range p.filtered {
-			if !p.items[idx].Disabled {
-				p.index = i
-				break
-			}
-		}
+	if best >= 0 && best == previous {
+		p.list.Scroll.Offset = max(p.list.Row()-row, 0)
 	}
-	p.offset = 0
 }
 
 func (p *Popup) SetSelected(id string, on bool) {
@@ -194,38 +167,35 @@ func (p *Popup) SetSelected(id string, on bool) {
 	}
 }
 
-func (p *Popup) SelectID(id string) {
-	for i, idx := range p.filtered {
-		if p.items[idx].ID == id {
-			p.index = i
-			return
-		}
+func (p *Popup) toggleCurrent() {
+	if item, ok := p.Current(); ok {
+		p.SetSelected(item.ID, !p.selected[item.ID])
 	}
 }
 
-func (p *Popup) Empty() bool {
-	return len(p.filtered) == 0
+func (p *Popup) SelectID(id string) {
+	p.list.Select(slices.IndexFunc(p.list.Items, func(item PopupItem) bool { return item.ID == id }))
 }
 
 func (p *Popup) Current() (PopupItem, bool) {
-	if p.index < 0 || p.index >= len(p.filtered) {
-		return PopupItem{}, false
+	if index := p.list.Current(); index >= 0 {
+		return p.list.Items[index], true
 	}
-	return p.items[p.filtered[p.index]], true
+	return PopupItem{}, false
 }
 
 func (p *Popup) accept() bool {
 	var ids []string
 
 	if p.multi {
-		for _, idx := range p.filtered {
-			if p.selected[p.items[idx].ID] {
-				ids = append(ids, p.items[idx].ID)
+		for _, item := range p.list.Items {
+			if p.selected[item.ID] {
+				ids = append(ids, item.ID)
 			}
 		}
+		// A selection can include items that the list doesn't offer.
 		for id := range p.selected {
-			found := slices.Contains(ids, id)
-			if !found {
+			if !slices.Contains(ids, id) {
 				ids = append(ids, id)
 			}
 		}
@@ -237,11 +207,11 @@ func (p *Popup) accept() bool {
 	}
 
 	if len(ids) > 0 || p.acceptEmpty {
-		p.accepted = true
+		p.accepted = !p.stay
 		if p.onAccept != nil {
 			p.onAccept(ids)
 		}
-		return true
+		return !p.stay
 	}
 	return false
 }
@@ -254,91 +224,51 @@ func (p *Popup) acceptID(id string) {
 }
 
 // HandleKey processes navigation. Returns (consumed, closed).
-func (p *Popup) HandleKey(ev inline.KeyEvent) (bool, bool) {
+func (p *Popup) HandleKey(ev tui.KeyEvent) (bool, bool) {
 	switch ev.Key {
-	case inline.KeyUp:
-		if p.index > 0 {
-			p.index--
-		}
-		return true, false
-
-	case inline.KeyDown:
-		if p.index < len(p.filtered)-1 {
-			p.index++
-		}
-		return true, false
-
-	case inline.KeyPgUp:
-		p.index -= p.maxRows
-		if p.index < 0 {
-			p.index = 0
-		}
-		return true, false
-
-	case inline.KeyPgDn:
-		if len(p.filtered) == 0 {
-			p.index = 0
-			return true, false
-		}
-		p.index += p.maxRows
-		if p.index >= len(p.filtered) {
-			p.index = len(p.filtered) - 1
-		}
-		return true, false
-
-	case inline.KeyTab:
+	case tui.KeyTab:
 		if p.multi {
-			if item, ok := p.Current(); ok {
-				p.SetSelected(item.ID, !p.selected[item.ID])
-				if p.index < len(p.filtered)-1 {
-					p.index++
-				}
-			}
+			p.toggleCurrent()
+			p.list.Move(1)
 			return true, false
 		}
 		if p.kind == popupCommands {
 			return true, p.accept()
 		}
 		return false, false
-
-	case inline.KeyEnter:
+	case tui.KeyEnter:
 		return true, p.accept()
-
-	case inline.KeyEsc:
+	case tui.KeyEsc:
 		return true, true
-	}
-
-	if p.kind == popupList || p.kind == popupPalette {
-		switch ev.Key {
-		case inline.KeyRune, inline.KeyBackspace:
-			if ev.Key == inline.KeyBackspace {
-				if p.query != "" {
-					r := []rune(p.query)
-					p.SetQuery(string(r[:len(r)-1]))
-				}
-			} else if !ev.Alt {
-				if id, ok := p.hotkeys[ev.Rune]; ok {
-					p.acceptID(id)
-					return true, true
-				}
-				if p.multi && ev.Rune == ' ' {
-					if item, ok := p.Current(); ok {
-						p.SetSelected(item.ID, !p.selected[item.ID])
-					}
-					return true, false
-				}
-				p.SetQuery(p.query + string(ev.Rune))
-			}
-			return true, false
-		case inline.KeyCtrl:
-			if ev.Rune == 'c' {
-				return true, true
-			}
+	case tui.KeyRune, tui.KeyBackspace, tui.KeyCtrl:
+		if !p.standalone() {
+			return false, false
 		}
-		return true, false
 	}
 
-	return false, false
+	switch {
+	case p.onStep != nil && (ev.Key == tui.KeyLeft || ev.Key == tui.KeyRight):
+		if item, ok := p.Current(); ok && !item.Disabled {
+			p.onStep(item.ID, map[tui.Key]int{tui.KeyLeft: -1, tui.KeyRight: 1}[ev.Key])
+		}
+	case ev.Key == tui.KeyBackspace:
+		p.SetQuery(termtext.TrimLast(p.list.Query))
+	case ev.Key == tui.KeyCtrl:
+		return true, ev.Rune == 'c'
+	case ev.Key == tui.KeyRune && !ev.Alt:
+		if id, ok := p.hotkeys[ev.Rune]; ok {
+			p.acceptID(id)
+			return true, true
+		}
+		if p.multi && ev.Rune == ' ' {
+			p.toggleCurrent()
+		} else {
+			p.SetQuery(p.list.Query + string(ev.Rune))
+		}
+	default:
+		return p.list.HandleKey(ev) || p.standalone(), false
+	}
+	return true, false
 }
 
 func (p *Popup) Render(width int) []string {
@@ -360,33 +290,21 @@ func (p *Popup) Render(width int) []string {
 
 	if p.title != "" {
 		title := p.title
-		if p.kind == popupList && p.query != "" {
-			title += "  " + p.query
+		if p.kind == popupList && p.list.Query != "" {
+			title += "  " + p.list.Query
 		}
 		p.closeRow = len(lines)
 		lines = append(lines, closeHeader(" "+cellIndent+dim(title), width))
 	}
 
-	if len(p.filtered) == 0 {
+	if p.list.Len() == 0 {
 		lines = append(lines, popupRow(cellIndent+dim("  no matches"), width, false, " "))
 		return lines
 	}
 
-	visible := p.maxRows
-	if visible <= 0 {
-		visible = popupMaxRows
-	}
-	if p.index < p.offset {
-		p.offset = p.index
-	}
-	if p.index >= p.offset+visible {
-		p.offset = p.index - visible + 1
-	}
-
-	end := min(p.offset+visible, len(p.filtered))
-
-	for i := p.offset; i < end; i++ {
-		item := p.items[p.filtered[i]]
+	for row, index := range p.list.Visible(p.maxRows) {
+		item := p.list.Items[index]
+		current := index == p.list.Current()
 		marker := "  "
 		if p.multi {
 			marker = dim("□ ")
@@ -398,7 +316,7 @@ func (p *Popup) Render(width int) []string {
 		}
 
 		var line string
-		if i == p.index {
+		if current {
 			line = colored(t.Cyan, "› ") + marker + colored(t.Foreground, commandLine(item.Label))
 		} else {
 			line = "  " + marker + colored(t.Foreground, commandLine(item.Label))
@@ -415,14 +333,14 @@ func (p *Popup) Render(width int) []string {
 			line += "  " + dim(commandLine(item.Shortcut))
 		}
 		if item.Disabled {
-			line = dim(ansi.Strip(line))
+			line = dim(termtext.Strip(line))
 		}
-		p.mouseRows[len(lines)] = i
-		lines = append(lines, popupRow(cellIndent+line, width, i == p.index, scrollMarker(i-p.offset, end-p.offset, p.offset, len(p.filtered))))
+		p.mouseRows[len(lines)] = p.list.Scroll.Offset + row
+		lines = append(lines, popupRow(cellIndent+line, width, current, scrollMarker(row, p.list.Scroll)))
 	}
 
-	if len(p.filtered) > visible {
-		lines = append(lines, popupText(cellIndent+dim(fmt.Sprintf("  (%d/%d)", p.index+1, len(p.filtered))), width))
+	if p.list.Len() > p.maxRows {
+		lines = append(lines, popupText(cellIndent+dim(fmt.Sprintf("  (%d/%d)", p.list.Row()+1, p.list.Len())), width))
 	}
 	return lines
 }

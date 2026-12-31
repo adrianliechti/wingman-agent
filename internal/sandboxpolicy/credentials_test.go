@@ -45,8 +45,9 @@ func TestCheckReadResolvesLinksIntoCredentialStores(t *testing.T) {
 		t.Fatal(err)
 	}
 	dirLink, fileLink, nested := filepath.Join(workspace, "linked"), filepath.Join(workspace, "netrc.md"), filepath.Join(workspace, "skills", "keys")
-	for link, target := range map[string]string{dirLink: ssh, fileLink: netrc, nested: dirLink} {
-		if err := os.Symlink(target, link); err != nil {
+	// In this order: Windows makes a file link of one to a missing directory.
+	for _, link := range []struct{ target, path string }{{ssh, dirLink}, {netrc, fileLink}, {dirLink, nested}} {
+		if err := os.Symlink(link.target, link.path); err != nil {
 			t.Skipf("symlinks unavailable: %v", err)
 		}
 	}

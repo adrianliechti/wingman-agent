@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"os"
 	"slices"
 	"testing"
 
@@ -100,7 +101,7 @@ func TestLocalCodingToolsAfterWorkspaceWarmup(t *testing.T) {
 		name    string
 		options Options
 	}{
-		{name: "default"},
+		{name: "default", options: Options{DisableSandbox: noSandbox}},
 		{name: "no shell", options: Options{DisableShell: true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -150,6 +151,7 @@ func TestEnvironmentOptionsAreResolvedAtAgentStartup(t *testing.T) {
 }
 
 func TestNewUsesExplicitSettingsWithoutEnvironmentMerge(t *testing.T) {
+	needSandbox(t)
 	workspace := newOptionsTestWorkspace(t)
 	t.Setenv("WINGMAN_SHELL", "off")
 	t.Setenv("WINGMAN_BROWSER", "off")
@@ -210,7 +212,7 @@ func TestNewUsesExplicitSettingsWithoutEnvironmentMerge(t *testing.T) {
 func TestConfigHooksAreOwnedByAgentAndSessions(t *testing.T) {
 	workspace := newOptionsTestWorkspace(t)
 	var inherited, replaced int
-	cfg := Config{}
+	cfg := Config{Options: Options{DisableSandbox: noSandbox}}
 	cfg.Hooks.SessionEnd = []hook.SessionEnd{func(context.Context, string) { inherited++ }}
 	a := New(workspace, cfg, nil)
 	defer a.Close()
@@ -249,6 +251,16 @@ func TestLegacyToolsAreNotExposed(t *testing.T) {
 	assertTools(t, a, sessionID, []string{"shell", "todo"}, []string{"exec", "exec_session"})
 }
 
+// noSandbox runs the tests without a sandbox where the system has none.
+var noSandbox = os.Getenv("WINGMAN_SANDBOX") == "off"
+
+func needSandbox(t *testing.T) {
+	t.Helper()
+	if noSandbox {
+		t.Skip("needs a sandbox")
+	}
+}
+
 func newOptionsTestWorkspace(t *testing.T) *code.Workspace {
 	t.Helper()
 	testenv.UserHome(t)
@@ -264,6 +276,9 @@ func newOptionsTestWorkspace(t *testing.T) *code.Workspace {
 		"WINGMAN_COMPUTER",
 	} {
 		t.Setenv(name, "")
+	}
+	if noSandbox {
+		t.Setenv("WINGMAN_SANDBOX", "off")
 	}
 	workspace, err := code.NewWorkspace(t.TempDir())
 	if err != nil {

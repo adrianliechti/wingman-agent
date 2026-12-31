@@ -57,7 +57,8 @@ func (a *App) builtinCommands() []slashCommand {
 			a.saveCurrentDraft()
 		}},
 		{Name: "/help", Desc: "Open command center", Busy: true, Run: (*App).showHelp},
-		{Name: "/model", Desc: "Select AI model and effort", Run: (*App).showModelPicker},
+		{Name: "/model", Desc: "Select AI model and effort", Run: func(a *App) { a.showModelPicker(pickerPath{}) }},
+		{Name: "/settings", Desc: "Change the model and mode, and set up the provider, MCP, plugins and devices", Busy: true, Run: func(a *App) { a.showSettings(pickerPath{}, "") }, RunArgs: (*App).runSettingsCommand},
 		{Name: "/copy", Desc: "Copy a response, code block, or blockquote", Busy: true, Run: (*App).showCopyPicker},
 		{Name: "/export", Desc: "Export conversation as Markdown (optional file path)", Busy: true, Run: (*App).showExportPicker, RunArgs: (*App).exportTranscript},
 	}...)
@@ -161,7 +162,7 @@ func (a *App) skillCommands() []slashCommand {
 	var cmds []slashCommand
 	workspace := a.agent.Workspace()
 	a.requestSkillRefresh()
-	skills := workspace.Skills()
+	skills := workspace.TerminalSkills()
 	for i := range skills {
 		s := &skills[i]
 		cmds = append(cmds, slashCommand{Name: "/" + skillCommandName(s, skills), Desc: s.Description, Hint: s.InvocationHint()})
@@ -335,9 +336,8 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 		return
 	}
 	query := strings.TrimSpace(a.editor.Text())
-	imageCount := a.countPendingImages()
 
-	if query == "" && imageCount == 0 && len(a.pendingFiles) == 0 {
+	if query == "" && len(a.pendingFiles) == 0 {
 		return
 	}
 
@@ -382,14 +382,8 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 		return
 	}
 
-	if imageCount > 0 || len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
-		var attachments []string
-		if imageCount == 1 {
-			attachments = append(attachments, "1 image")
-		} else if imageCount > 1 {
-			attachments = append(attachments, fmt.Sprintf("%d images", imageCount))
-		}
-		attachments = append(attachments, a.pendingFiles...)
+	if len(a.pendingFiles) > 0 || len(a.pendingChats) > 0 {
+		attachments := slices.Clone(a.pendingFiles)
 		for _, chat := range a.pendingChats {
 			attachments = append(attachments, "chat: "+chat.Title)
 		}
@@ -401,29 +395,20 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 	}
 
 	input := []harness.Content{{Text: displayText}}
-	input = append(input, a.pendingContent...)
+	input = append(input, a.editor.Images()...)
 
 	if len(a.pendingFiles) > 0 {
-		var rootPath string
-		if workspace != nil {
-			rootPath = workspace.RootPath
-		}
 		var sb strings.Builder
 		fmt.Fprint(&sb, "\n[Attached files - use the read tool to access their content]\n")
 		for _, f := range a.pendingFiles {
 			fmt.Fprintf(&sb, "- %s\n", f)
 		}
 		input = append(input, harness.Content{Text: sb.String()})
-		for _, f := range a.pendingFiles {
-			if dataURL := readAttachedImageFile(f, rootPath); dataURL != "" {
-				input = append(input, harness.Content{File: &harness.File{Name: f, Data: dataURL}})
-			}
-		}
 	}
 
 	// The other computer knows its own skills.
 	if _, remote := a.remote(); !remote && !code.IsAgentCommand(a.agent, a.sessionID, query) {
-		expanded, changed, err := workspace.ExpandSkills(query, input)
+		expanded, changed, err := workspace.ExpandTerminalSkills(query, input)
 		if changed {
 			a.metadataPending.Store(true)
 			a.refreshMetadata()
@@ -441,9 +426,7 @@ func (a *App) submitInputIntent(intent code.TurnInputIntent) {
 
 	editing := a.editingQueueID != ""
 	if a.submitAgentInputIntent(input, chats, displayText, intent) {
-		if query != "" {
-			a.editor.AddHistory(query)
-		}
+		a.editor.Remember()
 		a.editor.SetText("")
 		a.clearPendingContent()
 		a.showWelcome = false
@@ -744,80 +727,6 @@ func (a *App) showSchedule(id string) {
 	a.appendChat(cellNotice(strings.Join(lines, "\n"), theme.Default.Cyan, a.width()))
 }
 
-func (a *App) showModelPicker() {
-	a.showModelPickerLevel(false)
-}
-
-func (a *App) showModelPickerLevel(back bool) {
-	available, current := a.agent.Models(a.sessionID)
-	if len(available) == 0 {
-		return
-	}
-
-	var items []PopupItem
-	for _, m := range available {
-		items = append(items, PopupItem{ID: m.ID, Label: m.Name, Detail: m.Description})
-	}
-
-	kind := popupList
-	title := "model"
-	if back {
-		kind = popupPalette
-		title = "commands › model"
-	}
-	popup := newPopup(kind, title, items, func(ids []string) {
-		modelID := ids[0]
-		a.runSessionOperation("Could not change model", func(ctx context.Context, id string) error { return a.agent.SetModel(ctx, id, modelID) }, func() { a.showEffortPickerLevel(back) })
-	})
-	if back {
-		popup.onCancel = a.showCommandCenter
-	}
-	for i := range popup.items {
-		popup.items[i].Checked = popup.items[i].ID == current
-	}
-	popup.SelectID(current)
-	a.popup = popup
-}
-
-func (a *App) showEffortPickerLevel(back bool) {
-	current, options := a.agent.Effort(a.sessionID)
-	if len(options) == 0 {
-		return
-	}
-	selected := current
-	if !slices.Contains(options, selected) {
-		selected = options[0]
-		for _, fallback := range []string{"default", "auto"} {
-			if slices.Contains(options, fallback) {
-				selected = fallback
-				break
-			}
-		}
-	}
-
-	items := make([]PopupItem, 0, len(options))
-	for _, v := range options {
-		items = append(items, PopupItem{ID: v, Label: v})
-	}
-
-	kind := popupList
-	title := "effort"
-	if back {
-		kind = popupPalette
-		title = "commands › model › effort"
-	}
-	popup := newPopup(kind, title, items, func(ids []string) {
-		effort := ids[0]
-		a.runSessionOperation("Could not change effort", func(ctx context.Context, id string) error { return a.agent.SetEffort(ctx, id, effort) }, nil)
-	})
-	popup.onCancel = func() { a.showModelPickerLevel(back) }
-	for i := range popup.items {
-		popup.items[i].Checked = popup.items[i].ID == selected
-	}
-	popup.SelectID(selected)
-	a.popup = popup
-}
-
 func (a *App) showFilePicker() {
 	go func() {
 		files := a.collectFiles()
@@ -827,16 +736,12 @@ func (a *App) showFilePicker() {
 				return
 			}
 
-			var images []harness.Content
-			for _, content := range a.pendingContent {
-				if content.File != nil {
-					images = append(images, content)
-				}
-			}
-
+			images := contextImageIDs(a.editor.Images(), files)
 			items := make([]PopupItem, 0, len(images)+len(files))
-			for i := range images {
-				items = append(items, PopupItem{ID: fmt.Sprintf("image:%d", i), Label: fmt.Sprintf("image %d", i+1), Detail: "pasted image"})
+			for i, id := range images {
+				if strings.HasPrefix(id, "image:") {
+					items = append(items, PopupItem{ID: id, Label: fmt.Sprintf("image %d", i+1), Detail: "pasted image"})
+				}
 			}
 			for _, f := range files {
 				items = append(items, PopupItem{ID: contextFileID(f.Path), Label: f.Path, Detail: "workspace file"})
@@ -848,14 +753,12 @@ func (a *App) showFilePicker() {
 
 			popup := newPopup(popupList, "context (space to mark, enter to apply)", items, func(ids []string) {
 				a.applyContextSelection(images, files, ids)
-				count := a.countPendingImages() + len(a.pendingFiles) + len(a.pendingChats)
-				a.showToast(fmt.Sprintf("Context: %d attachment(s)", count), theme.Default.Cyan)
 			})
 			popup.multi = true
 			popup.acceptEmpty = true
 			popup.labelOnly = true
-			for i := range images {
-				popup.SetSelected(fmt.Sprintf("image:%d", i), true)
+			for _, id := range images {
+				popup.SetSelected(id, true)
 			}
 			for _, path := range a.pendingFiles {
 				popup.SetSelected(contextFileID(path), true)

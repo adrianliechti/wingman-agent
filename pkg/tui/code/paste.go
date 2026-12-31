@@ -2,20 +2,19 @@ package code
 
 import (
 	"context"
-	"encoding/base64"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 )
 
 func normalizePastedText(text string) string {
-	text = ansi.Strip(text)
+	text = termtext.Strip(text)
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	return strings.Map(func(r rune) rune {
@@ -228,29 +227,6 @@ func normalizeFilePath(absPath, workingDir string) string {
 	}
 
 	return rel
-}
-
-// normalizeClipboardImage validates and normalizes a clipboard image data URL
-// (including resizing oversized screenshots) when it contains a real bitmap,
-// while preserving synthetic test data URLs that fit within attachment limits.
-func normalizeClipboardImage(dataURL string) string {
-	rest, ok := strings.CutPrefix(dataURL, "data:")
-	if !ok {
-		return dataURL
-	}
-	_, encoded, ok := strings.Cut(rest, ";base64,")
-	if !ok || encoded == "" {
-		return dataURL
-	}
-	raw, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil || tool.ImageMIME(raw) == "" {
-		return dataURL
-	}
-	res, err := tool.ReadImage(context.Background(), strings.NewReader(string(raw)))
-	if err != nil || len(res.Content) == 0 || res.Content[0].Image == nil {
-		return dataURL
-	}
-	return res.Content[0].Image.DataURL()
 }
 
 // readAttachedImageFile checks whether path is a supported raster image file

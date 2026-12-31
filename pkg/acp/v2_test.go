@@ -817,7 +817,8 @@ func TestV2RejectsInvalidFramesWithoutDispatch(t *testing.T) {
 			t.Fatalf("%s: %v", tt.line, frame)
 		}
 	}
-	if frame := exchange(`{"jsonrpc":"2.0","id":"ok","method":"session/new","params":{"cwd":"/"}}`); frame["result"] == nil || frame["id"] != "ok" {
+	cwd, _ := json.Marshal(t.TempDir())
+	if frame := exchange(`{"jsonrpc":"2.0","id":"ok","method":"session/new","params":{"cwd":` + string(cwd) + `}}`); frame["result"] == nil || frame["id"] != "ok" {
 		t.Fatal(frame)
 	}
 }

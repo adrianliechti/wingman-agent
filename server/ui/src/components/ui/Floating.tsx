@@ -117,6 +117,7 @@ export function FloatingSurface({
 	const {
 		refs: { setReference, setFloating },
 		floatingStyles,
+		isPositioned,
 		context,
 	} = useFloating({
 		open,
@@ -176,6 +177,12 @@ export function FloatingSurface({
 
 	if (!open || !reference) return null;
 
+	// The portal starts at (0, 0). Keep it measurable and focusable while
+	// Floating UI finds its position, without displaying it or catching hover.
+	const style = isPositioned
+		? floatingStyles
+		: { ...floatingStyles, opacity: 0, pointerEvents: "none" as const };
+
 	return (
 		<FloatingPortal>
 			<FloatingFocusManager
@@ -188,7 +195,7 @@ export function FloatingSurface({
 					ref={setFloating}
 					aria-label={label}
 					className={className}
-					style={floatingStyles}
+					style={style}
 					{...getFloatingProps({
 						onKeyDown: menuNavigation
 							? (event: KeyboardEvent<HTMLDivElement>) =>

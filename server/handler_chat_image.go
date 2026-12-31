@@ -10,11 +10,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/markdown"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
-	"github.com/yuin/goldmark/text"
 )
 
 // Agents often put screenshots in a temporary directory outside the project.
@@ -75,28 +72,16 @@ func (c *sessionController) assistantMarkdown(id string) string {
 }
 
 // Check actual Markdown destinations, not quoted examples or plain text paths.
-func linksImage(markdown, src string) bool {
-	if markdown == "" || !strings.Contains(markdown, src) {
+func linksImage(source, src string) bool {
+	if source == "" || !strings.Contains(source, src) {
 		return false
 	}
-	parser := goldmark.New(goldmark.WithExtensions(extension.Table)).Parser()
-	doc := parser.Parse(text.NewReader([]byte(markdown)))
-	found := false
-	_ = ast.Walk(doc, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if entering {
-			switch link := node.(type) {
-			case *ast.Image:
-				found = string(link.Destination) == src
-			case *ast.Link:
-				found = string(link.Destination) == src
-			}
+	for node := range markdown.Parse(source).All() {
+		if (node.Kind == markdown.Image || node.Kind == markdown.Link && !node.Auto) && node.Destination == src {
+			return true
 		}
-		if found {
-			return ast.WalkStop, nil
-		}
-		return ast.WalkContinue, nil
-	})
-	return found
+	}
+	return false
 }
 
 func temporaryImagePath(src string) (dir, name string) {

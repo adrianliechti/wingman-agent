@@ -4,17 +4,17 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
 func (a *App) showMCPServers() {
 	workspace := a.agent.Workspace()
 	if workspace == nil || len(workspace.MCPServers()) == 0 {
-		a.appendChat(cellNotice("No MCP servers configured. Add one with 'wingman mcp add'.", theme.Default.Yellow, a.width()))
+		a.appendChat(cellNotice("No MCP servers configured. Add one with '/settings mcp' or 'wingman mcp add'.", theme.Default.Yellow, a.width()))
 		return
 	}
 
@@ -64,7 +64,7 @@ func mcpServerLines(servers []code.MCPServer, width int) []string {
 		}
 
 		glyph, label, color := mcpStateLabel(server.State)
-		head := colored(color, glyph) + " " + bold(markdown.Sanitize(server.Name)) + "  " + colored(color, label)
+		head := colored(color, glyph) + " " + bold(termtext.Sanitize(server.Name)) + "  " + colored(color, label)
 		if count := len(server.Tools); count == 1 {
 			head += dim(" · 1 tool")
 		} else if count > 1 {
@@ -75,18 +75,18 @@ func mcpServerLines(servers []code.MCPServer, width int) []string {
 		var origin []string
 		for _, part := range []string{server.Transport, server.Scope, server.Target} {
 			if part != "" {
-				origin = append(origin, markdown.Sanitize(part))
+				origin = append(origin, termtext.Sanitize(part))
 			}
 		}
 		if len(origin) > 0 {
 			lines = append(lines, cellIndent+"  "+dim(strings.Join(origin, " · ")))
 		}
 
-		for raw := range strings.SplitSeq(strings.TrimSpace(markdown.Sanitize(server.Error)), "\n") {
+		for raw := range strings.SplitSeq(strings.TrimSpace(termtext.Sanitize(server.Error)), "\n") {
 			if raw == "" {
 				continue
 			}
-			for _, line := range ansi.Wrap(colored(color, raw), max(width-len(cellIndent)-3, 10)) {
+			for _, line := range termtext.Wrap(colored(color, raw), max(width-len(cellIndent)-3, 10)) {
 				lines = append(lines, cellIndent+"  "+line)
 			}
 		}
@@ -97,14 +97,14 @@ func mcpServerLines(servers []code.MCPServer, width int) []string {
 
 		nameWidth := 0
 		for _, tool := range server.Tools {
-			nameWidth = max(nameWidth, ansi.Width(tool.Name))
+			nameWidth = max(nameWidth, termtext.Width(tool.Name))
 		}
 		nameWidth = min(nameWidth, mcpToolNameWidth)
 
 		lines = append(lines, "")
 		for _, tool := range server.Tools {
-			name := ansi.Pad(ansi.Truncate(markdown.Sanitize(tool.Name), nameWidth, "…"), nameWidth)
-			description := strings.Join(strings.Fields(markdown.Sanitize(tool.Description)), " ")
+			name := termtext.Pad(termtext.Truncate(termtext.Sanitize(tool.Name), nameWidth, "…"), nameWidth)
+			description := strings.Join(strings.Fields(termtext.Sanitize(tool.Description)), " ")
 			lines = append(lines, cellIndent+"  "+name+"  "+dim(description))
 		}
 	}

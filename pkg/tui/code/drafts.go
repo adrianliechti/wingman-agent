@@ -120,17 +120,17 @@ func (s *draftStore) Flush() error {
 }
 
 func (a *App) currentDraft() composerState {
-	draft := composerState{Content: a.pendingContent, Files: a.pendingFiles, Chats: a.pendingChats, QueueID: a.editingQueueID, Previous: a.beforeQueueEdit}
+	draft := composerState{Files: a.pendingFiles, Chats: a.pendingChats, QueueID: a.editingQueueID, Previous: a.beforeQueueEdit}
 	if a.editor != nil {
-		draft.Text = a.editor.Text()
+		draft.Text, draft.Content = a.editor.Text(), a.editor.Images()
 	}
 	return draft
 }
 func (a *App) restoreDraft(draft composerState) {
 	if a.editor != nil {
 		a.editor.SetText(draft.Text)
+		a.editor.AttachImages(slices.DeleteFunc(harness.CloneContent(draft.Content), func(c harness.Content) bool { return c.File == nil }))
 	}
-	a.pendingContent = harness.CloneContent(draft.Content)
 	a.pendingFiles = slices.Clone(draft.Files)
 	a.pendingChats = slices.Clone(draft.Chats)
 	a.editingQueueID = draft.QueueID

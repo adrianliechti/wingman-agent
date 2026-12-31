@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -194,6 +195,9 @@ func TestWrapWithWorkspaceSnapshotTracksExecMutationsAndUndo(t *testing.T) {
 }
 
 func TestMoveOverDeletedDestinationPreservesModesAndUndo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no executable bit")
+	}
 	dir := t.TempDir()
 	root, err := os.OpenRoot(dir)
 	if err != nil {

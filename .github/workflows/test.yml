@@ -1,0 +1,48 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Pushing to a branch of this repository has already run them.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Ubuntu does not let programs without an AppArmor profile create the
+      # namespaces of the sandbox.
+      - name: Sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      # Windows runners have no sandbox that Wingman can use, and the path of
+      # their temporary folder is in the old short form (RUNNER~1).
+      - name: Environment
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "WINGMAN_SANDBOX=off" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/../temp"
+          temp=$(cygpath -w "$(cd "$RUNNER_TEMP/../temp" && pwd)")
+          echo "TEMP=$temp" >> "$GITHUB_ENV"
+          echo "TMP=$temp" >> "$GITHUB_ENV"
+
+      - run: go vet ./...
+      - run: go test ./...

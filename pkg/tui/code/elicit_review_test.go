@@ -54,7 +54,7 @@ func TestElicitOptionLabelsCannotBecomeUIActions(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			app, _ := newQueueTestApp(t, 0)
 			done := startTestElicitation(app, t, tool.ElicitField{Name: "choice", Type: "string", Enum: []string{label, "ordinary"}})
-			app.popup.onAccept([]string{app.popup.items[0].ID})
+			app.popup.onAccept([]string{app.popup.list.Items[0].ID})
 			got := awaitTestElicitation(app, t, done)
 			if got.Action != tool.ElicitAccept || got.Content["choice"] != label {
 				t.Fatalf("label became control action: %+v", got)
@@ -70,7 +70,7 @@ func TestElicitOtherPreservesSelectionsAndLiteralText(t *testing.T) {
 			done := startTestElicitation(app, t, tool.ElicitField{Name: "choice", Type: "string", Required: true, Multiple: multiple, Enum: []string{"API", "CLI"}})
 			ids := []string{"__other"}
 			if multiple {
-				ids = append(ids, app.popup.items[0].ID)
+				ids = append(ids, app.popup.list.Items[0].ID)
 			}
 			app.popup.onAccept(ids)
 			deadline := time.After(time.Second)

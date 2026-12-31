@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -117,11 +118,15 @@ func TestAgentOfAnotherComputer(t *testing.T) {
 	if out, err := run("resume", "--agent", "wingman@home:~/Projects/x", "--last", "again"); err != nil || out != "Hello from home" {
 		t.Fatalf("%q %v", out, err)
 	}
+	missing := "no such file"
+	if runtime.GOOS == "windows" {
+		missing = "cannot find the file"
+	}
 	for want, args := range map[string][]string{
 		"no device":         {"--agent", "wingman@nowhere", "hello"},
 		`no agent "claude"`: {"--agent", "claude@home", "hello"},
 		"this device":       {"--agent", "wingman@office", "hello"},
-		"no such file":      {"--agent", "wingman@home:~/missing", "hello"},
+		missing:             {"--agent", "wingman@home:~/missing", "hello"},
 		"for this device; ": {"--agent", "wingman@home", "--cd", folder, "hello"},
 	} {
 		if _, err := run(args...); err == nil || !strings.Contains(err.Error(), want) {
@@ -146,7 +151,7 @@ func TestAgentOfAnotherComputer(t *testing.T) {
 	}
 	// The same place in the home directory there, else a new folder.
 	same, where := open(folder, tuiOptions{Agent: "wingman@home"})
-	if where != folder {
+	if where != filepath.ToSlash(folder) {
 		t.Fatalf("it works in %s", where)
 	}
 	sessions, err := same.host.agent.ListSessions(t.Context())

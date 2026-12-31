@@ -8,9 +8,35 @@ import (
 	"net"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
+
+// cancellingWriter cancels the request while its line is being written, as the
+// answer to a line does that arrives before the write has returned.
+type cancellingWriter struct{ cancel func() }
+
+func (w *cancellingWriter) Write(line []byte) (int, error) {
+	w.cancel()
+	time.Sleep(writeGrace / 2)
+	return len(line), nil
+}
+
+func (*cancellingWriter) Close() error { return nil }
+
+func TestRequestCancellationKeepsTheProcessOnceItsLineIsOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		p := &process{stdin: &cancellingWriter{cancel}, done: make(chan struct{}), pending: map[string]chan rpcResponse{}}
+		if _, err := p.request(ctx, map[string]any{"type": "prompt"}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled request = %v", err)
+		}
+		if err := p.writeLine(map[string]any{"type": "abort"}); err != nil {
+			t.Fatalf("a cancelled request ended the process: %v", err)
+		}
+	})
+}
 
 func TestRequestCancellationRetiresBlockedWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

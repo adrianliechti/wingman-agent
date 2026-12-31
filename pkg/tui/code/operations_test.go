@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/tui"
 )
 
 func TestSessionOperationAllowsInputAndCanBeCancelled(t *testing.T) {
@@ -19,11 +19,11 @@ func TestSessionOperationAllowsInputAndCanBeCancelled(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("operation did not start")
 	}
-	app.handleKey(inline.KeyEvent{Key: inline.KeyRune, Rune: 'a'})
+	app.handleKey(tui.KeyEvent{Key: tui.KeyRune, Rune: 'a'})
 	if app.editor.Text() != "a" {
 		t.Fatal("backend operation blocked input")
 	}
-	app.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+	app.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 	waitForSessionOperation(t, app)
 	if app.operationCancel != nil {
 		t.Fatal("cancelled operation retained its cancellation function")
@@ -52,7 +52,7 @@ func TestSettingsOperationCanAskForApprovalOnUIThread(t *testing.T) {
 			t.Fatal("approval deadlocked behind settings RPC")
 		}
 	}
-	app.handlePopupKey(inline.KeyEvent{Key: inline.KeyRune, Rune: 'y'})
+	app.handlePopupKey(tui.KeyEvent{Key: tui.KeyRune, Rune: 'y'})
 	waitForSessionOperation(t, app)
 	if !finished {
 		t.Fatal("approved operation did not finish")

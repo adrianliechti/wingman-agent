@@ -8,10 +8,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	toolfs "github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -92,24 +92,31 @@ func contextFileID(path string) string {
 	return "file:" + filepath.ToSlash(path)
 }
 
+// contextImageIDs returns the picker IDs of images: of the file that an image
+// is, or its own.
+func contextImageIDs(images []harness.Content, files []fileMatch) []string {
+	ids := make([]string, len(images))
+	for i, image := range images {
+		ids[i] = fmt.Sprintf("image:%d", i)
+		if id := contextFileID(image.File.Name); slices.ContainsFunc(files, func(f fileMatch) bool { return contextFileID(f.Path) == id }) {
+			ids[i] = id
+		}
+	}
+	return ids
+}
+
 // applyContextSelection replaces the pending attachments with the picker
 // outcome. Pending files the picker never offered (paths outside the
 // workspace, ignored files) ride along in the selection and are kept.
-func (a *App) applyContextSelection(images []harness.Content, files []fileMatch, ids []string) {
+func (a *App) applyContextSelection(images []string, files []fileMatch, ids []string) {
 	selected := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		selected[id] = true
 	}
 
-	var content []harness.Content
-	for _, existing := range a.pendingContent {
-		if existing.File == nil {
-			content = append(content, existing)
-		}
-	}
-	for i, image := range images {
-		if selected[fmt.Sprintf("image:%d", i)] {
-			content = append(content, image)
+	for i := len(images) - 1; i >= 0; i-- {
+		if !selected[images[i]] {
+			a.editor.RemoveImage(i)
 		}
 	}
 
@@ -118,7 +125,12 @@ func (a *App) applyContextSelection(images []harness.Content, files []fileMatch,
 	for _, f := range files {
 		id := contextFileID(f.Path)
 		offered[id] = true
-		if selected[id] {
+		if !selected[id] || slices.Contains(images, id) {
+			continue
+		}
+		if image := a.readImage(f.Path); image != nil {
+			a.editor.InsertImage(image)
+		} else {
 			selectedFiles = append(selectedFiles, f.Path)
 		}
 	}
@@ -128,36 +140,57 @@ func (a *App) applyContextSelection(images []harness.Content, files []fileMatch,
 		}
 	}
 
-	a.pendingContent = content
 	a.pendingFiles = selectedFiles
 	a.pendingChats = slices.DeleteFunc(slices.Clone(a.pendingChats), func(chat code.ChatRef) bool { return !selected[chatContextID(chat)] })
 }
 
-func (a *App) addFileToContext(path string) error {
-	if slices.Contains(a.pendingFiles, path) {
+// pasteFiles attaches dropped or copied files: images in the text, others
+// beside it. Only images of this computer mean something to an agent on
+// another one.
+func (a *App) pasteFiles(paths []string) bool {
+	_, remote := a.remote()
+	var files []string
+	var images []*harness.File
+	for _, path := range paths {
+		path = normalizeFilePath(path, a.agent.Workspace().RootPath)
+		if image := a.readImage(path); image != nil {
+			images = append(images, image)
+		} else if remote {
+			return false
+		} else if !slices.Contains(a.pendingFiles, path) {
+			files = append(files, path)
+		}
+	}
+	for _, image := range images {
+		a.editor.InsertImage(image)
+	}
+	a.pendingFiles = append(a.pendingFiles, files...)
+	return len(paths) > 0
+}
+
+// readImage returns nil for other files.
+func (a *App) readImage(path string) *harness.File {
+	data := readAttachedImageFile(path, a.agent.Workspace().RootPath)
+	if data == "" {
 		return nil
 	}
-	a.pendingFiles = append(a.pendingFiles, path)
-
-	return nil
+	if _, remote := a.remote(); remote {
+		path = filepath.Base(path)
+	}
+	return &harness.File{Name: path, Data: data}
 }
 
 func (a *App) attachmentLines(width int) []string {
-	images := a.countPendingImages()
-	total := images + len(a.pendingFiles) + len(a.pendingChats)
-	if total == 0 {
+	if len(a.pendingFiles)+len(a.pendingChats) == 0 {
 		return nil
 	}
 
 	t := theme.Default
 	chip := func(label string) string {
-		return surfaceLine(colored(t.Cyan, " "+label+" "), ansi.Width(label)+2, t.Surface)
+		return surfaceLine(colored(t.Cyan, " "+label+" "), termtext.Width(label)+2, t.Surface)
 	}
 
 	var labels []string
-	for i := range images {
-		labels = append(labels, fmt.Sprintf("image %d", i+1))
-	}
 	for _, path := range a.pendingFiles {
 		labels = append(labels, filepath.Base(path))
 	}
@@ -170,7 +203,7 @@ func (a *App) attachmentLines(width int) []string {
 	shown := 0
 	for i, label := range labels {
 		remaining := len(labels) - i - 1
-		candidate := chip(ansi.Truncate(label, 24, "…"))
+		candidate := chip(termtext.Truncate(label, 24, "…"))
 		extra := ""
 		if line != prefix {
 			extra = " "
@@ -179,7 +212,7 @@ func (a *App) attachmentLines(width int) []string {
 		if remaining > 0 {
 			more = " " + dim(fmt.Sprintf("+%d", remaining))
 		}
-		if ansi.Width(line+extra+candidate+more) > width {
+		if termtext.Width(line+extra+candidate+more) > width {
 			break
 		}
 		line += extra + candidate
@@ -187,9 +220,9 @@ func (a *App) attachmentLines(width int) []string {
 	}
 	if shown < len(labels) {
 		count := dim(fmt.Sprintf("+%d more", len(labels)-shown))
-		if ansi.Width(line+" "+count) <= width {
+		if termtext.Width(line+" "+count) <= width {
 			line += " " + count
 		}
 	}
-	return []string{ansi.Truncate(line, width, "…")}
+	return []string{termtext.Truncate(line, width, "…")}
 }

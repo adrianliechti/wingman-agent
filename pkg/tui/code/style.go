@@ -3,7 +3,8 @@ package code
 import (
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -29,7 +30,7 @@ func colored(c ansi.Color, text string) string {
 // terminal-default text may be unreadable on a painted panel after an SGR reset.
 func surfaceLine(text string, width int, background ansi.Color) string {
 	base := fg(theme.Default.Foreground) + ansi.Bg(background)
-	line := ansi.Pad(ansi.Truncate(text, width, "…"), width)
+	line := termtext.Pad(termtext.Truncate(text, width, "…"), width)
 	return ansi.Reset + base + strings.ReplaceAll(line, ansi.Reset, ansi.Reset+base) + ansi.Reset
 }
 
@@ -48,7 +49,7 @@ func indentWrap(text string, width int) []string {
 
 	var lines []string
 	for line := range strings.SplitSeq(strings.TrimRight(text, "\n"), "\n") {
-		for _, wl := range ansi.Wrap(line, inner) {
+		for _, wl := range termtext.Wrap(line, inner) {
 			lines = append(lines, cellIndent+wl)
 		}
 	}
@@ -63,7 +64,7 @@ func continuationWrap(text string, width int, colorize func(string) string) []st
 	first := true
 
 	for line := range strings.SplitSeq(strings.TrimRight(text, "\n"), "\n") {
-		wrapped := ansi.Wrap(colorize(line), inner)
+		wrapped := termtext.Wrap(colorize(line), inner)
 		for _, wl := range wrapped {
 			if first {
 				lines = append(lines, cellIndent+dim("└ ")+wl)

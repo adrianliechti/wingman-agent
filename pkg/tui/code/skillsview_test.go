@@ -1,36 +1,37 @@
 package code
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/plugin"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func TestSkillLinesGroupBySourceWithOwnSkillsFirst(t *testing.T) {
 	skills := []skill.Skill{
 		{Name: "skill-creator", Description: "Create a\nskill", Bundled: true},
 		{Name: "check", Description: "Run the release checklist", Plugin: "release-tools"},
-		{Name: "standup", Description: "Summarize \x1b[31myesterday", Location: "/home/me/.wingman/skills/standup"},
+		{Name: "standup", Description: "Summarize \x1b[31myesterday", Location: filepath.Join(t.TempDir(), "skills", "standup")},
 		{Name: "deploy", Description: strings.Repeat("Deploy a preview. ", 8), Location: ".wingman/skills/deploy", ArgumentHint: "[environment]"},
 		{Name: "deploy", Description: "A plugin's own deploy", Plugin: "release-tools"},
 	}
 
 	lines := skillLines(skills, 60)
 	for _, line := range lines {
-		if strings.Contains(ansi.Strip(line), "\x1b") {
+		if strings.Contains(termtext.Strip(line), "\x1b") {
 			t.Fatalf("skill text reached the terminal unsanitized: %q", line)
 		}
-		if ansi.Width(line) > 60 {
-			t.Fatalf("line wider than the view: %q", ansi.Strip(line))
+		if termtext.Width(line) > 60 {
+			t.Fatalf("line wider than the view: %q", termtext.Strip(line))
 		}
 	}
 
-	text := ansi.Strip(strings.Join(lines, "\n"))
+	text := termtext.Strip(strings.Join(lines, "\n"))
 	order := []string{
 		"project", "/deploy [environment]", "Deploy a preview.",
 		"personal", "/standup", "Summarize yesterday",
@@ -57,7 +58,7 @@ func TestPluginLinesShowWhatEachPluginBrings(t *testing.T) {
 		{Name: "review", Personal: true, Hooks: &external.Config{}},
 	}
 
-	text := ansi.Strip(strings.Join(pluginLines(plugins, 60), "\n"))
+	text := termtext.Strip(strings.Join(pluginLines(plugins, 60), "\n"))
 	for _, want := range []string{
 		"release-tools 1.0.0  project",
 		"Release checklist and its servers",
@@ -88,7 +89,7 @@ func TestSkillsAndPluginsCommandsOpenOverlays(t *testing.T) {
 	if a.overlay != nil {
 		t.Fatal("overlay opened with nothing to show")
 	}
-	chat := ansi.Strip(strings.Join(a.chat, "\n"))
+	chat := termtext.Strip(strings.Join(a.chat, "\n"))
 	if !strings.Contains(chat, "No skills available") || !strings.Contains(chat, "No plugins installed") {
 		t.Fatalf("chat = %q", chat)
 	}
@@ -98,13 +99,13 @@ func TestSkillsAndPluginsCommandsOpenOverlays(t *testing.T) {
 	if a.overlay == nil {
 		t.Fatal("plugins overlay did not open")
 	}
-	screen := ansi.Strip(strings.Join(a.overlay.Render(80, 12), "\n"))
+	screen := termtext.Strip(strings.Join(a.overlay.Render(80, 12), "\n"))
 	for _, want := range []string{"Plugins · 1 installed", "release-tools 1.0.0  project"} {
 		if !strings.Contains(screen, want) {
 			t.Errorf("missing %q in:\n%s", want, screen)
 		}
 	}
-	if !a.overlay.HandleKey(inline.KeyEvent{Key: inline.KeyEsc}) {
+	if !a.overlay.HandleKey(tui.KeyEvent{Key: tui.KeyEsc}) {
 		t.Fatal("esc did not close the overlay")
 	}
 }

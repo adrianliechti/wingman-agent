@@ -2,6 +2,8 @@ package code
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,6 +11,39 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
 )
+
+func TestTerminalSkillsKeepProjectDesign(t *testing.T) {
+	testenv.UserHome(t)
+	testenv.WingmanHome(t)
+	w, err := NewWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for _, prompt := range []string{"$design draft", "check /design", "check $DESIGN"} {
+		input, _, err := w.ExpandTerminalSkills(prompt, []harness.Content{{Text: prompt}})
+		if err != nil || len(input) != 1 || input[0].Text != prompt || !input[0].SkillsExpanded {
+			t.Fatalf("terminal prompt %q = %+v, %v", prompt, input, err)
+		}
+		// The built-in agent also checks raw input for invocations.
+		if next, _, err := w.ExpandSkills(prompt, input); err != nil || len(next) != 1 {
+			t.Fatal("the agent re-expanded the filtered skill")
+		}
+	}
+	dir := filepath.Join(w.RootPath, ".wingman", "skills", "design")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(dir, "SKILL.md"), "---\nname: design\ndescription: Sketch an API\n---\nOutline the API for $ARGUMENTS.")
+	const prompt = "/design users"
+	input, changed, err := w.ExpandTerminalSkills(prompt, []harness.Content{{Text: prompt}})
+	if err != nil || !changed || len(input) != 2 || !strings.Contains(input[1].Text, "Outline the API for users.") {
+		t.Fatalf("project skill after refresh = %+v, %v", input, err)
+	}
+	if sk := skill.FindSkill("design", w.TerminalSkills()); sk == nil || sk.Bundled {
+		t.Fatal("terminal lost the project skill")
+	}
+}
 
 func TestExpandSkillsUsesOnlyPrompt(t *testing.T) {
 	testenv.UserHome(t)

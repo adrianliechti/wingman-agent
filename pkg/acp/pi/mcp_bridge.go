@@ -7,13 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 )
-
-const mcpConfigEnv = "WINGMAN_PI_MCP_CONFIG"
 
 //go:embed mcp_bridge.js
 var mcpBridgeSource []byte
@@ -33,18 +30,17 @@ type mcpBridgeConfig struct {
 
 type preparedMCPBridge struct {
 	args       []string
-	env        []string
 	statusPath string
 	failed     []string
 	cleanup    func()
 }
 
-func prepareMCPBridge(cwd string, baseEnv []string, servers []acp.McpServer) (*preparedMCPBridge, error) {
+func prepareMCPBridge(cwd string, servers []acp.McpServer) (*preparedMCPBridge, error) {
 	if err := acp.ValidateMCPServers(servers, acp.McpCapabilities{}); err != nil {
 		return nil, err
 	}
 	if len(servers) == 0 {
-		return &preparedMCPBridge{env: baseEnv, cleanup: func() {}}, nil
+		return &preparedMCPBridge{cleanup: func() {}}, nil
 	}
 
 	dir, err := os.MkdirTemp("", "wingman-pi-mcp-")
@@ -83,31 +79,11 @@ func prepareMCPBridge(cwd string, baseEnv []string, servers []acp.McpServer) (*p
 		return nil, fmt.Errorf("write Pi MCP bridge config: %w", err)
 	}
 
-	env := baseEnv
-	if env == nil {
-		env = os.Environ()
-	} else {
-		env = append([]string(nil), env...)
-	}
-	env = setEnvValue(env, mcpConfigEnv, configPath)
-
 	return &preparedMCPBridge{
 		args:       []string{"--extension", extensionPath},
-		env:        env,
 		statusPath: statusPath,
 		cleanup:    cleanup,
 	}, nil
-}
-
-func setEnvValue(env []string, name, value string) []string {
-	prefix := name + "="
-	for i := range env {
-		if strings.HasPrefix(env[i], prefix) {
-			env[i] = prefix + value
-			return env
-		}
-	}
-	return append(env, prefix+value)
 }
 
 func (b *preparedMCPBridge) waitReady(ctx context.Context, proc *process) error {

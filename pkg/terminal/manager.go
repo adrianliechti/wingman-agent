@@ -203,9 +203,11 @@ func (m *Manager) Close() {
 	}
 	m.mu.Unlock()
 
+	var closing sync.WaitGroup
 	for _, s := range sessions {
-		_ = s.Close()
+		closing.Go(func() { _ = s.Close() })
 	}
+	closing.Wait()
 }
 
 func (m *Manager) take(id string) *Session {

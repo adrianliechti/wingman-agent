@@ -14,7 +14,7 @@ func builtinGroup(name string) string {
 		return "Workspace"
 	case "/resume", "/fork", "/chat", "/recap", "/btw", "/clear", "/copy", "/export", "/queue", "/discard", "/voice":
 		return "Session"
-	case "/model", "/harness", "/agent", "/plan", "/unattended", "/agents":
+	case "/model", "/settings", "/harness", "/agent", "/plan", "/unattended", "/agents":
 		return "Agent"
 	default:
 		return "Application"
@@ -86,12 +86,14 @@ func (a *App) showCommandCenter() {
 
 		run := func() { command.Run(a) }
 		switch command.Name {
-		case "/model":
-			run = func() { a.showModelPickerLevel(true) }
 		case "/resume":
 			run = func() { a.showSessionPicker(true) }
 		case "/harness":
 			run = func() { a.showAgentPicker(true) }
+		case "/model":
+			run = func() { a.showModelPicker(pickerPath{commandCenterTitle, a.showCommandCenter}) }
+		case "/settings":
+			run = func() { a.showSettings(pickerPath{commandCenterTitle, a.showCommandCenter}, "") }
 		}
 		add(item, run)
 	}
@@ -126,24 +128,26 @@ func (a *App) showCommandCenter() {
 			run()
 		}
 	})
+	popup.action = "run"
+	popup.refresh = a.showCommandCenter
 	a.popup = popup
 	a.invalidate()
 }
 
-// refreshCommandCenter rebuilds an open command center when the busy state
+// refreshPicker rebuilds an open picker, for example when the busy state
 // flips, preserving the query and, when still listed, the selection.
-func (a *App) refreshCommandCenter() {
+func (a *App) refreshPicker() {
 	previous := a.popup
-	if previous == nil || previous.kind != popupPalette || previous.title != commandCenterTitle {
+	if previous == nil || previous.refresh == nil {
 		return
 	}
 
-	a.showCommandCenter()
+	previous.refresh()
 	a.popup.maxRows = previous.maxRows
-	a.popup.SetQuery(previous.query)
+	a.popup.SetQuery(previous.list.Query)
 	if item, ok := previous.Current(); ok {
 		a.popup.SelectID(item.ID)
-		a.popup.offset = max(a.popup.index-(previous.index-previous.offset), 0)
+		a.popup.list.Scroll.Offset = max(a.popup.list.Row()-(previous.list.Row()-previous.list.Scroll.Offset), 0)
 	}
 }
 

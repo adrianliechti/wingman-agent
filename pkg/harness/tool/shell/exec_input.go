@@ -102,7 +102,7 @@ func applySessionInput(ctx context.Context, m *ExecManager, s *execSession, elic
 			return nil, err
 		}
 		if s.tty {
-			if err := s.writeInput(ctx, "\x04"); err != nil && !s.exited() {
+			if err := s.writeInput(ctx, ttyEOF); err != nil && !s.exited() {
 				return nil, fmt.Errorf("failed to send EOF to terminal: %w", err)
 			}
 			// Readline can treat Ctrl-D as delete-char on a nonempty line.

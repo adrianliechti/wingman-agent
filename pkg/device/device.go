@@ -305,21 +305,25 @@ func (d *Device) Find(name string) (ID, error) {
 // Remove takes a device out of the group. It needs the password, except for
 // this device itself.
 func (d *Device) Remove(id ID, password string) error {
+	signed, err := d.signRemoval(id, password)
+	if err != nil {
+		return err
+	}
+	return d.learn([]Signed{signed})
+}
+
+func (d *Device) signRemoval(id ID, password string) (Signed, error) {
 	if d.Group.Enrolled(id) {
-		return fmt.Errorf("a key added this worker; remove %q to remove all of its workers", d.NameOf(d.Group.AddedBy(id)))
+		return Signed{}, fmt.Errorf("a key added this worker; remove %q to remove all of its workers", d.NameOf(d.Group.AddedBy(id)))
 	}
 	key := d.key
 	if id != d.ID {
 		var err error
 		if key, err = d.groupKey(password); err != nil {
-			return err
+			return Signed{}, err
 		}
 	}
-	signed, err := signStatement(key, Statement{Op: opRemove, Group: d.Group.ID(), Device: id, By: idOf(key)})
-	if err != nil {
-		return err
-	}
-	return d.learn([]Signed{signed})
+	return signStatement(key, Statement{Op: opRemove, Group: d.Group.ID(), Device: id, By: idOf(key)})
 }
 
 func (d *Device) groupKey(password string) (ed25519.PrivateKey, error) {

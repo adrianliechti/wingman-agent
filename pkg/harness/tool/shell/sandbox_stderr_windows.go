@@ -9,7 +9,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
 )
 
 const powerShellDefaultDrivesDiagnostic = "Attempting to perform the InitializeDefaultDrives operation on the 'FileSystem' provider failed."
@@ -53,7 +53,7 @@ func copyPowerShellStartupStderr(dst io.Writer, src io.Reader, marker string) er
 			_, err := io.Copy(dst, reader)
 			return err
 		}
-		text := strings.TrimPrefix(ansi.Strip(string(body)), "\ufeff")
+		text := strings.TrimPrefix(termtext.Strip(string(body)), "\ufeff")
 		if partial || text != powerShellDefaultDrivesDiagnostic {
 			if err := writeSandboxStderr(dst, line); err != nil {
 				return err

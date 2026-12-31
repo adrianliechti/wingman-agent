@@ -4,27 +4,28 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/ansi"
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
 // Editor is a multiline input bounded by horizontal rules. The rule color is
 // a status channel (mode, activity) set by the app.
 type Editor struct {
-	value   []rune
+	editorContent
 	cursor  int
-	pastes  []editorPaste
 	pasteID int
 
 	placeholder      string
+	secret           bool // shows dots
 	ruleColor        ansi.Color
 	bottomRightStart int
 	bottomRightWidth int
 
-	history []string
+	history []editorContent
 	histIdx int
-	draft   string
+	draft   editorContent
 
 	scroll         int
 	rowWidth       int
@@ -51,26 +52,13 @@ func NewEditor() *Editor {
 	}
 }
 
-func (e *Editor) Text() string {
-	var text strings.Builder
-	start := 0
-	for _, paste := range e.pastes {
-		text.WriteString(string(e.value[start:paste.start]))
-		text.WriteString(paste.text)
-		start = paste.end
-	}
-	text.WriteString(string(e.value[start:]))
-	return text.String()
-}
-
 func (e *Editor) SetText(text string) {
 	e.ResetHistoryCursor()
-	e.setText(text)
+	e.setContent(editorContent{value: []rune(text)})
 }
 
-func (e *Editor) setText(text string) {
-	e.value = []rune(text)
-	e.pastes = nil
+func (e *Editor) setContent(content editorContent) {
+	e.editorContent = content
 	e.cursor = len(e.value)
 	e.wrappedRows = nil
 	e.verticalColumn = -1
@@ -80,15 +68,26 @@ func (e *Editor) SetPlaceholder(p string) {
 	e.placeholder = p
 }
 
+// SetSecret hides what is typed, on the screen only.
+func (e *Editor) SetSecret(secret bool) {
+	e.secret = secret
+	e.wrappedRows = nil
+}
+
 func (e *Editor) SetRuleColor(c ansi.Color) {
 	e.ruleColor = c
 }
 
-func (e *Editor) AddHistory(entry string) {
-	if entry == "" {
+func (e *Editor) AddHistory(entry string) { e.addHistory(editorContent{value: []rune(entry)}) }
+
+// Remember adds the current content to the history, with its images.
+func (e *Editor) Remember() { e.addHistory(e.editorContent.clone()) }
+
+func (e *Editor) addHistory(entry editorContent) {
+	if strings.TrimSpace(string(entry.value)) == "" {
 		return
 	}
-	if n := len(e.history); n > 0 && e.history[n-1] == entry {
+	if n := len(e.history); n > 0 && e.history[n-1].Text() == entry.Text() {
 		e.histIdx = -1
 		return
 	}
@@ -122,6 +121,7 @@ func (e *Editor) ReplaceRange(from, to int, text string) {
 	e.shiftPastes(from, to, len(runes))
 	e.value = append(e.value[:from], append(runes, e.value[to:]...)...)
 	e.cursor = from + len(runes)
+	e.numberImages()
 }
 
 func (e *Editor) lineBounds() (start, end int) {
@@ -156,6 +156,7 @@ func (e *Editor) deleteRange(from, to int) {
 	} else if e.cursor > from {
 		e.cursor = from
 	}
+	e.numberImages()
 }
 
 func isWordRune(r rune) bool {
@@ -186,21 +187,21 @@ func (e *Editor) nextWord() int {
 
 // HandleKey processes an input event. It reports whether the event was
 // consumed; unconsumed navigation (history recall) is handled by the caller.
-func (e *Editor) HandleKey(ev inline.KeyEvent) bool {
+func (e *Editor) HandleKey(ev tui.KeyEvent) bool {
 	previousCursor := e.cursor
 	defer func() { e.snapPasteCursor(e.cursor < previousCursor) }()
-	if ev.Key != inline.KeyUp && ev.Key != inline.KeyDown {
+	if ev.Key != tui.KeyUp && ev.Key != tui.KeyDown {
 		e.verticalColumn = -1
 	}
 	switch ev.Key {
-	case inline.KeyEnter:
+	case tui.KeyEnter:
 		if ev.Alt || ev.Shift {
 			e.Insert("\n")
 			return true
 		}
 		return false
 
-	case inline.KeyRune:
+	case tui.KeyRune:
 		if ev.Alt {
 			switch ev.Rune {
 			case 'b':
@@ -217,7 +218,7 @@ func (e *Editor) HandleKey(ev inline.KeyEvent) bool {
 		e.Insert(string(ev.Rune))
 		return true
 
-	case inline.KeyBackspace:
+	case tui.KeyBackspace:
 		if ev.Alt {
 			e.deleteRange(e.prevWord(), e.cursor)
 			return true
@@ -227,13 +228,13 @@ func (e *Editor) HandleKey(ev inline.KeyEvent) bool {
 		}
 		return true
 
-	case inline.KeyDelete:
+	case tui.KeyDelete:
 		if e.cursor < len(e.value) {
 			e.deleteRange(e.cursor, e.cursor+1)
 		}
 		return true
 
-	case inline.KeyLeft:
+	case tui.KeyLeft:
 		if ev.Alt {
 			e.cursor = e.prevWord()
 			return true
@@ -243,7 +244,7 @@ func (e *Editor) HandleKey(ev inline.KeyEvent) bool {
 		}
 		return true
 
-	case inline.KeyRight:
+	case tui.KeyRight:
 		if ev.Alt {
 			e.cursor = e.nextWord()
 			return true
@@ -253,23 +254,23 @@ func (e *Editor) HandleKey(ev inline.KeyEvent) bool {
 		}
 		return true
 
-	case inline.KeyUp:
+	case tui.KeyUp:
 		return e.moveVertical(-1)
 
-	case inline.KeyDown:
+	case tui.KeyDown:
 		return e.moveVertical(1)
 
-	case inline.KeyHome:
+	case tui.KeyHome:
 		start, _ := e.lineBounds()
 		e.cursor = start
 		return true
 
-	case inline.KeyEnd:
+	case tui.KeyEnd:
 		_, end := e.lineBounds()
 		e.cursor = end
 		return true
 
-	case inline.KeyCtrl:
+	case tui.KeyCtrl:
 		switch ev.Rune {
 		case 'a':
 			start, _ := e.lineBounds()
@@ -355,14 +356,14 @@ func (e *Editor) HistoryPrev() bool {
 		return false
 	}
 	if e.histIdx == -1 {
-		e.draft = e.Text()
+		e.draft = e.editorContent.clone()
 		e.histIdx = len(e.history)
 	}
 	if e.histIdx == 0 {
 		return true
 	}
 	e.histIdx--
-	e.setText(e.history[e.histIdx])
+	e.setContent(e.history[e.histIdx].clone())
 	return true
 }
 
@@ -373,16 +374,16 @@ func (e *Editor) HistoryNext() bool {
 	e.histIdx++
 	if e.histIdx >= len(e.history) {
 		e.histIdx = -1
-		e.setText(e.draft)
+		e.setContent(e.draft)
 		return true
 	}
-	e.setText(e.history[e.histIdx])
+	e.setContent(e.history[e.histIdx].clone())
 	return true
 }
 
 func (e *Editor) ResetHistoryCursor() {
 	e.histIdx = -1
-	e.draft = ""
+	e.draft = editorContent{}
 	e.verticalColumn = -1
 }
 
@@ -408,6 +409,9 @@ func (e *Editor) rows(inner int) []editorRow {
 	var rows []editorRow
 	lineStart := 0
 	text := e.value
+	if e.secret {
+		text = []rune(strings.Repeat("•", len(text)))
+	}
 
 	flushLine := func(start, end int) {
 		if start == end {
@@ -457,19 +461,19 @@ func (e *Editor) cursorPosition(rows []editorRow) (rowIndex, col int) {
 	for i, row := range rows {
 		if e.cursor >= row.start && e.cursor <= row.start+row.runeCount {
 			rowIndex = i
-			col = ansi.Width(string(e.value[row.start:e.cursor]))
+			col = termtext.Width(string([]rune(row.text)[:e.cursor-row.start]))
 		}
 	}
 	return
 }
 
 func runeWidth(r rune) int {
-	return ansi.Width(string(r))
+	return termtext.Width(string(r))
 }
 
 // Render returns the editor lines (rules included) and the cursor position
 // relative to the returned block.
-func (e *Editor) Render(width, maxRows int, chrome EditorChrome) ([]string, inline.Pos) {
+func (e *Editor) Render(width, maxRows int, chrome EditorChrome) ([]string, tui.Pos) {
 	e.bottomRightStart, e.bottomRightWidth = 0, 0
 	t := theme.Default
 	inner := width - 2*len(cellIndent) - 2*editorInset
@@ -491,9 +495,9 @@ func (e *Editor) Render(width, maxRows int, chrome EditorChrome) ([]string, inli
 			if maxLeft < 1 {
 				left = ""
 			} else {
-				left = ansi.Truncate(left, maxLeft, "…")
+				left = termtext.Truncate(left, maxLeft, "…")
 				leftPart = colored(e.ruleColor, strings.Repeat("─", leftDashes)) + " " + left + " "
-				leftWidth = leftDashes + 2 + ansi.Width(left)
+				leftWidth = leftDashes + 2 + termtext.Width(left)
 			}
 		}
 
@@ -502,11 +506,11 @@ func (e *Editor) Render(width, maxRows int, chrome EditorChrome) ([]string, inli
 		if right != "" {
 			maxRight := ruleWidth - leftWidth - 1
 			if maxRight >= 1 {
-				right = ansi.Truncate(right, maxRight, "…")
+				right = termtext.Truncate(right, maxRight, "…")
 				rightPart = " " + right
-				rightWidth = ansi.Width(right) + 1
-				e.bottomRightStart = len(cellIndent) + ruleWidth - ansi.Width(right)
-				e.bottomRightWidth = ansi.Width(right)
+				rightWidth = termtext.Width(right) + 1
+				e.bottomRightStart = len(cellIndent) + ruleWidth - termtext.Width(right)
+				e.bottomRightWidth = termtext.Width(right)
 			}
 		}
 
@@ -571,7 +575,11 @@ func (e *Editor) Render(width, maxRows int, chrome EditorChrome) ([]string, inli
 			if e.scroll+i == 0 {
 				prefix = promptPrefix
 			}
-			lines = append(lines, prefix+e.renderPasteRow(row))
+			if e.secret {
+				lines = append(lines, prefix+row.text)
+			} else {
+				lines = append(lines, prefix+e.renderPasteRow(row))
+			}
 		}
 	}
 	if attachmentGap > 0 {
@@ -581,7 +589,7 @@ func (e *Editor) Render(width, maxRows int, chrome EditorChrome) ([]string, inli
 
 	lines = append(lines, rule(bottomLeft, chrome.BottomRight, 1))
 
-	cursor := inline.Pos{
+	cursor := tui.Pos{
 		Row: 1 + cursorRow - e.scroll,
 		Col: len(cellIndent) + editorInset + cursorCol,
 	}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
@@ -39,6 +40,11 @@ type liveTool struct {
 	kind    string
 	// viewOnly computer tools take screenshots but no input.
 	viewOnly bool
+}
+
+func (c *sessionController) bridgesHostTools() bool {
+	bridge, ok := c.backend.agent.(code.HostToolBridge)
+	return ok && bridge.HostToolsEnabled(c.ref.SessionID)
 }
 
 // Keep this to host-owned state. Page URLs, titles, local previews and OS
@@ -294,7 +300,10 @@ func (a *Chat) entryPart(e TranscriptEntry) (types.ResponsePart, bool) {
 	id := cmp.Or(e.ToolID, e.ID)
 	call := a.clientCalls[id]
 	if call == nil && e.ToolResult == nil && a.offered[e.ToolName] != "" {
-		call = a.clientCall(id, e.ToolName)
+		// An external agent may have an unrelated tool of the same name.
+		if _, bridged := a.controller.backend.agent.(code.HostToolBridge); !bridged || strings.HasPrefix(id, code.HostToolCallPrefix) {
+			call = a.clientCall(id, e.ToolName)
+		}
 	}
 	if call == nil {
 		return a.project.entryPart(e)

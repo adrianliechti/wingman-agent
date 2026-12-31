@@ -9,8 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/markdown"
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
 )
 
@@ -32,7 +31,7 @@ func (a *App) remote() (remoteAgent, bool) {
 func (a *App) location() string {
 	if agent, ok := a.remote(); ok {
 		computer, folder := agent.Location()
-		return markdown.Sanitize(computer + ":" + folder)
+		return termtext.Sanitize(computer + ":" + folder)
 	}
 	return a.agent.Workspace().RootPath
 }
@@ -41,7 +40,7 @@ func (a *App) location() string {
 func (a *App) projectName() string {
 	if agent, ok := a.remote(); ok {
 		computer, folder := agent.Location()
-		return markdown.Sanitize(path.Base(folder) + " @ " + computer)
+		return termtext.Sanitize(path.Base(folder) + " @ " + computer)
 	}
 	return filepath.Base(filepath.Clean(a.agent.Workspace().RootPath))
 }
@@ -64,21 +63,6 @@ func (a *App) followTurn() {
 	}
 }
 
-// pasteImages attaches dropped images. Other files of this computer mean
-// nothing to an agent on another one.
-func (a *App) pasteImages(paths []string) bool {
-	var images []harness.Content
-	for _, file := range paths {
-		data := readAttachedImageFile(file, "")
-		if data == "" {
-			return false
-		}
-		images = append(images, harness.Content{File: &harness.File{Name: filepath.Base(file), Data: data}})
-	}
-	a.pendingContent = append(a.pendingContent, images...)
-	return len(images) > 0
-}
-
 // AgentChoice is an agent the user can switch to.
 type AgentChoice struct {
 	ID       string
@@ -87,10 +71,12 @@ type AgentChoice struct {
 }
 
 // AgentSource finds other agents. Open starts one, which the caller of Run
-// shows next.
+// shows next. Restart does so with the built-in agent and a session of it once
+// Run returned.
 type AgentSource struct {
-	List func(context.Context) ([]AgentChoice, error)
-	Open func(context.Context, AgentChoice) error
+	List    func(context.Context) ([]AgentChoice, error)
+	Open    func(context.Context, AgentChoice) error
+	Restart func(sessionID string)
 }
 
 func (a *App) WithAgents(source AgentSource) { a.agents = &source }

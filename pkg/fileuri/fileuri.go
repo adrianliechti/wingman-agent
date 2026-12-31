@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+// FromPath and Path write the drive letter of Windows in upper case. It has
+// none by itself, and language servers use a lower one: file:///c%3A/main.go.
 func FromPath(path string) string {
 	absPath := path
 	if !isAbsolutePath(path) {
@@ -26,7 +28,7 @@ func FromPath(path string) string {
 	}
 
 	if hasWindowsDrivePrefix(slashPath) {
-		slashPath = "/" + strings.TrimPrefix(slashPath, "/")
+		slashPath = "/" + upperDrive(strings.TrimPrefix(slashPath, "/"))
 	}
 	return (&url.URL{Scheme: "file", Path: slashPath}).String()
 }
@@ -42,10 +44,12 @@ func Path(value string) (string, bool) {
 	if uri.Host != "" {
 		path = "//" + uri.Host + path
 	} else if hasWindowsDrivePrefix(path) {
-		path = strings.TrimPrefix(path, "/")
+		path = upperDrive(strings.TrimPrefix(path, "/"))
 	}
 	return filepath.FromSlash(path), true
 }
+
+func upperDrive(path string) string { return strings.ToUpper(path[:1]) + path[1:] }
 
 func isAbsolutePath(path string) bool {
 	slashPath := filepath.ToSlash(path)

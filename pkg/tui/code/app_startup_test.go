@@ -13,10 +13,10 @@ import (
 
 	"github.com/go-git/go-git/v6"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 type blockedModelAgent struct {
@@ -54,9 +54,7 @@ func TestRunWaitsForStartupBeforeReturning(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				app := New(ctx, agent, "session")
-				app.WithTerminal(inline.NewTerminal(inline.WithIO(strings.NewReader(""), io.Discard, func() (int, int) {
-					return 100, 24
-				})))
+				app.WithTerminal(tui.NewVirtualTerminal(strings.NewReader(""), io.Discard, 100, 24))
 				runDone := make(chan error, 1)
 				go func() { runDone <- app.Run() }()
 				<-agent.started
@@ -94,7 +92,7 @@ type startupDiffWriter struct {
 }
 
 func (w *startupDiffWriter) Write(data []byte) (int, error) {
-	text := ansi.Strip(string(data))
+	text := termtext.Strip(string(data))
 	if strings.Contains(text, "1 file changed") {
 		w.once.Do(func() { close(w.ready) })
 	}
@@ -123,9 +121,7 @@ func TestStartupLoadsDiffsAndAcceptsInputWhileModelDiscoveryIsBlocked(t *testing
 	app := New(ctx, agent, "session")
 	inputR, inputW := io.Pipe()
 	output := &startupDiffWriter{ready: make(chan struct{}), typed: make(chan struct{})}
-	app.WithTerminal(inline.NewTerminal(inline.WithIO(inputR, output, func() (int, int) {
-		return 180, 24
-	})))
+	app.WithTerminal(tui.NewVirtualTerminal(inputR, output, 180, 24))
 	runDone := make(chan error, 1)
 	started := time.Now()
 	go func() { runDone <- app.Run() }()

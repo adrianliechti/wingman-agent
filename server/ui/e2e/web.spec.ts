@@ -7573,6 +7573,50 @@ test.describe("session list", () => {
 		}
 	});
 
+	test("filter and sort menus first appear beside their trigger", async ({
+		page,
+	}) => {
+		await fleet(page);
+		// A locator can miss a flash at (0, 0) before the menu settles.
+		const firstVisible = (name: string) =>
+			page.evaluate(
+				(label) =>
+					new Promise<{ x: number; y: number }>((resolve) => {
+						const observer = new MutationObserver(() => {
+							const menu = document.querySelector(
+								`[role="menu"][aria-label="${label}"]`,
+							);
+							if (!menu) return;
+							const style = getComputedStyle(menu);
+							if (style.visibility !== "visible" || style.opacity === "0")
+								return;
+							const { x, y, width } = menu.getBoundingClientRect();
+							if (!width) return;
+							observer.disconnect();
+							resolve({ x, y });
+						});
+						observer.observe(document.body, {
+							subtree: true,
+							childList: true,
+							attributes: true,
+							attributeFilter: ["style"],
+						});
+					}),
+				name,
+			);
+		const name = "Filter and sort Older";
+		const first = firstVisible(name);
+		await sessionsPanel(page).getByRole("button", { name }).click();
+		const menu = page.getByRole("menu", { name });
+		await expectFloatingInViewport(page, menu);
+		expect(await menu.boundingBox()).toMatchObject(await first);
+		const flyout = firstVisible("Group by");
+		await menu.getByRole("menuitem", { name: /^Group by/ }).hover();
+		const group = page.getByRole("menu", { name: "Group by" });
+		await expectFloatingInViewport(page, group);
+		expect(await group.boundingBox()).toMatchObject(await flyout);
+	});
+
 	test("section menus regroup history from the keyboard without moving live work", async ({
 		settingsPage: page,
 	}) => {

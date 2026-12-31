@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -102,8 +103,14 @@ func (m *remoteModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case output != "":
 		say(text("The tool said " + output))
+	case strings.Contains(strings.Join(texts, "\n"), `<skill-instructions skill="design">`):
+		say(text("Received the canvas guide"))
 	case last == "command":
-		arguments := map[string]any{"command": "rm -rf ../elsewhere && echo from-the-other-computer", "description": "Remove a folder"}
+		command := "rm -rf ../elsewhere && echo from-the-other-computer"
+		if runtime.GOOS == "windows" {
+			command = "Remove-Item -Recurse -Force ../elsewhere; echo from-the-other-computer"
+		}
+		arguments := map[string]any{"command": command, "description": "Remove a folder"}
 		if strings.Contains(string(body), "sandbox_permissions") {
 			// In a sandbox it would run without a question.
 			arguments["sandbox_permissions"], arguments["justification"] = "require_escalated", "It is outside of the project"
@@ -333,7 +340,7 @@ func remoteWait(t *testing.T, what string, done func() bool) {
 func TestRemoteAgentRunsATurn(t *testing.T) {
 	site := newRemoteSite(t)
 	agent, _, id := site.session(t)
-	if computer, folder := agent.Location(); agent.Name() != "wingman@home" || computer != "home" || folder != site.folder {
+	if computer, folder := agent.Location(); agent.Name() != "wingman@home" || computer != "home" || folder != filepath.ToSlash(site.folder) {
 		t.Fatalf("the agent %s works on %s in %s", agent.Name(), computer, folder)
 	}
 	models, current := agent.Models(id)
@@ -379,6 +386,45 @@ func TestRemoteAgentRunsATurn(t *testing.T) {
 	if err := other.LoadSession(t.Context(), "missing"); !errors.Is(err, code.ErrSessionNotFound) {
 		t.Fatalf("a missing session: %v", err)
 	}
+}
+
+func TestRemoteTerminalSkills(t *testing.T) {
+	site := newRemoteSite(t)
+	terminal, err := remote.New(t.Context(), remote.Config{
+		Computer: "home", URL: site.endpoint, Transport: site.transport,
+		Provider: "wingman", Folder: site.folder, TUI: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	id, err := terminal.NewSession(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(a *remote.Agent, wantDesign bool) {
+		t.Helper()
+		has := func(name string) bool {
+			return slices.ContainsFunc(a.Commands(id), func(c code.Command) bool { return c.Name == name })
+		}
+		remoteWait(t, "missing skill completions", func() bool { return has("review") })
+		if has("design") != wantDesign {
+			t.Fatalf("wrong design completion for client, want %v", wantDesign)
+		}
+		turn := remoteSend(t.Context(), a, id, "check $design", nil)
+		if turn.err != nil || (turn.text == "Received the canvas guide") != wantDesign {
+			t.Fatalf("expected design instructions = %v, got %+v", wantDesign, turn)
+		}
+	}
+	check(terminal, false)
+	if turn := remoteSend(t.Context(), terminal, id, "/design calendar", nil); turn.err == nil || !strings.Contains(turn.err.Error(), "Unknown command: /design") {
+		t.Fatalf("terminal command should stop at the host: %+v", turn)
+	}
+	other := site.agent(t, site.folder)
+	if err := other.LoadSession(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	check(other, true)
 }
 
 func TestRemoteAgentListsAFolder(t *testing.T) {

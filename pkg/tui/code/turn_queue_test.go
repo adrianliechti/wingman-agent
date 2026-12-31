@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 type queueTestAgent struct {
@@ -59,7 +59,7 @@ func newQueueTestApp(t *testing.T, count int) (*App, *queueTestAgent) {
 
 func TestRecoveredQueueCanBeViewedEditedAndResumed(t *testing.T) {
 	app, fake := newQueueTestApp(t, 1)
-	visible := ansi.Strip(strings.Join(app.chatViewLines(100), "\n"))
+	visible := termtext.Strip(strings.Join(app.chatViewLines(100), "\n"))
 	if !strings.Contains(visible, "recovered follow-up") || !app.queuePaused {
 		t.Fatalf("recovered queue invisible: %q", visible)
 	}
@@ -108,13 +108,13 @@ func TestEscapeKeepsDraftAndQueueEditCanBeCancelled(t *testing.T) {
 	app, _ := newQueueTestApp(t, 1)
 	app.editor.SetText("keep instructions")
 	app.pendingFiles = []string{"main.go"}
-	app.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+	app.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 	if app.editor.Text() != "keep instructions" || len(app.pendingFiles) != 1 {
 		t.Fatal("Escape discarded user work")
 	}
 	app.runQueueCommand("edit x")
 	app.editor.SetText("unfinished queue edit")
-	app.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+	app.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 	if app.editor.Text() != "keep instructions" || app.editingQueueID != "" {
 		t.Fatal("cancel did not restore prior draft")
 	}
@@ -126,11 +126,11 @@ func TestEscapeKeepsDraftAndQueueEditCanBeCancelled(t *testing.T) {
 func TestAltEnterQueuesAndShiftEnterInsertsNewline(t *testing.T) {
 	app, _ := newQueueTestApp(t, 1)
 	app.editor.SetText("later")
-	app.handleKey(inline.KeyEvent{Key: inline.KeyEnter, Shift: true})
+	app.handleKey(tui.KeyEvent{Key: tui.KeyEnter, Shift: true})
 	if app.editor.Text() != "later\n" {
 		t.Fatal("Shift+Enter should insert a newline")
 	}
-	app.handleKey(inline.KeyEvent{Key: inline.KeyEnter, Alt: true})
+	app.handleKey(tui.KeyEvent{Key: tui.KeyEnter, Alt: true})
 	snapshot := app.turns.Snapshot("session")
 	if len(snapshot.Inputs) != 2 || snapshot.Inputs[1].Intent != code.TurnInputFollowUp {
 		t.Fatalf("Alt+Enter did not queue: %+v", snapshot)
@@ -139,7 +139,7 @@ func TestAltEnterQueuesAndShiftEnterInsertsNewline(t *testing.T) {
 
 func TestModifiedEnterDoesNotSubmitBehindPicker(t *testing.T) {
 	for _, kind := range []popupKind{popupList, popupPalette} {
-		for _, key := range []inline.KeyEvent{{Key: inline.KeyEnter, Alt: true}, {Key: inline.KeyEnter, Shift: true}} {
+		for _, key := range []tui.KeyEvent{{Key: tui.KeyEnter, Alt: true}, {Key: tui.KeyEnter, Shift: true}} {
 			app, _ := newQueueTestApp(t, 1)
 			app.editor.SetText("keep my draft")
 			accepted := false

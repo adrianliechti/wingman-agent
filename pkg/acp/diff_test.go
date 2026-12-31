@@ -211,7 +211,7 @@ func TestReplacementPatchAppliesWithGit(t *testing.T) {
 	}
 	apply := func(t *testing.T, patch string) {
 		t.Helper()
-		cmd := exec.Command(git, "apply", "-p0", "--unsafe-paths", "-")
+		cmd := exec.Command(git, "-c", "core.autocrlf=false", "apply", "-p0", "--unsafe-paths", "-")
 		cmd.Dir = dir
 		cmd.Stdin = strings.NewReader(patch)
 		if out, err := cmd.CombinedOutput(); err != nil {

@@ -73,6 +73,9 @@ func (s *Project) bindBackend(id string, a code.Agent) *backendRuntime {
 	if ui, ok := a.(interface{ SetUI(code.UI) }); ok {
 		ui.SetUI(b)
 	}
+	if bridge, ok := a.(code.HostToolBridge); ok {
+		bridge.EnableHostTools()
+	}
 	b.turns = code.NewTurnManager(tool.WithProgressSink(s.ctx, b.onToolProgress), a, b.handleTurnEvent)
 	if source, ok := a.(code.SessionUpdateSource); ok {
 		source.SetSessionUpdateHandler(func(sid string) {
@@ -197,6 +200,7 @@ func (b *backendRuntime) session(id string) *sessionController {
 
 type Command struct {
 	requireIdle bool
+	tui         bool                             // use the terminal's skill catalog for this message
 	wait        bool                             // steering that waits for a turn instead of starting one
 	sync        bool                             // settings that its AHP chat wants when they run
 	option      *types.ConfirmationOption        // the approval option an AHP client chose

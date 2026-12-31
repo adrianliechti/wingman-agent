@@ -40,7 +40,7 @@ func TestChatImage(t *testing.T) {
 	c := &sessionController{entries: []TranscriptEntry{
 		{ID: "reply", Type: "assistant", Content: "| Preview |\n|---|\n| ![Image](<" + path + ">) |\n\n[Full size](" + uri + ")"},
 		{ID: "user", Type: "user", Content: "![Image](" + uri + ")"},
-		{ID: "other", Type: "assistant", Content: "Example: " + uri + "\n\n`![Image](" + uri + ")`"},
+		{ID: "other", Type: "assistant", Content: "Example: " + uri + " <" + uri + ">\n\n`![Image](" + uri + ")`"},
 	}}
 	read := func(id, src string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()

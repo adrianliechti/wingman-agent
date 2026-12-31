@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
+	"github.com/adrianliechti/go-cli/tui"
 )
 
 func TestPostReturnsWhenContextIsDoneAndQueueIsFull(t *testing.T) {
@@ -33,8 +33,8 @@ func quitTestApp() *App {
 	}
 }
 
-func ctrlC() inline.KeyEvent {
-	return inline.KeyEvent{Key: inline.KeyCtrl, Rune: 'c'}
+func ctrlC() tui.KeyEvent {
+	return tui.KeyEvent{Key: tui.KeyCtrl, Rune: 'c'}
 }
 
 func hasStopped(a *App) bool {
@@ -84,7 +84,7 @@ func TestOtherKeyDisarmsQuitGate(t *testing.T) {
 	a := quitTestApp()
 
 	a.handleKey(ctrlC())
-	a.handleKey(inline.KeyEvent{Key: inline.KeyEsc})
+	a.handleKey(tui.KeyEvent{Key: tui.KeyEsc})
 
 	if a.footerHint != "" {
 		t.Fatalf("footer hint survived another key: %q", a.footerHint)

@@ -12,12 +12,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/adrianliechti/go-cli/termtext"
+	"github.com/adrianliechti/go-cli/tui"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/inline"
 )
 
 func drainStateUpdates(a *App) {
@@ -43,9 +43,7 @@ func TestRenderRequestsCoalesceAndThrottleOnUILoop(t *testing.T) {
 		coder := newUITestAgent(nil)
 		coder.workspace.RootPath = dir
 		a := New(t.Context(), coder, "session")
-		a.WithTerminal(inline.NewTerminal(inline.WithIO(strings.NewReader(""), io.Discard, func() (int, int) {
-			return 100, 24
-		})))
+		a.WithTerminal(tui.NewVirtualTerminal(strings.NewReader(""), io.Discard, 100, 24))
 		done := make(chan error, 1)
 		go func() { done <- a.Run() }()
 		defer func() {
@@ -168,7 +166,7 @@ func TestSessionSwitchDiscardsPendingTurnUpdatesAndComposerContent(t *testing.T)
 		a.editor = NewEditor()
 		a.editor.SetText("old draft")
 		a.pendingFiles = []string{"old.go"}
-		a.pendingContent = []harness.Content{{Text: "old attachment"}}
+		a.editor.InsertImage(&harness.File{Data: "old image"})
 		a.pendingEcho = []pendingEchoItem{{ID: "old-input", Text: "queued"}}
 		message := harness.Message{Content: []harness.Content{{Text: "old output"}}}
 		a.handleTurnEvent(code.TurnEvent{SessionID: "session", Message: &message})
@@ -179,7 +177,7 @@ func TestSessionSwitchDiscardsPendingTurnUpdatesAndComposerContent(t *testing.T)
 		if a.getPhase() != PhaseIdle || len(a.snapshotStreamState()) != 0 {
 			t.Fatal("queued update restored the previous session's turn")
 		}
-		if a.editor.Text() != "" || len(a.pendingFiles)+len(a.pendingContent)+len(a.pendingEcho) != 0 {
+		if a.editor.Text() != "" || len(a.pendingFiles)+len(a.editor.Images())+len(a.pendingEcho) != 0 {
 			t.Fatal("previous session's composer or queued input survived activation")
 		}
 	})
@@ -204,7 +202,7 @@ func TestFinishingTurnDoesNotClearTheNextTurnsOutput(t *testing.T) {
 				a.handleTurnEvent(code.TurnEvent{SessionID: "session", Message: &next})
 				synctest.Wait()
 				drainStateUpdates(a)
-				output := ansi.Strip(strings.Join(a.streamCells(100), "\n"))
+				output := termtext.Strip(strings.Join(a.streamCells(100), "\n"))
 				if !strings.Contains(output, "next output") || strings.Contains(output, "previous output") {
 					t.Fatalf("completion cleared the wrong turn: %q", output)
 				}
@@ -259,7 +257,7 @@ func TestIdleSessionMetadataRefreshesWithoutInputAndCoalesces(t *testing.T) {
 		if !a.dirty || a.inputTokens != 42 || a.contextWindow != 1000 || a.getPhase() != PhaseIdle {
 			t.Fatal("idle metadata did not repaint with fresh usage")
 		}
-		if item := findPopupItem(a.popup, "builtin:/plan"); item == nil || !item.Checked || a.popup.query != "plan" {
+		if item := findPopupItem(a.popup, "builtin:/plan"); item == nil || !item.Checked || a.popup.list.Query != "plan" {
 			t.Fatal("open command center did not refresh its selected mode")
 		}
 		a.dirty = false
@@ -280,12 +278,12 @@ func TestRejectedTurnKeepsComposerAndAttachments(t *testing.T) {
 	a.editor = NewEditor()
 	a.editor.SetText("keep this draft")
 	a.pendingFiles = []string{"main.go"}
-	content := []harness.Content{{Text: "attached content"}}
-	a.pendingContent = content
+	image := &harness.File{Data: "image"}
+	a.editor.InsertImage(image)
 	a.turns = code.NewTurnManager(a.ctx, coder, a.handleTurnEvent)
 	a.turns.Close()
 	a.submitInput()
-	if a.editor.Text() != "keep this draft" || !reflect.DeepEqual(a.pendingFiles, []string{"main.go"}) || !reflect.DeepEqual(a.pendingContent, content) {
+	if a.editor.Text() != "keep this draft [Image 1] " || !reflect.DeepEqual(a.pendingFiles, []string{"main.go"}) || !reflect.DeepEqual(a.editor.Images(), []harness.Content{{File: image}}) {
 		t.Fatal("rejected submission discarded composer content")
 	}
 	if len(a.pendingEcho) != 0 || len(a.snapshotStreamState()) != 0 {
@@ -313,7 +311,7 @@ func TestAcceptedUserInputPrecedesImmediateStreamOutput(t *testing.T) {
 			t.Fatal("submission failed")
 		}
 		synctest.Wait()
-		view := ansi.Strip(strings.Join(a.chatViewLines(100), "\n"))
+		view := termtext.Strip(strings.Join(a.chatViewLines(100), "\n"))
 		user, answer := strings.Index(view, "user input"), strings.Index(view, "streamed response")
 		if user < 0 || answer <= user || strings.Contains(view, "(queued)") {
 			t.Fatalf("user input was not promoted before the response: %q", view)

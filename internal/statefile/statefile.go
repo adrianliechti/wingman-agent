@@ -3,8 +3,11 @@ package statefile
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 )
 
 // Write replaces path with data using a private (0600) temporary file in the same
@@ -44,5 +47,18 @@ func write(path string, data []byte, perm os.FileMode) error {
 	if err := errors.Join(chmodErr, writeErr, syncErr, closeErr); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	return rename(file.Name(), path)
+}
+
+// rename waits a moment on Windows, where path cannot be replaced while another
+// program reads or replaces it.
+func rename(from, to string) error {
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		err := os.Rename(from, to)
+		if runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }

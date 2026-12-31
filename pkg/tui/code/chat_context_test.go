@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 )
 
 type chatTestAgent struct {
@@ -65,15 +65,15 @@ func TestChatCommandAddsAnotherChatToTheNextMessage(t *testing.T) {
 	add := func() {
 		cmd.Run(a)
 		runUntil(t, a, func() bool { return a.popup != nil })
-		if len(a.popup.items) != 1 || a.popup.items[0].Label != "Birds" {
-			t.Fatalf("items = %+v", a.popup.items)
+		if len(a.popup.list.Items) != 1 || a.popup.list.Items[0].Label != "Birds" {
+			t.Fatalf("items = %+v", a.popup.list.Items)
 		}
 		a.popup.onAccept([]string{"other"})
 		a.popup = nil
 	}
 	add()
 	add() // The same chat goes along once.
-	if len(a.pendingChats) != 1 || !strings.Contains(ansi.Strip(strings.Join(a.attachmentLines(80), "")), "chat: Birds") {
+	if len(a.pendingChats) != 1 || !strings.Contains(termtext.Strip(strings.Join(a.attachmentLines(80), "")), "chat: Birds") {
 		t.Fatalf("pending = %+v", a.pendingChats)
 	}
 	if draft := a.currentDraft(); len(draft.Chats) != 1 {

@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adrianliechti/go-cli/termtext"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/tui/ansi"
 )
 
 type forkingTestAgent struct {
@@ -44,7 +44,7 @@ func TestForkCommandSwitchesToForkedSession(t *testing.T) {
 	if a.sessionID != "forked-session" {
 		t.Fatalf("current session = %q, want the fork", a.sessionID)
 	}
-	view := ansi.Strip(strings.Join(a.chatViewLines(100), "\n"))
+	view := termtext.Strip(strings.Join(a.chatViewLines(100), "\n"))
 	if !strings.Contains(view, "hello") || !strings.Contains(view, "Forked session") {
 		t.Fatalf("fork view = %q", view)
 	}
