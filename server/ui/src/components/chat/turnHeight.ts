@@ -83,7 +83,7 @@ export function turnHeightEstimator(width: number, font: number, code: number) {
 	return (turn: Turn, review?: TurnReview) => {
 		let height = 0;
 		for (const row of turn.rows)
-			height += row.type === "tools" ? detail + 16 : estimateEntry(row);
+			height += row.type === "activity" ? detail + 16 : estimateEntry(row);
 		if (review) {
 			height += 24; // Space after the card
 			const count = review.files.length;

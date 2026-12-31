@@ -837,13 +837,16 @@ test("keeps diagram source and their follow-up answer visible in a finished turn
 		"The flowchart and sequence diagram are shown above.",
 	);
 	const thinking = page.locator('[data-entry-id="thinking"]');
-	await expect(thinking).not.toContainText("Choosing examples");
-	await thinking.getByRole("button", { name: "Thought", exact: true }).click();
+	await expect(thinking).toHaveCount(0);
+	await page
+		.locator("[data-tool-group]")
+		.getByRole("button", { name: "Thought", exact: true })
+		.click();
 	await expect(thinking).toContainText("Choosing examples");
 });
 
 for (const count of [1, 120]) {
-	test(`preserves the visible reply and progress when a finished turn folds its thought (${count} earlier turns)`, async ({
+	test(`preserves the visible reply, progress and an open thought when a turn finishes (${count} earlier turns)`, async ({
 		page,
 	}) => {
 		const id = "scroll-snapshot";
@@ -889,8 +892,10 @@ for (const count of [1, 120]) {
 		const reply = page.locator('[data-entry-id="visible-reply"]');
 		const working = page.locator('[data-entry-id="working-reply"]');
 		await expect(working).toBeAttached();
-		await expect(history).toContainText("Inspecting results.");
 		await expectChatEnd(history);
+		await expect(history).not.toContainText("Inspecting results.");
+		await history.getByRole("button", { name: /^Read a file/ }).click();
+		await expect(history).toContainText("Inspecting results.");
 		await history.evaluate((container) => {
 			const reply = container.querySelector('[data-entry-id="visible-reply"]')!;
 			container.scrollTop +=
@@ -906,7 +911,8 @@ for (const count of [1, 120]) {
 			turnId: "current-user",
 			duration: 1,
 		});
-		await expect(history).not.toContainText("Inspecting results.");
+		await expect(history.locator("[data-chat-working]")).not.toBeAttached();
+		await expect(history).toContainText("Inspecting results.");
 		await expect(working).toBeAttached();
 		await expect
 			.poll(async () =>
@@ -3399,6 +3405,10 @@ test("moves and copies files and creates folders in the file tree", async ({
 		.getByRole("menuitem", { name: "Paste" })
 		.click();
 
+	// The separate file reader can see an empty destination while Paste is writing it.
+	await expect(
+		page.getByRole("treeitem", { name: "editable.txt", level: 2 }),
+	).toBeVisible();
 	const originalCopySource = await readSavedFile("editable.txt");
 	const copiedFile = await readSavedFile("web-folder%2Feditable.txt");
 	expect(originalCopySource.ok()).toBeTruthy();

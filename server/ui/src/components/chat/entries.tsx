@@ -1,5 +1,5 @@
 import { lineCard, lineLocation } from "../../state/lineRequest";
-import { splitThought } from "./thought";
+import { thoughtTitle } from "./thought";
 import { useDisclosure } from "./disclosures";
 import { VirtualOutput } from "./VirtualOutput";
 import {
@@ -28,22 +28,15 @@ import { MarkdownReply } from "../markdownWorkspace";
 import { ImageViewer } from "../ui/ImageViewer";
 import { looksLikeDiffPath, shouldRenderDiff } from "./diffOutput";
 import { summarizeTools, type ToolBucket, toolBucket } from "./stepSummary";
-import type { ToolGroup } from "./turns";
+import type { ActivityGroup } from "./turns";
 
 export const EntryView = memo(function EntryView({
 	entry,
 	isStreaming,
-	live = false,
 }: {
 	entry: ChatEntry;
 	isStreaming: boolean;
-	live?: boolean;
 }) {
-	if (entry.type === "reasoning") {
-		return (
-			<ReasoningView entry={entry} isStreaming={isStreaming} live={live} />
-		);
-	}
 	if (entry.type === "notice") {
 		return (
 			<div
@@ -206,86 +199,6 @@ function EntryImages({ entry, spaced }: { entry: ChatEntry; spaced: boolean }) {
 	);
 }
 
-const ReasoningView = memo(function ReasoningView({
-	entry,
-	isStreaming,
-	live,
-}: {
-	entry: ChatEntry;
-	isStreaming: boolean;
-	live: boolean;
-}) {
-	// Prose starts open while streaming. Earlier status headings stay out of
-	// the way until the reader asks for them.
-	const { title, body, earlier } = splitThought(entry.content, isStreaming);
-	const [expanded, setOpen] = useDisclosure(
-		`detail:${entry.id}`,
-		live && !earlier,
-	);
-	if (!title && !body) return null;
-	const duration =
-		entry.reasoningDuration !== undefined
-			? formatReasoningDuration(entry.reasoningDuration)
-			: null;
-	const label = (
-		<>
-			<span
-				className={
-					isStreaming
-						? "text-shimmer"
-						: title
-							? "font-semibold text-fg-muted"
-							: undefined
-				}
-			>
-				{title ||
-					(isStreaming
-						? "Thinking"
-						: duration
-							? `Thought for ${duration}`
-							: "Thought")}
-			</span>
-			{title && duration && (
-				<span className="shrink-0 tabular-nums">· {duration}</span>
-			)}
-		</>
-	);
-	if (!body && !earlier)
-		return (
-			<div
-				data-entry-id={entry.id}
-				className="chat-detail mb-3 flex items-center gap-2 py-[3px] wrap-anywhere text-fg-dim select-text"
-			>
-				<Brain size={12} className="shrink-0" aria-hidden="true" />
-				{label}
-			</div>
-		);
-
-	return (
-		<div data-entry-id={entry.id} className="mb-3 select-text">
-			<button
-				type="button"
-				onClick={() => setOpen(!expanded)}
-				aria-expanded={expanded}
-				className="flex max-w-full cursor-pointer items-center gap-2 py-[3px] chat-detail text-left wrap-anywhere text-fg-dim transition-colors hover:text-fg-muted"
-			>
-				<Brain size={12} className="shrink-0" aria-hidden="true" />
-				{label}
-				<SummaryChevron expanded={expanded} />
-			</button>
-			{expanded && (
-				<div className="chat-thinking mt-1 mb-1 ml-[5px] border-l border-border-subtle pl-[15px] chat-detail leading-relaxed break-words text-fg-dim">
-					{earlier ? (
-						earlier.map((step, i) => <div key={i}>{step}</div>)
-					) : (
-						<MarkdownContent text={body} streaming={isStreaming} />
-					)}
-				</div>
-			)}
-		</div>
-	);
-});
-
 function SummaryChevron({ expanded }: { expanded: boolean }) {
 	return (
 		<ChevronRight
@@ -304,52 +217,103 @@ function formatReasoningDuration(ms: number): string {
 		: `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-export const ToolGroupView = memo(function ToolGroupView({
+// One line for everything the agent did between two messages. It stays closed
+// and keeps its height while thoughts and tools stream in, so neither progress
+// nor the end of the turn moves the text around it.
+export const ActivityView = memo(function ActivityView({
 	group,
 	isActive,
+	thinking,
 	onOpenFile,
 }: {
-	group: ToolGroup;
+	group: ActivityGroup;
 	isActive: boolean;
+	thinking: boolean;
 	onOpenFile?: (path: string, line?: number) => void;
 }) {
 	const [expanded, setExpanded] = useDisclosure(group.id);
 	const { entries } = group;
-	const { label, running, failed } = summarizeTools(entries, isActive);
+	const tools = entries.filter((entry) => entry.type === "tool");
+	const thoughts = entries.filter((entry) => entry.type === "reasoning");
+	const { label, running, failed } = tools.length
+		? summarizeTools(tools, isActive)
+		: { label: "", running: 0, failed: 0 };
+	const latest = entries.at(-1)!;
+	const live = thinking && !running && latest.type === "reasoning";
+	const ms = thoughts.reduce((n, t) => n + (t.reasoningDuration ?? 0), 0);
+	const time = !live && ms ? formatReasoningDuration(ms) : "";
+	const title = live
+		? thoughtTitle(latest.content)
+		: tools.length
+			? undefined
+			: thoughts
+					.map((entry) => thoughtTitle(entry.content))
+					.filter(Boolean)
+					.at(-1);
+	const text =
+		title ||
+		(live ? "Thinking" : label || (time ? `Thought for ${time}` : "Thought"));
+	const Icon = live || !tools.length ? Brain : Wrench;
 	return (
-		<div className="mb-4" data-tool-group>
+		<div className="@container mb-4" data-tool-group>
 			<button
 				type="button"
 				data-entry-id={group.id}
 				onClick={() => setExpanded(!expanded)}
 				aria-expanded={expanded}
-				className="flex max-w-full cursor-pointer items-center gap-1.5 py-[3px] chat-detail text-left text-fg-dim transition-colors hover:text-fg-muted"
+				className="flex max-w-full cursor-pointer items-center gap-2 py-[3px] chat-detail text-left text-fg-dim transition-colors hover:text-fg-muted"
 			>
-				{running > 0 && (
+				{running > 0 ? (
 					<LoaderCircle
 						size={12}
 						className="shrink-0 animate-spin"
 						aria-label="Tool running"
 					/>
+				) : (
+					<Icon size={12} className="shrink-0" aria-hidden="true" />
 				)}
-				<span className="truncate">{label}</span>
+				<span
+					className={live ? "truncate text-shimmer" : "truncate"}
+					title={text}
+				>
+					{text}
+				</span>
+				{time && (title || label) && (
+					<span className="shrink-0 tabular-nums">
+						· {label && <span className="@max-sm:sr-only">thought for </span>}
+						{time}
+					</span>
+				)}
 				{failed > 0 && (
 					<span className="shrink-0 text-danger">
-						{entries.length === 1 ? "Failed" : `${failed} failed`}
+						{tools.length === 1 ? "Failed" : `${failed} failed`}
 					</span>
 				)}
 				<SummaryChevron expanded={expanded} />
 			</button>
 			{expanded && (
 				<div className="mt-1 divide-y divide-border-subtle rounded-xl border border-border-subtle px-3 py-1">
-					{entries.map((entry) => (
-						<ToolRow
-							key={entry.id}
-							entry={entry}
-							running={isActive && entry.toolResult === undefined}
-							onOpenFile={onOpenFile}
-						/>
-					))}
+					{entries.map((entry) =>
+						entry.type === "tool" ? (
+							<ToolRow
+								key={entry.id}
+								entry={entry}
+								running={isActive && entry.toolResult === undefined}
+								onOpenFile={onOpenFile}
+							/>
+						) : (
+							<div
+								key={entry.id}
+								data-entry-id={entry.id}
+								className="chat-thinking py-1.5 chat-detail leading-relaxed break-words text-fg-dim select-text"
+							>
+								<MarkdownContent
+									text={entry.content}
+									streaming={live && entry === latest}
+								/>
+							</div>
+						),
+					)}
 				</div>
 			)}
 		</div>

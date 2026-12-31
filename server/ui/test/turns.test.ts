@@ -14,10 +14,15 @@ test("keeps all consecutive answer messages visible after the work", () => {
 	const explanation = entry("explanation", "assistant");
 	const [turn] = buildTurns([user, reasoning, diagram, explanation]);
 	assert.equal(turn.user, user);
-	assert.deepEqual(turn.rows, [user, reasoning, diagram, explanation]);
+	assert.deepEqual(turn.rows, [
+		user,
+		{ type: "activity", id: "activity:thinking", entries: [reasoning] },
+		diagram,
+		explanation,
+	]);
 });
 
-test("folds only consecutive tool runs, retaining messages and the first tool's key", () => {
+test("folds the work between two messages, retaining the first entry's key", () => {
 	const progress = entry("progress", "assistant");
 	const first = entry("check", "tool");
 	const second = entry("edit", "tool");
@@ -30,9 +35,9 @@ test("folds only consecutive tool runs, retaining messages and the first tool's 
 	assert.equal(turn.rows[1].id, before.rows[1].id);
 	assert.deepEqual(turn.rows, [
 		progress,
-		{ type: "tools", id: "tools:check", entries: [first, second] },
+		{ type: "activity", id: "activity:check", entries: [first, second] },
 		answer,
-		{ type: "tools", id: "tools:verify", entries: [third] },
+		{ type: "activity", id: "activity:verify", entries: [third] },
 		summary,
 	]);
 });
@@ -50,37 +55,38 @@ test("steering interrupts a tool run but stays in the same turn as its review", 
 	assert.equal(turns[0].key, first.id);
 	assert.deepEqual(
 		turns[0].rows.map((row) => row.type),
-		["user", "tools", "user", "tools", "assistant"],
+		["user", "activity", "user", "activity", "assistant"],
 	);
 	assert.equal(turns[0].rows[2], steer);
 	assert.equal(turns[1].user, second);
 });
 
-test("joins adjacent heading-only Codex parts, keeping prose and tool boundaries", () => {
-	const first = {
-		...entry("a", "reasoning"),
-		content: "**Planning**\n\n*Checking*",
-		reasoningDuration: 5000,
-	};
-	const next = {
-		...entry("b", "reasoning"),
-		content: "**Testing**",
-		reasoningDuration: 3000,
-	};
-	const prose = {
-		...entry("c", "reasoning"),
-		content: "**Adjusting**\n\nKeep this paragraph.",
-	};
-	const last = { ...entry("d", "reasoning"), content: "**Finalizing**" };
-	const tool = entry("run", "tool");
-	const [turn] = buildTurns([first, next, prose, last, tool, next]);
-	assert.equal(turn.rows.length, 5);
-	assert.deepEqual(turn.rows[0], {
-		...first,
-		content: first.content + "\n\n" + next.content,
-		reasoningDuration: 8000,
+test("thoughts and tools share one row that blank parts do not split", () => {
+	const blank = (id: string, type: ChatEntry["type"]) => ({
+		...entry(id, type),
+		content: " \n",
 	});
-	assert.equal(turn.rows[1], prose);
-	assert.equal(turn.rows[2], last);
-	assert.equal(turn.rows[4], next);
+	const plan = entry("plan", "reasoning");
+	const run = entry("run", "tool");
+	const check = entry("check", "reasoning");
+	const edit = entry("edit", "tool");
+	const image = { ...blank("image", "assistant"), images: ["data:,"] };
+	const [turn] = buildTurns([
+		blank("empty", "reasoning"),
+		plan,
+		blank("text", "assistant"),
+		run,
+		blank("pause", "reasoning"),
+		check,
+		edit,
+		image,
+	]);
+	assert.deepEqual(turn.rows, [
+		{
+			type: "activity",
+			id: "activity:plan",
+			entries: [plan, run, check, edit],
+		},
+		image,
+	]);
 });

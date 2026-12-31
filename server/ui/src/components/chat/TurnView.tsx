@@ -5,7 +5,7 @@ import {
 } from "./disclosures";
 import { memo } from "react";
 import type { Phase } from "../../types/protocol";
-import { EntryView, ToolGroupView } from "./entries";
+import { EntryView, ActivityView } from "./entries";
 import type { Turn } from "./turns";
 import { TurnReviewCard } from "./TurnReviews";
 
@@ -28,28 +28,26 @@ export const TurnView = memo(function TurnView({
 	return (
 		<Disclosures value={disclosures}>
 			{turn.rows.map((row, index) => {
-				if (row.type === "tools")
+				if (row.type === "activity")
 					return (
-						<ToolGroupView
+						<ActivityView
 							key={row.id}
 							group={row}
 							isActive={isActive}
+							thinking={
+								isActive &&
+								phase === "thinking" &&
+								index === turn.rows.length - 1
+							}
 							onOpenFile={onOpenFile}
 						/>
 					);
 				const streaming =
 					isActive &&
 					index === turn.rows.length - 1 &&
-					((row.type === "assistant" && phase === "streaming") ||
-						(row.type === "reasoning" && phase === "thinking"));
-				return (
-					<EntryView
-						key={row.id}
-						entry={row}
-						isStreaming={streaming}
-						live={isActive}
-					/>
-				);
+					row.type === "assistant" &&
+					phase === "streaming";
+				return <EntryView key={row.id} entry={row} isStreaming={streaming} />;
 			})}
 			<TurnReviewCard inputId={turn.user?.inputId} />
 		</Disclosures>
@@ -71,8 +69,8 @@ function areTurnPropsEqual(prev: TurnViewProps, next: TurnViewProps) {
 		const other = b.rows[i];
 		if (row === other) return true;
 		return (
-			row.type === "tools" &&
-			other.type === "tools" &&
+			row.type === "activity" &&
+			other.type === "activity" &&
 			row.entries.length === other.entries.length &&
 			row.entries.every((entry, j) => entry === other.entries[j])
 		);

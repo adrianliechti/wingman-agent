@@ -1,8 +1,7 @@
 import type { ChatEntry } from "../../types/session";
-import { splitThought } from "./thought.ts";
 
-export interface ToolGroup {
-	type: "tools";
+export interface ActivityGroup {
+	type: "activity";
 	id: string;
 	entries: ChatEntry[];
 }
@@ -10,23 +9,16 @@ export interface ToolGroup {
 export interface Turn {
 	key: string;
 	user: ChatEntry | null;
-	rows: (ChatEntry | ToolGroup)[];
+	rows: (ChatEntry | ActivityGroup)[];
 }
 
-// Codex can emit one reasoning part per status heading, or several in one
-// part. Join only adjacent heading-only parts. A real explanation gets its
-// own disclosure and no timing is lost.
-function onlyHeadings(entry: ChatEntry) {
-	const { title, body } = splitThought(entry.content);
-	return title && !body;
-}
-
-// Keep each message in the same keyed row as the turn grows. In particular,
-// a tool starting after a streamed paragraph must not remount that paragraph.
+// Collect all thoughts and tools between two messages in a single row. Blank
+// parts must not split it, as models can send empty thoughts and text between
+// tool calls. Keep each message in the same keyed row as the turn grows. In
+// particular, a tool starting after a streamed paragraph must not remount it.
 export function buildTurns(entries: ChatEntry[]): Turn[] {
 	const turns: Turn[] = [];
-	for (let i = 0; i < entries.length; i++) {
-		const entry = entries[i];
+	for (const entry of entries) {
 		const startsTurn = entry.type === "user" && !entry.steering;
 		let turn = turns.at(-1);
 		if (!turn || startsTurn) {
@@ -38,38 +30,21 @@ export function buildTurns(entries: ChatEntry[]): Turn[] {
 			turns.push(turn);
 		}
 		if (
-			entry.type === "reasoning" &&
-			entries[i + 1]?.type === "reasoning" &&
-			onlyHeadings(entry)
-		) {
-			let content = entry.content;
-			let duration = entry.reasoningDuration;
-			while (
-				entries[i + 1]?.type === "reasoning" &&
-				onlyHeadings(entries[i + 1])
-			) {
-				const next = entries[++i];
-				content += "\n\n" + next.content;
-				if (next.reasoningDuration !== undefined)
-					duration = (duration ?? 0) + next.reasoningDuration;
-			}
-			turn.rows.push(
-				content === entry.content
-					? entry
-					: { ...entry, content, reasoningDuration: duration },
-			);
+			(entry.type === "reasoning" || entry.type === "assistant") &&
+			!entry.content.trim() &&
+			!entry.images?.length
+		)
 			continue;
-		}
-		if (entry.type !== "tool") {
+		if (entry.type !== "tool" && entry.type !== "reasoning") {
 			turn.rows.push(entry);
 			continue;
 		}
 		const last = turn.rows.at(-1);
-		if (last?.type === "tools") last.entries.push(entry);
+		if (last?.type === "activity") last.entries.push(entry);
 		else
 			turn.rows.push({
-				type: "tools",
-				id: `tools:${entry.id}`,
+				type: "activity",
+				id: `activity:${entry.id}`,
 				entries: [entry],
 			});
 	}

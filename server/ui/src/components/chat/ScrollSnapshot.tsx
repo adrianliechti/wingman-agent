@@ -16,8 +16,8 @@ interface Anchor {
 
 type Snapshot = "end" | Anchor[] | null;
 
-// Finishing a turn can fold many screens of work or add a summary above
-// an open tool. Preserve the first visible entry that survives the update.
+// Finishing a turn removes the working indicator and can add a summary, which
+// moves the end of the chat. Preserve the first visible entry that survives the update.
 export class ScrollSnapshot extends Component<Props> {
 	getSnapshotBeforeUpdate(previous: Props): Snapshot {
 		const { phase, settings, scroll } = this.props;

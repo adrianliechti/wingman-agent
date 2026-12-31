@@ -916,7 +916,9 @@ test("chat scroll: one working word stays at the end through thinking, tools and
 		turnId: "busy",
 		part: { kind: "reasoning", id: "plan", content: "Considering options." },
 	});
-	await expect(history).toContainText("Considering options.");
+	const thinking = history.getByRole("button", { name: "Thinking" });
+	await expect(thinking).toHaveAttribute("aria-expanded", "false");
+	await expect(history).not.toContainText("Considering options.");
 	await expectWorking();
 	fixture.send(channel, {
 		type: "chat/responsePart",
@@ -941,53 +943,86 @@ test("chat scroll: one working word stays at the end through thinking, tools and
 	await expectChatEnd(history);
 });
 
-test("chat scroll: a title-only thought occupies one row and a longer thought expands as Markdown", async ({
+test("chat scroll: thoughts and tools between two messages share one row that never changes height", async ({
 	page,
 }) => {
 	const { history, fixture, channel, start, reply, finish } =
 		await scrollingChat(page, 95, false);
-	start("Build a shell", "build");
-	const thinking = (id: string, content: string) =>
+	const part = (part: object) =>
 		fixture.send(channel, {
 			type: "chat/responsePart",
 			turnId: "build",
-			part: { kind: "reasoning", id, content },
+			part,
 		});
-	thinking("one", "**Building rust-");
-	const first = history.locator('[data-entry-id="one"]');
-	await expect(first).toHaveText("Building rust-");
-	fixture.send(channel, {
-		type: "chat/reasoning",
-		turnId: "build",
-		partId: "one",
-		content: "shell head**",
-		duration: 7000,
-	});
-	thinking(
-		"two",
-		"**Testing the shell**\n\nRun `cargo test` in **debug** mode.",
-	);
-	await expect(first).toContainText("Building rust-shell head");
-	await expect(first).toContainText("7s");
-	await expect(first).not.toContainText(/\*\*|Thought for/);
-	await expect(first.getByRole("button")).toHaveCount(0);
-	const second = history.locator('[data-entry-id="two"]');
-	const details = second.getByRole("button", { name: "Testing the shell" });
-	await expect(details).toHaveAttribute("aria-expanded", "true");
-	await expect(second.locator("code")).toHaveText("cargo test");
-	await expect(second.locator("strong")).toHaveText("debug");
+	const think = (partId: string, change: object) =>
+		fixture.send(channel, {
+			type: "chat/reasoning",
+			turnId: "build",
+			partId,
+			content: "",
+			...change,
+		});
+	start("Build a shell", "build");
+	part({ kind: "reasoning", id: "r0", content: "**Building rust-" });
+	const group = history.locator("[data-tool-group]");
+	const summary = group.getByRole("button").first();
+	await expect(summary).toHaveText("Thinking");
+	think("r0", { content: "shell head**\n\nStart with the parser." });
+	await expect(summary).toHaveText("Building rust-shell head");
+	await expect(summary).toHaveAttribute("aria-expanded", "false");
+	const place = () =>
+		group.evaluate((el) => {
+			const { top, height } = el.getBoundingClientRect();
+			return { top: Math.round(top), height: Math.round(height) };
+		});
+	await expectChatEnd(history);
+	const before = await place();
+	for (let i = 1; i <= 3; i++) {
+		think(`r${i - 1}`, { duration: 2000 });
+		// Blank text between two calls does not start another row.
+		part({ kind: "markdown", id: `blank-${i}`, content: "\n" });
+		part({
+			kind: "toolCall",
+			toolCall: fixture.tool(commandEntry(`run-${i}`, 3)),
+		});
+		await expect(summary).toContainText(
+			i === 1 ? "Ran a command" : `Ran ${i} commands`,
+		);
+		await expect(summary).toContainText(`thought for ${2 * i}s`);
+		expect(await place()).toEqual(before);
+		part({
+			kind: "reasoning",
+			id: `r${i}`,
+			content:
+				`**Step ${i}${" with a long heading".repeat(12)}**\n\n` +
+				"Run `cargo test` in **debug** mode. ".repeat(20),
+		});
+		await expect(summary).toContainText(`Step ${i}`);
+		await expect(summary).not.toContainText("cargo test");
+		expect(await place()).toEqual(before);
+	}
+	await expect(group).toHaveCount(1);
 	await expectChatEnd(history);
 	reply("The build passed.");
 	await expect(history).toContainText("The build passed.");
+	await expect(summary).toContainText("Ran 3 commands");
 	finish();
-	await expect(details).toHaveAttribute("aria-expanded", "false");
-	await expect(first).toContainText("Building rust-shell head");
+	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
 	await expectChatEnd(history);
-	await details.click();
-	await expect(second.locator("code")).toHaveText("cargo test");
+	await summary.click();
+	await expect(group.locator(".chat-thinking")).toHaveCount(4);
+	await expect(group.locator('[data-entry-id="r0"]')).toContainText(
+		"Start with the parser.",
+	);
+	await expect(group.locator('[data-entry-id="r1"] code').first()).toHaveText(
+		"cargo test",
+	);
+	await expect(group.getByRole("button", { name: /^Run command/ })).toHaveCount(
+		3,
+	);
 });
 
-test("chat scroll: consecutive Codex headings share an expandable status and keep the latest title", async ({
+test("chat scroll: consecutive Codex headings share a status that keeps the latest title and stays open", async ({
 	page,
 }) => {
 	const { history, fixture, channel, jump, finish } = await scrollingChat(
@@ -1002,35 +1037,34 @@ test("chat scroll: consecutive Codex headings share an expandable status and kee
 		});
 	thinking(
 		"first",
-		"**Updating the view**\n\n*Designing scroll sync*\n**Preserving viewport anchors**",
+		"**Updating the view**\n\n*Designing scroll sync*\n\n**Preserving viewport anchors**",
 		14000,
 	);
-	const first = history.locator('[data-entry-id="first"]');
-	const summary = first.getByRole("button");
-	await expect(summary).toContainText("Preserving viewport anchors");
+	const group = history.locator("[data-tool-group]");
+	const summary = group.getByRole("button");
+	await expect(summary).toHaveText("Preserving viewport anchors");
 	await expect(summary).toHaveAttribute("aria-expanded", "false");
-	await expect(first).not.toContainText("Updating the view");
 	thinking("next", "**Checking offsets**", 9000);
-	await expect(summary).toContainText("Checking offsets");
-	await expect(summary).toContainText("23s");
-	await expect(history.locator('[data-entry-id="next"]')).not.toBeAttached();
+	await expect(summary).toHaveText("Checking offsets");
+	await expect(group).toHaveCount(1);
 	await expectChatEnd(history);
 	await summary.click();
 	await expect(summary).toHaveAttribute("aria-expanded", "true");
-	await expect(first.locator(".chat-thinking > div")).toHaveText([
+	await expect(group.locator(".chat-thinking p")).toHaveText([
 		"Updating the view",
 		"Designing scroll sync",
 		"Preserving viewport anchors",
+		"Checking offsets",
 	]);
-	await expect(first).not.toContainText(/\*|Thought for/);
 	await expect(jump).toBeVisible();
 	await jump.click();
 	finish();
 	await expect(history.locator("[data-chat-working]")).not.toBeAttached();
 	await expect(summary).toHaveAttribute("aria-expanded", "true");
+	await expect(summary).toContainText("23s");
 	await expectChatEnd(history);
 	await summary.click();
-	await expect(first).not.toContainText("Designing scroll sync");
+	await expect(group).not.toContainText("Designing scroll sync");
 	await expect(summary).toContainText("Checking offsets");
 });
 
@@ -1336,6 +1370,43 @@ test.describe("phone", () => {
 		hasTouch: true,
 		isMobile: true,
 	});
+	test("the activity label stays visible beside a duration and failures at large text sizes", async ({
+		page,
+	}) => {
+		await page.addInitScript(() =>
+			localStorage.setItem(
+				"wingman.chat",
+				JSON.stringify({ chatFontSize: 20 }),
+			),
+		);
+		const { history, fixture, channel } = await scrollingChat(page, 1);
+		const part = (part: object) =>
+			fixture.send(channel, {
+				type: "chat/responsePart",
+				turnId: "current",
+				part,
+			});
+		part({
+			kind: "reasoning",
+			id: "plan",
+			content: "Checking the tests.",
+			duration: 754000,
+		});
+		for (const id of ["build", "retry"])
+			part({
+				kind: "toolCall",
+				toolCall: {
+					...fixture.tool(commandEntry(id, 1)),
+					success: id === "retry",
+				},
+			});
+		const summary = history.locator("[data-tool-group] > button");
+		await expect(summary).toHaveAccessibleName(
+			/Ran 2 commands.*thought for 12m 34s.*1 failed/,
+		);
+		await expect(summary.getByTitle("Ran 2 commands")).toBeVisible();
+	});
+
 	test("chat scroll: workspace navigation preserves a reader and catches up when following", async ({
 		page,
 	}) => {
