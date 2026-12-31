@@ -7,7 +7,7 @@ export type ComposerContent = {
 	files: string[];
 	images: PendingImage[];
 	attachments?: MessageAttachment[];
-	/** A new checkout is allocated only on first send. */
+	/** A new checkout is allocated on first send or voice conversation. */
 	worktree?: NewWorktree;
 	editingQueueId: string | null;
 	previousDraft?: {
@@ -21,6 +21,7 @@ export type ComposerContent = {
 export const hasComposerContent = (content: ComposerContent) =>
 	!!(
 		content.text ||
+		content.worktree ||
 		content.files.length ||
 		content.images.length ||
 		content.attachments?.length ||
@@ -80,6 +81,11 @@ export class ComposerDraft {
 		this.revision++;
 		this.publish({ ...patch, error: null });
 	};
+	// Voice and commands from Search can start a worktree without submitting
+	// this draft. Consuming that choice is a receipt, not an edit to the text.
+	worktreeStarted(target: NewWorktree) {
+		if (this.value.worktree === target) this.publish({ worktree: undefined });
+	}
 	beginQueueEdit(content: ComposerContent) {
 		const { text, files, images, attachments, previousDraft } = this.value;
 		this.update({

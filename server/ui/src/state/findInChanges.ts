@@ -26,13 +26,13 @@ export function searchReview(
 	query: string,
 	hideWhitespace: boolean,
 ) {
+	if (!query) return { matches: [], truncated: false };
 	const rows = reviewLines(patch);
-	const edits = (hideWhitespace ? hideWhitespaceChanges(rows) : rows).filter(
-		(row) => row.kind === "add" || row.kind === "remove",
-	);
-	const content = edits
-		.map((row) => (row.kind === "gap" ? "" : row.text))
-		.join("\n");
+	const edits = [];
+	for (const row of hideWhitespace ? hideWhitespaceChanges(rows) : rows) {
+		if (row.kind === "add" || row.kind === "remove") edits.push(row);
+	}
+	const content = edits.map((row) => row.text).join("\n");
 	const { hits, truncated } = findInFile(content, {
 		query,
 		regex: false,

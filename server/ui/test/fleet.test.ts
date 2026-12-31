@@ -757,7 +757,7 @@ test("private session folders share one sidebar group but open their own directo
 	]);
 });
 
-test("pins keep the most urgent section and never duplicate a session", () => {
+test("working and waiting sessions appear once above the rest", () => {
 	const sessions = fleetSessions([
 		summary("busy", IN_PROGRESS),
 		summary("asked", INPUT_NEEDED),
@@ -765,17 +765,15 @@ test("pins keep the most urgent section and never duplicate a session", () => {
 		summary("old", IDLE | ARCHIVED),
 		summary("other", IDLE),
 	]);
-	const pinned = new Set(sessions.slice(0, 4).map((s) => s.session));
 	const groups = (archived: boolean) =>
-		groupFleet(sessions, { pinned, archived, groupBy: "none" }).map((group) => [
+		groupFleet(sessions, { archived, groupBy: "none" }).map((group) => [
 			group.id,
 			group.sessions.map((s) => s.title),
 		]);
 	assert.deepEqual(groups(false), [
 		["needs-input", ["asked"]],
 		["working", ["busy"]],
-		["pinned", ["saved"]],
-		["sessions", ["other"]],
+		["sessions", ["saved", "other"]],
 	]);
 	assert.deepEqual(groups(true), [["sessions", ["old"]]]);
 });

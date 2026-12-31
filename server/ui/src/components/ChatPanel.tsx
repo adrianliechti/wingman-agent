@@ -4,14 +4,11 @@ import type {
 	MessageAttachment,
 	MessageAttachmentKind,
 } from "@microsoft/agent-host-protocol";
-import { TaskProgress } from "./desktop/SessionActivity";
 import { formatElapsed } from "../utils/tasks";
 import { DesktopMessages } from "./desktop/MessageActions";
 import { ContextMenu } from "./desktop/ContextMenu";
 import { WorktreePicker } from "./desktop/WorktreePicker";
-import { useLocalBranches } from "../hooks/useLocalBranches";
 import { validWorktreeName } from "../state/worktreeReview";
-import { SessionStart } from "./desktop/SessionStart";
 import { DesktopSessionContext } from "./desktop/session";
 import { UsageIndicator } from "./UsageIndicator";
 import { VirtualTurns } from "./chat/VirtualTurns";
@@ -49,7 +46,7 @@ import { useChatSettings, chatStyle } from "../hooks/useChatSettings";
 import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { useCanCompact, useChatCommands } from "../hooks/useChatCommands";
 import { useVoiceAvailable, useVoiceInput } from "../hooks/useVoiceInput";
-import { useConversation } from "../hooks/useConversation";
+import { useConversation, type VoiceStart } from "../hooks/useConversation";
 import { useAddFiles } from "../hooks/useAddFiles";
 import {
 	attachable,
@@ -93,7 +90,7 @@ import { useMissingLogin } from "../hooks/useMissingLogin";
 import { IncompleteTurnNotice } from "./chat/IncompleteTurnNotice";
 
 export interface ChatPanelProps {
-	onConversationSession?: () => Promise<string>;
+	onConversationSession: (voice: VoiceStart) => Promise<string | undefined>;
 	draft: ComposerDraft;
 	draftId: string;
 	sessionId?: string;
@@ -258,11 +255,6 @@ export function ChatPanel({
 		images.length > 0 ||
 		files.length > 0 ||
 		!!linePrompt(attachments);
-	const blocked =
-		!available ||
-		submitting ||
-		prompts.length > 0 ||
-		(!!worktree && !validWorktreeName(worktree.name));
 	const [caret, setCaret] = useState(input.length);
 	const [dismissedToken, setDismissedToken] = useState<string | null>(null);
 	const [picker, setPicker] = useState<"context" | "files" | null>(null);
@@ -288,7 +280,6 @@ export function ChatPanel({
 	const [filePickerButton, setFilePickerButton] =
 		useState<HTMLButtonElement | null>(null);
 	const chatSettings = useChatSettings();
-	const navigateRef = useRef<(index: number) => void>(null);
 	const turns = useMemo(() => buildTurns(entries), [entries]);
 
 	const historyIdxRef = useRef<number | null>(null);
@@ -402,14 +393,8 @@ export function ChatPanel({
 	);
 	const conversation = useConversation({
 		backend: voiceBackend,
-		owner: draftId ?? sessionId ?? "",
-		getSession:
-			onConversationSession ??
-			(async () => {
-				if (!sessionId || isDraft(sessionId))
-					throw new Error("Open a chat before starting a voice conversation.");
-				return sessionId;
-			}),
+		owner: draft,
+		getSession: onConversationSession,
 		onError: (error) =>
 			toast({
 				title: "Voice conversation ended",
@@ -420,10 +405,16 @@ export function ChatPanel({
 			toast({ title: "Voice conversation", description: message }),
 	});
 	const conversationActive = conversation.phase !== "idle";
-	// With nothing to send, the send button starts a voice conversation instead.
+	const worktreeBlocked =
+		!!worktree &&
+		(!validWorktreeName(worktree.name) ||
+			conversationActive ||
+			switchingFolder);
+	const blocked =
+		!available || submitting || prompts.length > 0 || worktreeBlocked;
+	// Only the draft contents determine whether to send or start voice.
 	const startsVoice =
 		conversationAvailable &&
-		!worktree &&
 		!conversationActive &&
 		!hasDraft &&
 		!editingQueueId;
@@ -552,7 +543,7 @@ export function ChatPanel({
 		intent?: TurnInputIntent,
 		overrideText?: string,
 	): Promise<boolean> => {
-		if (!available || prompts.length) return false;
+		if (blocked) return false;
 		const current = draft.getSnapshot();
 		const text =
 			(overrideText ?? current.text).trim() || linePrompt(current.attachments);
@@ -893,25 +884,12 @@ export function ChatPanel({
 					: undefined
 			}
 			onBrowseFiles={onBrowseFiles}
-			onTerminal={desktop?.onInstructions ? desktop.onTerminal : undefined}
+			onTerminal={desktop?.projectFolder ? desktop.onTerminal : undefined}
 			switching={switchingFolder}
 		/>
 	);
 	const starting =
 		transcriptView === "empty" && !showQueue && !prompts.length && !incomplete;
-	const [worktreeMenu, setWorktreeMenu] = useState(false);
-	const { names: localBranches } = useLocalBranches(
-		!!(desktop?.git?.head && starting),
-	);
-	const enableWorktree = () => {
-		const base =
-			["main", "master"].find((name) => localBranches.includes(name)) ??
-			desktop?.git?.branch ??
-			"";
-		draft.update({
-			worktree: { base, name: "task-" + crypto.randomUUID().slice(0, 8) },
-		});
-	};
 	const historyView = (
 		<div
 			data-chat-history
@@ -924,7 +902,7 @@ export function ChatPanel({
 				if (event.target !== event.currentTarget || event.shiftKey) return;
 				if (event.key === "Home") {
 					event.preventDefault();
-					scroll.navigate(() => scroll.writeTop(0));
+					scroll.jumpToStart();
 				} else if (event.key === "End") {
 					event.preventDefault();
 					scroll.jumpToLatest();
@@ -949,14 +927,13 @@ export function ChatPanel({
 					ref={scroll.content}
 				>
 					<VirtualTurns
-						navigateRef={desktop ? navigateRef : undefined}
+						replyActions={!!desktop}
 						settings={chatSettings}
 						turns={turns}
 						phase={phase}
 						scroll={scroll}
 						onOpenFile={onOpenFile}
 					/>
-					{desktop && <TaskProgress session={desktop} />}
 					{isActive && (
 						<PhaseIndicator
 							key={turns.at(-1)?.key}
@@ -995,7 +972,6 @@ export function ChatPanel({
 			<div className={starting ? "hidden" : "relative min-h-0 flex-1"}>
 				{desktop && sessionId && !isDraft(sessionId) ? (
 					<DesktopMessages
-						chat={sessionId}
 						onFork={desktop.onFork}
 						onReuse={(text) => {
 							const before = draft.getSnapshot().text;
@@ -1003,8 +979,6 @@ export function ChatPanel({
 							historyIdxRef.current = null;
 							setTextAndCaret(next, next.length);
 						}}
-						turns={turns}
-						onJump={(index) => navigateRef.current?.(index)}
 					>
 						{historyView}
 					</DesktopMessages>
@@ -1272,9 +1246,7 @@ export function ChatPanel({
 													disabled={agentLoading || submitting}
 													onClose={() => setPicker(null)}
 													onUpload={() => uploadRef.current?.click()}
-													onFolder={
-														desktop.onInstructions ? addFile : undefined
-													}
+													onFolder={desktop.projectFolder ? addFile : undefined}
 													onFind={() => setPicker("files")}
 													onCommands={() => {
 														if (!skills.length) {
@@ -1486,7 +1458,11 @@ export function ChatPanel({
 												voice.cancel();
 												void conversation.start();
 											}}
-											disabled={startsVoice ? !available : blocked || !hasDraft}
+											disabled={
+												startsVoice
+													? !available || worktreeBlocked
+													: blocked || !hasDraft
+											}
 											title={
 												startsVoice
 													? "Start voice conversation"
@@ -1514,7 +1490,6 @@ export function ChatPanel({
 								data-composer-settings
 								className="mt-1 flex min-w-0 items-center"
 							>
-								{desktop && folderPicker}
 								<AgentPicker
 									desktop={!!desktop}
 									loading={agentLoading}
@@ -1539,25 +1514,18 @@ export function ChatPanel({
 									onSelectMode={selectMode}
 									onUnattendedChange={changeUnattended}
 								/>
-								{!desktop && folderPicker}
+								{folderPicker}
 								{desktop && (desktop.git?.head || worktree) && (
 									<WorktreePicker
 										session={desktop}
 										target={worktree}
 										starting={starting}
-										disabled={submitting || switchingFolder}
+										disabled={
+											submitting ||
+											switchingFolder ||
+											(starting && conversationActive)
+										}
 										onChange={(worktree) => draft.update({ worktree })}
-										enable={enableWorktree}
-										onRequestBranch={(branch) => {
-											const request =
-												"Switch this workspace to the Git branch " +
-												JSON.stringify(branch) +
-												". Preserve any uncommitted changes.";
-											setDraft([input, request].filter(Boolean).join("\n"));
-											requestAnimationFrame(() => textareaRef.current?.focus());
-										}}
-										open={worktreeMenu}
-										setOpen={setWorktreeMenu}
 									/>
 								)}
 								<ModelPicker
@@ -1568,20 +1536,6 @@ export function ChatPanel({
 								/>
 								{desktop && <UsageIndicator meter {...desktop.usage} />}
 							</div>
-							{starting && desktop && (
-								<SessionStart
-									session={desktop}
-									worktree={worktree}
-									onEnable={() => {
-										if (worktree) setWorktreeMenu(true);
-										else {
-											enableWorktree();
-											textareaRef.current?.focus();
-										}
-									}}
-									disabled={submitting}
-								/>
-							)}
 						</div>
 					}
 				</div>

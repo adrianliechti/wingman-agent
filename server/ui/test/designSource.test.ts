@@ -294,9 +294,13 @@ test("handouts contain individual sandboxed slides and omit duplicate note tags"
 		"</head>",
 		'<meta NAME="Speaker-Notes" content="second private cue"></head>',
 	);
-	const file = slideDeck(
-		[slide, page].map((html) => ({ html, width: 960, height: 540 })),
-	);
+	const pages = [slide, page].map((html) => ({
+		html,
+		width: 960,
+		height: 540,
+	}));
+	assert.doesNotMatch(printable(pages), /private cue|speaker-notes/i);
+	const file = slideDeck(pages);
 	assert.doesNotMatch(file, /private cue|speaker-notes/i);
 	assert.equal(file.match(/<iframe sandbox="allow-scripts"/g)?.length, 2);
 	assert.match(file, /@page p1 \{ size: 960px 540px/);

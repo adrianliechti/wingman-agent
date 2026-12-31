@@ -1,7 +1,6 @@
 import {
 	Bell,
 	BellOff,
-	Clock3,
 	ChevronDown,
 	ChevronRight,
 	CircleAlert,
@@ -11,8 +10,6 @@ import {
 	Loader2,
 	MessageSquare,
 	MoreHorizontal,
-	Palette,
-	Plug,
 	Plus,
 	Search,
 	Settings,
@@ -37,7 +34,6 @@ import {
 	useHere,
 	useNotificationSetting,
 	useNow,
-	useSessionPins,
 	useFleetSettings,
 	type SessionListSettings,
 } from "../hooks/useFleet.ts";
@@ -63,7 +59,6 @@ import type { SessionTarget } from "../mainLayout";
 import { formatAgentName } from "../utils/agents";
 import { IS_MAC } from "../utils/platform";
 import { AgentIcon } from "./AgentIcon";
-import { ComposerFolderPicker } from "./ComposerFolderPicker";
 import { SessionSectionMenu } from "./SessionSectionMenu";
 import { useToast } from "./ui/Feedback";
 import { SessionActions, type RenameTarget } from "./SessionActions";
@@ -85,12 +80,6 @@ interface Props {
 	onSearch: () => void;
 	onNewSession?: () => void;
 	newSession?: boolean;
-	onOpenFolder?: (folder?: string | null) => void;
-	onDesign?: () => void;
-	designOpen?: boolean;
-	onTasks?: () => void;
-	onIntegrations?: () => void;
-	switching?: boolean;
 }
 
 /** How many sessions a group shows before it asks, and how many more each time. */
@@ -217,7 +206,7 @@ function SessionShortcut({
 	current,
 	children,
 }: {
-	label?: string;
+	label: string;
 	onSelect?: () => void;
 	dialog?: boolean;
 	current?: boolean;
@@ -258,20 +247,12 @@ export function SessionsPanel({
 	onSearch,
 	onNewSession,
 	newSession,
-	onOpenFolder,
-	onDesign,
-	designOpen,
-	onTasks,
-	onIntegrations,
-	switching = false,
 }: Props) {
 	const client = workspaceClient();
-	const { value: pinned } = useSessionPins();
 	const { backend, composerDrafts: drafts } = useWorkspace();
 	const agents = useAgents();
 	const { sessions, loaded: listed, error } = useFleet();
-	const workspace = useWorkspaceInfo();
-	const ownName = workspace?.name;
+	const ownName = useWorkspaceInfo()?.name;
 	const settings = useFleetSettings();
 	const loaded = listed && !settings.isPending;
 	const { groupBy, sections: sectionViews } = settings;
@@ -304,7 +285,6 @@ export function SessionsPanel({
 	const groups = useMemo(
 		() =>
 			groupFleet(sessions, {
-				pinned: onSessionRename ? pinned : undefined,
 				archived,
 				groupBy,
 				agentName,
@@ -313,18 +293,7 @@ export function SessionsPanel({
 				ownName,
 				now,
 			}),
-		[
-			sessions,
-			archived,
-			groupBy,
-			agentName,
-			here,
-			client,
-			ownName,
-			now,
-			pinned,
-			onSessionRename,
-		],
+		[sessions, archived, groupBy, agentName, here, client, ownName, now],
 	);
 	const expanded = (group: FleetGroup) =>
 		LIVE_GROUPS.has(group.id) ||
@@ -411,38 +380,20 @@ export function SessionsPanel({
 					<SessionsToolbar touch onSearch={onSearch} />
 				</div>
 			) : (
-				<div className="shrink-0 px-2 pt-2 pb-4">
+				<div
+					role="group"
+					aria-label="Session shortcuts"
+					className="shrink-0 px-2 pt-2 pb-4"
+				>
 					<SessionShortcut
 						label="New session"
 						onSelect={onNewSession}
-						current={newSession && !designOpen}
+						current={newSession}
 					>
 						<Plus size={17} /> New
 					</SessionShortcut>
 					<SessionShortcut label="Search sessions" onSelect={onSearch} dialog>
 						<Search size={17} /> Search
-					</SessionShortcut>
-					{onOpenFolder && workspace && (
-						<ComposerFolderPicker
-							sidebar
-							workspace={workspace}
-							onChangeFolder={onOpenFolder}
-							onBrowseFiles={() => onOpenFolder()}
-							switching={switching}
-						/>
-					)}
-					<SessionShortcut
-						label="Design mode"
-						onSelect={onDesign}
-						current={designOpen}
-					>
-						<Palette size={17} /> Design
-					</SessionShortcut>
-					<SessionShortcut onSelect={onTasks}>
-						<Clock3 size={17} /> Tasks
-					</SessionShortcut>
-					<SessionShortcut onSelect={onIntegrations} dialog>
-						<Plug size={17} /> Integrations
 					</SessionShortcut>
 				</div>
 			)}

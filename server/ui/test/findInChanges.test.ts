@@ -37,6 +37,13 @@ test("search matches file names and changed lines, including removals, not conte
 	assert.deepEqual(expanded.current, { line: 5, start: 9, end: 13 });
 });
 
+test("clearing the search removes file name and patch matches", () => {
+	assert.deepEqual(
+		searchReview("file", "file", "@@ -0,0 +1 @@\n+line", "", false).matches,
+		[],
+	);
+});
+
 test("a whitespace-only change is not counted when hidden", () => {
 	const patch = "@@ -1 +1 @@\n-old line\n+old  line";
 	assert.equal(

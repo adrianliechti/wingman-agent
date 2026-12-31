@@ -29,11 +29,15 @@ test("live terminal settings, Find and toggle keep the same shell", async ({
 	await expect(pane.locator("pre")).toContainText("forecast");
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await button("Terminal settings").click();
-	await page.getByRole("menuitem", { name: "Cursor style" }).click();
-	await page.getByRole("menuitemradio", { name: "Underline" }).click();
-	await page.getByRole("menuitemcheckbox", { name: "Blink cursor" }).click();
-	await page.getByRole("menuitem", { name: "Scrollback" }).click();
-	await page.getByRole("menuitemradio", { name: "5,000 lines" }).click();
+	const blink = page.getByRole("menuitemcheckbox", { name: "Blink cursor" });
+	const copy = page.getByRole("menuitemcheckbox", { name: "Copy on select" });
+	await expect(blink).toBeChecked();
+	await expect(copy).not.toBeChecked();
+	await blink.click();
+	await expect(blink).not.toBeChecked();
+	await copy.click();
+	await expect(copy).toBeChecked();
+	await expect(blink).not.toBeChecked();
 	await page.getByRole("menuitem", { name: "Find in terminal" }).click();
 	const find = page.getByRole("textbox", { name: "Find in terminal" });
 	await expect(find).toBeFocused();
@@ -48,11 +52,8 @@ test("live terminal settings, Find and toggle keep the same shell", async ({
 	await expect(pane.locator("pre")).toContainText("forecast");
 	await expect(page.locator('[data-center-tab^="terminal:"]')).toHaveCount(1);
 	await button("Terminal settings").click();
-	await page.getByRole("menuitem", { name: "Cursor style" }).click();
-	await expect(
-		page.getByRole("menuitemradio", { name: "Underline" }),
-	).toBeChecked();
-	await page.keyboard.press("Escape");
+	await expect(blink).not.toBeChecked();
+	await expect(copy).toBeChecked();
 	await page.keyboard.press("Escape");
 	await pane.click();
 	await page.keyboard.type("exit");
@@ -73,9 +74,6 @@ test("Scout scales input and saves the current viewport, including after switchi
 	await expect(frame).toHaveAttribute("alt", "Forecast");
 	await expect(page.getByRole("tab", { name: /^Forecast/ })).toBeVisible();
 	await button("Browser settings").click();
-	const mute = page.getByRole("menuitemcheckbox", { name: "Mute tab" });
-	await mute.click();
-	await expect(mute).toBeChecked();
 	await page.getByRole("menuitem", { name: "Viewport" }).click();
 	await page.getByRole("menuitemradio", { name: /Mobile/ }).click();
 	const pixels = () =>
@@ -102,7 +100,9 @@ test("Scout scales input and saves the current viewport, including after switchi
 	await page.getByRole("tab", { name: /^Details/ }).click();
 	await expect.poll(pixels).toEqual([375, 812]);
 	await button("Browser settings").click();
-	await expect(mute).toBeChecked();
+	await expect(
+		page.getByRole("menuitem", { name: "Viewport" }),
+	).toHaveAccessibleName("Viewport Mobile");
 	const pending = page.waitForEvent("download");
 	await page.getByRole("menuitem", { name: "Save screenshot" }).click();
 	const shot = await pending;

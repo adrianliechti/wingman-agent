@@ -224,7 +224,6 @@ export function DesignView({
 							ask(target, `${request} that shows `);
 						})
 					}
-					onSystem={() => void openSystem()}
 					onImport={() => picker.current?.click()}
 				/>
 			) : null}

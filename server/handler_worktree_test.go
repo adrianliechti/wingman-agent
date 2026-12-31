@@ -129,6 +129,18 @@ func TestCreateWorktreeFromLocalBranch(t *testing.T) {
 	if err != nil || head.Name() != plumbing.Main {
 		t.Fatalf("changed original branch: %v, %v", head, err)
 	}
+
+	// An identical retry after a branch switch must not deliver a draft to it.
+	linked, err := git.PlainOpen(created.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer linked.Close()
+	if err := linked.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName("release/v1"))); err != nil {
+		t.Fatal(err)
+	}
+	worktreeRequest(t, s, id, "/create", request, 409, nil)
+	checkWorktreeFile(t, created.Path, "one.txt", "keep this\n")
 }
 
 func TestWorktreeWindow(t *testing.T) {

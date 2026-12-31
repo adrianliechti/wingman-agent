@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	ArrowLeft,
 	Bot,
@@ -80,10 +80,13 @@ export function WorktreeReview({
 				: false,
 	});
 	const target = list.data?.items.find((item) => item.name === selection);
+	const reviewable =
+		target && !target.current && !(target.agent && target.inUse);
 	const preview = useQuery({
 		queryKey: ["worktree-preview", selection, target?.agent],
-		queryFn: ({ signal }) => previewWorktree(target!, signal),
-		enabled: !!target && !target.current && !(target.agent && target.inUse),
+		queryFn: reviewable
+			? ({ signal }) => previewWorktree(target, signal)
+			: skipToken,
 		gcTime: 0,
 		retry: false,
 		refetchOnWindowFocus: false,
@@ -92,7 +95,7 @@ export function WorktreeReview({
 	const error =
 		failure ||
 		(list.error && errorText(list.error)) ||
-		(target && preview.error && errorText(preview.error));
+		(reviewable && preview.error && errorText(preview.error));
 	const loading = list.isFetching || preview.isFetching;
 	const select = (name: string) => {
 		setFailure("");
@@ -111,7 +114,7 @@ export function WorktreeReview({
 		setNotice("");
 		setConfirm(null);
 		void list.refetch();
-		if (target) void preview.refetch();
+		if (reviewable) void preview.refetch();
 	};
 	const perform = async (action: () => Promise<void>) => {
 		setBusy(true);
@@ -211,7 +214,7 @@ export function WorktreeReview({
 					<span className="truncate" title={branch}>
 						{branch}
 					</span>
-					{target && preview.data && (
+					{reviewable && preview.data && (
 						<span
 							className="ml-auto hidden font-mono text-[11px] text-fg-dim @min-[570px]/worktrees:block"
 							title={`Base ${preview.data.base} · Snapshot ${preview.data.head}`}
@@ -260,7 +263,7 @@ export function WorktreeReview({
 					onRemove={setConfirm}
 					onReturn={(path) => onOpenProject(path, "original workspace")}
 				/>
-			) : target && preview.data ? (
+			) : reviewable && preview.data ? (
 				<WorktreeChanges
 					key={preview.data.revision}
 					preview={preview.data}
@@ -275,9 +278,11 @@ export function WorktreeReview({
 						? "Loading worktrees…"
 						: selection && !target
 							? "This worktree no longer has changes to review."
-							: error
-								? "Refresh to try again."
-								: "Wait for the agent to finish, then refresh."}
+							: target?.current
+								? "Open the original workspace to review this worktree."
+								: error
+									? "Refresh to try again."
+									: "Wait for the agent to finish, then refresh."}
 				</div>
 			)}
 			{confirm && (

@@ -30,7 +30,6 @@ type browserInput struct {
 	Width, Height    int
 	Left, Top, Ratio float64
 	Covered          bool
-	Muted            bool
 	Mouse            browser.MouseInit
 	Key              browser.KeyInit
 	Text             string
@@ -124,7 +123,6 @@ func handleBrowser(c *sessionController, w http.ResponseWriter, r *http.Request)
 type BrowserWindow struct {
 	web.WindowOptions
 	Surface        BrowserSurface
-	SetMuted       func(bool)
 	ReadClipboard  func() (browser.ClipboardItem, error)
 	WriteClipboard func(browser.ClipboardItem) error
 }
@@ -387,11 +385,6 @@ func (v *browserView) render(ctx context.Context) (loc browserLocation, frame br
 
 func (v *browserView) input(ctx context.Context, in browserInput) error {
 	switch in.Type {
-	case "mute":
-		if v.window.SetMuted != nil {
-			v.window.SetMuted(in.Muted)
-		}
-		return nil
 	case "navigate":
 		v.failure = navigationFailure{}
 		return v.tab.Open(ctx, in.URL)

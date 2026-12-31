@@ -113,10 +113,11 @@ window closes, Wingman lets running turns and commands finish and stops a
 minute later.
 
 Before sending your first message, choose **Open a folder** below the composer
-to browse or pick a recent folder. Once the chat is underway, the folder
-button opens its files. Use the session list to return to another chat.
+to browse or pick a recent folder. If a folder is already selected, click
+its name and choose **Start from scratch** to use a fresh folder for this
+session. Once the chat is underway, the folder button opens its files.
 
-If you skip the folder picker, Wingman saves your files with the session in
+If you start from scratch or skip the folder picker, Wingman saves your files in
 its own directory under `~/.wingman/chats` (or `$WINGMAN_HOME/chats`). Reopen
 the session to return to those files, even after restarting the app. A new
 session gets a fresh folder. These folders stay out of **Recent folders**.
@@ -130,15 +131,16 @@ it. Archived sessions leave the regular list until they need you again.
 To find them, choose **View archived** from a section menu. Opening a session
 marks it read for every browser and for VS Code.
 
-On desktop, open the **…** menu by the session title to pin it in the
-sidebar, rename it or copy its ID. **Session activity** shows the project,
-branch, usage and background tasks. It opens over the conversation when
-there is too little space to dock it.
+On desktop, the **…** menu by the title lets you rename, mark as read or
+unread, fork, archive or delete a session.
 
-Use **Pin as chapter** below a reply to mark a turn. **Session chapters**
-then appears above the conversation. Choose a chapter to jump back to the
-original prompt. Use **Quote reply in composer** to bring an answer into
-the next draft. See the [desktop examples](desktop-ui/README.md#sessions).
+Open **Settings → Usage** for token counts. To inspect work in progress,
+open **Background tasks** in the workspace. **Show agents** in the chat
+toolbar opens the same view when the session has tasks or schedules.
+
+Use **Quote reply in composer** to bring an answer into the next draft.
+**Fork from here** starts a new chat from that turn. You can also copy a reply
+or reuse one of your prompts. See the [desktop examples](desktop-ui/README.md#sessions).
 
 The list's button and the page title count the sessions that need you. Press
 `Ctrl+Alt+N` (`⌃⌥N` on macOS), or search for **Go to next session that needs

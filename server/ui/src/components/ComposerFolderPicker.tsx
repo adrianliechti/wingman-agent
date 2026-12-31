@@ -4,7 +4,6 @@ import {
 	ChevronDown,
 	Folder,
 	FolderOpen,
-	Folders,
 	SquarePen,
 	X,
 } from "lucide-react";
@@ -22,7 +21,6 @@ type Props = {
 	onBrowseFiles: () => void;
 	onTerminal?: () => void;
 	switching: boolean;
-	sidebar?: boolean;
 };
 
 const recentFoldersKey = ["app", "recent-folders"] as const;
@@ -42,7 +40,6 @@ export function ComposerFolderPicker({
 	onBrowseFiles,
 	onTerminal,
 	switching,
-	sidebar,
 }: Props) {
 	const { device } = workspace;
 	const [open, setOpen] = useState(false);
@@ -91,7 +88,7 @@ export function ComposerFolderPicker({
 	const name =
 		(chooseFolder ? "Open a folder" : workspace.name) +
 		(device ? ` on ${device.name}` : "");
-	const Icon = sidebar ? Folders : chooseFolder ? SquarePen : Folder;
+	const Icon = chooseFolder ? SquarePen : Folder;
 	const select = (folder?: string | null) => {
 		setOpen(false);
 		if (folder !== workspace.path) onChangeFolder?.(folder);
@@ -104,15 +101,13 @@ export function ComposerFolderPicker({
 				type="button"
 				title={workspace.sessionFolder ? sessionFolderNote : workspace.path}
 				aria-label={
-					sidebar
-						? "Projects"
-						: chooseFolder
-							? name
-							: onChangeFolder
-								? `Folder: ${name}`
-								: active
-									? `Workspace folder: ${name}`
-									: `Browse files in ${name}`
+					chooseFolder
+						? name
+						: onChangeFolder
+							? `Folder: ${name}`
+							: active
+								? `Workspace folder: ${name}`
+								: `Browse files in ${name}`
 				}
 				aria-haspopup={onChangeFolder || active ? "menu" : undefined}
 				aria-expanded={onChangeFolder || active ? open : undefined}
@@ -125,19 +120,11 @@ export function ComposerFolderPicker({
 						: onBrowseFiles
 				}
 				disabled={switching}
-				className={
-					sidebar
-						? "flex min-h-[34px] w-full items-center gap-2.5 rounded-lg px-2.5 text-sm hover:bg-bg-hover aria-expanded:bg-bg-active"
-						: "composer-project picker-control flex h-7 min-w-0 max-w-[38%] items-center gap-1.5 rounded-md px-1.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg aria-expanded:bg-bg-hover disabled:opacity-50"
-				}
+				className="composer-project picker-control flex h-7 min-w-0 max-w-[38%] items-center gap-1.5 rounded-md px-1.5 text-xs text-fg-muted hover:bg-bg-hover hover:text-fg aria-expanded:bg-bg-hover disabled:opacity-50"
 			>
-				<Icon
-					size={sidebar ? 17 : 14}
-					aria-hidden="true"
-					className="shrink-0"
-				/>
-				<span className="truncate">{sidebar ? "Projects" : name}</span>
-				{(onChangeFolder || active) && !sidebar && (
+				<Icon size={14} aria-hidden="true" className="shrink-0" />
+				<span className="truncate">{name}</span>
+				{(onChangeFolder || active) && (
 					<ChevronDown size={12} aria-hidden="true" className="shrink-0" />
 				)}
 			</button>
@@ -157,8 +144,8 @@ export function ComposerFolderPicker({
 				open={expanded}
 				onOpenChange={setOpen}
 				reference={button}
-				placement={sidebar ? "right-start" : "bottom-start"}
-				label={sidebar ? "Projects" : "Chat folder"}
+				placement="bottom-start"
+				label="Chat folder"
 				className="z-[100] w-[300px] rounded-xl border border-border-strong bg-bg-elevated p-1.5 shadow-xl"
 			>
 				{actions && (
@@ -193,7 +180,7 @@ export function ComposerFolderPicker({
 					<FolderOpen size={14} aria-hidden="true" className="shrink-0" />
 					Open folder…
 				</button>
-				{(!workspace.sessionFolder || sidebar) && (
+				{!workspace.sessionFolder && (
 					<button
 						type="button"
 						role="menuitem"
@@ -201,7 +188,7 @@ export function ComposerFolderPicker({
 						onClick={() => select(null)}
 					>
 						<SquarePen size={14} aria-hidden="true" className="shrink-0" />
-						{sidebar ? "Start from scratch" : "Use session files"}
+						Start from scratch
 					</button>
 				)}
 				{((paths?.length ?? 0) > 0 || folders.isPending || folders.isError) && (

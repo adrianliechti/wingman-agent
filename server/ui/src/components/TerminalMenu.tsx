@@ -1,30 +1,17 @@
-import { ChevronRight } from "lucide-react";
 import {
-	cursorShapes,
-	historySizes,
-	terminalSettings,
+	toggleTerminalSetting,
+	useTerminalSettings,
 } from "../hooks/useTerminalConfig";
-import { useSubmenu } from "../hooks/useSubmenu";
 import { IS_MAC } from "../utils/platform";
-import { MoreMenu, MenuSeparator, menuClass } from "./ui/Floating";
+import { MoreMenu, MenuSeparator } from "./ui/Floating";
 import { MenuToggle, optionRow } from "./ui/MenuOptions";
 
 type Props = { onFind: () => void; onClear: () => void };
-type Submenu = "Cursor style" | "Scrollback";
 
 function Options({ onFind, onClear, close }: Props & { close: () => void }) {
-	const settings = terminalSettings.use();
-	const submenu = useSubmenu<Submenu>("left-start");
-	const branch = (label: Submenu, hint: string) => (
-		<button {...submenu.row(label)} className={optionRow} aria-label={label}>
-			<span className="flex-1">{label}</span>
-			<span className="text-fg-dim">{hint}</span>
-			<ChevronRight size={13} className="text-fg-dim" />
-		</button>
-	);
-	const lines = (count: number) => count.toLocaleString("en-US") + " lines";
+	const { blink, copy } = useTerminalSettings();
 	return (
-		<div className="w-56" {...submenu.area}>
+		<div className="w-56">
 			<button
 				type="button"
 				role="menuitem"
@@ -38,22 +25,16 @@ function Options({ onFind, onClear, close }: Props & { close: () => void }) {
 				{IS_MAC && <span className="text-fg-dim">⌘F</span>}
 			</button>
 			<MenuSeparator />
-			{branch("Cursor style", settings.cursor)}
 			<MenuToggle
 				label="Blink cursor"
-				checked={settings.blink}
-				onClick={() =>
-					terminalSettings.set({ ...settings, blink: !settings.blink })
-				}
+				checked={blink}
+				onClick={() => toggleTerminalSetting("blink")}
 			/>
 			<MenuToggle
 				label="Copy on select"
-				checked={settings.copy}
-				onClick={() =>
-					terminalSettings.set({ ...settings, copy: !settings.copy })
-				}
+				checked={copy}
+				onClick={() => toggleTerminalSetting("copy")}
 			/>
-			{branch("Scrollback", lines(settings.lines))}
 			<MenuSeparator />
 			<button
 				type="button"
@@ -66,36 +47,6 @@ function Options({ onFind, onClear, close }: Props & { close: () => void }) {
 			>
 				Clear terminal
 			</button>
-			{submenu.id &&
-				submenu.menu(
-					submenu.id,
-					menuClass,
-					submenu.id === "Cursor style"
-						? cursorShapes.map((cursor) => (
-								<MenuToggle
-									key={cursor}
-									label={cursor}
-									checked={settings.cursor === cursor}
-									radio
-									onClick={() => {
-										terminalSettings.set({ ...settings, cursor });
-										submenu.back();
-									}}
-								/>
-							))
-						: historySizes.map((count) => (
-								<MenuToggle
-									key={count}
-									label={lines(count)}
-									checked={settings.lines === count}
-									radio
-									onClick={() => {
-										terminalSettings.set({ ...settings, lines: count });
-										submenu.back();
-									}}
-								/>
-							)),
-				)}
 		</div>
 	);
 }

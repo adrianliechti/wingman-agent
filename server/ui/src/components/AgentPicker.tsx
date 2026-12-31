@@ -86,13 +86,15 @@ export function AgentPicker({
 	);
 	const modeName = modes.find((option) => option.id === mode)?.name ?? mode;
 	const shownMode =
-		desktop && modeName && modeName !== displayedName ? modeName : "";
+		desktop &&
+		modeName &&
+		modeName !== displayedName &&
+		modeName.trim().toLowerCase() !== "agent"
+			? modeName
+			: "";
 	const harness = `Harness: ${displayedName}${shownMode ? " · " + shownMode : ""}${here ? " on " + here.name : ""}`;
 	const modeDescription =
-		[
-			!shownMode && modeName && "Mode: " + modeName,
-			unattended && "Unattended on",
-		]
+		[!desktop && modeName && "Mode: " + modeName, unattended && "Unattended on"]
 			.filter(Boolean)
 			.join(" · ") || undefined;
 
@@ -121,11 +123,7 @@ export function AgentPicker({
 						aria-hidden="true"
 					/>
 				) : (
-					<AgentIcon
-						id={current}
-						size={desktop ? 18 : 14}
-						className="shrink-0"
-					/>
+					<AgentIcon id={current} className="shrink-0" />
 				)}
 				<span className="truncate">
 					{desktop ? displayedName : modeName || displayedName}

@@ -295,7 +295,13 @@ export class ComposerDrafts {
 			.sort((a, b) => b.updated - a.updated)
 			.map((r) => ({
 				tab: r.tab,
-				preview: r.content.text.slice(0, 60) || "Attachments",
+				preview:
+					r.content.text.slice(0, 60) ||
+					(r.content.worktree
+						? r.content.worktree.name
+							? `Worktree · ${r.content.worktree.name}`
+							: "New worktree"
+						: "Attachments"),
 				updated: r.updated,
 			})));
 	};

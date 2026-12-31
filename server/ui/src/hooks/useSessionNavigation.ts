@@ -22,6 +22,16 @@ import {
 import type { SessionTarget } from "../mainLayout";
 import { sessionHistory, type SessionVisit } from "../state/sessionHistory";
 import { errorText } from "../utils/errorText";
+import type { VoiceStart } from "./useConversation";
+
+export type WorktreeInput =
+	| { voice: VoiceStart }
+	| {
+			text: string;
+			files?: string[];
+			images?: string[];
+			attachments?: MessageAttachment[];
+	  };
 
 // Keep one navigation in flight for the window. A session, a project heading
 // and the native folder picker can all supersede one another.
@@ -53,6 +63,7 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 			id?: string;
 			name?: string;
 			project?: string;
+			signal?: AbortSignal;
 			error: string;
 		},
 		open: (signal: AbortSignal) => Promise<void>,
@@ -60,18 +71,21 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 		if (client !== workspaceClient()) return;
 		cancelNavigation();
 		const attempt = new AbortController();
+		const signal = destination.signal
+			? AbortSignal.any([attempt.signal, destination.signal])
+			: attempt.signal;
 		current.current = attempt;
 		if (!destination.name && !destination.id) setWorkspaceSwitching(true);
 		const slow = setTimeout(() => {
-			if (attempt.signal.aborted) return;
+			if (signal.aborted) return;
 			if (destination.id) setOpening(destination.id);
 			else if (destination.name)
 				toast({ title: `Opening ${destination.name}…` });
 		}, 180);
 		try {
-			await open(attempt.signal);
+			await open(signal);
 		} catch (error) {
-			if (!attempt.signal.aborted) {
+			if (!signal.aborted) {
 				if (error instanceof SessionGoneError && destination.id)
 					sessionHistory.forget(destination.project ?? client.projectURI, [
 						destination.id,
@@ -116,24 +130,21 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 		);
 	};
 
-	// Allocate only on send. Until the destination is visible, cancellation
-	// leaves the original draft intact. After that, even a lost receipt can
-	// only be retried in the new checkout and with the same request ID.
+	// Only a send or voice start allocates a checkout. Until the destination
+	// is visible, cancellation leaves the original draft intact. A lost send
+	// receipt can only be retried there with the same request ID.
 	const startWorktree = async (
 		target: NewWorktree,
 		agent: string,
 		draftId: string,
 		settings: SettingsPatch,
-		input: {
-			text: string;
-			files?: string[];
-			images?: string[];
-			attachments?: MessageAttachment[];
-		},
+		input: WorktreeInput,
 	) => {
 		let transferred = false;
+		const voice = "voice" in input ? input.voice : undefined;
+		let resume: ReturnType<VoiceStart["detach"]> | undefined;
 		await navigate(
-			{ error: "Could not start in a worktree" },
+			{ error: "Could not start in a worktree", signal: voice?.signal },
 			async (signal) => {
 				await confirmSwitch(signal);
 				const key = JSON.stringify([draftId, agent, target.name, target.base]);
@@ -144,7 +155,11 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 						session: crypto.randomUUID(),
 					};
 				const { attempt, session } = worktree.current;
-				const { path, instanceId } = await createWorktree(target, attempt);
+				const { path, instanceId } = await createWorktree(
+					target,
+					attempt,
+					signal,
+				);
 				signal.throwIfAborted();
 				const chat: ProjectChat = {
 					backend: agent,
@@ -156,6 +171,11 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 						settings,
 						opened(next, drafts, id) {
 							const draft = drafts.get(drafts.forSession(id, agent));
+							if ("voice" in input) {
+								resume?.(draft);
+								transferred = true;
+								return;
+							}
 							const { text, files, images, attachments } = input;
 							draft.update({
 								text,
@@ -182,8 +202,16 @@ export function useSessionNavigation(changeProject: ChangeProject) {
 						},
 					},
 				};
-				await changeProject(hostProject(client.scope, path), chat, signal, () =>
-					confirmSwitch(signal),
+				await changeProject(
+					hostProject(client.scope, path),
+					chat,
+					signal,
+					async () => {
+						await confirmSwitch(signal);
+						// Keep Escape and cancellation working until the checkout is ready.
+						resume = voice?.detach();
+						return true;
+					},
 				);
 			},
 		);

@@ -528,31 +528,25 @@ export function setTweak(css: string, name: string, value: string) {
 	return css;
 }
 
-/** One printed page for each artboard. The pages run in their own origin. */
-export function printable(
-	pages: { html: string; width: number; height: number }[],
-) {
+type PrintablePage = { html: string; width: number; height: number };
+
+/** Each page runs in its own origin. Keep presenter notes out of both
+ * printed handouts and the downloadable deck. */
+export function printable(pages: PrintablePage[]) {
 	const sizes = pages.map(
 		({ width, height }, index) =>
 			`@page p${index} { size: ${width}px ${height}px; margin: 0 }`,
 	);
 	const sheets = pages.map(
 		({ html, width, height }, index) =>
-			`<iframe sandbox="allow-scripts" style="page: p${index}; width: ${width}px; height: ${height}px" srcdoc="${escapeAttribute(html)}"></iframe>`,
+			`<iframe sandbox="allow-scripts" style="page: p${index}; width: ${width}px; height: ${height}px" srcdoc="${escapeAttribute(setSpeakerNotes(html, ""))}"></iframe>`,
 	);
 	return `<!doctype html><meta charset="utf-8"><style>${sizes.join(" ")} body { margin: 0 } iframe { display: block; border: 0; break-after: page } iframe:last-child { break-after: auto }</style>${sheets.join("")}`;
 }
 
-/** The same isolated pages work on screen and in the browser's print dialog.
- * Speaker notes are for the editor and presenter, never the handout. */
-export function slideDeck(
-	pages: { html: string; width: number; height: number }[],
-) {
-	const document = printable(
-		pages.map((page) => ({ ...page, html: setSpeakerNotes(page.html, "") })),
-	);
+export function slideDeck(pages: PrintablePage[]) {
 	return (
-		document +
+		printable(pages) +
 		`
 <title>Presentation</title>
 <style>

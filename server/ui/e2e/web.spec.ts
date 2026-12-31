@@ -18,6 +18,7 @@ import {
 	type BrowserContext,
 	type Locator,
 	type Page,
+	type Route,
 } from "@playwright/test";
 
 import { readArtboard } from "../src/state/designSource.ts";
@@ -1701,6 +1702,298 @@ test.describe("desktop windows", () => {
 		await writeFile(join(path, "version.txt"), "second\n");
 		git("commit", "-qam", "Second");
 	}
+	async function enableWorktree(page: Page) {
+		await page.getByRole("button", { name: /^Branch ·/ }).click();
+		const toggle = page.getByRole("menuitemcheckbox", { name: "Worktree" });
+		await toggle.click();
+		await expect(toggle).toBeChecked();
+		await page.keyboard.press("Escape");
+		await expect(toggle).toBeHidden();
+	}
+
+	test("running tasks stay in the workspace and leave the chat unobstructed", async ({
+		page,
+	}) => {
+		const { input } = await openDesktopProject(page);
+		await page.route(/\/api\/v2\/chats\/[^/]+\/tasks$/, (route) =>
+			route.fulfill({
+				json: [
+					{
+						id: "review",
+						description: "Review the forecast",
+						agent_type: "code-reviewer",
+						status: "running",
+						elapsed_seconds: 3,
+						seq: 1,
+					},
+				],
+			}),
+		);
+		await input.fill("desktop forecast review");
+		await input.press("Enter");
+		const history = page.getByRole("region", { name: "Chat history" });
+		await expect(history).toContainText("The heron flies at dawn.");
+		const agents = page.getByRole("button", { name: "Show agents" });
+		await expect(agents).toBeVisible();
+		await expect(history.getByText("Review the forecast")).toHaveCount(0);
+		await expect(history.getByText(/^Background tasks ·/)).toHaveCount(0);
+		await expect(
+			page.getByRole("button", { name: "Session activity" }),
+		).toHaveCount(0);
+		await input.fill("Keep this draft");
+		for (const width of [1280, 560]) {
+			await page.setViewportSize({ width, height: 720 });
+			await input.press("Meta+Shift+a");
+			await expect(
+				page.getByRole("complementary", { name: "Session activity" }),
+			).toHaveCount(0);
+			await expect(input).toHaveValue("Keep this draft");
+		}
+		await agents.click();
+		await expect(
+			page.getByRole("tab", { name: "Background tasks" }),
+		).toBeVisible();
+		await expect(page.getByTitle("Review the forecast")).toBeVisible();
+		await expect(history.getByText("Review the forecast")).toHaveCount(0);
+	});
+
+	test("the harness comes before folder and branch and only shows a non-default mode", async ({
+		page,
+	}) => {
+		await openDesktopProject(page, branchFixture);
+		const controls = page.locator("[data-composer-settings]");
+		const harness = controls.getByRole("button", { name: /^Harness:/ });
+		await expect(harness).toHaveText("Wingman");
+		await expect(harness.locator("img")).toHaveCSS("height", "14px");
+		const folder = controls.getByRole("button", { name: /^Folder:/ });
+		const branch = controls.getByRole("button", { name: "Branch · main" });
+		await expect(branch).toBeVisible();
+		for (const width of [1280, 400]) {
+			await page.setViewportSize({ width, height: 720 });
+			const [agentBox, folderBox, branchBox] = await Promise.all(
+				[harness, folder, branch].map((control) => control.boundingBox()),
+			);
+			expect(agentBox!.x + agentBox!.width).toBeLessThanOrEqual(folderBox!.x);
+			expect(folderBox!.x + folderBox!.width).toBeLessThanOrEqual(branchBox!.x);
+		}
+		await page.setViewportSize({ width: 1280, height: 720 });
+		await harness.click();
+		const mode = (name: string) =>
+			page.getByRole("menuitemradio", { name, exact: true });
+		await mode("Plan").click();
+		await expect(harness).toHaveText("Wingman Plan");
+		await harness.click();
+		await mode("Agent").click();
+		await expect(harness).toHaveText("Wingman");
+	});
+
+	test("a fresh chat switches the folder before sending, then keeps only review and copy actions", async ({
+		page,
+	}) => {
+		const { input, path } = await openDesktopProject(page, branchFixture);
+		const branch = page.getByRole("button", {
+			name: "Branch · main",
+			exact: true,
+		});
+		const copy = page.getByRole("menuitem", { name: "Copy branch name" });
+		const menu = page.getByRole("menu", { name: "Branch and worktree" });
+		const changes = menu.getByRole("menuitem", { name: /View changes/ });
+		const worktrees = menu.getByRole("menuitem", {
+			name: "Worktrees",
+			exact: true,
+		});
+		await input.fill("desktop forecast review");
+		await branch.click();
+		await expect(
+			page.getByRole("menuitemcheckbox", { name: "Worktree" }),
+		).toBeVisible();
+		await expect(menu).not.toContainText("Local checkout");
+		await expect(menu.getByRole("menuitem", { name: /^Branch/ })).toBeVisible();
+		await expect(copy).toHaveCount(0);
+		await expect(changes).toHaveCount(0);
+		await expect(worktrees).toHaveCount(0);
+		await expect(menu.getByRole("separator")).toHaveCount(0);
+		await menu.getByRole("menuitem", { name: /^Branch/ }).click();
+		await menu.getByRole("menuitemradio", { name: "release/one" }).click();
+		const release = page.getByRole("button", { name: "Branch · release/one" });
+		await expect(release).toBeVisible();
+		expect(fixtureGit(path, "branch", "--show-current")).toBe("release/one");
+		await expect(input).toHaveValue("desktop forecast review");
+
+		await input.press("Enter");
+		await expect(page.locator("main")).toContainText(
+			"The heron flies at dawn.",
+		);
+		await release.click();
+		await expect(copy).toBeVisible();
+		await expect(changes).toBeVisible();
+		await expect(worktrees).toBeVisible();
+		await expect(menu.getByRole("menuitem")).toHaveCount(3);
+		await expect(menu.getByRole("menuitemcheckbox")).toHaveCount(0);
+		await expect(menu).not.toContainText(/Switch branch|Draft request/);
+	});
+
+	test("desktop worktree keeps voice for an empty draft and connects only in the chosen checkout", async ({
+		page,
+	}) => {
+		await prepareMicrophone(page);
+		const { path, input } = await openDesktopProject(page, async (dir) => {
+			await branchFixture(dir);
+			await writeFile(join(dir, "local.txt"), "original only");
+		});
+		const voice = page.getByRole("button", {
+			name: "Start voice conversation",
+			exact: true,
+		});
+		const send = page.getByRole("button", {
+			name: "Send (Enter)",
+			exact: true,
+		});
+		const toggle = page.getByRole("menuitemcheckbox", { name: "Worktree" });
+		const menu = page.getByRole("menu", { name: "Branch and worktree" });
+		const initial = fixtureGit(path, "worktree", "list", "--porcelain");
+		const calls: (string | null)[] = [];
+		page.on("websocket", (socket) => {
+			const url = new URL(socket.url());
+			if (url.pathname.endsWith("/conversation"))
+				calls.push(url.searchParams.get("instance"));
+		});
+		await expect(voice).toBeEnabled();
+		await page.getByRole("button", { name: "Branch · main" }).click();
+		await toggle.click();
+		await expect(voice).toBeEnabled();
+		await toggle.click();
+		await expect(voice).toBeEnabled();
+		await toggle.click();
+		await menu.getByLabel("Worktree name").fill("bad/name");
+		await expect(voice).toBeDisabled();
+		await expect(send).toHaveCount(0);
+		await menu.getByLabel("Worktree name").fill("voice-task");
+		await menu.getByRole("menuitem", { name: /Start from/ }).click();
+		await menu.getByRole("menuitemradio", { name: "release/one" }).click();
+		await page.reload();
+		await expect(
+			page.getByRole("button", {
+				name: /New worktree · wingman\/voice-task from release\/one/,
+			}),
+		).toBeVisible();
+		const streams = await page.evaluateHandle(() => {
+			const microphones: MediaStream[] = [];
+			const devices = navigator.mediaDevices;
+			const open = devices.getUserMedia.bind(devices);
+			devices.getUserMedia = async (constraints) => {
+				const stream = await open(constraints);
+				microphones.push(stream);
+				return stream;
+			};
+			return microphones;
+		});
+		await expect(voice).toBeEnabled();
+		await input.fill("A typed prompt");
+		await expect(send).toBeEnabled();
+		await expect(voice).toHaveCount(0);
+		await input.fill("");
+		await expect(voice).toBeEnabled();
+		expect(fixtureGit(path, "worktree", "list", "--porcelain")).toBe(initial);
+		expect(await streams.evaluate((items) => items.length)).toBe(0);
+		const creating = page.waitForResponse("**/api/workspace/worktrees/create");
+		await voice.click();
+		const { instanceId, path: linked } = await (await creating).json();
+		await expect(page.locator("main")).toContainText(
+			"Voice coding task complete.",
+		);
+		expect(new URL(page.url()).searchParams.get("project")).toBe(linked);
+		expect(calls).toEqual([instanceId]);
+		expect(fixtureGit(linked, "branch", "--show-current")).toBe(
+			"wingman/voice-task",
+		);
+		expect(await readFile(join(linked, "version.txt"), "utf8")).toBe("first\n");
+		expect(await readdir(linked)).not.toContain("local.txt");
+		expect(await readFile(join(path, "local.txt"), "utf8")).toBe(
+			"original only",
+		);
+		expect(fixtureGit(path, "branch", "--show-current")).toBe("main");
+		await expect(
+			page.getByRole("button", { name: "End voice conversation", exact: true }),
+		).toBeVisible();
+		await expect(input).toBeFocused();
+		await page.keyboard.press("Escape");
+		await expect(voice).toBeEnabled();
+		expect(
+			await streams.evaluate((items) => items.map((stream) => stream.active)),
+		).toEqual([false]);
+		await page.getByRole("button", { name: /^Worktree · voice-task/ }).click();
+		await page
+			.getByRole("menuitem", { name: "Original workspace", exact: true })
+			.click();
+		await expect(
+			page.getByRole("button", { name: "Branch · main" }),
+		).toBeVisible();
+		await expect(voice).toBeEnabled();
+	});
+
+	test("desktop worktree voice waits for microphone permission before creating a checkout", async ({
+		page,
+	}) => {
+		await prepareMicrophone(page);
+		const { path } = await openDesktopProject(page, branchFixture);
+		const initial = fixtureGit(path, "worktree", "list", "--porcelain");
+		await page.evaluate(() => {
+			navigator.mediaDevices.getUserMedia = async () => {
+				throw new DOMException("Microphone access denied", "NotAllowedError");
+			};
+		});
+		await enableWorktree(page);
+		const voice = page.getByRole("button", {
+			name: "Start voice conversation",
+			exact: true,
+		});
+		await voice.click();
+		await expect(page.getByText("Microphone access denied")).toBeVisible();
+		await expect(voice).toBeEnabled();
+		await expect(
+			page.getByRole("button", { name: /^New worktree ·/ }),
+		).toBeEnabled();
+		expect(new URL(page.url()).searchParams.get("project")).toBe(path);
+		expect(fixtureGit(path, "worktree", "list", "--porcelain")).toBe(initial);
+	});
+
+	test("desktop worktree voice can be canceled during checkout without connecting in the original folder", async ({
+		page,
+	}) => {
+		await prepareMicrophone(page);
+		const { path } = await openDesktopProject(page, branchFixture);
+		const voice = page.getByRole("button", {
+			name: "Start voice conversation",
+			exact: true,
+		});
+		const initial = fixtureGit(path, "worktree", "list", "--porcelain");
+		const calls: string[] = [];
+		page.on("websocket", (socket) => {
+			if (new URL(socket.url()).pathname.endsWith("/conversation"))
+				calls.push(socket.url());
+		});
+		await enableWorktree(page);
+		const create = Promise.withResolvers<Route>();
+		await page.route("**/api/workspace/worktrees/create", create.resolve);
+		await voice.click();
+		const request = await create.promise;
+		await page
+			.getByRole("button", { name: "End voice conversation", exact: true })
+			.click();
+		await request.abort();
+		await expect(voice).toBeEnabled();
+		await expect(
+			page.getByRole("button", { name: /^New worktree ·/ }),
+		).toBeEnabled();
+		await expect(page.getByText("Could not start in a worktree")).toHaveCount(
+			0,
+		);
+		expect(new URL(page.url()).searchParams.get("project")).toBe(path);
+		expect(fixtureGit(path, "worktree", "list", "--porcelain")).toBe(initial);
+		expect(calls).toEqual([]);
+	});
+
 	test("desktop worktree starts on send, returns to inline review and keeps local edits", async ({
 		page,
 	}) => {
@@ -1712,10 +2005,12 @@ test.describe("desktop windows", () => {
 		const menu = page.getByRole("menu", { name: "Branch and worktree" });
 		const toggle = page.getByRole("menuitemcheckbox", { name: "Worktree" });
 		await input.fill("desktop forecast review");
-		await page.getByRole("button", { name: "Turn on worktree" }).click();
+		await enableWorktree(page);
 		const picker = page.getByRole("button", { name: /^New worktree ·/ });
 		await picker.click();
 		await expect(toggle).toBeChecked();
+		await expect(menu.getByRole("menuitem")).toHaveCount(1);
+		await expect(menu.getByRole("separator")).toHaveCount(0);
 		await toggle.click();
 		await expect(toggle).not.toBeChecked();
 		await expect(input).toHaveValue("desktop forecast review");
@@ -1815,6 +2110,7 @@ test.describe("desktop windows", () => {
 		await page
 			.getByRole("button", { name: /^Worktree · isolate-weather/ })
 			.click();
+		await expect(menu).toContainText("Worktree · isolate-weather");
 		await menu
 			.getByRole("menuitem", { name: "Review in original workspace" })
 			.click();
@@ -1861,15 +2157,21 @@ test.describe("desktop windows", () => {
 		const { path, input } = await openDesktopProject(page, async (path) => {
 			await branchFixture(path);
 			fixtureGit(path, "branch", "wingman/reserved");
+			fixtureGit(path, "switch", "-q", "release/one");
 		});
 		await input.fill("desktop forecast review");
-		await page.getByRole("button", { name: "Turn on worktree" }).click();
+		await expect(
+			page.getByRole("button", { name: "Branch · release/one" }),
+		).toBeVisible();
+		await enableWorktree(page);
 		const picker = page.getByRole("button", { name: /^New worktree ·/ });
 		await picker.click();
 		const name = page.getByLabel("Worktree name");
 		await name.click();
 		await name.fill("reserved");
-		await expect(picker).toHaveAccessibleName(/wingman\/reserved from main/);
+		await expect(picker).toHaveAccessibleName(
+			/wingman\/reserved from release\/one/,
+		);
 		await name.press("Enter");
 		await expect(picker).toHaveAttribute("aria-expanded", "false");
 		await input.press("Enter");
@@ -1882,7 +2184,7 @@ test.describe("desktop windows", () => {
 		await name.click();
 		await name.fill("retry-weather");
 		await expect(picker).toHaveAccessibleName(
-			/wingman\/retry-weather from main/,
+			/wingman\/retry-weather from release\/one/,
 		);
 		await name.press("Enter");
 		await expect(picker).toHaveAttribute("aria-expanded", "false");
@@ -1891,6 +2193,8 @@ test.describe("desktop windows", () => {
 			"The heron flies at dawn.",
 		);
 		await expect(page).toHaveURL(/retry-weather/);
+		const linked = new URL(page.url()).searchParams.get("project")!;
+		expect(await readFile(join(linked, "version.txt"), "utf8")).toBe("first\n");
 	});
 
 	test("desktop worktree holds an unsent draft until its file is available in that checkout", async ({
@@ -1907,7 +2211,7 @@ test.describe("desktop windows", () => {
 			.getByRole("button", { name: "More actions for " + name })
 			.click();
 		await page.getByRole("menuitem", { name: "Attach as context" }).click();
-		await page.getByRole("button", { name: "Turn on worktree" }).click();
+		await enableWorktree(page);
 		await input.press("Enter");
 		const problem = page.getByRole("alert").filter({ hasText: name });
 		await expect(problem).toContainText("missing from this worktree");
@@ -1916,11 +2220,13 @@ test.describe("desktop windows", () => {
 		expect(await readdir(linked)).not.toContain(name);
 		await expect(input).toHaveValue("desktop forecast review");
 		await expect(
-			page.getByRole("button", { name: "Original workspace" }),
-		).toBeVisible();
-		await expect(
-			page.getByRole("button", { name: "Turn on worktree" }),
+			page.getByRole("group", { name: "Start a session" }),
 		).toHaveCount(0);
+		await page.getByRole("button", { name: /^Worktree ·/ }).click();
+		await expect(
+			page.getByRole("menuitem", { name: "Original workspace", exact: true }),
+		).toBeVisible();
+		await page.keyboard.press("Escape");
 		await input.press("Enter");
 		await expect(problem).toBeVisible();
 		await expect(page.locator(".chat-user-message")).toHaveCount(0);
@@ -1940,12 +2246,37 @@ test.describe("desktop windows", () => {
 		);
 	});
 
+	test("desktop worktree used by a Search command leaves just the unsent text in the original folder", async ({
+		page,
+	}) => {
+		await page.route("**/api/workspace/skills", (route) =>
+			route.fulfill({
+				json: [{ name: "forecast", description: "Review the forecast" }],
+			}),
+		);
+		const { input } = await openDesktopProject(page, branchFixture);
+		await input.fill("A separate unsent draft");
+		await enableWorktree(page);
+		await page.keyboard.press("Meta+k");
+		await page.getByRole("combobox", { name: "Search" }).fill("/forecast");
+		await page.getByRole("option", { name: /\/forecast/ }).click();
+		await expect(page.locator("main")).toContainText("/forecast");
+		await page.getByRole("button", { name: /^Worktree · task-/ }).click();
+		await page
+			.getByRole("menuitem", { name: "Original workspace", exact: true })
+			.click();
+		await expect(input).toHaveValue("A separate unsent draft");
+		await expect(
+			page.getByRole("button", { name: "Branch · main" }),
+		).toBeVisible();
+	});
+
 	test("desktop worktree retry recovers a lost creation reply in the same checkout", async ({
 		page,
 	}) => {
 		const { path, input } = await openDesktopProject(page, branchFixture);
 		await input.fill("desktop forecast review");
-		await page.getByRole("button", { name: "Turn on worktree" }).click();
+		await enableWorktree(page);
 		let linked = "";
 		await page.route(
 			"**/api/workspace/worktrees/create",
@@ -2074,6 +2405,19 @@ test.describe("desktop windows", () => {
 		await size(560, false, true, 520);
 		await size(841, true, true);
 		await expect(input).toHaveValue("Keep this draft");
+		// A remounted divider must still know which panel its keys control.
+		await size(1200, true, true);
+		const divider = page.getByRole("separator", {
+			name: "Resize Session List",
+		});
+		const sidebar = page.locator('[data-layout-panel="sessions"]');
+		await expect(divider).toHaveAttribute("aria-controls", "sessions-panel");
+		await expect(divider).toHaveAttribute("aria-valuenow", /\d/);
+		await divider.press("ArrowRight");
+		await expect(sidebar).toHaveCSS("width", "300px");
+		await size(900, false, true);
+		await size(901, true, true);
+		await expect(sidebar).toHaveCSS("width", "300px");
 		await button("Hide sessions").click();
 		await size(700, false, true);
 		await size(1200, false, true);
@@ -2133,9 +2477,7 @@ test.describe("desktop windows", () => {
 		await button("More actions for weather.txt").click();
 		await page.getByRole("menuitem", { name: "Show whole file" }).click();
 		await expect(weather.locator("[data-split-row]")).toHaveCount(13);
-		const viewed = button("Mark weather.txt as viewed");
-		await viewed.click();
-		await expect(viewed).toHaveAttribute("aria-pressed", "true");
+		await expect(button("Stage changes in weather.txt")).toBeVisible();
 		await page.setViewportSize({ width: 560, height: 520 });
 		await expect(weather.locator("[data-diff-side]")).toHaveCount(0);
 		await expect(weather.locator("[data-code-row]")).toHaveCount(14);
@@ -2154,7 +2496,7 @@ test.describe("desktop windows", () => {
 		await expect(button("Dismiss change list")).toBeHidden();
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await expect(weather.locator("[data-diff-side]")).toHaveCount(26);
-		await expect(viewed).toHaveAttribute("aria-pressed", "true");
+		await expect(button("Open weather.txt in Files")).toBeVisible();
 		await button("More actions for weather.txt").click();
 		await page.getByRole("menuitem", { name: "Attach as context" }).click();
 		await expect(input).toHaveValue("Check the forecast");
@@ -2165,44 +2507,55 @@ test.describe("desktop windows", () => {
 		).toBeVisible();
 	});
 
-	test("project instructions survive a competing edit and folder references keep the draft", async ({
+	test("desktop sidebar keeps New and Search while workspace tools stay accessible", async ({
+		page,
+	}) => {
+		await openDesktopProject(page);
+		const sidebar = sessionsPanel(page);
+		const shortcuts = sidebar.getByRole("group", { name: "Session shortcuts" });
+		await expect(shortcuts.getByRole("button")).toHaveText(["New", "Search"]);
+		await openView(page, "Background tasks");
+		const tasks = page.getByRole("tab", { name: "Background tasks" });
+		await expect(tasks).toHaveAttribute("aria-selected", "true");
+
+		await page
+			.getByRole("button", { name: "Add context", exact: true })
+			.click();
+		await page.getByRole("menuitem", { name: "Integrations" }).click();
+		await expect(
+			page.getByRole("heading", { name: "MCP servers" }),
+		).toBeVisible();
+		await page.getByRole("button", { name: "Close settings" }).click();
+
+		await sidebar.getByRole("button", { name: "Search sessions" }).click();
+		await page.getByRole("tab", { name: "Actions" }).click();
+		await page.getByRole("combobox", { name: "Search" }).fill("Open Design");
+		await page.getByRole("option", { name: /Open Design/ }).click();
+		await expect(
+			page.getByRole("button", { name: "Slides", exact: true }),
+		).toBeVisible();
+		const views = await openWorkspaceMenuViews(page);
+		await views.getByRole("menuitem", { name: "Background tasks" }).click();
+		await expect(tasks).toHaveAttribute("aria-selected", "true");
+	});
+
+	test("project folder references keep the draft in a clean composer", async ({
 		page,
 	}) => {
 		const { path, input } = await openDesktopProject(page);
 		const button = (name: string) =>
 			page.getByRole("button", { name, exact: true });
 		await expect(button("Hide sessions")).toBeVisible();
-		const other = join(path, "CLAUDE.md");
-		await writeFile(other, "Keep this file unchanged.");
-		await button("Project instructions").click();
-		const dialog = page.getByRole("dialog");
-		await expect(dialog).toContainText("AGENTS.md");
-		await expect(dialog).not.toContainText("CLAUDE.md");
-		await expect(dialog.getByRole("combobox")).toHaveCount(0);
-		const instructions = page.getByRole("textbox", {
-			name: "Project instructions",
-		});
-		await instructions.fill("Run the unit tests.");
-		await button("Save").click();
-		await expect(instructions).toBeHidden();
-		const file = join(path, "AGENTS.md");
-		expect(await readFile(file, "utf8")).toBe("Run the unit tests.");
-		expect(await readFile(other, "utf8")).toBe("Keep this file unchanged.");
-		await button("Project instructions").click();
-		await expect(instructions).toHaveValue("Run the unit tests.");
-		await instructions.fill("My draft");
-		await writeFile(file, "Changed externally.");
-		await button("Save").click();
-		await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
-			"changed on disk",
-		);
-		await expect(instructions).toHaveValue("My draft");
-		expect(await readFile(file, "utf8")).toBe("Changed externally.");
-		await button("Cancel").click();
-		await button("Discard").click();
+		await expect(
+			page.getByRole("group", { name: "Start a session" }),
+		).toHaveCount(0);
+		await expect(button("Project instructions")).toHaveCount(0);
 		await mkdir(join(path, "sketches"));
 		await input.fill("Review the layout");
 		await button("Add context").click();
+		await expect(
+			page.getByRole("menuitem", { name: "Project instructions" }),
+		).toHaveCount(0);
 		await page.getByRole("menuitem", { name: "Permission mode" }).hover();
 		await expect(
 			page.getByRole("menu", { name: "Permission mode" }),
@@ -2214,7 +2567,7 @@ test.describe("desktop windows", () => {
 		await expect(page.getByText("sketches", { exact: true })).toBeVisible();
 	});
 
-	test("session actions, activity, prompt reuse and a fork at a pinned reply", async ({
+	test("session actions, prompt reuse and a fork from a reply", async ({
 		page,
 	}) => {
 		const { input } = await openDesktopProject(page);
@@ -2233,15 +2586,24 @@ test.describe("desktop windows", () => {
 			"Heron watching",
 		);
 		await button("Session actions").click();
-		await page.getByRole("menuitem", { name: "Pin session" }).click();
+		const menu = page.getByRole("menu", { name: "Actions for Heron watching" });
 		await expect(
-			sessionsPanel(page).getByText("Pinned", { exact: true }),
+			menu.getByRole("menuitem", { name: "Delete", exact: true }),
 		).toBeVisible();
-		await button("Session activity").click();
 		await expect(
-			page.getByRole("complementary", { name: "Session activity" }),
+			menu.getByRole("menuitem", { name: /pin session|copy session id/i }),
+		).toHaveCount(0);
+		await page.keyboard.press("Escape");
+		await sessionsPanel(page)
+			.getByText("Heron watching", { exact: true })
+			.click({ button: "right" });
+		await expect(
+			menu.getByRole("menuitem", { name: "Delete", exact: true }),
 		).toBeVisible();
-		await button("Close activity").click();
+		await expect(
+			menu.getByRole("menuitem", { name: /pin session|copy session id/i }),
+		).toHaveCount(0);
+		await page.keyboard.press("Escape");
 		await input.fill("What about today?");
 		await page.locator(".chat-user-message").hover();
 		await button("Reuse prompt in composer").click();
@@ -2251,32 +2613,49 @@ test.describe("desktop windows", () => {
 		await input.fill("");
 		await button("Quote reply in composer").click();
 		await expect(input).toHaveValue(/> The heron flies at dawn\./);
-		await button("Pin as chapter").click();
-		await button("Session chapters").waitFor();
+		const actions = page.getByRole("group", { name: "Reply actions" });
+		await expect(actions.getByRole("button")).toHaveCount(3);
+		await expect(button("Copy reply")).toBeVisible();
 		await page.setViewportSize({ width: 400, height: 320 });
-		await expect
-			.poll(() =>
-				button("Session chapters").evaluate((el) => {
-					const transcript = document.querySelector(".chat-transcript")!;
-					const start =
-						transcript.getBoundingClientRect().left +
-						parseFloat(getComputedStyle(transcript).paddingLeft);
-					return start - el.getBoundingClientRect().right;
-				}),
-			)
-			.toBeGreaterThanOrEqual(0);
+		await expect(actions).toBeInViewport();
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await page.reload();
-		await button("Session chapters").click();
-		await page
-			.getByRole("menuitem", { name: "desktop forecast review" })
-			.click();
+		await expect(button("Fork from here")).toBeVisible();
+		await expect(button("Session chapters")).toHaveCount(0);
 		await input.fill("chat context question");
 		await input.press("Enter");
 		await expect(button("Fork from here")).toHaveCount(2);
 		await button("Fork from here").first().click();
 		await expect(page.locator("[data-session-title]")).toContainText("Fork");
 		await expect(page.locator(".chat-user-message:visible")).toHaveCount(1);
+		await button("Session actions").click();
+		await expect(
+			page.getByRole("menuitem", { name: "Delete", exact: true }),
+		).toBeVisible();
+		await expect(
+			page.getByRole("menuitem", { name: /copy fork id/i }),
+		).toHaveCount(0);
+	});
+
+	test("the canvas inspector still drafts a design system request", async ({
+		page,
+	}) => {
+		const { input, path } = await openDesktopProject(page);
+		const button = (name: string) =>
+			page.getByRole("button", { name, exact: true });
+		await openView(page, "Design");
+		await button("Desktop").click();
+		const composer = page.locator("[data-chat-composer]");
+		await expect(composer.getByText("designs/untitled")).toBeVisible();
+		await input.fill("Keep the existing brand colors.");
+		await button("Controls and properties").click();
+		await button("Create from this project").click();
+		await expect(input).toHaveValue(
+			"Keep the existing brand colors.\nCreate a design system from this project.",
+		);
+		await expect(composer.getByText("designs/design-system")).toBeVisible();
+		await expect(composer.getByText("designs/untitled")).toHaveCount(0);
+		expect(await readdir(path)).not.toContain("DESIGN.md");
 	});
 
 	test("slide editing, navigation, presenter and a downloadable deck without notes", async ({
@@ -2289,8 +2668,15 @@ test.describe("desktop windows", () => {
 			await button("View").click();
 			await page.getByRole("menuitemcheckbox", { name }).click();
 		};
-		await button("Design mode").click();
+		await openView(page, "Design");
+		await expect(button("Refresh designs")).toBeEnabled();
+		await expect(button("Create a design system")).toHaveCount(0);
+		await expect(
+			page.getByRole("heading", { name: "In this project" }),
+		).toHaveCount(0);
 		await button("Slides").click();
+		await expect(button("Widescreen")).toHaveText("Widescreen");
+		await expect(button("Classic")).toHaveText("Classic");
 		await button("Widescreen").click();
 		const first = page.locator('[data-artboard="01-slide"]');
 		const second = page.locator('[data-artboard="02-slide"]');
@@ -2393,7 +2779,8 @@ test.describe("desktop windows", () => {
 		await openDesktopProject(page);
 		const button = (name: string) =>
 			page.getByRole("button", { name, exact: true });
-		await button("Design mode").click();
+		const views = await openWorkspaceMenuViews(page);
+		await views.getByRole("menuitem", { name: "Design", exact: true }).click();
 		await button("Slides").click();
 		await button("Widescreen").click();
 		await button("Add slide").click();
@@ -2513,6 +2900,9 @@ test.describe("desktop windows", () => {
 			exact: true,
 		});
 		await expect(picker).toBeVisible();
+		await expect(
+			page.getByRole("group", { name: "Start a session" }),
+		).toHaveCount(0);
 		await expect(page.getByPlaceholder("Message Wingman…")).toBeVisible();
 		await expect(
 			page.getByText(/Files are saved with this session/),
@@ -2547,12 +2937,16 @@ test.describe("desktop windows", () => {
 		const open = page.waitForRequest("**/app/workspaces/open");
 		await menu.getByRole("menuitemradio", { name: "fleet-other" }).click();
 		expect((await open).postDataJSON()).toEqual({ path: other });
-		await expect(
-			page.getByRole("button", { name: "Folder: fleet-other" }),
-		).toBeVisible();
+		const folder = page.getByRole("button", { name: "Folder: fleet-other" });
+		await expect(folder).toBeVisible();
 		expect(new URL(page.url()).searchParams.get("project")).toBe(other);
 		expect(await greeting.boundingBox()).toEqual(position);
 		expect(opened).toBe(1);
+
+		await folder.click();
+		await menu.getByRole("menuitem", { name: "Start from scratch" }).click();
+		await expect(picker).toBeVisible();
+		expect(opened).toBe(2);
 	});
 
 	test("session files follow the conversation across windows and are removed on deletion", async ({
@@ -2617,7 +3011,7 @@ test.describe("desktop windows", () => {
 		);
 		await openSessions(page);
 		await row.click({ button: "right" });
-		await page.getByRole("menuitem", { name: "Delete session" }).click();
+		await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
 		const dialog = page.getByRole("dialog", { name: "Delete session?" });
 		await expect(dialog).toContainText(
 			"session files will be permanently deleted",
@@ -4910,7 +5304,7 @@ test("deletes a session of the host from the list", async ({ page }) => {
 			.filter({ hasText: /render markdown before deleting|Migration result/i });
 	await expect(rows()).toHaveCount(1);
 	await rows().click({ button: "right" });
-	await page.getByRole("menuitem", { name: "Delete session" }).click();
+	await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
 	const dialog = page.getByRole("dialog", { name: "Delete session?" });
 	await dialog.getByRole("button", { name: "Delete", exact: true }).click();
 	await expect(dialog).toBeHidden();
@@ -8685,7 +9079,7 @@ test.describe("session list", () => {
 		const old = sessionRow(page, "fleet-old");
 		await expect(old).toBeVisible();
 		await old.click({ button: "right" });
-		await page.getByRole("menuitem", { name: "Delete session" }).click();
+		await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
 		const dialog = page.getByRole("dialog", { name: "Delete session?" });
 		await expect(dialog).toBeVisible();
 		await dialog.getByRole("button", { name: "Delete", exact: true }).click();
@@ -10946,12 +11340,16 @@ test("design slides copy project tokens and present in file order", async ({
 	const tokens = ":root { --text: #305070; }";
 	await mkdir(system, { recursive: true });
 	await writeFile(join(system, "tokens.css"), tokens);
+	await writeFile(join(system, "overview.html"), "<h1>Project styles</h1>");
 	await writeFile(join(workspace, "DESIGN.md"), "Use the project colors.");
 	await composer(page);
 	await openView(page, "Design");
 	await expect(
-		page.getByRole("button", { name: "Design system", exact: true }),
-	).toBeVisible();
+		page.getByRole("button", { name: "Refresh designs" }),
+	).toBeEnabled();
+	await expect(
+		page.getByRole("button", { name: /design[- ]system/i }),
+	).toHaveCount(0);
 	await page.getByRole("button", { name: "Slides", exact: true }).click();
 	await page.getByRole("button", { name: "Widescreen" }).click();
 	const first = page.locator('[data-artboard="01-slide"] iframe').last();
@@ -10970,4 +11368,6 @@ test("design slides copy project tokens and present in file order", async ({
 	await expect(page.getByText("2 / 2", { exact: true })).toBeVisible();
 	await page.keyboard.press("Escape");
 	await expect(page.locator("[data-artboard]")).toHaveCount(2);
+	await page.getByRole("button", { name: "Controls and properties" }).click();
+	await expect(page.getByRole("button", { name: "DESIGN.md" })).toBeVisible();
 });

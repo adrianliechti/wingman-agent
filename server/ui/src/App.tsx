@@ -16,7 +16,6 @@ import {
 	Globe,
 	History,
 	Inbox,
-	List,
 	Loader2,
 	SquarePen,
 	Maximize2,
@@ -82,8 +81,6 @@ import {
 	DesktopSessionContext,
 	type DesktopSession,
 } from "./components/desktop/session";
-import { SessionActivity } from "./components/desktop/SessionActivity";
-import { ProjectInstructions } from "./components/desktop/ProjectInstructions";
 import type { DesignRequest } from "./components/design/DesignView";
 import { DeviceFolderDialog } from "./components/DeviceFolderDialog";
 import { DiffsPanel } from "./components/DiffsPanel";
@@ -146,7 +143,11 @@ import { useMobileLayout } from "./hooks/useMobileLayout.ts";
 import { useWorkspaceStack } from "./hooks/useWorkspaceStack";
 import { useNarrowPanel } from "./hooks/useNarrowPanel";
 import { useServerQueryInvalidation } from "./hooks/useServerQueryInvalidation";
-import { useSessionNavigation } from "./hooks/useSessionNavigation";
+import {
+	useSessionNavigation,
+	type WorktreeInput,
+} from "./hooks/useSessionNavigation";
+import type { NewWorktree } from "./api/worktrees";
 import { useSessions } from "./hooks/useSessions";
 import { useSessionsPreview } from "./hooks/useSessionsPreview";
 import { useWorkspaceInfo } from "./hooks/useWorkspaceInfo";
@@ -369,7 +370,6 @@ export default function App({
 		null,
 	);
 	const [fileTools, setFileTools] = useState<HTMLDivElement | null>(null);
-	const [sessionRef, narrowSession] = useNarrowPanel(700);
 	const [splitRef, narrowCenter] = useNarrowPanel(desktop ? 560 : 660);
 	const [initialWidth] = useState(readWorkspaceWidth);
 	const compact = mobile || narrowCenter;
@@ -469,7 +469,6 @@ export default function App({
 	const toggleFullscreen = () =>
 		setWorkspaceMode(fullscreen ? "split" : "fullscreen");
 	const [fileViews, setFileViews] = useState<Record<string, FileView>>({});
-	const [instructionsOpen, setInstructionsOpen] = useState(false);
 	const [settingsPage, setSettingsPage] = useState<SettingsPage | null>(null);
 	const openSettings = () => setSettingsPage("Appearance");
 	const [searchType, setSearchType] = useState<SearchType | null>(null);
@@ -604,18 +603,6 @@ export default function App({
 		setFileViews({});
 	}
 	const activeTaskSessionId = session.sessionId ?? "";
-	const [activityId, setActivityId] = useState<string>();
-	const activityButton = useRef<HTMLButtonElement>(null);
-	const activityVisible =
-		desktop && !!activeTaskSessionId && activeTaskSessionId === activityId;
-	const closeActivity = () => {
-		setActivityId(undefined);
-		activityButton.current?.focus();
-	};
-	const toggleActivity = () => {
-		if (activityVisible) closeActivity();
-		else setActivityId(activeTaskSessionId);
-	};
 	const activeTaskPhase = activeTaskSessionId
 		? sessions[activeTaskSessionId]?.phase
 		: undefined;
@@ -1291,6 +1278,38 @@ export default function App({
 		[client],
 	);
 
+	const startInWorktree = async (target: NewWorktree, input: WorktreeInput) => {
+		if (
+			activeSession?.hasConversation ||
+			phase !== "idle" ||
+			!validWorktreeName(target.name)
+		) {
+			toast({
+				title: "Check the worktree name and starting branch",
+				tone: "error",
+			});
+			return false;
+		}
+		const { model, effort, mode, unattended } = activeSettings;
+		const settings = session.sessionId
+			? {
+					model: model || undefined,
+					effort: effort || undefined,
+					mode: mode || undefined,
+					unattended,
+				}
+			: (drafts[draftSettingsKey(sessionId, session.id)] ?? {});
+		const started = await startWorktree(
+			target,
+			backend,
+			session.id,
+			settings,
+			input,
+		);
+		if (started) composer.worktreeStarted(target);
+		return started;
+	};
+
 	const handleSend = async (
 		text: string,
 		files?: string[],
@@ -1299,34 +1318,8 @@ export default function App({
 		attachments?: MessageAttachment[],
 	): Promise<boolean> => {
 		const target = composer.getSnapshot().worktree;
-		if (target) {
-			if (
-				activeSession?.hasConversation ||
-				phase !== "idle" ||
-				!validWorktreeName(target.name)
-			) {
-				toast({
-					title: "Check the worktree selection before sending",
-					tone: "error",
-				});
-				return false;
-			}
-			const { model, effort, mode, unattended } = activeSettings;
-			const settings = session.sessionId
-				? {
-						model: model || undefined,
-						effort: effort || undefined,
-						mode: mode || undefined,
-						unattended,
-					}
-				: (drafts[draftSettingsKey(sessionId, session.id)] ?? {});
-			return startWorktree(target, backend, session.id, settings, {
-				text,
-				files,
-				images,
-				attachments,
-			});
-		}
+		if (target)
+			return startInWorktree(target, { text, files, images, attachments });
 		let id = session.sessionId;
 		try {
 			id ||= await createSessionForDraft();
@@ -1628,42 +1621,6 @@ export default function App({
 				return;
 			}
 		}
-		if (
-			desktop &&
-			sessionVisible &&
-			activeTaskSessionId &&
-			!searchType &&
-			!e.defaultPrevented &&
-			!document.querySelector('[aria-modal="true"]')
-		) {
-			if (
-				(e.metaKey || e.ctrlKey) &&
-				e.shiftKey &&
-				!e.altKey &&
-				e.key.toLowerCase() === "a"
-			) {
-				e.preventDefault();
-				e.stopPropagation();
-				if (!e.repeat) toggleActivity();
-				return;
-			}
-			if (
-				e.key === "Escape" &&
-				activityVisible &&
-				(narrowSession ||
-					activityButton.current === e.target ||
-					(e.target instanceof Element &&
-						e.target.closest("#session-activity"))) &&
-				!document.querySelector(
-					'[role="menu"], [role="dialog"], [role="listbox"]',
-				)
-			) {
-				e.preventDefault();
-				e.stopPropagation();
-				closeActivity();
-				return;
-			}
-		}
 		if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.isComposing) {
 			const key = e.key.toLowerCase();
 			if (
@@ -1944,21 +1901,17 @@ export default function App({
 			(deleteEntry
 				? deleteEntry.id === sessionDelete.id && deleteEntry.sessionFolder
 				: sessionDelete.id === sessionId && workspace?.sessionFolder));
-	const showNewSession =
-		hasDraft || activeSession?.hasConversation || phase !== "idle";
+	const hasConversation = !!activeSession?.hasConversation;
+	const showNewSession = hasDraft || hasConversation || phase !== "idle";
 	const draftError = !session.sessionId
 		? draftErrors[JSON.stringify([backend, session.id])]
 		: undefined;
 	const desktopSession: DesktopSession | null = desktop
 		? {
 				git: projectFolder ? composerGit.data : null,
+				hasConversation,
 				usage,
-				tasks: activeTasks,
-				onOpenFolder: () => changeFolder(),
-				onInstructions: projectFolder
-					? () => setInstructionsOpen(true)
-					: undefined,
-				onSearch: searchSessions,
+				projectFolder,
 				onChanges: () => showNavigator("changes"),
 				onDesign: canDesign ? showDesign : undefined,
 				onWorktrees: () => showWorktrees(),
@@ -1966,7 +1919,6 @@ export default function App({
 				worktree: workspace?.worktree,
 				onReturn: returnToOrigin,
 				onIntegrations: () => setSettingsPage("MCP"),
-				onTask: openTask,
 				onFork:
 					activeSettings.canFork && !isDraft(sessionId) && phase === "idle"
 						? (turnId) => void handleSessionFork(sessionId, turnId)
@@ -1989,7 +1941,11 @@ export default function App({
 				}
 				placeholder={`Message ${formatAgentName(backend, agent?.name)}…`}
 				onSelectBackend={handleBackendSelect}
-				onConversationSession={createSessionForDraft}
+				onConversationSession={async (voice) => {
+					const target = composer.getSnapshot().worktree;
+					if (!target) return createSessionForDraft();
+					await startInWorktree(target, { voice });
+				}}
 				onBrowseFiles={() => showNavigator("files")}
 				onChangeFolder={window.shell ? changeFolder : undefined}
 				switchingFolder={workspaceSwitching}
@@ -2366,34 +2322,14 @@ export default function App({
 					className="min-w-0 overflow-hidden"
 				>
 					<section
-						ref={sessionRef}
 						inert={vertical && !sessionVisible}
-						className="relative flex h-full"
+						className="h-full"
 						aria-label="Session"
 					>
 						<Activity mode={sessionVisible || vertical ? "visible" : "hidden"}>
-							<div
-								className="h-full min-w-0 flex-1"
-								inert={activityVisible && narrowSession}
-							>
-								<DesktopSessionContext value={desktopSession}>
-									{sessionContent}
-								</DesktopSessionContext>
-							</div>
-							{activityVisible && desktopSession && (
-								<SessionActivity
-									session={desktopSession}
-									agent={formatAgentName(backend, agent?.name)}
-									model={activeSettings.model}
-									schedules={activeSchedules}
-									overlay={narrowSession}
-									onClose={closeActivity}
-									onUsage={() => setSettingsPage("Usage")}
-									onDevices={() => setSettingsPage("Devices")}
-									onTasks={showTasks}
-									onFiles={() => showNavigator("files")}
-								/>
-							)}
+							<DesktopSessionContext value={desktopSession}>
+								{sessionContent}
+							</DesktopSessionContext>
 						</Activity>
 					</section>
 				</Panel>
@@ -2591,21 +2527,6 @@ export default function App({
 						<SquarePen size={16} />
 					</button>
 				)}
-				{desktop && activeTaskSessionId && (
-					<button
-						type="button"
-						className="toolbar-button"
-						ref={activityButton}
-						aria-expanded={activityVisible}
-						aria-controls={activityVisible ? "session-activity" : undefined}
-						aria-label="Session activity"
-						aria-keyshortcuts={IS_MAC ? "Meta+Shift+A" : "Control+Shift+A"}
-						title={`Session activity · ${IS_MAC ? "⇧⌘A" : "Ctrl+Shift+A"}`}
-						onClick={toggleActivity}
-					>
-						<List size={17} />
-					</button>
-				)}
 				{vertical && <StackNavigation onClick={showWorkspace} />}
 				{!vertical && !workspaceVisible && (
 					<button
@@ -2702,26 +2623,6 @@ export default function App({
 					onNewSession={() => handleNewSession()}
 					newSession={desktop && !sessionTitle}
 					onSearch={searchSessions}
-					onOpenFolder={desktop ? changeFolder : undefined}
-					switching={workspaceSwitching}
-					onDesign={
-						desktop && canDesign
-							? () => {
-									preview.close();
-									openDesign();
-								}
-							: undefined
-					}
-					designOpen={workspaceOpen && activeTab?.type === "design"}
-					onTasks={
-						desktop
-							? () => {
-									preview.close();
-									showTasks();
-								}
-							: undefined
-					}
-					onIntegrations={desktopSession?.onIntegrations}
 					onSessionSelect={(id) => {
 						preview.close();
 						openSession(id);
@@ -2924,12 +2825,6 @@ export default function App({
 						onClose={() => setSessionRename(null)}
 					/>
 				)}
-				{instructionsOpen && projectFolder && (
-					<ProjectInstructions
-						project={workspace.name}
-						onClose={() => setInstructionsOpen(false)}
-					/>
-				)}
 				{settingsPage !== null && (
 					<SettingsDialog
 						page={settingsPage}
@@ -3070,12 +2965,15 @@ function FleetWatch({
 }
 
 function ResizeHandle({ label, hidden }: { label: string; hidden: boolean }) {
+	// The panel library orders items by offsetLeft. A negative left margin
+	// puts the handle before a zero-width panel while it remounts, breaking
+	// keyboard resizing. Center the hit area without changing that order.
 	return (
 		<Separator
 			aria-label={label}
 			disabled={hidden}
 			className={
-				"relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize bg-transparent outline-none " +
+				"relative z-20 -mr-3 w-3 shrink-0 -translate-x-1/2 cursor-col-resize bg-transparent outline-none " +
 				(hidden ? "pointer-events-none" : "")
 			}
 		/>

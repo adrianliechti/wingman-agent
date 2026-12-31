@@ -10,7 +10,7 @@ test("browser off: it and the devices are not offered", async ({ page }) => {
 	await page.route("**/app/workspaces", (route) => route.fulfill({ json: [] }));
 	await page.goto("/");
 	const harness = page.getByRole("button", { name: /^Harness: / });
-	await expect(harness).toHaveAccessibleName("Harness: Wingman · Agent");
+	await expect(harness).toHaveAccessibleName("Harness: Wingman");
 
 	await page.keyboard.press("ControlOrMeta+,");
 	const settings = page.getByRole("dialog", { name: "Settings" });

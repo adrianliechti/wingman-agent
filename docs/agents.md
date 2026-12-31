@@ -96,17 +96,20 @@ already held elsewhere. Otherwise Wingman prints where your work is and how
 to continue it. Sessions of all worktrees of a
 repository share one list, so you can resume them from any of them.
 
-To start from the desktop composer, open a Git project with a commit and
-choose **Turn on worktree**. Open the branch menu below the message to edit
-the suggested name or choose **Start from** and search local branches. The
-draft keeps both choices. Wingman creates `wingman/<name>` when you send the
-first message. The original checkout keeps its branch and uncommitted edits.
-A name already used by a checkout or retained branch needs a different name.
+In a new desktop chat, open a Git project with a commit. Open the branch
+menu below the message and turn on **Worktree**. The current branch is
+selected by default, or the current commit if HEAD is detached. Edit
+the suggested name or choose **Start from** to pick a different local branch.
+Wingman creates `wingman/<name>` when you send the first message or start
+a voice conversation.
+Dictation only fills the draft. The original checkout keeps its branch and
+uncommitted edits. If a checkout or retained branch already uses the name,
+choose a different one.
 
 Attached workspace paths refer to the files on the chosen branch. If an
 attachment is missing there, Wingman opens the checkout and keeps the
 first message as a draft. Add the file to that checkout or remove the
-attachment, then send again. See the [missing file example](desktop-ui/README.md#worktrees).
+attachment, then send again.
 
 In both apps, **Changes → … → Worktrees → New worktree** can create a
 checkout immediately. Choose a starting branch, enter a name, then choose

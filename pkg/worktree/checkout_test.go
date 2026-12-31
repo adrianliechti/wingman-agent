@@ -621,6 +621,36 @@ func TestSessionWorktree(t *testing.T) {
 	}
 }
 
+func TestSessionFromDetachedHeadKeepsItsStartingCommit(t *testing.T) {
+	ctx := t.Context()
+	dir := testRepo(t)
+	state, err := changes.ReadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, ".git/HEAD", state.Head+"\n")
+	s, err := CreateSession(ctx, dir, "from-commit", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Release()
+	if s.Base != "" || s.BaseHash != state.Head {
+		t.Fatalf("base = %q, starting commit = %q, want detached %q", s.Base, s.BaseHash, state.Head)
+	}
+
+	// Reopening after work on the new branch must not move the comparison.
+	write(t, s.Dir, "a.txt", "feature\n")
+	testenv.CommitAll(t, s.Dir, "feature")
+	reopened, err := OpenSession(ctx, dir, s.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Release()
+	if reopened.New || reopened.Base != "" || reopened.BaseHash != state.Head {
+		t.Fatalf("reopened session = %+v", reopened)
+	}
+}
+
 func TestUnusedSessionWorktreeDisappears(t *testing.T) {
 	dir := testRepo(t)
 	s, err := OpenSession(t.Context(), dir, "")

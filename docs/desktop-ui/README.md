@@ -1,5 +1,8 @@
 # Desktop UI review
 
+The [change list and review](CHANGES.md) covers the implementation,
+removed controls, test results and one remaining suggestion for simplification.
+
 These observations compare the Claude desktop app on macOS with Wingman
 at `9f0c6032` and the revised desktop UI. The test project, local browser
 page, Git checkouts, shell commands and slide files were real. The chat
@@ -8,13 +11,16 @@ replies were scripted.
 Screenshots and the interactive comparison are stored separately from Git.
 On the review machine, open `../wingman-agent-ui-review/index.html` from the
 repository root. The gallery includes the reference app, previous layout
-and revised views. Use the arrow keys to move between scenarios.
+and revised views. Use the arrow keys to move between scenarios. The
+adjacent `changes.tsv` lists the changes in each commit and the net
+changes per file.
 
 ## Worktrees
 
-Open the branch menu in a new chat and turn on **Worktree**. Choose a
-starting branch and a checkout name. Sending the first message creates
-the checkout. Local edits stay in the original folder. If an attached file
+Open the branch menu in a new chat and turn on **Worktree**. The current
+branch is selected by default. Choose **Start from** to change it. Edit the
+suggested checkout name if needed. Sending a message or starting voice
+creates the checkout. Local edits stay in the original folder. If an attached file
 is missing from the new checkout, the draft stays unsent there until you
 add the file or remove the attachment.
 
@@ -76,10 +82,20 @@ browser stays within that view.
 
 ## Sessions
 
+The sidebar keeps **New** and **Search** above session history. Choose a
+folder or **Start from scratch** beside the harness. Use the workspace
+launcher for Design and Background tasks and **Add context → Integrations**
+for MCP settings.
+
 Use the session title or sidebar for rename, read state, fork, archive and
 delete actions. Reuse a prompt, copy or quote a reply, or fork from a turn.
-The activity panel becomes an overlay when space is tight. The context
-meter needs a reported context limit. See [session navigation](../sessions.md#resume-a-conversation).
+
+The branch picker can switch a clean, idle checkout before the first
+message. In a conversation, it offers branch copying, Changes and
+Worktrees. **Show agents** opens **Background tasks** when tasks or
+schedules are available. Token counts are in **Settings → Usage**.
+The context meter needs a reported context limit.
+See [session navigation](../sessions.md#resume-a-conversation).
 
 ## Design
 
@@ -106,6 +122,6 @@ Directory drops with empty subfolders use Chromium's native drag protocol.
 The WebKit tests cover file drops and dragging workspace files into chat.
 Desktop tests for an agent CLI skip when that CLI is unavailable.
 
-- [Desktop and worktree UI tests](../../server/ui/e2e/web.spec.ts) cover draft recovery, checkout boundaries, review, resizing, tabs, project instructions, session actions, Design and speaker notes.
-- [Live shell and browser checks](../../server/ui/e2e/workspaces.spec.ts) cover Find, scrollback, scaled clicks, mute, screenshots and tab switching.
+- [Desktop and worktree UI tests](../../server/ui/e2e/web.spec.ts) cover draft recovery, checkout boundaries, review, voice conversations, resizing, tabs, session actions, Design and speaker notes.
+- [Live shell and browser checks](../../server/ui/e2e/workspaces.spec.ts) cover Find, cursor blinking, copy on select, scaled clicks, screenshots and tab switching.
 - [Worktree handlers](../../server/handler_worktree_test.go) and [window restoration](../../server/web_window_test.go) check Git state, stale previews, isolation and reopening a managed checkout.

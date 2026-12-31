@@ -60,13 +60,9 @@ export function BrowserView({
 	viewOnly?: boolean;
 	onTitle?: (title: string) => void;
 }) {
-	const [muted, setMuted] = useState(false);
 	const handleTitle = useEffectEvent((title: string) =>
 		onTitle?.(title.trim().slice(0, 120) || "Browser"),
 	);
-	const restoreSound = useEffectEvent(() => {
-		if (muted) send({ type: "mute", muted: true });
-	});
 	const socket = useRef<WebSocket | null>(null);
 	const [size, setSize] = useState<BrowserSize>();
 	const fixed = useRef<BrowserSize | undefined>(undefined);
@@ -183,7 +179,6 @@ export function BrowserView({
 			document.removeEventListener("visibilitychange", restart);
 		};
 		ws.onopen = () => {
-			restoreSound();
 			if (surface)
 				releaseOverlays = watchOverlays(() => {
 					checkOverlays = true;
@@ -403,11 +398,6 @@ export function BrowserView({
 				)}
 				{window.shell && (
 					<BrowserMenu
-						muted={muted}
-						onMute={() => {
-							send({ type: "mute", muted: !muted });
-							setMuted(!muted);
-						}}
 						url={page?.url ?? ""}
 						size={size}
 						onSize={chooseSize}

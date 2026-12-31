@@ -38,9 +38,8 @@ changes** to stage files or commit.
   hide whitespace changes or move the file list. The list normally sits on
   the right in a split view and the left in fullscreen. Below 640 px it opens
   over the diff. Side-by-side needs 480 px of space for the diff itself.
-- Use the circle in a file header to mark it as viewed. A new revision
-  clears that mark. The file menu can show the whole file, open it, copy
-  its path or attach it to the conversation.
+- Open **…** in a file header to show the whole file, open it in Files,
+  copy its path or attach it to the conversation.
 - Use **… → Worktrees** to [review and apply selected files](agents.md#recover-agent-changes)
   from another checkout. The back arrow returns to Changes.
 

@@ -49,13 +49,13 @@ export function useChatScroll(
 		lastTop.current = el.scrollTop;
 	}, []);
 
-	// A chapter jump can unmount the row being read. Release that anchor
+	// Home can unmount the row being read. Release that anchor
 	// before virtual measurements arrive, and keep the destination in view.
-	const navigate = (jump: () => void) => {
+	const jumpToStart = () => {
 		interaction.current++;
 		reading.current = null;
 		following.current = false;
-		jump();
+		writeTop(0);
 		const el = container.current;
 		const atEnd =
 			!el || el.scrollHeight - el.clientHeight - el.scrollTop <= END_TOLERANCE;
@@ -245,7 +245,7 @@ export function useChatScroll(
 		interaction,
 		lastTop,
 		writeTop,
-		navigate,
+		jumpToStart,
 		jumpToLatest,
 		showJump,
 		unread: pausedAt !== latest,

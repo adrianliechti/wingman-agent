@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/terminal/pane"
 	"github.com/adrianliechti/terminal/vt"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -95,18 +96,18 @@ func TestTerminalView(t *testing.T) {
 }
 
 func TestTerminalViewPreferences(t *testing.T) {
-	config := terminalConfig("light?cursor=underline&blink=0&lines=5000&copy=1")
-	if config.Theme.Background != terminalLight.Background || config.Cursor != vt.CursorUnderline || config.Blink || config.Scrollback != 5000 || !config.CopyOnSelect {
+	desktop := TerminalWindow{Surface: func(string) (pane.Surface, error) { return nil, nil }}
+	config := desktop.config("light?blink=0&copy=1")
+	if config.Theme.Background != terminalLight.Background || config.Blink || !config.CopyOnSelect {
 		t.Fatal("terminal options did not reach the renderer")
 	}
-	config = terminalConfig("dark?cursor=block&lines=1000")
-	if config.Cursor != vt.CursorBlock || config.Scrollback != 1000 || !config.Blink || config.CopyOnSelect {
-		t.Fatal("cursor and scrollback should be independent")
+	// Windows opened before an update can still send their old preferences.
+	config = desktop.config("dark?cursor=underline&lines=1000")
+	if config.Cursor != vt.CursorBlock || config.Scrollback != 10_000 || !config.Blink || config.CopyOnSelect {
+		t.Fatal("legacy settings changed the desktop defaults")
 	}
-	for _, name := range []string{"dark", "dark?cursor=typo&lines=-1&copy=off", "dark?lines=1000000000"} {
-		config = terminalConfig(name)
-		if config.Cursor != vt.CursorBar || config.Scrollback != 10000 || config.CopyOnSelect || config.Theme.Background != terminalDark.Background {
-			t.Fatalf("unsafe or unknown options changed defaults for %q", name)
-		}
+	config = TerminalWindow{}.config("dark")
+	if config.Cursor != vt.CursorBar || config.Scrollback != 10_000 || !config.Blink || config.CopyOnSelect || config.Theme.Background != terminalDark.Background {
+		t.Fatal("unexpected web terminal defaults")
 	}
 }

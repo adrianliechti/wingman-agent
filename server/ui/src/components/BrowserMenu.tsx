@@ -2,7 +2,7 @@ import { ArrowUpRight, Camera, ChevronRight, Link } from "lucide-react";
 import { useSubmenu } from "../hooks/useSubmenu";
 import { useToast } from "./ui/Feedback";
 import { MenuItem, MenuSeparator, MoreMenu, menuClass } from "./ui/Floating";
-import { MenuToggle, optionRow } from "./ui/MenuOptions";
+import { optionRow } from "./ui/MenuOptions";
 
 export type BrowserSize = { width: number; height: number; label: string };
 const sizes: BrowserSize[] = [
@@ -15,8 +15,6 @@ interface Props {
 	url: string;
 	size?: BrowserSize;
 	onSize: (size?: BrowserSize) => void;
-	muted: boolean;
-	onMute: () => void;
 	onSave?: () => void;
 }
 
@@ -33,8 +31,6 @@ function Options({
 	size,
 	onSize,
 	onSave,
-	muted,
-	onMute,
 	close,
 }: Props & { close: () => void }) {
 	const submenu = useSubmenu("left-start");
@@ -65,7 +61,6 @@ function Options({
 					close();
 				}}
 			/>
-			<MenuToggle label="Mute tab" checked={muted} onClick={onMute} />
 			<MenuItem
 				label="Open in browser"
 				icon={<ArrowUpRight size={14} />}
@@ -76,11 +71,7 @@ function Options({
 				}}
 			/>
 			<MenuSeparator />
-			<button
-				{...submenu.row("viewport")}
-				className={optionRow}
-				aria-label="Viewport"
-			>
+			<button {...submenu.row("viewport")} className={optionRow}>
 				<span className="flex-1">Viewport</span>
 				<span className="text-fg-dim">{size?.label ?? "Responsive"}</span>
 				<ChevronRight size={13} className="text-fg-dim" />

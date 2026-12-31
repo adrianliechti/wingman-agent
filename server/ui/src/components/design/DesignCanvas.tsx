@@ -668,7 +668,7 @@ export function DesignCanvas({
 		const read = readAssets(path);
 		return Promise.all(
 			loaded.map(async (board) => ({
-				html: await standalone(setSpeakerNotes(source(board.path), ""), read),
+				html: await standalone(source(board.path), read),
 				width: board.width,
 				height: board.height,
 			})),

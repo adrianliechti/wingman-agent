@@ -4,13 +4,7 @@ import {
 	useVirtualizer,
 } from "@tanstack/react-virtual";
 import type { DisclosureCache } from "./disclosures";
-import {
-	type Ref,
-	useImperativeHandle,
-	useLayoutEffect,
-	useMemo,
-	useState,
-} from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { turnHeightEstimator } from "./turnHeight";
 import type { ChatSettings } from "../../hooks/useChatSettings";
 import type { Phase } from "../../types/protocol";
@@ -27,18 +21,17 @@ export function VirtualTurns({
 	settings,
 	phase,
 	scroll,
-	navigateRef,
+	replyActions,
 	onOpenFile,
 }: {
 	turns: Turn[];
 	settings: ChatSettings;
 	phase: Phase;
-	navigateRef?: Ref<(index: number) => void>;
+	replyActions: boolean;
 	scroll: ReturnType<typeof useChatScroll>;
 	onOpenFile?: (path: string, line?: number) => void;
 }) {
 	"use no memo";
-	const topPadding = navigateRef ? 48 : TOP_PADDING;
 	const { width, chatFontSize, codeFontSize, reviews } = scroll.metrics;
 	const windowed = settings.virtualize && turns.length > 80;
 	const estimate = useMemo(
@@ -51,13 +44,13 @@ export function VirtualTurns({
 			estimateSize: (index: number) => {
 				const turn = turns[index];
 				const actions =
-					navigateRef && turn.rows.some((row) => row.type === "assistant")
+					replyActions && turn.rows.some((row) => row.type === "assistant")
 						? 36
 						: 0;
 				return estimate(turn, reviews.get(turn.user?.inputId ?? "")) + actions;
 			},
 		}),
-		[turns, estimate, reviews, navigateRef],
+		[turns, estimate, reviews, replyActions],
 	);
 	const [disclosures] = useState<DisclosureCache>(() => new Map());
 	const last = turns.length - 1;
@@ -66,7 +59,7 @@ export function VirtualTurns({
 	// oxlint-disable-next-line react/incompatible-library -- Virtualizer state is read directly; compiler memoization is disabled.
 	const virtual = useVirtualizer({
 		count: turns.length,
-		paddingStart: topPadding,
+		paddingStart: TOP_PADDING,
 		getScrollElement: () => scroll.container.current,
 		// The virtualizer's scroll-end timer can see a new position before
 		// the browser delivers its scroll event. Record the movement before
@@ -99,25 +92,9 @@ export function VirtualTurns({
 		virtual.shouldAdjustScrollPositionOnItemSizeChange = (item, _, list) =>
 			windowed && item.end <= (list.scrollOffset ?? 0) + 1;
 	}, [virtual, windowed]);
-	useImperativeHandle(navigateRef, () => (index) => {
-		scroll.navigate(() => {
-			if (index === 0) return scroll.writeTop(0);
-			if (windowed) return virtual.scrollToIndex(index, { align: "start" });
-			const el = scroll.container.current;
-			const row = scroll.content.current?.querySelector(
-				`[data-index="${index}"]`,
-			);
-			if (el && row)
-				scroll.writeTop(
-					el.scrollTop +
-						row.getBoundingClientRect().top -
-						el.getBoundingClientRect().top,
-				);
-		});
-	});
 	const items = windowed
 		? virtual.getVirtualItems()
-		: turns.map(({ key }, index) => ({ key, index, start: topPadding }));
+		: turns.map(({ key }, index) => ({ key, index, start: TOP_PADDING }));
 	// Only earlier turns use estimated positions. The newest one stays in
 	// normal flow, so the native scroll limit always ends at its real bottom,
 	// even before the virtualizer measures a streaming or collapsing reply.

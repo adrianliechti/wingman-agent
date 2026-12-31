@@ -1,11 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
 	ArrowUpRight,
 	ChevronDown,
 	ChevronRight,
-	CircleCheck,
-	Circle,
 	Ellipsis,
 	FoldVertical,
 	List,
@@ -20,12 +17,11 @@ import {
 	useLayoutEffect,
 	useRef,
 	useState,
-	useSyncExternalStore,
 	type MouseEvent,
 	type ReactNode,
 } from "react";
 import type { GitFileStatus } from "../types/protocol";
-import { reviewQuery, type ReviewFile } from "../state/reviewDiff";
+import type { ReviewFile } from "../state/reviewDiff";
 import { useReviewSettings } from "../hooks/useReviewSettings";
 import { useReviewFind } from "./ReviewFind";
 import { ReviewCommands, ReviewOptions } from "./ReviewOptions";
@@ -433,9 +429,6 @@ export function ChangeReview({
 													<span className="flex-1" />
 													<ChangeCounts file={file} />
 												</button>
-												{desktop && (
-													<ViewedButton file={file} channel={channel} />
-												)}
 												{file.git && actions.onStage && (
 													<StageButton file={file} {...actions} />
 												)}
@@ -532,51 +525,6 @@ function StageButton({
 			aria-label={`${label} changes in ${file.path}`}
 			title={label}
 			onClick={() => onStage?.(staged, file.git)}
-		>
-			<Icon size={15} />
-		</button>
-	);
-}
-
-// Query structural sharing keeps the object while its content is unchanged.
-// A new snapshot starts unread and obsolete patches can be collected.
-const viewed = new WeakSet<object>();
-const listeners = new Set<() => void>();
-function subscribeViewed(listener: () => void) {
-	listeners.add(listener);
-	return () => {
-		listeners.delete(listener);
-	};
-}
-function ViewedButton({
-	file,
-	channel,
-}: {
-	file: ReviewFile;
-	channel?: string;
-}) {
-	const query = useQuery({ ...reviewQuery(file, channel), enabled: false });
-	const snapshot =
-		file.recorded ?? query.data?.[0] ?? (file.binary ? file : undefined);
-	const checked = useSyncExternalStore(
-		subscribeViewed,
-		() => !!snapshot && viewed.has(snapshot),
-	);
-	const Icon = checked ? CircleCheck : Circle;
-	return (
-		<button
-			type="button"
-			className="toolbar-button"
-			aria-pressed={checked}
-			aria-label={"Mark " + file.path + " as viewed"}
-			title={checked ? "Mark as unviewed" : "Mark as viewed"}
-			disabled={!snapshot}
-			onClick={() => {
-				if (!snapshot) return;
-				if (checked) viewed.delete(snapshot);
-				else viewed.add(snapshot);
-				for (const listener of listeners) listener();
-			}}
 		>
 			<Icon size={15} />
 		</button>

@@ -40,7 +40,7 @@ func TerminalViews(window TerminalWindow) http.Handler {
 			return
 		}
 		view, err := pane.New(pane.Options{
-			Config: terminalConfig("dark"), Named: terminalConfig, Remote: true,
+			Config: window.config("dark"), Named: window.config, Remote: true,
 			Cols: 80, Rows: 24,
 			Surface: window.Surface, Copy: window.Copy, Paste: window.Paste,
 		})
@@ -53,24 +53,13 @@ func TerminalViews(window TerminalWindow) http.Handler {
 	})
 }
 
-// The page can change a live pane's presentation without restarting its
-// process. Keep bare scheme names working for earlier windows.
-func terminalConfig(name string) pane.Config {
+// The page can update the theme, blinking and selection without restarting the shell.
+func (window TerminalWindow) config(name string) pane.Config {
 	scheme, options, _ := strings.Cut(name, "?")
 	values, _ := url.ParseQuery(options)
 	cursor := vt.CursorBar
-	switch values.Get("cursor") {
-	case "block":
+	if window.Surface != nil {
 		cursor = vt.CursorBlock
-	case "underline":
-		cursor = vt.CursorUnderline
-	}
-	scrollback := 10_000
-	switch values.Get("lines") {
-	case "1000":
-		scrollback = 1_000
-	case "5000":
-		scrollback = 5_000
 	}
 	theme := terminalDark
 	if scheme == "light" {
@@ -81,7 +70,7 @@ func terminalConfig(name string) pane.Config {
 			Family: "Cascadia Mono", Size: 13, Weight: 400, BoldWeight: 700, LineHeight: 1.1, CellWidth: 1,
 		},
 		Theme: theme, Padding: 10, Cursor: cursor, Blink: values.Get("blink") != "0", Scrollbar: true,
-		Scrollback: scrollback, CopyOnSelect: values.Get("copy") == "1", SnapOnInput: true, TrimBlock: true, Scroll: 1,
+		Scrollback: 10_000, CopyOnSelect: values.Get("copy") == "1", SnapOnInput: true, TrimBlock: true, Scroll: 1,
 		WordDelimiters: " ()\"'`,;<>[]{}|│┃", RightClick: "menu", ClipboardWrite: true,
 	}
 }

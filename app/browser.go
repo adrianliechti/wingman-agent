@@ -53,7 +53,6 @@ func (a *App) handleBrowser(w http.ResponseWriter, r *http.Request) {
 			defer media.close()
 			window.Video, window.Audio = mediaPlayers()
 			window.MediaHost = media
-			window.SetMuted = media.setMuted
 			window.Surface = &nativePage{surface: surface, video: media.video}
 			defer window.Surface.Close()
 		}

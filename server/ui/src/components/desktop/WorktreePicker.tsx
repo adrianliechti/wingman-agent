@@ -6,7 +6,6 @@ import {
 	ChevronRight,
 	GitBranch,
 	GitFork,
-	Laptop,
 	List,
 } from "lucide-react";
 import { SquareDiff } from "../ui/icons";
@@ -34,10 +33,6 @@ type Props = {
 	target?: NewWorktree;
 	disabled: boolean;
 	onChange: (target?: NewWorktree) => void;
-	enable: () => void;
-	onRequestBranch: (branch: string) => void;
-	open: boolean;
-	setOpen: (open: boolean) => void;
 };
 
 export function WorktreePicker({
@@ -46,11 +41,8 @@ export function WorktreePicker({
 	disabled,
 	target,
 	onChange,
-	enable,
-	open,
-	setOpen,
-	onRequestBranch,
 }: Props) {
+	const [open, setOpen] = useState(false);
 	const [button, setButton] = useState<HTMLButtonElement | null>(null);
 	const [branches, showBranches] = useState(false);
 	const [keyboard, setKeyboard] = useState(false);
@@ -58,7 +50,9 @@ export function WorktreePicker({
 		if (!next) showBranches(false);
 		setOpen(next);
 	};
-	const { git, worktree } = session;
+	const { git, worktree, hasConversation } = session;
+	const setup = !hasConversation && (starting || !!target);
+	const copyBranch = hasConversation && !target && git?.branch;
 	const current = git?.branch || git?.head.slice(0, 8) || "HEAD";
 	const label = target ? "Worktree" : worktree?.name || current;
 	const Icon = target || worktree ? GitFork : GitBranch;
@@ -76,7 +70,7 @@ export function WorktreePicker({
 				ref={setButton}
 				aria-haspopup="menu"
 				aria-expanded={open}
-				disabled={disabled}
+				disabled={disabled || (!setup && !hasConversation && !worktree)}
 				aria-label={title}
 				title={title}
 				className={`composer-branch picker-control flex min-w-0 max-w-[25%] items-center gap-1.5 rounded-md px-2 hover:bg-bg-hover hover:text-fg aria-expanded:bg-bg-hover ${target ? "bg-info/10 text-info" : "text-fg-muted"}`}
@@ -98,104 +92,113 @@ export function WorktreePicker({
 				placement="bottom-start"
 				className={`${menuClass} w-[300px]`}
 			>
-				{branches ? (
+				{setup && branches ? (
 					<BranchChoices
-						{...{ session, target, onChange, starting, onRequestBranch }}
+						{...{ session, target, onChange }}
 						back={() => showBranches(false)}
 						close={close}
 					/>
 				) : (
 					<>
-						<div className="flex items-center gap-2 px-2.5 py-1.5 text-[12px] text-fg-muted">
-							{worktree ? <GitFork size={15} /> : <Laptop size={15} />}
-							<span className="truncate">
-								{worktree ? `Worktree · ${worktree.name}` : "Local checkout"}
-							</span>
-						</div>
-						<button
-							type="button"
-							role="menuitem"
-							className={optionRow}
-							onClick={() => {
-								showBranches(true);
-							}}
-						>
-							<GitBranch size={15} />
-							<span className="shrink-0">
-								{target ? "Start from" : starting ? "Branch" : "Switch branch"}
-							</span>
-							<span className="ml-auto truncate text-fg-muted">
-								{starting || target ? branch : "Draft request"}
-							</span>
-							<ChevronRight size={14} className="shrink-0 text-fg-dim" />
-						</button>
-						{(starting || target) && (
-							<button
-								role="menuitemcheckbox"
-								type="button"
-								aria-checked={!!target}
-								className={optionRow}
-								onClick={() => {
-									if (target) onChange();
-									else enable();
-								}}
-							>
+						{worktree && (
+							<div className="flex items-center gap-2 px-2.5 py-1.5 text-[12px] text-fg-muted">
 								<GitFork size={15} />
-								<span>{worktree ? "New worktree" : "Worktree"}</span>
-								<span
-									aria-hidden
-									className={`ml-auto flex h-[17px] w-8 items-center rounded-full p-0.5 ${target ? "justify-end bg-info" : "bg-fg-dim/70"}`}
-								>
-									<span className="size-[13px] rounded-full bg-white shadow-sm" />
-								</span>
-							</button>
-						)}
-						{target && (
-							<div className="px-2.5 pt-1 pb-1.5 text-[12px] text-fg-muted">
-								<label>
-									Worktree name
-									<input
-										spellCheck={false}
-										autoComplete="off"
-										maxLength={63}
-										className="my-1.5 h-8 w-full rounded-md border border-border bg-bg px-2 text-[13px] text-fg focus:border-focus"
-										aria-invalid={!validWorktreeName(target.name)}
-										value={target.name}
-										onChange={(event) =>
-											onChange({ ...target, name: event.target.value })
-										}
-										onKeyDown={(event) => {
-											if (
-												event.key === "Enter" &&
-												!event.nativeEvent.isComposing
-											) {
-												event.preventDefault();
-												event.stopPropagation();
-												if (validWorktreeName(target.name)) close();
-											}
-											if (["Home", "End"].includes(event.key))
-												event.stopPropagation();
-										}}
-									/>
-								</label>
-								{validWorktreeName(target.name) ? (
-									<p>Created on send. Uncommitted edits stay in this folder.</p>
-								) : (
-									<p role="alert" className="text-warning">
-										Start with a letter or number. Use letters, numbers, hyphens
-										or underscores.
-									</p>
-								)}
+								<span className="truncate">Worktree · {worktree.name}</span>
 							</div>
 						)}
-						{git?.branch && !target && (
+						{setup && (
+							<>
+								<button
+									type="button"
+									role="menuitem"
+									className={optionRow}
+									onClick={() => showBranches(true)}
+								>
+									<GitBranch size={15} />
+									<span className="shrink-0">
+										{target ? "Start from" : "Branch"}
+									</span>
+									<span className="ml-auto truncate text-fg-muted">
+										{branch}
+									</span>
+									<ChevronRight size={14} className="shrink-0 text-fg-dim" />
+								</button>
+								<button
+									role="menuitemcheckbox"
+									type="button"
+									aria-checked={!!target}
+									className={optionRow}
+									onClick={() => {
+										onChange(
+											target
+												? undefined
+												: {
+														base: git?.branch ?? "",
+														name: "task-" + crypto.randomUUID().slice(0, 8),
+													},
+										);
+									}}
+								>
+									<GitFork size={15} />
+									<span>{worktree ? "New worktree" : "Worktree"}</span>
+									<span
+										aria-hidden
+										className={`ml-auto flex h-[17px] w-8 items-center rounded-full p-0.5 ${target ? "justify-end bg-info" : "bg-fg-dim/70"}`}
+									>
+										<span className="size-[13px] rounded-full bg-white shadow-sm" />
+									</span>
+								</button>
+								{target && (
+									<div className="px-2.5 pt-1 pb-1.5 text-[12px] text-fg-muted">
+										<label>
+											Worktree name
+											<input
+												spellCheck={false}
+												autoComplete="off"
+												maxLength={63}
+												className="my-1.5 h-8 w-full rounded-md border border-border bg-bg px-2 text-[13px] text-fg focus:border-focus"
+												aria-invalid={!validWorktreeName(target.name)}
+												value={target.name}
+												onChange={(event) =>
+													onChange({ ...target, name: event.target.value })
+												}
+												onKeyDown={(event) => {
+													if (
+														event.key === "Enter" &&
+														!event.nativeEvent.isComposing
+													) {
+														event.preventDefault();
+														event.stopPropagation();
+														if (validWorktreeName(target.name)) close();
+													}
+													if (["Home", "End"].includes(event.key))
+														event.stopPropagation();
+												}}
+											/>
+										</label>
+										{validWorktreeName(target.name) ? (
+											<p>
+												Created when you send or start voice. Uncommitted edits
+												stay here.
+											</p>
+										) : (
+											<p role="alert" className="text-warning">
+												Start with a letter or number. Use letters, numbers,
+												hyphens or underscores.
+											</p>
+										)}
+									</div>
+								)}
+							</>
+						)}
+						{copyBranch && (
 							<CopyAction
 								label="Copy branch name"
-								value={git.branch}
+								value={copyBranch}
 								close={close}
 							/>
 						)}
-						<MenuSeparator />
+						{(copyBranch || (setup && worktree)) && <MenuSeparator />}
 						{worktree && (
 							<>
 								<MenuItem
@@ -216,23 +219,27 @@ export function WorktreePicker({
 								/>
 							</>
 						)}
-						<MenuItem
-							icon={<SquareDiff size={15} />}
-							label="View changes"
-							hint={git?.files.length || undefined}
-							onClick={() => {
-								close();
-								session.onChanges();
-							}}
-						/>
-						<MenuItem
-							icon={<List size={15} />}
-							label="Worktrees"
-							onClick={() => {
-								close();
-								session.onWorktrees();
-							}}
-						/>
+						{hasConversation && (
+							<>
+								<MenuItem
+									icon={<SquareDiff size={15} />}
+									label="View changes"
+									hint={git?.files.length || undefined}
+									onClick={() => {
+										close();
+										session.onChanges();
+									}}
+								/>
+								<MenuItem
+									icon={<List size={15} />}
+									label="Worktrees"
+									onClick={() => {
+										close();
+										session.onWorktrees();
+									}}
+								/>
+							</>
+						)}
 					</>
 				)}
 			</FloatingMenu>
@@ -246,12 +253,10 @@ function BranchChoices({
 	onChange,
 	back,
 	close,
-	starting,
-	onRequestBranch,
-}: Pick<
-	Props,
-	"target" | "session" | "onChange" | "starting" | "onRequestBranch"
-> & { back: () => void; close: () => void }) {
+}: Pick<Props, "target" | "session" | "onChange"> & {
+	back: () => void;
+	close: () => void;
+}) {
 	const [filter, setFilter] = useState("");
 	const { names, error, loading } = useLocalBranches();
 	const { sessions } = useFleet();
@@ -271,14 +276,13 @@ function BranchChoices({
 	const matches = names.filter((name) =>
 		name.toLowerCase().includes(filter.toLowerCase().trim()),
 	);
-	const warning =
-		target || !starting
-			? ""
-			: session.git?.files.length
-				? "Commit your changes before switching this folder, or turn on Worktree."
-				: sessions.some((item) => here(item) && item.sessionState === "working")
-					? "Another session is working in this folder. Use a worktree to keep it on its branch."
-					: "";
+	const warning = target
+		? ""
+		: session.git?.files.length
+			? "Commit your changes before switching this folder, or turn on Worktree."
+			: sessions.some((item) => here(item) && item.sessionState === "working")
+				? "Another session is working in this folder. Use a worktree to keep it on its branch."
+				: "";
 	return (
 		<div className="flex max-h-[320px] flex-col text-[13px]">
 			<div className="flex items-center gap-1 border-b border-border pb-1">
@@ -304,11 +308,7 @@ function BranchChoices({
 				/>
 			</div>
 			<div className="px-2.5 pt-2 pb-1 text-[12px] text-fg-dim">
-				{target
-					? "Start from"
-					: starting
-						? "Switch folder to"
-						: "Draft a request to switch to"}
+				{target ? "Start from" : "Switch folder to"}
 			</div>
 			{warning && (
 				<p className="px-2.5 py-1 text-[12px] text-fg-muted">{warning}</p>
@@ -348,10 +348,7 @@ function BranchChoices({
 								onChange({ ...target, base: name });
 								close();
 							} else if (current === name) close();
-							else if (!starting) {
-								close();
-								onRequestBranch(name);
-							} else checkout.mutate(name);
+							else checkout.mutate(name);
 						}}
 					>
 						<span className="min-w-0 flex-1 truncate">{name}</span>

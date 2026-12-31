@@ -364,7 +364,6 @@ export interface FleetGroup {
 	project?: { uri: string; here: boolean };
 }
 export type FleetQuery = {
-	pinned?: ReadonlySet<string>;
 	archived?: boolean;
 	groupBy?: FleetSettings["groupBy"];
 	agentName?: (provider: string) => string;
@@ -413,7 +412,7 @@ export function searchChats(
 	return { attention, recent };
 }
 
-/** Pin sessions that wait or work above the user's grouping. */
+/** Show sessions that need input or are working above the user's grouping. */
 export function groupFleet(
 	sessions: readonly FleetSession[],
 	query: FleetQuery,
@@ -422,7 +421,6 @@ export function groupFleet(
 	const own = query.ownProject ?? "";
 	const waiting: FleetSession[] = [];
 	const working: FleetSession[] = [];
-	const pinned: FleetSession[] = [];
 	const rest: FleetSession[] = [];
 	const archived: FleetSession[] = [];
 	const projects = new Set<string>();
@@ -434,7 +432,6 @@ export function groupFleet(
 		if (session.sessionState === "needs-input") waiting.push(session);
 		else if (!session.archived) {
 			if (session.sessionState === "working") working.push(session);
-			else if (query.pinned?.has(session.session)) pinned.push(session);
 			else rest.push(session);
 		}
 	}
@@ -462,7 +459,6 @@ export function groupFleet(
 	return [
 		...section("needs-input", "Needs you", waiting),
 		...section("working", "Working", working),
-		...section("pinned", "Pinned", pinned),
 		...settled(rest),
 	];
 }

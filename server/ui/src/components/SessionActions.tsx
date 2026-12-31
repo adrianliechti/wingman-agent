@@ -1,19 +1,16 @@
 import {
 	Archive,
 	ArchiveRestore,
-	Copy,
 	Eye,
 	EyeOff,
 	GitFork,
 	MessageSquare,
 	MoreHorizontal,
 	Pencil,
-	Pin,
-	PinOff,
 	Trash2,
 } from "lucide-react";
 import { useState } from "react";
-import { keepUnread, useFleet, useSessionPins } from "../hooks/useFleet";
+import { keepUnread, useFleet } from "../hooks/useFleet";
 import { useSessionAction } from "../hooks/useSessions";
 import type { FleetChat, FleetSession } from "../state/fleet";
 import { workspaceClient } from "../state/workspaceClient";
@@ -21,7 +18,6 @@ import {
 	Dialog,
 	dialogButtonClass,
 	dialogPrimaryButtonClass,
-	useToast,
 } from "./ui/Feedback";
 import {
 	FloatingMenu,
@@ -57,24 +53,10 @@ export function SessionActions({
 }) {
 	const fork = chat.id !== session.id;
 	const act = useSessionAction();
-	const pins = useSessionPins();
-	const pinned = pins.value.has(session.session);
-	const toast = useToast();
 	const canFork =
 		workspaceClient().canFork(session.provider) &&
 		chat.state !== "working" &&
 		chat.state !== "needs-input";
-	const copyId = async () => {
-		try {
-			await navigator.clipboard.writeText(fork ? chat.id : session.session);
-			toast({
-				title: fork ? "Copied fork ID" : "Copied session ID",
-				tone: "success",
-			});
-		} catch {
-			toast({ title: "Could not copy to the clipboard", tone: "error" });
-		}
-	};
 	return (
 		<FloatingMenu
 			open
@@ -95,27 +77,14 @@ export function SessionActions({
 				/>
 			)}
 			{onRename && !fork && (
-				<>
-					{(!session.archived || pinned) && (
-						<MenuItem
-							icon={pinned ? <PinOff size={15} /> : <Pin size={15} />}
-							label={pinned ? "Unpin session" : "Pin session"}
-							disabled={pins.isPending}
-							onClick={() => {
-								pins.save({ [session.session]: pinned ? null : true });
-								onClose();
-							}}
-						/>
-					)}
-					<MenuItem
-						icon={<Pencil size={15} />}
-						label="Rename session"
-						onClick={() => {
-							onClose();
-							onRename(session);
-						}}
-					/>
-				</>
+				<MenuItem
+					icon={<Pencil size={15} />}
+					label="Rename session"
+					onClick={() => {
+						onClose();
+						onRename(session);
+					}}
+				/>
 			)}
 			<MenuItem
 				icon={chat.unread ? <Eye size={15} /> : <EyeOff size={15} />}
@@ -135,16 +104,6 @@ export function SessionActions({
 					onClick={() => {
 						onClose();
 						onFork(chat.id);
-					}}
-				/>
-			)}
-			{onRename && (
-				<MenuItem
-					icon={<Copy size={15} />}
-					label={fork ? "Copy fork ID" : "Copy session ID"}
-					onClick={() => {
-						void copyId();
-						onClose();
 					}}
 				/>
 			)}
@@ -170,7 +129,7 @@ export function SessionActions({
 			{onDelete && (
 				<MenuItem
 					icon={<Trash2 size={15} />}
-					label={fork ? "Delete fork" : "Delete session"}
+					label="Delete"
 					danger
 					onClick={() => {
 						onClose();

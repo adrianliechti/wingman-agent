@@ -14,23 +14,18 @@ export function useChangeScope(status: GitStatus, visible: boolean) {
 	const { names, ready, error, loading } = useLocalBranches(
 		available && (open || includeCommits),
 	);
-	const defaultName =
-		linked?.base ??
-		(linked?.baseHash
-			? undefined
-			: ["main", "master"].find((name) => names.includes(name)) ||
-				status.branch);
-	const selected = choice ?? defaultName;
-	const missingBase =
-		!!linked?.baseHash &&
-		(!linked.base || (ready && !names.includes(linked.base)));
-	const original = missingBase && !choice;
-	const name = original ? linked!.baseHash!.slice(0, 8) : (selected ?? "");
-	const ref = original
-		? linked!.baseHash
-		: selected
-			? "refs/heads/" + selected
+	const start =
+		!linked?.base || (ready && !names.includes(linked.base))
+			? linked?.baseHash
 			: undefined;
+	const defaultName =
+		start?.slice(0, 8) ??
+		linked?.base ??
+		["main", "master"].find((name) => names.includes(name)) ??
+		status.branch;
+	const name = choice ?? defaultName;
+	const ref =
+		!choice && start ? start : name ? "refs/heads/" + name : undefined;
 	const base = available && includeCommits ? ref : undefined;
 	const head = status.branch || status.head.slice(0, 8);
 	const select = (all: boolean, branch?: string) => {
@@ -48,7 +43,7 @@ export function useChangeScope(status: GitStatus, visible: boolean) {
 				loading,
 				select,
 				all: !!base,
-				defaultName: missingBase ? linked?.baseHash?.slice(0, 8) : defaultName,
+				defaultName,
 				error: error?.message,
 			}
 		: undefined;

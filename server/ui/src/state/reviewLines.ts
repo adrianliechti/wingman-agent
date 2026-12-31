@@ -60,7 +60,7 @@ export function reviewLines(patch: string, original = ""): ReviewLine[] {
 
 // Keep indices in the original patch so comments still refer to the
 // appropriate old or new line when a replacement occupies one visual row.
-export type ReviewPair = { left?: number; right?: number } | { full: number };
+type ReviewPair = { left?: number; right?: number } | { full: number };
 export function pairReviewLines(rows: ReviewLine[]): ReviewPair[] {
 	const result: ReviewPair[] = [];
 	for (let i = 0; i < rows.length;) {

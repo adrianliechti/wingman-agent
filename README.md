@@ -198,8 +198,8 @@ or hold Alt to select a block. Right-click to copy, paste, find or clear. Use
 Windows) for the clipboard. On macOS, press `⌘F` to search the scrollback,
 `⌘G` for the next match and `⇧⌘G` for the previous one. Press Escape in
 Find to return to the shell.
-**Terminal settings** controls the cursor shape, blinking, copy on select
-and how many lines the terminal keeps. You can change these while a command runs.
+In **Terminal settings**, toggle **Blink cursor** or **Copy on select**
+while a command runs.
 Terminals show pictures of the kitty protocol, sixel and Powerline symbols.
 
 Drag the divider to resize the split. With a tab open, **Enter fullscreen**
@@ -304,7 +304,7 @@ Other windows use the same image stream as the web UI.
 
 In **Browser settings**, choose **Viewport** to try a phone, tablet or fixed
 desktop size. The preview scales to fit the workspace. **Responsive** follows
-the pane again. The same menu can mute the tab, copy its link, save a JPEG
+the pane again. The same menu can copy the link, save a JPEG
 of the current viewport or open the address in your usual browser.
 
 Pages can load from, link to and redirect to any site, including addresses on the
@@ -490,10 +490,11 @@ See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 [reviewing changes](docs/reviewing-changes.md) for validation and undo.
 
 Start a session in a Git worktree of its own with `wingman --worktree NAME`.
-In a new desktop chat, choose **Turn on worktree** and pick **Start from**
-in the branch menu. The first message creates the checkout. In the web or
-desktop app, choose **Changes → … → Worktrees** or **Manage worktrees**
-in **Search** to open an existing checkout or review saved agent changes.
+In a new desktop chat, open the branch menu, turn on **Worktree** and choose
+**Start from**. Sending the first message or starting a voice conversation
+creates the checkout. In the web or desktop app, open **Changes → … → Worktrees**
+or choose **Manage worktrees** in **Search** to open an existing checkout
+or review saved agent changes.
 [Agents, worktrees and monitoring](docs/agents.md) explains this, parallel
 agents, and how to have Wingman watch a command.
 
@@ -595,11 +596,10 @@ for command options.
 
 ## Customize your workflow
 
-- **Project instructions** — Choose **Project instructions** in a new desktop
-  session or add `AGENTS.md` to your project root. Include build commands,
-  conventions, and other guidance. Wingman reads instructions from the
-  Git root through the working directory, with more specific
-  rules taking precedence. Outside Git it checks only the working directory.
+- **Project instructions** — Add `AGENTS.md` to your project root. Include
+  build commands, conventions and other guidance. Wingman reads instructions
+  from the Git root through the working directory, with more specific rules
+  taking precedence. Outside Git it checks only the working directory.
   Put rules for subdirectories in the root file so they apply when you work
   from the root.
 - **Skills:** put reusable workflows in `.wingman/skills/<name>/SKILL.md`, or in
