@@ -147,7 +147,9 @@ test("joins another device and works there", async ({ page }) => {
 	await expect(harness).toHaveAccessibleName("Harness: Wingman on home");
 
 	// The session list is the one at home.
-	await page.getByRole("button", { name: "Show sessions" }).click();
+	await expect(
+		page.getByRole("button", { name: "Hide sessions" }),
+	).toBeVisible();
 	await expect(page.getByText("Sessions on home")).toBeVisible();
 	await expect(page.locator("[data-sessions-panel]")).toContainText("garden");
 	await shot(page, "sessions");

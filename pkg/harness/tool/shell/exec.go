@@ -23,6 +23,8 @@ import (
 
 	"github.com/adrianliechti/go-cli/pty"
 	"github.com/adrianliechti/go-cli/termtext"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
@@ -869,7 +871,8 @@ var ttySize = pty.Winsize{Rows: 24, Cols: 120}
 // denial; the result does not explain it yet.
 func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun) (tool.Result, string, error) {
 	opts, escalated := run.opts, run.escalated
-	sctx, cancel := context.WithCancelCause(context.Background())
+	// The process can outlive the call, whose span still is its parent.
+	sctx, cancel := context.WithCancelCause(trace.ContextWithSpan(context.Background(), trace.SpanFromContext(ctx)))
 
 	cmd, err := buildToolCommand(sctx, run.command, workDir, run.dir, opts, escalated)
 	if err != nil {

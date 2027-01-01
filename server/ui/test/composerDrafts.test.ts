@@ -22,6 +22,30 @@ const content = {
 	images: [{ id: "image", dataUrl: "data:image/png;base64,AA==" }],
 	editingQueueId: "queue",
 };
+test("a checkout choice survives reload and is recoverable before typing", async () => {
+	const storage = memoryStorage();
+	const tab = draftSession("wingman", "voice");
+	const worktree = { name: "outlook", base: "release/weekly" };
+	const drafts = new ComposerDrafts(storage);
+	drafts.get(tab).update({ worktree });
+	await drafts.flush();
+
+	const restored = new ComposerDrafts(storage);
+	await restored.load();
+	assert.deepEqual(restored.openDrafts(), [tab]);
+	restored.select();
+	assert.equal(restored.inactiveDrafts()[0].preview, "Worktree · outlook");
+	const draft = restored.get(tab);
+	assert.deepEqual(draft.getSnapshot().worktree, worktree);
+	draft.update({ worktree: undefined });
+	await restored.flush();
+
+	const cleared = new ComposerDrafts(storage);
+	await cleared.load();
+	assert.deepEqual(cleared.openDrafts(), []);
+	assert.deepEqual(cleared.inactiveDrafts(), []);
+});
+
 test("drafts recover text, files, images and queue edits on reload and after tab closure", async () => {
 	const storage = memoryStorage();
 	const tab = draftSession("wingman", "first");

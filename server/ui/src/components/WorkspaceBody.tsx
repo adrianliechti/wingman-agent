@@ -14,7 +14,7 @@ function navigatorFor(tab?: WorkspaceTab): NavigatorView | undefined {
 		case "files":
 			return "files";
 		case "changes":
-			return tab.changes ? undefined : "changes";
+			return tab.changes || tab.worktree !== undefined ? undefined : "changes";
 		case "diff":
 		case "compare":
 			return "changes";
@@ -45,7 +45,7 @@ export function WorkspaceBody({
 	onBrowse: (view: NavigatorView) => void;
 	onCollapseFolders: () => void;
 }) {
-	const [ref, narrow] = useNarrowPanel(520);
+	const [ref, narrow] = useNarrowPanel(window.shell ? 480 : 520);
 	const [hidden, setHidden] = useState({ files: false, changes: false });
 	const view = navigatorFor(tab);
 	// Files keeps its tree beside the empty document; Changes has its own list.

@@ -32,6 +32,15 @@ export const gitStatusQuery = queryOptions({
 	},
 });
 
+// The desktop composer needs the branch and a change count even before a
+// diff is opened. Do not start a continuous changeset subscription for this.
+export const composerGitQuery = queryOptions({
+	queryKey: [...queryKeys.git.status, "composer"],
+	queryFn: ({ signal }) =>
+		fetchJSON<GitStatus | null>("/api/workspace/git", { signal }),
+	staleTime: 0,
+});
+
 export function getGitHistory(signal?: AbortSignal): Promise<GitCommit[]> {
 	return fetchJSON("/api/workspace/git/commits", { signal });
 }

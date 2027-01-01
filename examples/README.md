@@ -13,7 +13,7 @@ Replace placeholder package names and remote endpoints before enabling them.
 | [Structured output](non-interactive/README.md) | Run from a repository | Extract project metadata as JSON |
 | [C project](c/README.md) | Open as a workspace | Try navigation and diagnostics |
 
-For project instructions, add an `AGENTS.md` or `CLAUDE.md` with build commands,
+For project instructions, add an `AGENTS.md` with build commands,
 conventions, and other guidance to the project root.
 
 ## Add the test skill

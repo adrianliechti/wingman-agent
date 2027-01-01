@@ -17,7 +17,18 @@ import {
 	structure,
 	printable,
 	setTweak,
+	setSpeakerNotes,
+	speakerNotes,
+	slideDeck,
 } from "../src/state/designSource.ts";
+
+import {
+	isSlideDeck,
+	shapeMarkup,
+	slideFormats,
+	starterSlide,
+	tableMarkup,
+} from "../src/state/designTemplates.ts";
 
 const page = `<!doctype html>
 <html>
@@ -258,4 +269,68 @@ test("printing gives each artboard a page in its own size", () => {
 	assert.match(html, /@page p1 \{ size: 1920px 1080px/);
 	assert.match(html, /srcdoc="<p title=&quot;a&quot;>1<\/p>"/);
 	assert.doesNotMatch(html, /allow-same-origin/);
+});
+
+test("speaker notes preserve literal markup, line breaks, and the original slide", () => {
+	const text =
+		'Say "hello" & show <mark>this</mark>.\nKeep &quot; and &#34; as typed.';
+	const withNotes = setSpeakerNotes(page, text);
+	assert.equal(speakerNotes(withNotes), text);
+	assert.deepEqual(
+		readArtboard(withNotes, "slide"),
+		readArtboard(page, "slide"),
+	);
+	assert.equal(find(withNotes, "mark"), undefined);
+	assert.equal(speakerNotes(setSpeakerNotes(withNotes, "new cue")), "new cue");
+	assert.equal(setSpeakerNotes(withNotes, ""), page);
+	const template =
+		'<template><meta name="speaker-notes" content="example"></template>';
+	assert.equal(speakerNotes(template), "");
+	assert.equal(setSpeakerNotes(template, ""), template);
+});
+
+test("handouts contain individual sandboxed slides and omit duplicate note tags", () => {
+	const slide = setSpeakerNotes(page, "first private cue").replace(
+		"</head>",
+		'<meta NAME="Speaker-Notes" content="second private cue"></head>',
+	);
+	const pages = [slide, page].map((html) => ({
+		html,
+		width: 960,
+		height: 540,
+	}));
+	assert.doesNotMatch(printable(pages), /private cue|speaker-notes/i);
+	const file = slideDeck(pages);
+	assert.doesNotMatch(file, /private cue|speaker-notes/i);
+	assert.equal(file.match(/<iframe sandbox="allow-scripts"/g)?.length, 2);
+	assert.match(file, /@page p1 \{ size: 960px 540px/);
+	assert.match(file, /Print \/ PDF/);
+});
+
+test("slide starters are numbered and keep their declared format", () => {
+	for (const format of slideFormats) {
+		const { width, height } = format;
+		const html = starterSlide(format, 2);
+		assert.deepEqual(readArtboard(html, "slide"), {
+			title: "Slide 2",
+			width,
+			height,
+			x: undefined,
+			y: undefined,
+		});
+		assert.match(html, /<h1>Slide title<\/h1>/);
+		assert.ok(isSlideDeck([{ name: "02-talk", width, height }]));
+		assert.ok(!isSlideDeck([{ name: "website", width, height }]));
+		assert.match(tableMarkup(format), /<thead><tr><th/);
+	}
+	assert.ok(!isSlideDeck([]));
+	assert.ok(!isSlideDeck([{ name: "01-phone", width: 390, height: 844 }]));
+	const ellipse = shapeMarkup("Ellipse", {
+		x: 3.6,
+		y: 6.1,
+		width: 0,
+		height: 20,
+	});
+	assert.match(ellipse, /left: 4px; top: 6px; width: 1px; height: 20px/);
+	assert.match(ellipse, /border-radius: 50%/);
 });

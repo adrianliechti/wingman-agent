@@ -412,7 +412,7 @@ export function searchChats(
 	return { attention, recent };
 }
 
-/** Pin sessions that wait or work above the user's grouping. */
+/** Show sessions that need input or are working above the user's grouping. */
 export function groupFleet(
 	sessions: readonly FleetSession[],
 	query: FleetQuery,

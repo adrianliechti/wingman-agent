@@ -33,7 +33,7 @@ func TestComparisonReportNormalizesRunsWithoutContent(t *testing.T) {
 			ExportBatches: map[string]int{"traces": 2, "metrics": 3, "logs": 1},
 			Resources:     map[string]int{"wingman": 6},
 			Spans:         map[string]int{"invoke_agent wingman": 2, "chat gpt-test": 7, "execute_tool read": 1},
-			MetricExports: map[string]int{"gen_ai.client.operation.duration": 3},
+			MetricExports: map[string]int{"gen_ai.client.inference.duration": 3},
 			LogEvents:     map[string]int{"gen_ai.client.inference.operation.details": 7},
 			LogRecords:    7,
 		},

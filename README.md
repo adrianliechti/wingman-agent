@@ -187,18 +187,32 @@ Choose **Files**, **Changes**, **Terminal**, **Browser**, **Design** or
 **Background tasks**. The macOS app also has [Computer](#computer-use). The
 **+** beside the tabs opens another view. Each terminal opens in its own tab.
 
+On macOS, use `⇧⌘D` for Changes, `⇧⌘B` for Browser and `⌘J` to show or hide
+the terminal. On Windows, use `Ctrl+Shift+D`, `Ctrl+Shift+B` and `Ctrl+Alt+T`.
+When tabs run out of space, the chevron beside **+** lists the hidden tabs.
+Use the arrow keys on a tab to switch views or Delete to close it.
+
 In a terminal, double-click to select a word, triple-click to select a line
 or hold Alt to select a block. Right-click to copy, paste, find or clear. Use
 `Ctrl+Shift+C` and `Ctrl+Shift+V` (`⌘C` and `⌘V` on macOS, also `Ctrl+V` on
 Windows) for the clipboard. On macOS, press `⌘F` to search the scrollback,
 `⌘G` for the next match and `⇧⌘G` for the previous one. Press Escape in
 Find to return to the shell.
+In **Terminal settings**, toggle **Blink cursor** or **Copy on select**
+while a command runs.
 Terminals show pictures of the kitty protocol, sixel and Powerline symbols.
 
 Drag the divider to resize the split. With a tab open, **Enter fullscreen**
 hides the conversation. **Hide workspace** keeps the tabs open. Closing the
 last tab also closes the workspace panel. On phones, use **Back to session**
 to return to the conversation.
+
+On desktop, narrowing the window first hides the session list. Use **Show
+sessions** to bring it up over your work. Below 560 px the workspace sits
+under the chat. Use **↑ Chat** and **↓ Workspace** to switch between them,
+or scroll between panes. Terminal and Browser keep their own scrolling.
+See [desktop views and window sizes](docs/desktop-ui/README.md#window-sizes)
+for examples at each transition.
 
 In **Files**, type a filename in the tree filter, or start with `?` to
 search file contents. For example, `? debug/elf` groups matching lines by
@@ -287,6 +301,11 @@ The desktop app uses native file and folder pickers, a Save dialog for
 downloads, and the system clipboard for copy, cut and paste. The first
 window in each process can draw Scout directly and play supported media.
 Other windows use the same image stream as the web UI.
+
+In **Browser settings**, choose **Viewport** to try a phone, tablet or fixed
+desktop size. The preview scales to fit the workspace. **Responsive** follows
+the pane again. The same menu can copy the link, save a JPEG
+of the current viewport or open the address in your usual browser.
 
 Pages can load from, link to and redirect to any site, including addresses on the
 machine Scout runs on and its private network. Agent visits to new origins and
@@ -471,8 +490,11 @@ See [sessions and recovery](docs/sessions.md) for queues and drafts, and
 [reviewing changes](docs/reviewing-changes.md) for validation and undo.
 
 Start a session in a Git worktree of its own with `wingman --worktree NAME`.
-In the web or desktop app, choose **Changes → Worktrees** or
-**Manage worktrees** in **Search** to open a branch or review saved agent changes.
+In a new desktop chat, open the branch menu, turn on **Worktree** and choose
+**Start from**. Sending the first message or starting a voice conversation
+creates the checkout. In the web or desktop app, open **Changes → … → Worktrees**
+or choose **Manage worktrees** in **Search** to open an existing checkout
+or review saved agent changes.
 [Agents, worktrees and monitoring](docs/agents.md) explains this, parallel
 agents, and how to have Wingman watch a command.
 
@@ -574,10 +596,10 @@ for command options.
 
 ## Customize your workflow
 
-- **Project instructions:** add an `AGENTS.md` or `CLAUDE.md` in your project root
-  with build commands, conventions, and other guidance. Wingman loads both
-  filenames from the Git root through the working directory, with more specific
-  rules taking precedence. Outside Git it checks only the working directory.
+- **Project instructions** — Add `AGENTS.md` to your project root. Include
+  build commands, conventions and other guidance. Wingman reads instructions
+  from the Git root through the working directory, with more specific rules
+  taking precedence. Outside Git it checks only the working directory.
   Put rules for subdirectories in the root file so they apply when you work
   from the root.
 - **Skills:** put reusable workflows in `.wingman/skills/<name>/SKILL.md`, or in

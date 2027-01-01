@@ -39,8 +39,19 @@ func relative(dir, path string) (string, bool) {
 	return rel, err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
-func projectInfo(dir string) *types.ProjectInfo {
-	return &types.ProjectInfo{Uri: fileuri.FromPath(dir), DisplayName: projectName(dir)}
+func (h *Host) projectInfo(dir string) *types.ProjectInfo {
+	name := projectName(dir)
+	// Linked projects keep the original folder's name. Include the checkout
+	// first so even truncated groups can be told apart. Saved summaries must
+	// have the same label without loading repositories under the host lock.
+	if h != nil && h.worktreesRoot != "" {
+		if rel, ok := relative(h.worktreesRoot, dir); ok {
+			if checkout, _, found := strings.Cut(rel, string(filepath.Separator)); found {
+				name = checkout + " · " + name
+			}
+		}
+	}
+	return &types.ProjectInfo{Uri: fileuri.FromPath(dir), DisplayName: name}
 }
 
 func projectName(dir string) string {

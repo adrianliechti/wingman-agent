@@ -2,7 +2,9 @@ package server
 
 import (
 	"net/http"
+	"net/url"
 	"path"
+	"strings"
 
 	"github.com/adrianliechti/terminal/pane"
 	"github.com/adrianliechti/terminal/render"
@@ -38,7 +40,7 @@ func TerminalViews(window TerminalWindow) http.Handler {
 			return
 		}
 		view, err := pane.New(pane.Options{
-			Config: terminalConfig("dark"), Named: terminalConfig, Remote: true,
+			Config: window.config("dark"), Named: window.config, Remote: true,
 			Cols: 80, Rows: 24,
 			Surface: window.Surface, Copy: window.Copy, Paste: window.Paste,
 		})
@@ -51,9 +53,14 @@ func TerminalViews(window TerminalWindow) http.Handler {
 	})
 }
 
-// terminalConfig is the look of terminals in a color scheme of the page. The
-// colors are the ones of server/ui/src/index.css.
-func terminalConfig(scheme string) pane.Config {
+// The page can update the theme, blinking and selection without restarting the shell.
+func (window TerminalWindow) config(name string) pane.Config {
+	scheme, options, _ := strings.Cut(name, "?")
+	values, _ := url.ParseQuery(options)
+	cursor := vt.CursorBar
+	if window.Surface != nil {
+		cursor = vt.CursorBlock
+	}
 	theme := terminalDark
 	if scheme == "light" {
 		theme = terminalLight
@@ -62,8 +69,8 @@ func terminalConfig(scheme string) pane.Config {
 		Font: render.FontOptions{
 			Family: "Cascadia Mono", Size: 13, Weight: 400, BoldWeight: 700, LineHeight: 1.1, CellWidth: 1,
 		},
-		Theme: theme, Padding: 10, Cursor: vt.CursorBar, Blink: true, Scrollbar: true,
-		Scrollback: 10_000, SnapOnInput: true, TrimBlock: true, Scroll: 1,
+		Theme: theme, Padding: 10, Cursor: cursor, Blink: values.Get("blink") != "0", Scrollbar: true,
+		Scrollback: 10_000, CopyOnSelect: values.Get("copy") == "1", SnapOnInput: true, TrimBlock: true, Scroll: 1,
 		WordDelimiters: " ()\"'`,;<>[]{}|│┃", RightClick: "menu", ClipboardWrite: true,
 	}
 }

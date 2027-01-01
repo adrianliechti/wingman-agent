@@ -17,12 +17,13 @@ import (
 )
 
 type windowResponse struct {
-	WorkspaceID string `json:"workspaceId"`
-	InstanceID  string `json:"instanceId"`
-	Namespace   string `json:"namespace"`
-	Host        string `json:"host"`
-	Directory   string `json:"directory"`
-	Path        string `json:"path"`
+	WorkspaceID string             `json:"workspaceId"`
+	InstanceID  string             `json:"instanceId"`
+	Namespace   string             `json:"namespace"`
+	Host        string             `json:"host"`
+	Directory   string             `json:"directory"`
+	Path        string             `json:"path"`
+	Worktree    *workspaceWorktree `json:"worktree"`
 }
 
 func windowRequest(t *testing.T, s *Server, method, target, instance, body string) *httptest.ResponseRecorder {

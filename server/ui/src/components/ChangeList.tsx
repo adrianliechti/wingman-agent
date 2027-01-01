@@ -1,6 +1,12 @@
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { Minus, Plus } from "lucide-react";
-import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import {
+	useCallback,
+	useEffectEvent,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+} from "react";
 import type { DiffSummary } from "../types/protocol";
 import { statusColor } from "../utils/diffStatus";
 import type { ReviewActions, ReviewFile } from "./ChangeReview";
@@ -13,6 +19,7 @@ type Item =
 export function ChangeList({
 	files,
 	visible,
+	overlay,
 	active,
 	onSelect,
 	onStage,
@@ -22,6 +29,7 @@ export function ChangeList({
 }: ReviewActions & {
 	files: ReviewFile[];
 	visible: boolean;
+	overlay: boolean;
 	active: number;
 	onSelect: (index: number) => void;
 }) {
@@ -85,6 +93,16 @@ export function ChangeList({
 		button?.focus({ preventScroll: true });
 		focusRow.current = button ? null : index;
 	};
+	// A shortcut or a WebKit button click can leave focus in the composer.
+	// Keep Escape inside the overlay even while the active row is mounting.
+	const focusSelection = useEffectEvent(() => {
+		scroll.current?.focus({ preventScroll: true });
+		if (files[active]) focusFile(active);
+	});
+	useLayoutEffect(() => {
+		if (overlay) focusSelection();
+		else focusRow.current = null;
+	}, [overlay]);
 	useLayoutEffect(() => {
 		if (focusRow.current !== null) focusFile(focusRow.current);
 	});
@@ -93,6 +111,7 @@ export function ChangeList({
 		<div
 			ref={scroll}
 			data-change-list
+			tabIndex={overlay ? -1 : undefined}
 			className="min-h-0 flex-1 overflow-y-auto scroll-pt-7"
 		>
 			<div className="relative" style={{ height: virtual.getTotalSize() }}>
@@ -149,7 +168,6 @@ export function ChangeList({
 							<button
 								type="button"
 								title={file.path}
-								aria-label={file.path}
 								aria-current={item.index === active || undefined}
 								data-change-content
 								onKeyDown={(e) => {
@@ -244,6 +262,7 @@ export function FileName({
 							data-change-directory
 							className="min-w-0 truncate text-[12px] text-fg-dim"
 						>
+							{" "}
 							{file.path.slice(0, slash)}
 						</span>
 					)}

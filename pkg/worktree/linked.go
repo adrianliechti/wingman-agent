@@ -42,7 +42,28 @@ func (r *repository) manager() (*linked.Worktree, func(), error) {
 	return manager, close, nil
 }
 
-func (r *repository) addWorktree(ctx context.Context, root, commit, branch string) (err error) {
+// Keep the comparison base with the checkout's own administrative files.
+// It follows the session across restarts without changing tracked files or
+// configuring an upstream that would affect push and pull.
+const startFile = "wingman-start"
+
+func readStart(gitDir string) (string, string) {
+	path := filepath.Join(gitDir, startFile)
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
+		return "", ""
+	}
+	data, err := os.ReadFile(path)
+	hash, base, ok := strings.Cut(string(data), "\n")
+	if err != nil || !ok || !plumbing.IsHash(hash) {
+		return "", ""
+	}
+	if base != "" && plumbing.NewBranchReferenceName(base).Validate() != nil {
+		base = ""
+	}
+	return base, hash
+}
+
+func (r *repository) addWorktree(ctx context.Context, root, commit, branch, base string) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -94,6 +115,10 @@ func (r *repository) addWorktree(ctx context.Context, root, commit, branch strin
 	}
 	if branch == "" {
 		return nil
+	}
+	path := filepath.Join(r.state.CommonDir, "worktrees", name, startFile)
+	if err := os.WriteFile(path, []byte(commit+"\n"+base), 0o600); err != nil {
+		return err
 	}
 	repo, err := manager.Open(wt)
 	if err != nil {
@@ -155,7 +180,7 @@ func (r *repository) checkBranch(branch string) error {
 	return nil
 }
 
-func (s *Session) create(ctx context.Context) (err error) {
+func (s *Session) create(ctx context.Context, base *string) (err error) {
 	s.New, s.Branch = true, branchPrefix+s.Name
 	if err := s.source.checkBranch(s.Branch); err != nil {
 		return err
@@ -165,8 +190,26 @@ func (s *Session) create(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	if start != "" && base != nil {
+		return fmt.Errorf("branch %s already exists", s.Branch)
+	}
 	if start == "" {
 		start = s.source.state.Head
+		s.Base = s.source.state.Branch
+		if base != nil && *base != "" {
+			s.Base = *base
+			branch := plumbing.NewBranchReferenceName(*base)
+			if err := branch.Validate(); err != nil {
+				return fmt.Errorf("invalid starting branch %q: %w", *base, err)
+			}
+			start, err = s.source.hash(branch.String())
+			if err != nil {
+				return err
+			}
+			if start == "" {
+				return fmt.Errorf("local branch %q no longer exists", *base)
+			}
+		}
 		if err := s.source.updateRefs(ctx, refEdit{ref, "", start}); err != nil {
 			return err
 		}
@@ -176,7 +219,8 @@ func (s *Session) create(ctx context.Context) (err error) {
 			}
 		}()
 	}
-	if err := s.source.addWorktree(ctx, s.root, start, s.Branch); err != nil {
+	s.BaseHash = start
+	if err := s.source.addWorktree(ctx, s.root, start, s.Branch, s.Base); err != nil {
 		return err
 	}
 	if err := copyIncluded(ctx, s.source, s.root); err != nil {

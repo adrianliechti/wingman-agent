@@ -313,7 +313,7 @@ func (p *Project) info() *types.ProjectInfo {
 	if p.workspace == nil {
 		return nil
 	}
-	return projectInfo(p.dir)
+	return p.host.projectInfo(p.dir)
 }
 
 func (p *Project) directoryURI() string { return p.fileURI(".") }

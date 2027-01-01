@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
@@ -70,6 +71,76 @@ func worktreeRequest(t *testing.T, s *Server, instance, action string, params an
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestCreateWorktreeFromLocalBranch(t *testing.T) {
+	s, dir := worktreeServer(t, true)
+	id := s.InstanceID()
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	first, err := repo.Head()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"release/v1", "wingman/retained"} {
+		if err := repo.Storer.SetReference(plumbing.NewHashReference(plumbing.NewBranchReferenceName(name), first.Hash())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeWorktreeFile(t, dir, "one.txt", "second version\n")
+	testenv.CommitAll(t, dir, "second commit")
+	writeWorktreeFile(t, dir, "two.txt", "local change\n")
+
+	for _, base := range []string{"../main", "release/../main", "main~1", "no-such-branch"} {
+		worktreeRequest(t, s, id, "/create", worktreeCreation{Name: "feature", Base: base}, 409, nil)
+	}
+	worktreeRequest(t, s, id, "/create", worktreeCreation{Name: "retained", Base: "main"}, 409, nil)
+	var created, recovered struct{ Path, InstanceID string }
+	request := worktreeCreation{Name: "feature", Base: "release/v1", Attempt: uuid.NewString()}
+	worktreeRequest(t, s, id, "/create", worktreeCreation{Name: request.Name, Attempt: "bad"}, 400, nil)
+	worktreeRequest(t, s, id, "/create", request, 200, &created)
+	checkWorktreeFile(t, created.Path, "one.txt", "original\n")
+	checkWorktreeFile(t, created.Path, "two.txt", "original\n")
+	window := windowOpen(t, s, created.Path)
+	if window.Worktree == nil || window.Worktree.Name != "feature" || window.Worktree.Origin != dir ||
+		window.Worktree.Base != "release/v1" || window.Worktree.BaseHash != first.Hash().String() {
+		t.Fatalf("missing worktree context: %+v", window.Worktree)
+	}
+	// A race with another window must not silently reuse or reset its work.
+	writeWorktreeFile(t, created.Path, "one.txt", "keep this\n")
+	for _, other := range []worktreeCreation{
+		{Name: request.Name, Base: "main", Attempt: request.Attempt},
+		{Name: request.Name, Base: request.Base, Attempt: uuid.NewString()},
+		{Name: request.Name, Base: request.Base},
+	} {
+		worktreeRequest(t, s, id, "/create", other, 409, nil)
+	}
+	worktreeRequest(t, s, id, "/create", request, 200, &recovered)
+	if recovered != created || recovered.InstanceID == "" {
+		t.Fatalf("retry returned another checkout: %+v, want %+v", recovered, created)
+	}
+	checkWorktreeFile(t, created.Path, "one.txt", "keep this\n")
+	checkWorktreeFile(t, dir, "one.txt", "second version\n")
+	checkWorktreeFile(t, dir, "two.txt", "local change\n")
+	head, err := repo.Head()
+	if err != nil || head.Name() != plumbing.Main {
+		t.Fatalf("changed original branch: %v, %v", head, err)
+	}
+
+	// An identical retry after a branch switch must not deliver a draft to it.
+	linked, err := git.PlainOpen(created.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer linked.Close()
+	if err := linked.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName("release/v1"))); err != nil {
+		t.Fatal(err)
+	}
+	worktreeRequest(t, s, id, "/create", request, 409, nil)
+	checkWorktreeFile(t, created.Path, "one.txt", "keep this\n")
 }
 
 func TestWorktreeWindow(t *testing.T) {
@@ -133,6 +204,10 @@ func TestWorktreeWindow(t *testing.T) {
 			reopened := windowOpen(t, s, window.Path)
 			if reopened.InstanceID == linked.InstanceID {
 				t.Fatal("idle project was not reopened")
+			}
+			if reopened.Worktree == nil || reopened.Worktree.Base != "main" || reopened.Worktree.BaseHash == "" ||
+				linked.Worktree == nil || reopened.Worktree.BaseHash != linked.Worktree.BaseHash {
+				t.Fatalf("lost the original comparison base: %+v", reopened.Worktree)
 			}
 			worktreeRequest(t, s, id, "/remove", worktreeName{"topic"}, 409, nil)
 			checkWorktreeFile(t, linked.Path, "new.txt", "uncommitted\n")
@@ -255,7 +330,19 @@ func TestWorktreeDesktopRestoresWindow(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(desktop.Close)
+		host := desktop.Project.host
+		// Listing a saved session must also identify the worktree before it opens.
+		name := "restored · " + filepath.Base(dir)
+		host.mu.Lock()
+		summary := host.savedSummaryLocked(sessionAlias{Project: linked.Path})
+		host.mu.Unlock()
+		if summary.Project.DisplayName != name || summary.Project.Uri == host.projectInfo(dir).Uri {
+			t.Fatalf("ambiguous worktree group: %+v", summary.Project)
+		}
 		current := windowOpen(t, desktop, linked.Path)
+		if got := host.projectInfo(current.Path); *got != *summary.Project {
+			t.Fatalf("worktree label changed after opening: %+v", got)
+		}
 		var list worktreeList
 		worktreeRequest(t, desktop, current.InstanceID, "", nil, 200, &list)
 		if list.Origin != dir || len(list.Items) != 1 || !list.Items[0].Current || !list.Items[0].InUse {

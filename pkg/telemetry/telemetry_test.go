@@ -2,9 +2,11 @@ package telemetry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -471,6 +473,7 @@ func TestGenAISpansAndMetrics(t *testing.T) {
 	assertSpanInt64(t, inferenceSpan, "gen_ai.usage.reasoning.output_tokens", 12)
 	assertSpanString(t, toolSpan, "gen_ai.tool.name", "read_file")
 	assertSpanString(t, toolSpan, "gen_ai.tool.type", "function")
+	assertSpanString(t, toolSpan, "gen_ai.conversation.id", "session-42")
 	assertSpanString(t, toolSpan, "error.type", "permission_denied")
 	assertSpanString(t, mcpSpan, "gen_ai.operation.name", "execute_tool")
 	assertSpanString(t, mcpSpan, "gen_ai.tool.name", "docs_search")
@@ -479,7 +482,7 @@ func TestGenAISpansAndMetrics(t *testing.T) {
 	assertSpanString(t, mcpSpan, "mcp.protocol.version", "2025-11-25")
 	assertSpanString(t, mcpSpan, "mcp.session.id", "mcp-session")
 	assertSpanString(t, mcpSpan, "network.transport", "pipe")
-	assertSpanString(t, mcpSpan, "error.type", "tool_error")
+	assertSpanString(t, mcpSpan, "error.type", "_OTHER")
 	if mcpSpan.Status().Code != codes.Error {
 		t.Fatalf("MCP tool span status = %v, want error", mcpSpan.Status())
 	}
@@ -508,9 +511,9 @@ func TestGenAISpansAndMetrics(t *testing.T) {
 	}
 	floatMetrics := floatHistogramsByName(collected)
 	for _, name := range []string{
-		"gen_ai.client.operation.duration",
-		"gen_ai.client.operation.time_to_first_chunk",
-		"gen_ai.client.operation.time_per_output_chunk",
+		"gen_ai.client.inference.duration",
+		"gen_ai.client.inference.time_to_first_chunk",
+		"gen_ai.client.inference.time_per_output_chunk",
 		"gen_ai.invoke_agent.duration",
 		"gen_ai.execute_tool.duration",
 		"mcp.client.operation.duration",
@@ -521,7 +524,8 @@ func TestGenAISpansAndMetrics(t *testing.T) {
 	}
 	intMetrics := intHistogramsByName(collected)
 	for _, name := range []string{
-		"gen_ai.client.token.usage",
+		"gen_ai.client.inference.operation.input_tokens",
+		"gen_ai.client.inference.operation.output_tokens",
 		"gen_ai.invoke_agent.inference_calls",
 		"gen_ai.invoke_agent.tool_calls",
 	} {
@@ -535,8 +539,20 @@ func TestGenAISpansAndMetrics(t *testing.T) {
 	if got := intMetrics["gen_ai.invoke_agent.tool_calls"].DataPoints[0].Sum; got != 2 {
 		t.Errorf("tool calls = %v, want 2", got)
 	}
-	if points := intMetrics["gen_ai.client.token.usage"].DataPoints; len(points) != 2 {
-		t.Errorf("token usage data points = %d, want input and output", len(points))
+	for name, want := range map[string]int64{
+		"gen_ai.client.inference.operation.input_tokens":  120,
+		"gen_ai.client.inference.operation.output_tokens": 30,
+	} {
+		point := intMetrics[name].DataPoints[0]
+		if point.Sum != want || !reflect.DeepEqual(point.Bounds, tokenBounds) {
+			t.Errorf("metric %q = %d with bounds %v, want %d with %v", name, point.Sum, point.Bounds, want, tokenBounds)
+		}
+	}
+	for _, name := range []string{"gen_ai.invoke_agent.inference_calls", "gen_ai.invoke_agent.tool_calls"} {
+		assertMetricString(t, name, intMetrics[name].DataPoints[0].Attributes, "gen_ai.operation.name", "invoke_agent")
+	}
+	if root, ok := floatMetrics["gen_ai.invoke_agent.duration"].DataPoints[0].Attributes.Value(keyAgentInvocationRoot); !ok || !root.AsBool() {
+		t.Error("duration of the outermost invocation is not marked as root")
 	}
 	if bounds := floatMetrics["gen_ai.execute_tool.duration"].DataPoints[0].Bounds; !reflect.DeepEqual(bounds, clientDurationBounds) {
 		t.Errorf("tool duration bounds = %v, want %v", bounds, clientDurationBounds)
@@ -544,16 +560,13 @@ func TestGenAISpansAndMetrics(t *testing.T) {
 	if bounds := floatMetrics["mcp.client.operation.duration"].DataPoints[0].Bounds; !reflect.DeepEqual(bounds, mcpDurationBounds) {
 		t.Errorf("MCP duration bounds = %v, want %v", bounds, mcpDurationBounds)
 	}
-	if bounds := intMetrics["gen_ai.client.token.usage"].DataPoints[0].Bounds; !reflect.DeepEqual(bounds, tokenBounds) {
-		t.Errorf("token usage bounds = %v, want %v", bounds, tokenBounds)
-	}
-	if _, ok := floatMetrics["gen_ai.client.operation.duration"].DataPoints[0].Attributes.Value(keyOpenAIAPIType); ok {
+	if _, ok := floatMetrics["gen_ai.client.inference.duration"].DataPoints[0].Attributes.Value(keyOpenAIAPIType); ok {
 		t.Error("generic GenAI metric contains span-only openai.api.type")
 	}
 	for _, name := range []string{
-		"gen_ai.client.operation.duration",
-		"gen_ai.client.operation.time_to_first_chunk",
-		"gen_ai.client.operation.time_per_output_chunk",
+		"gen_ai.client.inference.duration",
+		"gen_ai.client.inference.time_to_first_chunk",
+		"gen_ai.client.inference.time_per_output_chunk",
 	} {
 		assertMetricString(t, name, floatMetrics[name].DataPoints[0].Attributes, "gen_ai.response.model", "gpt-test-2026")
 	}
@@ -562,7 +575,7 @@ func TestGenAISpansAndMetrics(t *testing.T) {
 		span   sdktrace.ReadOnlySpan
 		tool   string
 	}{
-		{metric: "gen_ai.client.operation.duration", span: inferenceSpan},
+		{metric: "gen_ai.client.inference.duration", span: inferenceSpan},
 		{metric: "gen_ai.invoke_agent.duration", span: agentSpan},
 		{metric: "gen_ai.execute_tool.duration", span: toolSpan, tool: "read_file"},
 	} {
@@ -623,6 +636,105 @@ func TestAgentUsageDistinguishesMissingFromReportedZero(t *testing.T) {
 	}
 }
 
+func TestNestedAgentInvocation(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tel := recordingTelemetry(t, recorder)
+
+	ctx, outer := tel.StartAgent(t.Context(), AgentRequest{Name: "outer", ConversationID: "session-42"})
+	_, inference := tel.StartInference(ctx, InferenceRequest{Model: "test"})
+	inference.End(InferenceResult{Usage: &TokenUsage{InputTokens: 10, OutputTokens: 2}})
+	toolCtx, execution := tel.StartTool(ctx, ToolRequest{Name: "agent"})
+	for name, ctx := range map[string]context.Context{
+		"inner":      toolCtx,
+		"background": ContinueInvocation(context.Background(), toolCtx),
+	} {
+		ctx, nested := tel.StartAgent(ctx, AgentRequest{Name: name, ConversationID: "session-42"})
+		_, inference := tel.StartInference(ctx, InferenceRequest{Model: "test"})
+		inference.End(InferenceResult{Usage: &TokenUsage{InputTokens: 100, OutputTokens: 20}})
+		nested.End(Outcome{})
+	}
+	execution.End(Outcome{})
+	outer.End(Outcome{})
+
+	spans := spansByName(recorder.Ended())
+	outerSpan, toolSpan := spans["invoke_agent outer"], spans["execute_tool agent"]
+	assertSpanBool(t, outerSpan, "gen_ai.agent.invocation.root", true)
+	assertSpanInt64(t, outerSpan, "gen_ai.usage.input_tokens", 10)
+	assertSpanInt64(t, outerSpan, "gen_ai.usage.output_tokens", 2)
+	for _, name := range []string{"invoke_agent inner", "invoke_agent background"} {
+		span := spans[name]
+		if _, ok := spanAttribute(span, "gen_ai.agent.invocation.root"); ok {
+			t.Errorf("nested span %q says whether it is the root", name)
+		}
+		if span.Parent().SpanID() != toolSpan.SpanContext().SpanID() {
+			t.Errorf("span %q is not a child of the tool that started it", name)
+		}
+		assertSpanInt64(t, span, "gen_ai.usage.input_tokens", 100)
+	}
+}
+
+func TestPermissionWaitIsPartOfTheToolExecution(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	tel := recordingTelemetry(t, recorder)
+
+	if ctx, decided := StartPermissionWait(t.Context()); ctx != t.Context() {
+		t.Error("a wait outside a tool execution started a span")
+	} else {
+		decided()
+	}
+	ctx, execution := tel.StartTool(t.Context(), ToolRequest{Name: "exec"})
+	_, decided := StartPermissionWait(ctx)
+	decided()
+	execution.End(Outcome{})
+
+	spans := recorder.Ended()
+	if len(spans) != 2 || spans[0].Name() != "permission_wait" || spans[1].Name() != "execute_tool exec" {
+		t.Fatalf("spans = %v", reflect.ValueOf(spansByName(spans)).MapKeys())
+	}
+	if spans[0].Parent().SpanID() != spans[1].SpanContext().SpanID() || len(spans[0].Attributes()) != 0 {
+		t.Errorf("permission wait parent = %s, attributes = %v", spans[0].Parent().SpanID(), spans[0].Attributes())
+	}
+}
+
+func TestRemoteParent(t *testing.T) {
+	tel := recordingTelemetry(t, tracetest.NewSpanRecorder())
+	const traceparent = `"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"`
+	for name, tc := range map[string]struct {
+		meta  map[string]json.RawMessage
+		valid bool
+		state string
+	}{
+		"traceparent":          {meta: map[string]json.RawMessage{"traceparent": json.RawMessage(traceparent)}, valid: true},
+		"tracestate":           {meta: map[string]json.RawMessage{"traceparent": json.RawMessage(traceparent), "tracestate": json.RawMessage(`"vendor=1"`)}, valid: true, state: "vendor=1"},
+		"malformed tracestate": {meta: map[string]json.RawMessage{"traceparent": json.RawMessage(traceparent), "tracestate": json.RawMessage(`7`)}, valid: true},
+		"absent":               {},
+		"malformed":            {meta: map[string]json.RawMessage{"traceparent": json.RawMessage(`"00-4bf92f35-00f067aa0ba902b7-01"`)}},
+		"not a string":         {meta: map[string]json.RawMessage{"traceparent": json.RawMessage(`{"value":` + traceparent + `}`)}},
+		"no traceparent":       {meta: map[string]json.RawMessage{"tracestate": json.RawMessage(`"vendor=1"`)}},
+	} {
+		parent := tel.RemoteParent(tc.meta)
+		if parent.IsValid() != tc.valid || parent.IsRemote() != tc.valid || parent.TraceState().String() != tc.state {
+			t.Errorf("%s: parent = %+v, want valid %v and state %q", name, parent, tc.valid, tc.state)
+		}
+	}
+	if (*Telemetry)(nil).RemoteParent(nil).IsValid() {
+		t.Error("disabled telemetry has a parent")
+	}
+}
+
+func TestServiceVersion(t *testing.T) {
+	for _, tc := range []struct{ path, version, want string }{
+		{modulePath, "v1.2.3", "v1.2.3"},
+		{modulePath, "(devel)", ""},
+		{modulePath, "", ""},
+		{"example.test/embedder", "v1.2.3", ""},
+	} {
+		if got := serviceVersion(&debug.BuildInfo{Main: debug.Module{Path: tc.path, Version: tc.version}}); got != tc.want {
+			t.Errorf("version of %s %s = %q, want %q", tc.path, tc.version, got, tc.want)
+		}
+	}
+}
+
 func TestToolContentCapture(t *testing.T) {
 	clearTelemetryEnvironment(t)
 	spanRecorder := tracetest.NewSpanRecorder()
@@ -655,6 +767,23 @@ func TestToolContentCapture(t *testing.T) {
 	result, ok := spanAttribute(spans[0], "gen_ai.tool.call.result")
 	if !ok || result.Type() != attribute.MAP {
 		t.Fatalf("tool result = %v (present %v), want structured map", result, ok)
+	}
+}
+
+func TestMCPPromptVariablesAreStructured(t *testing.T) {
+	clearTelemetryEnvironment(t)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	tel, err := New(t.Context(), Options{TracerProvider: provider, DisableMetrics: true, CaptureMessageContent: ContentCaptureSpanOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, operation := tel.StartMCPClient(t.Context(), MCPClientRequest{Method: "prompts/get", PromptName: "review", PromptVariables: map[string]string{"language": "go"}})
+	operation.End(MCPClientResult{})
+	want := attribute.MapValue(attribute.String("language", "go"))
+	if got, ok := spanAttribute(recorder.Ended()[0], "gen_ai.prompt.variables"); !ok || !reflect.DeepEqual(got, want) {
+		t.Fatalf("prompt variables = %v (present %v), want %v", got, ok, want)
 	}
 }
 
@@ -693,7 +822,7 @@ func TestMCPErrorSpansRespectContentCapture(t *testing.T) {
 				t.Fatal("nested MCP failure changed the wrapper status or lost its parent")
 			}
 			for _, span := range spans[:2] {
-				assertSpanString(t, span, "rpc.response.status_code", failure.StatusCode)
+				assertSpanString(t, span, "rpc.status_code", failure.StatusCode)
 				assertSpanString(t, span, "error.type", failure.StatusCode)
 				description := failure.StatusCode
 				wantEvents := 0
@@ -745,6 +874,17 @@ func TestMCPServerLinksAmbientContextWhenPropagationReplacesParent(t *testing.T)
 	if len(links) != 1 || links[0].SpanContext.SpanID() != ambientSpan.SpanContext().SpanID() {
 		t.Fatalf("MCP ambient links = %#v", links)
 	}
+}
+
+func recordingTelemetry(t *testing.T, recorder *tracetest.SpanRecorder) *Telemetry {
+	t.Helper()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	tel, err := New(t.Context(), Options{TracerProvider: provider, DisableMetrics: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tel
 }
 
 func clearTelemetryEnvironment(t *testing.T) {

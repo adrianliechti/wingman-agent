@@ -376,19 +376,38 @@ export interface ArtboardInfo {
 /** An SVG title labels the drawing, and template contents aren't page metadata. */
 function pageMetadata(html: string) {
 	let meta: SourceElement | undefined, title: SourceElement | undefined;
+	const notes: SourceElement[] = [];
 	const elements = parseElements(html);
 	for (const element of elements) {
 		const parent = elements[element.parent]?.tag;
 		if (parent && parent !== "head" && parent !== "html") continue;
 		if (element.tag === "body") break;
 		if (element.tag === "title") title ??= element;
-		if (
-			element.tag === "meta" &&
-			findAttribute(html, element, "name")?.value.toLowerCase() === "artboard"
-		)
-			meta ??= element;
+		if (element.tag === "meta") {
+			const name = findAttribute(html, element, "name")?.value.toLowerCase();
+			if (name === "artboard") meta ??= element;
+			if (name === "speaker-notes") notes.push(element);
+		}
 	}
-	return { meta, title };
+	return { meta, title, notes };
+}
+
+/** Presenter notes live with their slide. Use the parser so examples inside a
+ * script, SVG or template are never mistaken for slide metadata. */
+export function speakerNotes(html: string) {
+	const [notes] = pageMetadata(html).notes;
+	return notes ? (findAttribute(html, notes, "content")?.value ?? "") : "";
+}
+
+export function setSpeakerNotes(html: string, value: string) {
+	const [notes, ...duplicates] = pageMetadata(html).notes;
+	// A hand-edited deck can have several tags. Remove every copy on export.
+	for (const extra of duplicates.reverse()) html = removeElement(html, extra);
+	if (!value) return notes ? removeElement(html, notes) : html;
+	const tag = `<meta name="speaker-notes" content="${escapeAttribute(value).replaceAll("<", "&lt;").replaceAll(">", "&gt;")}">`;
+	return notes
+		? splice(html, notes.start, notes.end, tag)
+		: addToHead(html, `\n\t${tag}`);
 }
 
 export const hasArtboard = (html: string) => !!pageMetadata(html).meta;
@@ -509,17 +528,67 @@ export function setTweak(css: string, name: string, value: string) {
 	return css;
 }
 
-/** One printed page for each artboard. The pages run in their own origin. */
-export function printable(
-	pages: { html: string; width: number; height: number }[],
-) {
+type PrintablePage = { html: string; width: number; height: number };
+
+/** Each page runs in its own origin. Keep presenter notes out of both
+ * printed handouts and the downloadable deck. */
+export function printable(pages: PrintablePage[]) {
 	const sizes = pages.map(
 		({ width, height }, index) =>
 			`@page p${index} { size: ${width}px ${height}px; margin: 0 }`,
 	);
 	const sheets = pages.map(
 		({ html, width, height }, index) =>
-			`<iframe sandbox="allow-scripts" style="page: p${index}; width: ${width}px; height: ${height}px" srcdoc="${escapeAttribute(html)}"></iframe>`,
+			`<iframe sandbox="allow-scripts" style="page: p${index}; width: ${width}px; height: ${height}px" srcdoc="${escapeAttribute(setSpeakerNotes(html, ""))}"></iframe>`,
 	);
-	return `<!doctype html><style>${sizes.join(" ")} body { margin: 0 } iframe { display: block; border: 0; break-after: page } iframe:last-child { break-after: auto }</style>${sheets.join("")}`;
+	return `<!doctype html><meta charset="utf-8"><style>${sizes.join(" ")} body { margin: 0 } iframe { display: block; border: 0; break-after: page } iframe:last-child { break-after: auto }</style>${sheets.join("")}`;
+}
+
+export function slideDeck(pages: PrintablePage[]) {
+	return (
+		printable(pages) +
+		`
+<title>Presentation</title>
+<style>
+	@media screen {
+		body { background: #171717; color: #f5f5f5; font: 14px system-ui; overflow: hidden }
+		iframe { display: none; position: fixed; left: 50%; top: calc(50% - 24px); transform: translate(-50%,-50%) scale(var(--scale)); pointer-events:none }
+		iframe[aria-current] { display: block }
+		nav { position: fixed; inset: auto 0 0; height: 48px; display: flex; align-items: center; justify-content: center; gap: 18px }
+		button { color: inherit; font: inherit; border: 0; padding: 5px 9px; border-radius: 6px; background: #303030; cursor: pointer }
+		button:disabled { opacity: 0.45; cursor: default }
+	}
+	@media print { nav { display: none } iframe:last-of-type { break-after: auto } }
+</style>
+<nav aria-label="Presentation">
+<button id="previous">Previous</button><span id="position" aria-live="polite"></span><button id="next">Next</button><button id="print">Print / PDF</button>
+</nav>
+<script>
+const slides = [...document.querySelectorAll('iframe')];
+let index = 0;
+const show = n => {
+	if (!slides[n]) return;
+	slides[index].removeAttribute('aria-current');
+	index = n;
+	const slide = slides[index];
+	slide.setAttribute('aria-current','page');
+	slide.style.setProperty('--scale', Math.min(innerWidth / slide.offsetWidth, Math.max(1,innerHeight-48) / slide.offsetHeight));
+	document.getElementById('position').textContent = (index + 1) + ' / ' + slides.length;
+	document.getElementById('previous').disabled = index === 0;
+	document.getElementById('next').disabled = index === slides.length - 1;
+};
+document.getElementById('previous').onclick = () => show(index-1);
+document.getElementById('next').onclick = () => show(index+1);
+document.getElementById('print').onclick = () => window.print();
+addEventListener('resize', () => show(index));
+addEventListener('keydown', event => {
+	if(event.ctrlKey || event.altKey || event.metaKey) return;
+	if (['ArrowRight','PageDown','ArrowDown'].includes(event.key)) show(index+1);
+	if (['ArrowLeft','PageUp','ArrowUp'].includes(event.key)) show(index-1);
+	if (event.key==='Home') show(0);
+	if (event.key==='End') show(slides.length-1);
+});
+show(0);
+</script>`
+	);
 }

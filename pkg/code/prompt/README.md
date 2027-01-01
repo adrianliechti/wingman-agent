@@ -2,7 +2,7 @@
 
 This package builds the instructions used by Wingman's built-in agent. Choose
 a model with `/model`; its matching prompt variant is selected automatically.
-Project guidance comes from `AGENTS.md` or `CLAUDE.md`, and reusable workflows
+Put project guidance in `AGENTS.md`. Reusable workflows
 come from skills. See [customization](../../../README.md#customize-your-workflow).
 
 ## Working on templates

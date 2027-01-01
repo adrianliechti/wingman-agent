@@ -167,7 +167,7 @@ func (c *Checkout) Create(ctx context.Context) (resumed bool, err error) {
 			err = errors.Join(err, c.changeRefs(context.WithoutCancel(ctx), Pending{Base: start}, Pending{}))
 		}
 	}()
-	if err := c.source.addWorktree(ctx, c.root, start, ""); err != nil {
+	if err := c.source.addWorktree(ctx, c.root, start, "", ""); err != nil {
 		return resumed, err
 	}
 	created = true

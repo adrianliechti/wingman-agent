@@ -3,8 +3,17 @@ package shell
 import (
 	"context"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
 func TestDefaultEnvironmentPolicyScrubsAgentCredentials(t *testing.T) {
@@ -62,6 +71,92 @@ func TestToolCommandUsesFilteredEnvironment(t *testing.T) {
 	text := string(out)
 	if strings.Contains(text, "must-not-leak") || !strings.Contains(text, "visible") {
 		t.Fatalf("unexpected tool environment: %q", text)
+	}
+}
+
+func TestEnvironmentPolicyWithholdsExporterCredentials(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://collector.test")
+	credentials := []string{"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_CLIENT_KEY"}
+	for _, signal := range []string{"TRACES", "METRICS", "LOGS", "PROFILES"} {
+		credentials = append(credentials, "OTEL_EXPORTER_OTLP_"+signal+"_HEADERS", "OTEL_EXPORTER_OTLP_"+signal+"_CLIENT_KEY")
+	}
+	for _, name := range credentials {
+		t.Setenv(name, "exporter-secret")
+	}
+	secrets := func(opts *Options, escalated bool) int {
+		return strings.Count(strings.Join(environmentForTools(opts, escalated), "\n"), "exporter-secret")
+	}
+	if got := secrets(nil, false); got != 0 {
+		t.Errorf("command received %d exporter credentials", got)
+	}
+	if !slices.Contains(environmentForTools(nil, false), "OTEL_EXPORTER_OTLP_ENDPOINT=https://collector.test") {
+		t.Error("command did not receive the exporter endpoint")
+	}
+	// The same exceptions apply as to other credentials.
+	if got := secrets(nil, true); got != len(credentials) {
+		t.Errorf("escalated command received %d exporter credentials, want %d", got, len(credentials))
+	}
+	t.Setenv("WINGMAN_ENV_ALLOW", "OTEL_EXPORTER_OTLP_HEADERS")
+	if got := secrets(nil, false); got != 1 {
+		t.Errorf("command received %d exporter credentials, want the allowed one", got)
+	}
+}
+
+func TestCommandContinuesItsToolSpan(t *testing.T) {
+	t.Setenv("TRACEPARENT", "stale-parent")
+	t.Setenv("TRACESTATE", "stale-state")
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "exporter-secret")
+	command := `printf '%s|%s|%s;' "$TRACEPARENT" "$TRACESTATE" "$OTEL_EXPORTER_OTLP_HEADERS"`
+	if runtime.GOOS == "windows" {
+		command = `[Console]::Write("$env:TRACEPARENT|$env:TRACESTATE|$env:OTEL_EXPORTER_OTLP_HEADERS;")`
+	}
+	run := func(ctx context.Context) string {
+		t.Helper()
+		manager := NewExecManager(nil)
+		defer manager.Close()
+		approve := &tool.Elicitation{Confirm: func(context.Context, string) (bool, error) { return true, nil }}
+		result, err := ExecTools(manager, t.TempDir(), approve, &Options{DisableSandbox: true})[0].Execute(ctx, map[string]any{"command": command, "wait": 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, _, _ := strings.Cut(result.Content.Text(), ";")
+		return output
+	}
+	if got := run(t.Context()); got != "||" {
+		t.Errorf("command outside a span sees %q", got)
+	}
+
+	state, err := trace.ParseTraceState("vendor=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		state   trace.TraceState
+		sampler sdktrace.Sampler
+		want    func(trace.SpanContext) string
+	}{
+		{"recording", trace.TraceState{}, sdktrace.AlwaysSample(), func(span trace.SpanContext) string {
+			return "00-" + span.TraceID().String() + "-" + span.SpanID().String() + "-01||"
+		}},
+		{"tracestate", state, sdktrace.AlwaysSample(), func(span trace.SpanContext) string {
+			return "00-" + span.TraceID().String() + "-" + span.SpanID().String() + "-01|vendor=1|"
+		}},
+		{"not recording", state, sdktrace.NeverSample(), func(trace.SpanContext) string { return "||" }},
+	} {
+		provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(tracetest.NewSpanRecorder()), sdktrace.WithSampler(tc.sampler))
+		t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+		tel, err := telemetry.New(t.Context(), telemetry.Options{TracerProvider: provider, DisableMetrics: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parent := trace.NewSpanContext(trace.SpanContextConfig{TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceState: tc.state, Remote: true})
+		ctx, execution := tel.StartTool(trace.ContextWithRemoteSpanContext(t.Context(), parent), telemetry.ToolRequest{Name: "exec"})
+		got, want := run(ctx), tc.want(trace.SpanContextFromContext(ctx))
+		execution.End(telemetry.Outcome{})
+		if got != want {
+			t.Errorf("%s: command sees %q, want %q", tc.name, got, want)
+		}
 	}
 }
 

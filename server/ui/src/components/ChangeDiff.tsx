@@ -2,17 +2,30 @@ import { CodeRows } from "./CodeRows";
 import { useQuery } from "@tanstack/react-query";
 
 import { useRef, useMemo, useState, type RefObject } from "react";
-import { queryKeys } from "../api/query";
+import {
+	recordedDiff,
+	reviewQuery,
+	type ReviewFile,
+} from "../state/reviewDiff";
 
-import { reviewLines, type ReviewLine } from "../state/reviewLines";
+import {
+	reviewLines,
+	hideWhitespaceChanges,
+	type ReviewLine,
+} from "../state/reviewLines";
 import { unifiedDiff } from "../state/unifiedDiff";
-import { workspaceClient } from "../state/workspaceClient";
+import { reviewHighlights, type ReviewMatch } from "../state/findInChanges";
 import type { DiffEntry } from "../types/protocol";
-import type { ReviewFile } from "./ChangeReview";
 
 interface Position {
 	scroll: RefObject<HTMLDivElement | null>;
 	top: number;
+	sideBySide?: boolean;
+	wholeFile?: boolean;
+	hideWhitespace?: boolean;
+	matches?: ReviewMatch[];
+	current?: ReviewMatch;
+	navigationKey?: number;
 }
 
 export function ChangeDiff({
@@ -24,31 +37,12 @@ export function ChangeDiff({
 	channel?: string;
 }) {
 	const { path, recorded } = file;
-	const layer = file.git?.conflict ? undefined : file.layer;
 	const content = recorded?.afterRef ?? recorded?.beforeRef;
-	const diff = useQuery({
-		queryKey: channel
-			? ["comparison-file", channel, path]
-			: queryKeys.diffs.list(layer, path),
-		enabled: !recorded && !file.binary,
-		gcTime: 30_000,
-		queryFn: ({ signal }) => {
-			const client = workspaceClient().changesets;
-			return client.files(channel ?? client.layer(layer), path, true, signal);
-		},
-	});
-	const snapshot = useMemo(() => {
-		if (!recorded) return diff.data?.[0];
-		const { before, after, beforeExists, afterExists, movedFrom } = recorded;
-		return {
-			original: before,
-			modified: after,
-			patch: unifiedDiff(
-				beforeExists ? { path: movedFrom ?? path, content: before } : undefined,
-				afterExists ? { path, content: after } : undefined,
-			),
-		};
-	}, [recorded, diff.data, path]);
+	const diff = useQuery(reviewQuery(file, channel));
+	const snapshot = useMemo(
+		() => (recorded ? recordedDiff(path, recorded) : diff.data?.[0]),
+		[recorded, diff.data, path],
+	);
 
 	if (content && !recorded?.before && !recorded?.after)
 		return (
@@ -107,6 +101,10 @@ function Patch({
 	source,
 	snapshot,
 	file,
+	wholeFile,
+	hideWhitespace,
+	matches,
+	current,
 	...position
 }: Position & {
 	source: string;
@@ -115,12 +113,14 @@ function Patch({
 }) {
 	const [expanded, setExpanded] = useState<Set<number>>(new Set());
 	const { patch, original } = snapshot;
+	const parsed = useMemo(() => reviewLines(patch, original), [patch, original]);
 	const rows = useMemo(() => {
-		const lines = reviewLines(patch, original);
-		if (!expanded.size || !original) return lines;
+		const lines = hideWhitespace ? hideWhitespaceChanges(parsed) : parsed;
+		if ((!wholeFile && !expanded.size) || !original) return lines;
 		const source = original.split("\n");
 		return lines.flatMap<ReviewLine>((row) => {
-			if (row.kind !== "gap" || !expanded.has(row.old)) return [row];
+			if (row.kind !== "gap" || (!wholeFile && !expanded.has(row.old)))
+				return [row];
 			return Array.from({ length: row.count }, (_, i) => ({
 				kind: "context" as const,
 				old: row.old + i,
@@ -128,29 +128,40 @@ function Patch({
 				text: source[row.old + i - 1]?.replace(/\r$/, "") ?? "",
 			}));
 		});
-	}, [patch, original, expanded]);
+	}, [parsed, original, expanded, wholeFile, hideWhitespace]);
+	const highlights = useMemo(
+		() => (matches ? reviewHighlights(rows, matches, current) : undefined),
+		[rows, matches, current],
+	);
 	if (!rows.length)
 		return (
 			<p className="px-4 py-3 text-xs text-fg-dim">
-				{file.original_path
-					? "Renamed without content changes"
-					: file.status === "modified"
-						? "No text changes"
-						: "Empty file"}
+				{hideWhitespace && parsed.length
+					? "Only whitespace changes"
+					: file.original_path
+						? "Renamed without content changes"
+						: file.status === "modified"
+							? "No text changes"
+							: "Empty file"}
 			</p>
 		);
 	return (
-		<CodeRows
-			{...position}
-			path={file.path}
-			rows={rows}
-			source={source}
-			expand={
-				original
-					? (old) => setExpanded((current) => new Set(current).add(old))
-					: undefined
-			}
-		/>
+		<div className="overflow-x-auto">
+			<CodeRows
+				{...position}
+				matches={highlights?.matches}
+				focus={highlights?.current?.line}
+				current={highlights?.current}
+				path={file.path}
+				rows={rows}
+				source={source}
+				expand={
+					original
+						? (old) => setExpanded((current) => new Set(current).add(old))
+						: undefined
+				}
+			/>
+		</div>
 	);
 }
 

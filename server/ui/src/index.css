@@ -359,6 +359,245 @@ select,
 	box-shadow: none;
 }
 
+/* Native windows keep the first prompt centered between the open panels.
+   Size from the session, since a second pane can share even a large window. */
+[data-desktop] .window-titlebar {
+	background-color: var(--color-bg-input);
+}
+[data-desktop] .chat-column {
+	max-width: 832px;
+}
+[data-desktop] .chat-transcript {
+	padding-inline: clamp(20px, 7cqw, 52px);
+}
+[data-desktop] .chat-user-message {
+	background: var(--color-bg-surface);
+	box-shadow: none;
+	padding: 11px 16px;
+}
+[data-desktop] .chat-dock {
+	padding-bottom: 5px;
+}
+[data-desktop] [data-composer-surface] {
+	border-radius: 15px;
+	border-color: color-mix(
+		in srgb,
+		var(--color-border-strong) 70%,
+		var(--color-border)
+	);
+}
+[data-desktop] [data-composer-surface]:focus-within {
+	border-color: var(--color-border-strong);
+}
+[data-desktop] [data-session-start] .chat-dock {
+	padding-block: 44px 20px;
+}
+[data-desktop] [data-session-start] .chat-column {
+	max-width: 704px;
+	padding-inline: clamp(16px, 5cqw, 24px);
+}
+[data-desktop] .session-greeting {
+	padding-bottom: 22px;
+}
+[data-desktop] .session-greeting h1 {
+	font:
+		400 clamp(24px, 7.3cqw, 34px) / 1.2 Georgia,
+		"Times New Roman",
+		serif;
+	letter-spacing: -0.025em;
+	color: var(--color-fg);
+	background: none;
+}
+[data-desktop] .session-greeting img {
+	width: 42px;
+	height: 42px;
+	right: 16px;
+}
+[data-desktop] .chat-panel:not([data-session-start]) .composer-entry {
+	padding-block: 5px;
+}
+[data-desktop] [data-session-start] .composer-entry {
+	padding: 9px 8px 5px 6px;
+}
+[data-desktop] [data-session-start] .chat-composer-textarea {
+	padding-inline: 9px;
+	min-height: 55px;
+}
+[data-desktop] [data-composer-settings] {
+	gap: 3px;
+}
+[data-desktop] [data-composer-settings] .picker-control {
+	height: 32px;
+	padding-inline: 9px;
+	font-size: 13.5px;
+}
+[data-desktop] [data-composer-harness] {
+	flex-shrink: 1;
+}
+[data-desktop] [data-send="voice"] {
+	background: transparent;
+	color: var(--color-fg);
+}
+[data-desktop] [data-send="voice"]:hover {
+	background: var(--color-bg-active);
+}
+[data-desktop] [data-send="text"] {
+	border-radius: 9px;
+}
+[data-desktop] [data-send="text"]:enabled {
+	background-color: var(--color-info);
+}
+[data-desktop] [data-send="text"]:enabled:hover {
+	filter: brightness(1.1);
+}
+@container chat-composer (width < 570px) {
+	.composer-mode,
+	.composer-branch > span,
+	.composer-branch > svg:last-child {
+		display: none;
+	}
+	[data-desktop] .composer-branch {
+		flex-shrink: 0;
+	}
+	[data-desktop] [data-composer-settings] .picker-control {
+		font-size: 12px;
+		padding-inline: 5px;
+	}
+}
+@container session (width < 520px) {
+	[data-desktop] .session-greeting {
+		padding-bottom: 54px;
+	}
+	[data-desktop] [data-session-start] .chat-dock {
+		padding-top: 12px;
+	}
+}
+@container session (width < 380px) {
+	[data-desktop] .chat-column {
+		padding-inline: 12px;
+	}
+	[data-desktop] .session-greeting img {
+		width: 34px;
+		height: 34px;
+	}
+}
+@container session (height < 345px) {
+	[data-desktop] .session-greeting {
+		display: none;
+	}
+}
+@container session (height < 440px) {
+	[data-desktop] [data-session-start] .chat-dock {
+		padding-block: 12px;
+	}
+}
+
+[data-desktop] [data-design-canvas] {
+	container-type: size;
+}
+[data-desktop] [data-design-canvas] [data-canvas-hud] {
+	bottom: 12px;
+	max-width: calc(100% - 12px);
+	overflow-x: auto;
+	padding: 3px;
+	background: var(--color-bg);
+	border-color: var(--color-border);
+}
+[data-desktop] [data-design-canvas] [data-canvas-hud] .toolbar-button {
+	flex-shrink: 0;
+	height: 28px;
+}
+[data-desktop] [data-design-canvas] > .view-toolbar {
+	height: 44px;
+	min-height: 44px;
+	border-bottom: 0;
+}
+[data-desktop] [data-single-page] [data-artboard] > iframe {
+	border-radius: calc(7px / var(--canvas-zoom));
+	box-shadow: 0 4px 30px #0002;
+}
+[data-desktop] [data-single-page] [data-artboard-header] {
+	opacity: 0;
+	transition: opacity 120ms;
+}
+[data-desktop]
+	[data-single-page]
+	[data-artboard-header]:is(:hover, :focus-within, :has(.text-warning)) {
+	opacity: 1;
+}
+
+@container (width < 310px) {
+	[data-desktop] [data-design-canvas] [data-canvas-hud] {
+		gap: 0;
+	}
+	[data-desktop]
+		[data-design-canvas]
+		[data-canvas-hud]
+		.toolbar-button:not([aria-haspopup]) {
+		width: 26px;
+	}
+	[data-desktop] [data-design-canvas] [data-canvas-hud] .toolbar-divider {
+		margin-inline: 1px;
+	}
+}
+/* Preserve the text controls and the canvas actions in the narrow pane. */
+@container design (width < 840px) {
+	[data-desktop] .view-toolbar:has([data-selection-tools="text"]) {
+		flex-wrap: wrap;
+		height: 78px;
+		padding-block: 5px;
+	}
+	[data-desktop] [data-selection-tools="text"] {
+		order: 1;
+		flex-basis: 100%;
+		justify-content: safe center;
+	}
+}
+@container design (width < 380px) {
+	[data-desktop] [data-selection-tools] {
+		gap: 1px;
+	}
+	/* The main row already provides the same Comment action. */
+	[data-desktop] [data-selection-tools="text"] > button:last-child,
+	[data-desktop] [data-selection-tools] .toolbar-divider {
+		display: none;
+	}
+	[data-desktop] [data-selection-tools] > button {
+		width: 24px !important;
+		padding-inline: 4px;
+	}
+	[data-desktop] [data-selection-tools] input:not([type="color"]) {
+		width: 44px;
+		padding-inline: 5px;
+	}
+}
+@container design (height < 300px) {
+	/* The text controls take the place of the insert tools while editing. */
+	[data-desktop]
+		[data-design-canvas]:has([data-selection-tools="text"])
+		[data-canvas-hud] {
+		display: none;
+	}
+	[data-desktop]
+		[data-design-canvas]:has([data-selection-tools="text"])
+		[data-slide-rail] {
+		bottom: 0;
+	}
+	[data-desktop] [data-design-canvas] section[aria-label="Speaker notes"] {
+		min-height: 66px;
+		padding: 4px 8px;
+	}
+}
+@container design (width < 360px) {
+	[data-desktop] [data-design-canvas] > .view-toolbar {
+		padding-inline: 3px;
+		gap: 0;
+	}
+	[data-desktop] [data-design-canvas] > .view-toolbar > .toolbar-button {
+		width: 25px;
+	}
+}
+
 /* iOS-style overlay scrollbars. The standards-based properties match
    Tailwind 4.3's scrollbar utilities; WebKit gets the same slim capsule. */
 @layer base {
@@ -552,6 +791,113 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 
 /* Added lines carry a solid bar and removed ones a hatched bar, so they also
    differ without color. The hatch tile divides the 20px line height. */
+@container (width < 380px) {
+	[data-desktop] [data-diff-line] {
+		--diff-number-width: 2.5ch;
+		padding-right: 6px;
+	}
+	[data-desktop] [data-diff-line] > [aria-hidden="true"] {
+		padding-right: 6px;
+		gap: 3px;
+	}
+	[data-desktop] [data-diff-line]::before {
+		width: 3px;
+	}
+}
+@container (width < 360px) {
+	[data-desktop] [data-open-review-file] {
+		display: none;
+	}
+	[data-desktop] [data-compare-file] .toolbar-button {
+		width: 24px;
+	}
+	[data-desktop] [data-compare-file] > button:first-child {
+		padding-inline: 5px;
+		gap: 4px;
+	}
+}
+[data-found-file] {
+	box-shadow: inset 0 0 0 2px var(--color-orange);
+}
+/* WKWebView tints native checked controls with the active window's system
+   accent. Keep file selections neutral when switching between windows. */
+[data-worktree-review] input[type="checkbox"] {
+	flex: none;
+	width: 14px;
+	height: 14px;
+}
+[data-worktree-review] input[type="checkbox"]:focus-visible {
+	outline: 2px solid var(--color-focus);
+	outline-offset: 2px;
+}
+@media (forced-colors: none) {
+	[data-worktree-review] input[type="checkbox"] {
+		appearance: none;
+		display: grid;
+		place-items: center;
+		border: 1px solid color-mix(in srgb, var(--color-fg-dim) 70%, transparent);
+		border-radius: 4px;
+	}
+	[data-worktree-review] input[type="checkbox"]:enabled {
+		cursor: pointer;
+	}
+	[data-worktree-review] input[type="checkbox"]:disabled {
+		opacity: 0.45;
+	}
+	[data-worktree-review] input:is(:checked, :indeterminate) {
+		background: var(--color-bg-active);
+		border-color: transparent;
+		color: var(--color-fg);
+	}
+	[data-worktree-review] input[type="checkbox"]:enabled:hover {
+		border-color: var(--color-fg);
+	}
+	[data-worktree-review] input:checked::after {
+		content: "";
+		width: 5px;
+		height: 9px;
+		border: solid currentColor;
+		border-width: 0 2px 2px 0;
+		transform: translateY(-1px) rotate(45deg);
+	}
+	[data-worktree-review] input:indeterminate::after {
+		content: "";
+		width: 8px;
+		height: 2px;
+		background: currentColor;
+		border: none;
+		transform: none;
+	}
+}
+/* Keep at least one complete file row and the patch in reach in short windows. */
+@container worktrees (height < 430px) {
+	[data-worktree-review] label:has(input[type="checkbox"]),
+	[data-worktree-files] button {
+		height: 30px;
+	}
+	[data-worktree-review] section > header {
+		min-height: 28px;
+	}
+	[data-worktree-review] footer {
+		padding-block: 5px;
+	}
+}
+[data-split-diff] {
+	min-width: 480px;
+}
+[data-diff-side] {
+	min-width: 0;
+	padding-right: 4px;
+}
+[data-diff-side].diff-context {
+	background: var(--color-bg);
+}
+[data-diff-side="right"] {
+	border-left: 1px solid var(--color-border);
+}
+[data-diff-side] > [aria-hidden="true"] {
+	padding-right: 6px;
+}
 .diff-line::before {
 	content: "";
 	flex-shrink: 0;
@@ -576,8 +922,178 @@ html[data-window-chrome="windows-overlay"] .window-app-menu {
 		)
 		0 0 / 4px 4px;
 }
+[data-desktop] [data-titlebar-workspace] {
+	container: workspace-toolbar / inline-size;
+}
+@container workspace-toolbar (width < 300px) {
+	.toolbar-button {
+		width: 26px;
+	}
+}
 [data-titlebar-workspace] .tab-strip {
 	flex: 0 1 auto;
+}
+[data-desktop] .tab-strip {
+	scroll-snap-type: x mandatory;
+}
+[data-desktop] [data-center-tab] {
+	flex-shrink: 3;
+	min-width: var(--workspace-tab-width);
+	padding-inline: 8px 4px;
+	gap: 5px;
+	scroll-snap-align: start;
+}
+[data-desktop] [data-center-tab]:only-child {
+	min-width: min(100%, var(--workspace-tab-width));
+}
+[data-desktop] [data-tab-label] {
+	flex: 1 1 auto;
+	text-align: left;
+}
+/* An inactive tab can use the close button's space for its name without
+   moving other tabs when the pointer arrives. */
+@media (hover: hover) {
+	[data-desktop]
+		[data-center-tab][aria-selected="false"]:not(:hover, :focus-visible)
+		[data-tab-close] {
+		visibility: hidden;
+	}
+	[data-desktop]
+		[data-center-tab][aria-selected="false"]:not(:hover, :focus-visible)
+		[data-tab-label]:has(+ [data-tab-close])
+		> span {
+		width: calc(100% + 19px);
+	}
+}
+[data-desktop] [data-center-tab][aria-selected="true"] {
+	flex-shrink: 1;
+	background: var(--color-bg-active);
+	border-color: color-mix(in srgb, var(--color-fg) 14%, var(--color-bg-active));
+	box-shadow: 0 1px 2px #0002;
+	font-weight: 550;
+}
+:root[data-theme="light"]
+	[data-desktop]
+	[data-center-tab][aria-selected="true"] {
+	background: var(--color-bg);
+	border-color: var(--color-border-strong);
+}
+[data-desktop] [data-center-tab][aria-selected="true"] [data-tab-close]:hover {
+	background: var(--color-bg);
+}
+:root[data-theme="light"]
+	[data-desktop]
+	[data-center-tab][aria-selected="true"]
+	[data-tab-close]:hover {
+	background: var(--color-bg-hover);
+}
+@media (forced-colors: active) {
+	[data-desktop] [data-center-tab][aria-selected="true"] {
+		border-color: Highlight;
+	}
+}
+
+@media (441px <= width <= 840px) {
+	[data-auto-sidebar] .session-history {
+		display: none;
+	}
+	[data-auto-sidebar] [data-titlebar-session] .toolbar-button {
+		width: 26px;
+	}
+	[data-auto-sidebar] [data-titlebar-session] {
+		padding-inline: 3px;
+	}
+}
+[data-auto-sidebar] [data-titlebar-sessions]:has([data-sessions-toolbar]) {
+	position: absolute;
+	inset: 0 auto auto 0;
+	height: var(--shell-titlebar-height, 44px);
+}
+[data-auto-sidebar] [data-sessions-preview] {
+	z-index: 45;
+}
+@container presenter (width < 370px) {
+	[data-presenter] .view-toolbar {
+		padding-inline: 3px;
+		gap: 2px;
+	}
+	[data-presenter] .view-toolbar .toolbar-button {
+		width: 24px;
+	}
+	[data-presenter] [data-presentation-title] {
+		visibility: hidden;
+	}
+}
+/* The system controls occupy a separate row when they would obscure
+   workspace tabs. A Windows caption takes more room on the right. */
+[data-desktop][data-stacked-toolbar] .window-titlebar {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr);
+	grid-template-rows: var(--shell-titlebar-height, 44px) 43px;
+	height: calc(var(--shell-titlebar-height, 44px) + 44px);
+}
+[data-stacked-toolbar]
+	.window-titlebar:has([data-titlebar-session] + [data-titlebar-workspace]) {
+	grid-template-columns: minmax(0, 1fr) var(--right-pane-width);
+}
+[data-stacked-toolbar] [data-titlebar-sessions],
+[data-stacked-toolbar] .window-titlebar-controls-spacer-end {
+	grid-column: 1 / -1;
+	grid-row: 1;
+}
+[data-stacked-toolbar] .window-titlebar-controls-spacer-end {
+	justify-self: end;
+}
+[data-stacked-toolbar] :is([data-titlebar-session], [data-titlebar-workspace]) {
+	grid-row: 2;
+	width: auto !important;
+	background: var(--color-bg);
+}
+
+[data-desktop] [data-workspace-launcher] {
+	container-type: size;
+}
+@media (height < 465px) {
+	[data-desktop] [data-workspace-launcher] {
+		padding: 6px;
+	}
+}
+@container (height < 310px) {
+	[data-workspace-launcher] .workspace-choice {
+		height: clamp(30px, 14cqh, 40px);
+	}
+}
+
+/* The toolbar follows the nearer page in a narrow desktop window.
+   Preserve the horizontal divider's saved ratio when the panes stack. */
+[data-workspace-stack] {
+	overflow-y: auto;
+	overflow-anchor: none;
+	overscroll-behavior-y: contain;
+	scroll-snap-type: y proximity;
+}
+[data-workspace-stack] [data-chat-history] {
+	overscroll-behavior-y: auto;
+}
+[data-workspace-stack] > .pane-group {
+	height: 200% !important;
+	flex-direction: column !important;
+}
+[data-workspace-stack]
+	> .pane-group[data-split="false"]
+	> [data-pane-visible="true"] {
+	flex: 0 0 50% !important;
+	height: 50%;
+	width: 100%;
+	scroll-snap-align: start;
+}
+[data-workspace-stack] #workspace {
+	border-top: 1px solid var(--color-border);
+}
+@media (560px <= width <= 650px) {
+	[data-auto-sidebar] [data-titlebar-session] button[aria-label="New session"] {
+		display: none;
+	}
 }
 
 /* Keep both panes mounted through every layout change. The resizable group

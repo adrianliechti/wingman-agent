@@ -29,6 +29,22 @@ test("accepted delivery clears the submitted content and queue edit", async () =
 	});
 });
 
+test("consuming a checkout preserves newer choices and lets a normal send clear its text", async () => {
+	const draft = new ComposerDraft();
+	const first = { name: "first", base: "main" };
+	const second = { name: "second", base: "release" };
+	draft.update({ text: "Review this", worktree: first });
+	draft.update({ worktree: second });
+	draft.worktreeStarted(first);
+	assert.equal(draft.getSnapshot().worktree, second);
+	await draft.submit(() => {
+		draft.worktreeStarted(second);
+		return true;
+	});
+	assert.equal(draft.getSnapshot().worktree, undefined);
+	assert.equal(draft.getSnapshot().text, "");
+});
+
 test("a late receipt preserves edits and attachments added during delivery", async () => {
 	const draft = new ComposerDraft();
 	draft.update(content);

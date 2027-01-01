@@ -756,3 +756,24 @@ test("private session folders share one sidebar group but open their own directo
 		"file:///chats/two",
 	]);
 });
+
+test("working and waiting sessions appear once above the rest", () => {
+	const sessions = fleetSessions([
+		summary("busy", IN_PROGRESS),
+		summary("asked", INPUT_NEEDED),
+		summary("saved", IDLE),
+		summary("old", IDLE | ARCHIVED),
+		summary("other", IDLE),
+	]);
+	const groups = (archived: boolean) =>
+		groupFleet(sessions, { archived, groupBy: "none" }).map((group) => [
+			group.id,
+			group.sessions.map((s) => s.title),
+		]);
+	assert.deepEqual(groups(false), [
+		["needs-input", ["asked"]],
+		["working", ["busy"]],
+		["sessions", ["saved", "other"]],
+	]);
+	assert.deepEqual(groups(true), [["sessions", ["old"]]]);
+});

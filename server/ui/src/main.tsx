@@ -65,6 +65,7 @@ function showWorkspace(
 	scope: WorkspaceInfo,
 	client: WorkspaceClient,
 	drafts: ComposerDrafts,
+	reviewWorktree?: string,
 ) {
 	const previous = setWorkspaceClient(client);
 	const oldQueries = queries;
@@ -87,7 +88,10 @@ function showWorkspace(
 					>
 						<ToastProvider>
 							<WorkspaceProvider composerDrafts={drafts}>
-								<App changeProject={changeProject} />
+								<App
+									changeProject={changeProject}
+									reviewWorktree={reviewWorktree}
+								/>
 							</WorkspaceProvider>
 						</ToastProvider>
 					</ErrorBoundary>
@@ -104,6 +108,13 @@ function showWorkspace(
 const changeProject: ChangeProject = async (project, chat, signal, confirm) => {
 	const scope = await fetchWorkspace(project, signal);
 	signal.throwIfAborted();
+	if (
+		chat?.start &&
+		(!scope.worktree || scope.instanceId !== chat.start.instanceId)
+	)
+		throw new Error(
+			"The worktree changed before the session opened. Review it in Changes before continuing.",
+		);
 	const previous = workspaceClient();
 	const next = new WorkspaceClient(scope);
 	if (scope.host === previous.scope.host)
@@ -129,9 +140,21 @@ const changeProject: ChangeProject = async (project, chat, signal, confirm) => {
 				"",
 				projectHref(project, chat && { ...chat, id }),
 			);
-			showWorkspace(scope, next, drafts);
+			showWorkspace(scope, next, drafts, chat?.reviewWorktree);
+			chat?.start?.opened(next, drafts, id);
 		};
-		if (chat?.id) await next.openChat(chat.id, signal, show);
+		let key = chat?.id;
+		if (chat?.start) {
+			key = await next.create(
+				chat.backend,
+				chat.start.draftId,
+				chat.start.session,
+			);
+			signal.throwIfAborted();
+			if (Object.keys(chat.start.settings).length)
+				await next.configure(key, chat.start.settings);
+		}
+		if (key) await next.openChat(key, signal, show);
 		else await show("");
 	} finally {
 		signal.removeEventListener("abort", closePending);
@@ -139,26 +162,40 @@ const changeProject: ChangeProject = async (project, chat, signal, confirm) => {
 	}
 };
 
-openWindowWorkspace()
-	.then(async (scope) => {
-		const client = new WorkspaceClient(scope);
-		client.start();
-		showWorkspace(scope, client, await loadComposerDrafts(scopeStorage(scope)));
-	})
-	.catch((error) => {
-		const project = windowProject();
-		// The host refused the project the address names; the app itself is fine.
-		const refused =
-			project &&
-			error instanceof APIError &&
-			error.status >= 400 &&
-			error.status < 500;
-		const failedToStart = window.shell && location.pathname === "/" && !project;
-		root.render(
-			refused || failedToStart ? (
-				<ProjectUnavailable project={project} error={error} />
-			) : (
-				<AppCrashed error={error} errorInfo={null} />
-			),
-		);
-	});
+const presentation =
+	window.shell && new URLSearchParams(location.search).get("presentation");
+if (presentation) {
+	void import("./components/design/AudienceWindow").then(
+		({ AudienceWindow }) => {
+			root.render(<AudienceWindow id={presentation} />);
+		},
+	);
+} else
+	void openWindowWorkspace()
+		.then(async (scope) => {
+			const client = new WorkspaceClient(scope);
+			client.start();
+			showWorkspace(
+				scope,
+				client,
+				await loadComposerDrafts(scopeStorage(scope)),
+			);
+		})
+		.catch((error) => {
+			const project = windowProject();
+			// The host refused the project the address names; the app itself is fine.
+			const refused =
+				project &&
+				error instanceof APIError &&
+				error.status >= 400 &&
+				error.status < 500;
+			const failedToStart =
+				window.shell && location.pathname === "/" && !project;
+			root.render(
+				refused || failedToStart ? (
+					<ProjectUnavailable project={project} error={error} />
+				) : (
+					<AppCrashed error={error} errorInfo={null} />
+				),
+			);
+		});

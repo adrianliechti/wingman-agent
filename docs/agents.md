@@ -42,7 +42,9 @@ front matter.
 
 ### Recover agent changes
 
-Open **Worktrees** from **Changes**, or choose **Manage worktrees** in **Search**.
+Open **Changes → … → Worktrees**, or choose **Manage worktrees** in **Search**.
+The list and review open directly in the Changes tab. Use its back arrow to
+return to the list and then to the usual diff.
 A finished agent with saved edits also has a **Review worktree changes**
 button in its task tab.
 
@@ -94,12 +96,36 @@ already held elsewhere. Otherwise Wingman prints where your work is and how
 to continue it. Sessions of all worktrees of a
 repository share one list, so you can resume them from any of them.
 
-In the web and desktop apps, choose **Changes → Worktrees** in the workspace.
-Give it a name and choose **Create and open**. Use **Original workspace** to go back. Named
-worktrees stay available until you remove them. Choose **Review** from the
-destination workspace to copy selected changes since the common ancestor,
-including commits and work in progress. The source files and branch stay
-intact. The app only removes clean, inactive worktrees.
+In a new desktop chat, open a Git project with a commit. Open the branch
+menu below the message and turn on **Worktree**. The current branch is
+selected by default, or the current commit if HEAD is detached. Edit
+the suggested name or choose **Start from** to pick a different local branch.
+Wingman creates `wingman/<name>` when you send the first message or start
+a voice conversation.
+Dictation only fills the draft. The original checkout keeps its branch and
+uncommitted edits. If a checkout or retained branch already uses the name,
+choose a different one.
+
+Attached workspace paths refer to the files on the chosen branch. If an
+attachment is missing there, Wingman opens the checkout and keeps the
+first message as a draft. Add the file to that checkout or remove the
+attachment, then send again.
+
+In both apps, **Changes → … → Worktrees → New worktree** can create a
+checkout immediately. Choose a starting branch, enter a name, then choose
+**Create and open**. Use **Open** on an existing row to resume that checkout.
+
+From a linked session, **Original workspace** returns to the source folder.
+**Review in original workspace** takes you straight to the file preview.
+You can also open **Worktrees** in the destination and choose **Review**.
+The preview includes commits since the common ancestor and work in progress.
+Check the files you want and choose **Apply**. Wingman skips conflicts and
+checks the preview again before writing. The selected edits appear in the
+destination as uncommitted changes. The linked checkout and branch stay intact.
+
+Archiving a chat leaves its named worktree on disk. Remove it separately
+from **Worktrees** when it is clean and inactive. See the
+[worktree review flow](desktop-ui/README.md#worktrees) for an example.
 
 ```bash
 wingman worktree list

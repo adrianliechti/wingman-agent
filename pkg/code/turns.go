@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
@@ -568,6 +570,9 @@ func (m *TurnManager) executeInput(ctx context.Context, sessionID string, s *man
 			err = fmt.Errorf("agent turn panicked: %v", recovered)
 		}
 	}()
+	if item.input.TraceParent.IsValid() {
+		ctx = trace.ContextWithRemoteSpanContext(ctx, item.input.TraceParent)
+	}
 	if item.input.Compact {
 		compactor, ok := m.agent.(Compactor)
 		if !ok {

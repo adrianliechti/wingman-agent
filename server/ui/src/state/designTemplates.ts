@@ -93,3 +93,112 @@ export function starterPage({ label, width, height }: Format) {
 </html>
 `;
 }
+
+/** A numbered HTML page is a common deck format for both the templates and
+ * agent-written slides. Leave unnumbered website designs on the canvas. */
+export function isSlideDeck(
+	boards: { name: string; width: number; height: number }[],
+) {
+	return (
+		boards.length > 0 &&
+		boards.every(
+			({ name, width, height }) =>
+				/^\d+-/.test(name) &&
+				(Math.abs(width / height - 16 / 9) < 0.01 ||
+					Math.abs(width / height - 4 / 3) < 0.01),
+		)
+	);
+}
+
+export function starterSlide({ width, height }: Format, number: number) {
+	const heading = number === 1 ? "Presentation title" : "Slide title";
+	const body = number === 1 ? "Add a subtitle" : "Add your main point";
+	return `<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Slide ${number}</title>
+	<meta name="artboard" content="width=${width}, height=${height}">
+	<link rel="stylesheet" href="tokens.css">
+	<style>
+		body {
+			box-sizing: border-box;
+			margin: 0;
+			min-height: ${height}px;
+			padding: 8%;
+			display: flex;
+			flex-direction: column;
+			align-items: flex-start;
+			justify-content: center;
+			background: var(--background, white);
+			color: var(--text, #171717);
+			font-family: var(--font, system-ui, sans-serif);
+			line-height: 1.25;
+		}
+		h1 {
+			margin: 0;
+			font-size: calc(${Math.round(width * 0.066)}px * var(--scale, 1));
+			letter-spacing: -0.04em;
+			line-height: 1.1;
+		}
+		p {
+			margin: 0.65em 0 0;
+			font-size: calc(${Math.round(width * 0.031)}px * var(--scale, 1));
+			opacity: 0.68;
+		}
+	</style>
+</head>
+<body>
+	<h1>${heading}</h1>
+	<p>${body}</p>
+</body>
+</html>
+`;
+}
+
+export const shapeStyles = {
+	Rectangle: "",
+	"Rounded rectangle": "border-radius: 14%",
+	Ellipse: "border-radius: 50%",
+	Diamond: "clip-path: polygon(50% 0,100% 50%,50% 100%,0 50%)",
+	"Right arrow":
+		"clip-path: polygon(0 30%,60% 30%,60% 0,100% 50%,60% 100%,60% 70%,0 70%)",
+	"Left arrow":
+		"clip-path: polygon(0 50%,40% 0,40% 30%,100% 30%,100% 70%,40% 70%,40% 100%)",
+	"Up arrow":
+		"clip-path: polygon(50% 0,100% 40%,70% 40%,70% 100%,30% 100%,30% 40%,0 40%)",
+	"Down arrow":
+		"clip-path: polygon(0 60%,30% 60%,30% 0,70% 0,70% 60%,100% 60%,50% 100%)",
+	Line: "clip-path: polygon(0 96%,96% 0,100% 0,100% 4%,4% 100%,0 100%)",
+	Triangle: "clip-path: polygon(50% 0,100% 100%,0 100%)",
+} as const;
+export type Shape = keyof typeof shapeStyles;
+
+export function shapeMarkup(
+	shape: Shape,
+	box: { x: number; y: number; width: number; height: number },
+) {
+	const style = shapeStyles[shape];
+	return `<div style="position: absolute; left: ${Math.round(box.x)}px; top: ${Math.round(box.y)}px; width: ${Math.max(1, Math.round(box.width))}px; height: ${Math.max(1, Math.round(box.height))}px; background: #d4d4d4${style ? "; " + style : ""}"></div>`;
+}
+
+/** A small, editable table using regular HTML cells and the page's text color. */
+export function tableMarkup({
+	width,
+	height,
+}: {
+	width: number;
+	height: number;
+}) {
+	const font = Math.max(12, Math.round(Math.min(width, height) / 40));
+	const rows = Array.from({ length: 3 }, (_, row) => {
+		const cell = row ? "td" : "th";
+		const cells = Array.from(
+			{ length: 3 },
+			(_, col) =>
+				`<${cell} style="padding: 0.5em; border: 1px solid #9999; text-align: left">${row ? "Value" : "Column " + (col + 1)}</${cell}>`,
+		);
+		return `<tr>${cells.join("")}</tr>`;
+	});
+	return `<table style="position: absolute; left: 15%; top: ${Math.round(height * 0.4)}px; width: 70%; background: var(--background, white); border-collapse: collapse; font-size: ${font}px"><thead>${rows[0]}</thead><tbody>${rows.slice(1).join("")}</tbody></table>`;
+}

@@ -1,6 +1,7 @@
 package subagent_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -11,10 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	. "github.com/adrianliechti/wingman-agent/pkg/harness/tool/subagent"
+	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
 func TestSubagentModelChoicesReachProvider(t *testing.T) {
@@ -264,6 +269,15 @@ func TestAgentToolBackgroundRunsDetached(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	recorder := tracetest.NewSpanRecorder()
+	provider := trace.NewTracerProvider(trace.WithSpanProcessor(recorder))
+	defer func() { _ = provider.Shutdown(context.Background()) }()
+	cfg.Telemetry, err = telemetry.New(t.Context(), telemetry.Options{TracerProvider: provider, DisableMetrics: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, invocation := cfg.Telemetry.StartAgent(t.Context(), telemetry.AgentRequest{Name: "main"})
+
 	reg := task.NewRegistry()
 	defer reg.Close()
 
@@ -272,7 +286,7 @@ func TestAgentToolBackgroundRunsDetached(t *testing.T) {
 		byName[tl.Name] = tl
 	}
 
-	out, err := byName["agent"].Execute(t.Context(), map[string]any{
+	out, err := byName["agent"].Execute(ctx, map[string]any{
 		"description": "d", "prompt": "p", "agent_type": "explore", "background": true,
 	})
 	if err != nil {
@@ -311,7 +325,7 @@ func TestAgentToolBackgroundRunsDetached(t *testing.T) {
 		t.Fatalf("peek transcript missing agent output: %+v", messages)
 	}
 
-	out, err = byName["agent_send"].Execute(t.Context(), map[string]any{
+	out, err = byName["agent_send"].Execute(ctx, map[string]any{
 		"id": done.Task.ID, "message": "and one more thing",
 	})
 	if err != nil {
@@ -337,6 +351,19 @@ func TestAgentToolBackgroundRunsDetached(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("no reply event")
+	}
+
+	// The tasks outlive the calls that started them but stay in their trace.
+	invocation.End(telemetry.Outcome{})
+	spans := recorder.Ended()
+	main, nested := spans[len(spans)-1], 0
+	for _, span := range spans {
+		if span.Name() == "invoke_agent wingman" && span.Parent().SpanID() == main.SpanContext().SpanID() {
+			nested++
+		}
+	}
+	if nested != 2 {
+		t.Fatalf("background runs in the caller's trace = %d, want 2", nested)
 	}
 }
 

@@ -18,6 +18,7 @@ import { ModeMenuItems } from "./ModeMenuItems";
 import { FloatingMenu } from "./ui/Floating";
 
 interface Props {
+	desktop?: boolean;
 	/** The device is the computer the agent is on, "" for this one. */
 	onSelect: (id: string, device: string) => void | Promise<void>;
 	onSelectMode: (id: string) => void;
@@ -40,6 +41,7 @@ const idleClass =
 const headingClass = "truncate px-2 py-1 text-[11px] font-medium text-fg-dim";
 
 export function AgentPicker({
+	desktop,
 	onSelect,
 	onSelectMode,
 	onUnattendedChange,
@@ -83,9 +85,18 @@ export function AgentPicker({
 		agents.find((agent) => agent.id === current)?.name,
 	);
 	const modeName = modes.find((option) => option.id === mode)?.name ?? mode;
-	const modeDescription = modeName
-		? `Mode: ${modeName}${unattended ? " · Unattended on" : ""}`
-		: undefined;
+	const shownMode =
+		desktop &&
+		modeName &&
+		modeName !== displayedName &&
+		modeName.trim().toLowerCase() !== "agent"
+			? modeName
+			: "";
+	const harness = `Harness: ${displayedName}${shownMode ? " · " + shownMode : ""}${here ? " on " + here.name : ""}`;
+	const modeDescription =
+		[!desktop && modeName && "Mode: " + modeName, unattended && "Unattended on"]
+			.filter(Boolean)
+			.join(" · ") || undefined;
 
 	return (
 		<div
@@ -98,13 +109,8 @@ export function AgentPicker({
 				onClick={() => setOpen(!open)}
 				disabled={disabled}
 				className={`picker-control flex h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors hover:bg-bg-hover disabled:cursor-wait disabled:opacity-70 ${open ? "bg-bg-hover" : ""} ${unattended ? "text-danger" : "text-fg-muted hover:text-fg"}`}
-				title={[
-					`Harness: ${displayedName}${here ? ` on ${here.name}` : ""}`,
-					modeDescription,
-				]
-					.filter(Boolean)
-					.join(" · ")}
-				aria-label={`Harness: ${displayedName}${here ? ` on ${here.name}` : ""}`}
+				title={[harness, modeDescription].filter(Boolean).join(" · ")}
+				aria-label={harness}
 				aria-busy={loading || undefined}
 				aria-description={modeDescription}
 				aria-haspopup="menu"
@@ -119,7 +125,15 @@ export function AgentPicker({
 				) : (
 					<AgentIcon id={current} className="shrink-0" />
 				)}
-				<span className="truncate">{modeName || displayedName}</span>
+				<span className="truncate">
+					{desktop ? displayedName : modeName || displayedName}
+				</span>
+				{shownMode && (
+					<span className="composer-mode truncate text-fg-dim">
+						{" "}
+						{shownMode}
+					</span>
+				)}
 				<ChevronDown size={12} aria-hidden="true" className="shrink-0" />
 			</button>
 			<FloatingMenu

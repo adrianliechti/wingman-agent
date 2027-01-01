@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/pkg/layout"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	"github.com/google/uuid"
 )
@@ -39,24 +40,25 @@ type Host struct {
 	background sync.WaitGroup
 	closeOnce  sync.Once
 
-	mu          sync.Mutex
-	creating    map[string]chan struct{} // sessions being created, closed when done
-	seq         int64
-	clients     map[*connection]struct{}
-	sessions    map[string]*Session
-	chats       map[string]*Chat
-	aliases     map[string]sessionAlias // sessions by URI
-	chatAliases map[string]sessionAlias // forked chats by chat URI
-	versions    map[string]clientVersion
-	web         *Project // the project the host's web UI shows; it stays open and hears of its files
-	projects    map[string]*Project
-	open        func(dir string) (*Project, error)
-	projectMu   sync.Mutex               // serializes project startup and teardown, outside mu
-	worktrees   map[string]worktreeGrant // explicitly opened linked projects, protected by projectMu
-	terminalMu  sync.Mutex               // orders terminal creation: a name is claimed in every project at once
-	aliasWrites aliasStore               // pending writes of aliases, of open and closed projects
-	home        string                   // where clients start choosing a folder, and sessions that name none work
-	folder      string                   // the only folder a server started in it shows; a host without one opens every folder
+	mu            sync.Mutex
+	creating      map[string]chan struct{} // sessions being created, closed when done
+	seq           int64
+	clients       map[*connection]struct{}
+	sessions      map[string]*Session
+	chats         map[string]*Chat
+	aliases       map[string]sessionAlias // sessions by URI
+	chatAliases   map[string]sessionAlias // forked chats by chat URI
+	versions      map[string]clientVersion
+	web           *Project // the project the host's web UI shows; it stays open and hears of its files
+	projects      map[string]*Project
+	open          func(dir string) (*Project, error)
+	projectMu     sync.Mutex               // serializes project startup and teardown, outside mu
+	worktrees     map[string]worktreeGrant // explicitly opened linked projects, protected by projectMu
+	worktreesRoot string                   // resolved once for display names, never used to authorize a checkout
+	terminalMu    sync.Mutex               // orders terminal creation: a name is claimed in every project at once
+	aliasWrites   aliasStore               // pending writes of aliases, of open and closed projects
+	home          string                   // where clients start choosing a folder, and sessions that name none work
+	folder        string                   // the only folder a server started in it shows; a host without one opens every folder
 
 	everywhereMu sync.Mutex
 	everywhere   map[string]*everywhereListing // agents' sessions of every folder, by provider
@@ -122,19 +124,24 @@ func newHost(ctx context.Context) *Host {
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	root, err := layout.WingmanPath("worktrees")
+	if err == nil {
+		root = canonicalPath(root)
+	}
 	return &Host{
 		ctx: ctx, cancel: cancel,
-		id:          uuid.NewString(),
-		creating:    map[string]chan struct{}{},
-		clients:     map[*connection]struct{}{},
-		sessions:    map[string]*Session{},
-		chats:       map[string]*Chat{},
-		aliases:     map[string]sessionAlias{},
-		chatAliases: map[string]sessionAlias{},
-		versions:    map[string]clientVersion{},
-		projects:    map[string]*Project{},
-		worktrees:   map[string]worktreeGrant{},
-		everywhere:  map[string]*everywhereListing{},
+		worktreesRoot: root,
+		id:            uuid.NewString(),
+		creating:      map[string]chan struct{}{},
+		clients:       map[*connection]struct{}{},
+		sessions:      map[string]*Session{},
+		chats:         map[string]*Chat{},
+		aliases:       map[string]sessionAlias{},
+		chatAliases:   map[string]sessionAlias{},
+		versions:      map[string]clientVersion{},
+		projects:      map[string]*Project{},
+		worktrees:     map[string]worktreeGrant{},
+		everywhere:    map[string]*everywhereListing{},
 	}
 }
 

@@ -16,6 +16,9 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { createPortal } from "react-dom";
+import { TerminalMenu } from "./TerminalMenu";
+import { useTerminalConfig } from "../hooks/useTerminalConfig";
 import type { TerminalState } from "@microsoft/agent-host-protocol";
 import { defaultFindOptions } from "../api/search.ts";
 import {
@@ -45,6 +48,7 @@ import {
 } from "./ui/Floating";
 
 interface Props {
+	toolbar?: HTMLElement | null;
 	id: string;
 	launch?: TerminalLaunch;
 	placement?: "split" | "fullscreen";
@@ -68,6 +72,7 @@ interface FindQuery {
  * types and writes the output to a pane, which has the terminal's screen and
  * history and draws them. */
 export function TerminalView({
+	toolbar,
 	id,
 	launch,
 	placement,
@@ -79,7 +84,7 @@ export function TerminalView({
 	const paneRef = useRef<TerminalPane | null>(null);
 	const pointer = useRef({ x: 0, y: 0 });
 	const focusWanted = useRef(false);
-	const scheme = useColorScheme();
+	const scheme = useTerminalConfig(useColorScheme());
 	const schemeRef = useRef(scheme);
 	const [status, setStatus] = useState("");
 	const [menu, setMenu] = useState<{
@@ -428,6 +433,12 @@ export function TerminalView({
 				event.stopPropagation();
 			}}
 		>
+			{toolbar &&
+				placement &&
+				createPortal(
+					<TerminalMenu onFind={openFind} onClear={run("clear")} />,
+					toolbar,
+				)}
 			{finding && (
 				<TerminalFind
 					ref={findInput}

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
@@ -21,6 +23,8 @@ import (
 type worktreeGrant struct {
 	source string
 	name   string
+	// Only a retry from the originating project may reuse a creation after a lost reply.
+	from, attempt, base string
 }
 
 type worktreeEntry struct {
@@ -103,15 +107,32 @@ type worktreeName struct {
 	Name string `json:"name"`
 }
 
+type worktreeCreation struct {
+	Name    string `json:"name"`
+	Base    string `json:"base"`
+	Attempt string `json:"attempt,omitempty"`
+}
+
+func (s *Server) createWorktree(ctx context.Context, request worktreeCreation) (any, error) {
+	if request.Attempt != "" && (len(request.Attempt) != 36 || uuid.Validate(request.Attempt) != nil) {
+		return nil, ahp.InvalidParams("invalid worktree creation ID")
+	}
+	return s.startWorktreeProject(ctx, request.Name, &request)
+}
+
 func (s *Server) openWorktree(ctx context.Context, request worktreeName) (any, error) {
-	if request.Name == "" {
+	return s.startWorktreeProject(ctx, request.Name, nil)
+}
+
+func (s *Server) startWorktreeProject(ctx context.Context, name string, create *worktreeCreation) (any, error) {
+	if name == "" {
 		return nil, ahp.InvalidParams("a worktree name is required")
 	}
 	p := s.Project
 	h := p.host
 	h.projectMu.Lock()
 	defer h.projectMu.Unlock()
-	c, err := worktree.Open(ctx, p.dir, request.Name)
+	c, err := worktree.Open(ctx, p.dir, name)
 	if err != nil {
 		return nil, err
 	}
@@ -119,21 +140,40 @@ func (s *Server) openWorktree(ctx context.Context, request worktreeName) (any, e
 	if c.Dir == p.dir {
 		return nil, errors.New("this is the current worktree")
 	}
+	grant := worktreeGrant{source: p.dir, name: name}
+	if p.origin != "" {
+		// All siblings return to the original workspace.
+		grant.source = p.origin
+	}
+	if create != nil && create.Attempt != "" {
+		grant.from, grant.attempt, grant.base = p.InstanceID(), create.Attempt, create.Base
+	}
 	h.mu.Lock()
 	other := h.projects[c.Dir]
 	h.mu.Unlock()
 	if other != nil {
+		if create != nil && (grant.attempt == "" || other.checkout == nil || !other.checkout.New || h.worktrees[c.Dir] != grant) {
+			return nil, fmt.Errorf("worktree %s already exists", name)
+		}
 		if err := c.CheckSession(ctx); err != nil {
 			return nil, err
 		}
-	} else {
-		grant := worktreeGrant{source: p.dir, name: request.Name}
-		if p.origin != "" {
-			// All siblings return to the original workspace. The new branch
-			// still starts at the HEAD of the window that created it.
-			grant.source = p.origin
+		if create != nil {
+			state, err := changes.ReadState(c.Dir)
+			if err != nil {
+				return nil, err
+			}
+			if state.Branch != other.checkout.Branch {
+				return nil, fmt.Errorf("worktree %s changed branches", name)
+			}
 		}
-		checkout, err := worktree.OpenSession(ctx, p.dir, request.Name)
+	} else {
+		var checkout *worktree.Session
+		if create == nil {
+			checkout, err = worktree.OpenSession(ctx, p.dir, name)
+		} else {
+			checkout, err = worktree.CreateSession(ctx, p.dir, name, create.Base)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -143,7 +183,7 @@ func (s *Server) openWorktree(ctx context.Context, request worktreeName) (any, e
 		}
 		h.worktrees[other.dir] = grant
 	}
-	return map[string]string{"path": other.dir}, nil
+	return map[string]string{"path": other.dir, "instanceId": other.InstanceID()}, nil
 }
 
 // Caller holds projectMu. Revalidate the repository, name and directory when

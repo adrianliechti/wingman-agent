@@ -21,11 +21,13 @@ export function VirtualTurns({
 	settings,
 	phase,
 	scroll,
+	replyActions,
 	onOpenFile,
 }: {
 	turns: Turn[];
 	settings: ChatSettings;
 	phase: Phase;
+	replyActions: boolean;
 	scroll: ReturnType<typeof useChatScroll>;
 	onOpenFile?: (path: string, line?: number) => void;
 }) {
@@ -41,10 +43,14 @@ export function VirtualTurns({
 			getItemKey: (index: number) => turns[index].key,
 			estimateSize: (index: number) => {
 				const turn = turns[index];
-				return estimate(turn, reviews.get(turn.user?.inputId ?? ""));
+				const actions =
+					replyActions && turn.rows.some((row) => row.type === "assistant")
+						? 36
+						: 0;
+				return estimate(turn, reviews.get(turn.user?.inputId ?? "")) + actions;
 			},
 		}),
-		[turns, estimate, reviews],
+		[turns, estimate, reviews, replyActions],
 	);
 	const [disclosures] = useState<DisclosureCache>(() => new Map());
 	const last = turns.length - 1;

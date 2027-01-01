@@ -1,3 +1,4 @@
+import { DesktopSessionContext } from "../desktop/session";
 import { lineCard, lineLocation } from "../../state/lineRequest";
 import { thoughtTitle } from "./thought";
 import { useDisclosure } from "./disclosures";
@@ -13,13 +14,21 @@ import {
 	MessageSquare,
 	Monitor,
 	Paperclip,
+	Palette,
 	Search,
 	SquareTerminal,
 	Trash2,
 	Wrench,
 } from "lucide-react";
 import type { MessageAttachment } from "@microsoft/agent-host-protocol";
-import { memo, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+	memo,
+	type ReactNode,
+	useContext,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { visibleAttachments } from "../../api/chatCommands";
 import type { ChatEntry } from "../../types/session";
 import type { ToolLocation } from "../../types/protocol";
@@ -28,6 +37,7 @@ import { MarkdownReply } from "../markdownWorkspace";
 import { ImageViewer } from "../ui/ImageViewer";
 import { looksLikeDiffPath, shouldRenderDiff } from "./diffOutput";
 import { summarizeTools, type ToolBucket, toolBucket } from "./stepSummary";
+import { PromptActions } from "../desktop/MessageActions";
 import type { ActivityGroup } from "./turns";
 
 export const EntryView = memo(function EntryView({
@@ -55,7 +65,7 @@ export const EntryView = memo(function EntryView({
 		return (
 			<div
 				data-entry-id={entry.id}
-				className="mb-9 flex justify-end select-text"
+				className="group/prompt relative mb-9 flex justify-end select-text"
 			>
 				<div className="chat-user-message chat-prose min-w-0 rounded-[14px] px-4 py-3 break-words text-fg">
 					{entry.content && (
@@ -84,6 +94,7 @@ export const EntryView = memo(function EntryView({
 					)}
 					<EntryImages entry={entry} spaced={!!entry.content || chips} />
 				</div>
+				<PromptActions entry={entry} />
 			</div>
 		);
 	}
@@ -108,6 +119,31 @@ export function AttachmentChip({
 	attachment: MessageAttachment;
 	children?: ReactNode;
 }) {
+	const desktop = useContext(DesktopSessionContext);
+	const path = attachment.label;
+	if (
+		desktop?.onDesign &&
+		"displayKind" in attachment &&
+		attachment.displayKind === "design" &&
+		path &&
+		!/(^\/|\\|(^|\/)\.\.?(\/|$))/.test(path)
+	) {
+		return (
+			<div className="flex max-w-full items-center gap-1 rounded-lg border border-border-strong bg-bg-surface p-1 text-xs text-fg">
+				<button
+					type="button"
+					className="flex min-w-0 items-center gap-2 rounded-md px-1.5 py-1 hover:bg-bg-hover"
+					aria-label={"Open design " + path}
+					title={"Open design " + path}
+					onClick={() => desktop.onDesign?.(path)}
+				>
+					<Palette size={15} className="shrink-0 text-orange" />
+					<span className="max-w-52 truncate">{path}</span>
+				</button>
+				{children}
+			</div>
+		);
+	}
 	const card = lineCard(attachment);
 	if (card) {
 		const filename = card.path.split("/").pop() || card.path;

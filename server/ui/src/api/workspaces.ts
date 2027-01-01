@@ -34,9 +34,10 @@ export async function chooseWorkspaceFolder(
 	return result.path;
 }
 
-/** Opens another desktop window with a fresh session. */
-export async function openNewWindow(): Promise<void> {
-	await fetchOK("/app/window", { method: "POST" });
+/** An audience window receives the current slide without starting a session. */
+export async function openNewWindow(presentation?: string): Promise<void> {
+	const query = presentation ? "?" + new URLSearchParams({ presentation }) : "";
+	await fetchOK("/app/window" + query, { method: "POST" });
 }
 
 /** Opens a folder in the desktop app's host, beside the folders already open. */
@@ -50,4 +51,8 @@ export async function openWorkspace(
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ path }),
 	});
+}
+
+export async function revealWorkspace() {
+	await fetchOK("/app/workspaces/reveal", { method: "POST" });
 }

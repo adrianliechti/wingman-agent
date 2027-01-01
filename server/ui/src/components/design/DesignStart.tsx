@@ -5,7 +5,6 @@ import {
 	Palette,
 	Presentation,
 	RefreshCw,
-	SwatchBook,
 	Upload,
 	type LucideIcon,
 } from "lucide-react";
@@ -14,7 +13,6 @@ import { queryKeys } from "../../api/query";
 import {
 	DESIGN_SYSTEM,
 	findDesigns,
-	hasDesignSystem,
 	inDesigns,
 	listDesigns,
 	parentFolder,
@@ -76,28 +74,22 @@ export function FormatCards({
 }
 
 export function DesignStart({
+	desktop,
 	onOpen,
 	onArtboard,
 	onData,
-	onSystem,
 	onImport,
 }: {
+	desktop: boolean;
 	onOpen: (path: string) => void;
 	onArtboard: (kind: DesignKind, format: Format) => void;
 	onData: (request: string) => void;
-	onSystem: () => void;
 	onImport: () => void;
 }) {
 	const [kind, setKind] = useState<DesignKind>("design");
 	const project = useQuery({
 		queryKey: queryKeys.files.designs,
-		queryFn: async ({ signal }) => {
-			const [designs, system] = await Promise.all([
-				listDesigns(signal),
-				hasDesignSystem(signal),
-			]);
-			return { designs, system };
-		},
+		queryFn: ({ signal }) => listDesigns(signal),
 		staleTime: 0,
 	});
 	// Opening a folder unmounts this screen. Reuse a completed search on
@@ -110,17 +102,19 @@ export function DesignStart({
 		refetchOnReconnect: false,
 	});
 	const folders = new Set([
-		...(project.data?.designs ?? []),
+		...(project.data ?? []),
 		...(tagged.data?.folders ?? []),
 	]);
+	folders.delete(DESIGN_SYSTEM);
+	const refreshing = project.isFetching || tagged.isFetching;
+	const incomplete = tagged.error || project.error || tagged.data?.truncated;
 	return (
 		<div className="flex h-full overflow-y-auto p-6">
 			<div className="m-auto w-full max-w-[600px] text-center">
-				<h2 className="text-[13px] text-fg-dim">Make something new</h2>
 				<div
 					role="group"
 					aria-label="Type"
-					className="mt-3 flex justify-center gap-2"
+					className="flex justify-center gap-2"
 				>
 					{kinds.map(({ id, label, icon: Icon }) => (
 						<button
@@ -136,7 +130,11 @@ export function DesignStart({
 					))}
 				</div>
 				<div className="mt-8 text-[13px]">
-					{kind === "data" ? "Choose a format" : "Choose a first artboard"}
+					{kind === "data"
+						? "Choose a format"
+						: desktop && kind === "slides"
+							? "Choose a slide size"
+							: "Choose a first artboard"}
 				</div>
 				<div className="mt-3 flex flex-wrap justify-center gap-2">
 					{kind === "data" ? (
@@ -183,14 +181,16 @@ export function DesignStart({
 				</div>
 				{(project.data || tagged.data || project.error || tagged.error) && (
 					<section className="mx-auto mt-9 max-w-[360px] text-left">
-						<div className="flex items-center justify-between px-2.5 text-[12.5px] text-fg-dim">
-							<h2>In this project</h2>
+						<div
+							className={`flex items-center px-2.5 text-[12.5px] text-fg-dim ${folders.size ? "justify-between" : "justify-center"}`}
+						>
+							{folders.size > 0 && <h2>In this project</h2>}
 							<button
 								type="button"
-								className="toolbar-button"
+								className="toolbar-button w-auto! min-w-8 gap-1.5 px-2"
 								aria-label="Refresh designs"
 								title="Refresh designs"
-								disabled={tagged.isFetching}
+								disabled={refreshing}
 								onClick={() => {
 									void project.refetch();
 									void tagged.refetch();
@@ -198,41 +198,34 @@ export function DesignStart({
 							>
 								<RefreshCw
 									size={14}
-									className={tagged.isFetching ? "animate-spin" : undefined}
+									className={refreshing ? "animate-spin" : undefined}
 								/>
+								{!folders.size && "Refresh designs"}
 							</button>
 						</div>
-						{(tagged.error || project.error || tagged.data?.truncated) && (
+						{incomplete && (
 							<p role="status" className="px-2.5 py-1 text-xs text-fg-dim">
 								{tagged.error || project.error
 									? "Could not list all designs. Refresh to try again."
 									: "The search stopped early. Some folders may be missing."}
 							</p>
 						)}
-						{[...folders]
-							.filter((path) => path !== DESIGN_SYSTEM)
-							.map((path) => (
-								<button
-									key={path}
-									type="button"
-									className={row}
-									onClick={() => onOpen(path)}
-								>
-									<Folder size={15} className="shrink-0 text-fg-dim" />
-									<span className="truncate">{path.split("/").pop()}</span>
-									{!inDesigns(path) && (
-										<span className="min-w-0 truncate text-fg-dim">
-											{parentFolder(path)}
-										</span>
-									)}
-								</button>
-							))}
-						<button type="button" className={row} onClick={onSystem}>
-							<SwatchBook size={15} className="shrink-0 text-fg-dim" />
-							{project.data?.system
-								? "Design system"
-								: "Create a design system"}
-						</button>
+						{[...folders].map((path) => (
+							<button
+								key={path}
+								type="button"
+								className={row}
+								onClick={() => onOpen(path)}
+							>
+								<Folder size={15} className="shrink-0 text-fg-dim" />
+								<span className="truncate">{path.split("/").pop()}</span>
+								{!inDesigns(path) && (
+									<span className="min-w-0 truncate text-fg-dim">
+										{parentFolder(path)}
+									</span>
+								)}
+							</button>
+						))}
 					</section>
 				)}
 			</div>

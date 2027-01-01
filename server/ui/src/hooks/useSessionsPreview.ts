@@ -1,9 +1,16 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import {
+	useEffect,
+	useEffectEvent,
+	useRef,
+	useState,
+	type PointerEvent,
+} from "react";
 
 // Hover is transient. Only the panel's explicit toggle/resize saves a layout.
 export function useSessionsPreview(enabled: boolean) {
 	const [visible, setVisible] = useState(false);
 	const timer = useRef<number>(undefined);
+	const [pinned, setPinned] = useState(false);
 	const cancel = () => {
 		window.clearTimeout(timer.current);
 		timer.current = undefined;
@@ -11,6 +18,15 @@ export function useSessionsPreview(enabled: boolean) {
 	function close() {
 		cancel();
 		setVisible(false);
+		setPinned(false);
+	}
+	function toggle() {
+		if (pinned) close();
+		else {
+			cancel();
+			setPinned(true);
+			setVisible(true);
+		}
 	}
 	function enter(event: PointerEvent) {
 		if (!enabled || event.pointerType !== "mouse" || event.buttons !== 0)
@@ -19,11 +35,16 @@ export function useSessionsPreview(enabled: boolean) {
 		setVisible(true);
 	}
 	function leave() {
+		if (pinned) return;
 		cancel();
 		// Leave time to cross the small gap between title bar and list.
 		timer.current = window.setTimeout(close, 180);
 	}
-	if (!enabled && visible) setVisible(false);
+	if (!enabled && visible) {
+		setVisible(false);
+		setPinned(false);
+	}
+	const onLeave = useEffectEvent(leave);
 	useEffect(() => {
 		if (!visible || !enabled) return;
 		function onKey(event: KeyboardEvent) {
@@ -40,17 +61,29 @@ export function useSessionsPreview(enabled: boolean) {
 					'[data-sessions-preview], [data-titlebar-sessions], [role="menu"]',
 				)
 			)
-				leave();
+				onLeave();
 		}
+		function outside(event: globalThis.PointerEvent) {
+			if (
+				pinned &&
+				event.target instanceof Element &&
+				!event.target.closest(
+					'[data-sessions-preview], [data-titlebar-sessions], [role="menu"], [role="dialog"]',
+				)
+			)
+				close();
+		}
+		window.addEventListener("pointerdown", outside);
 		window.addEventListener("blur", close);
 		window.addEventListener("keydown", onKey);
 		window.addEventListener("pointermove", onMove);
 		return () => {
 			cancel();
+			window.removeEventListener("pointerdown", outside);
 			window.removeEventListener("blur", close);
 			window.removeEventListener("keydown", onKey);
 			window.removeEventListener("pointermove", onMove);
 		};
-	}, [visible, enabled]);
-	return { visible: visible && enabled, enter, leave, cancel, close };
+	}, [visible, enabled, pinned]);
+	return { visible: visible && enabled, enter, leave, cancel, close, toggle };
 }

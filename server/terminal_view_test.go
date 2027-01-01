@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/adrianliechti/terminal/pane"
+	"github.com/adrianliechti/terminal/vt"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -90,5 +92,22 @@ func TestTerminalView(t *testing.T) {
 	until("typed text", func(e map[string]any) bool { return e["type"] == "input" && e["text"] == "ls é" })
 	if frames == 0 {
 		t.Error("nothing was drawn")
+	}
+}
+
+func TestTerminalViewPreferences(t *testing.T) {
+	desktop := TerminalWindow{Surface: func(string) (pane.Surface, error) { return nil, nil }}
+	config := desktop.config("light?blink=0&copy=1")
+	if config.Theme.Background != terminalLight.Background || config.Blink || !config.CopyOnSelect {
+		t.Fatal("terminal options did not reach the renderer")
+	}
+	// Windows opened before an update can still send their old preferences.
+	config = desktop.config("dark?cursor=underline&lines=1000")
+	if config.Cursor != vt.CursorBlock || config.Scrollback != 10_000 || !config.Blink || config.CopyOnSelect {
+		t.Fatal("legacy settings changed the desktop defaults")
+	}
+	config = TerminalWindow{}.config("dark")
+	if config.Cursor != vt.CursorBar || config.Scrollback != 10_000 || !config.Blink || config.CopyOnSelect || config.Theme.Background != terminalDark.Background {
+		t.Fatal("unexpected web terminal defaults")
 	}
 }

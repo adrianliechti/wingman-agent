@@ -107,8 +107,10 @@ export function Tab({
 			title={label}
 			aria-label={`${label}${preview ? ", preview" : ""}${sharing ? ", Sharing" : ""}. Press Delete to close.`}
 		>
-			<Icon size={15} className="shrink-0" />
-			<span className="max-w-[220px] truncate">{label}</span>
+			<Icon size={window.shell ? 16 : 15} className="shrink-0" />
+			<span data-tab-label className="min-w-0 max-w-[220px]">
+				<span className="block truncate">{label}</span>
+			</span>
 			{sharing && <span className="text-[12px] text-success">Sharing</span>}
 			<span
 				data-tab-close

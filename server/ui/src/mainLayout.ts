@@ -39,6 +39,8 @@ export interface WorkspaceTab {
 	terminalLaunch?: TerminalLaunch;
 	taskId?: string;
 	changes?: TurnReference;
+	/** The Changes tab can show all worktrees ("") or review a named one. */
+	worktree?: string;
 	preview?: boolean;
 	/** The agent controls a window or display through this tab. */
 	sharing?: boolean;

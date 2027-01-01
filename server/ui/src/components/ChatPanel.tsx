@@ -4,13 +4,22 @@ import type {
 	MessageAttachment,
 	MessageAttachmentKind,
 } from "@microsoft/agent-host-protocol";
+import { formatElapsed } from "../utils/tasks";
+import { DesktopMessages } from "./desktop/MessageActions";
+import { ContextMenu } from "./desktop/ContextMenu";
+import { WorktreePicker } from "./desktop/WorktreePicker";
+import { validWorktreeName } from "../state/worktreeReview";
+import { DesktopSessionContext } from "./desktop/session";
+import { UsageIndicator } from "./UsageIndicator";
 import { VirtualTurns } from "./chat/VirtualTurns";
 import {
+	AudioLines,
 	ArrowDown,
 	ArrowUp,
 	Headphones,
 	ListEnd,
 	Loader2,
+	Mic,
 	MicOff,
 	PhoneOff,
 	Plus,
@@ -18,6 +27,7 @@ import {
 	X,
 } from "lucide-react";
 import {
+	useContext,
 	useEffect,
 	useLayoutEffect,
 	useMemo,
@@ -36,7 +46,7 @@ import { useChatSettings, chatStyle } from "../hooks/useChatSettings";
 import { useWorkspaceInfo } from "../hooks/useWorkspaceInfo";
 import { useCanCompact, useChatCommands } from "../hooks/useChatCommands";
 import { useVoiceAvailable, useVoiceInput } from "../hooks/useVoiceInput";
-import { useConversation } from "../hooks/useConversation";
+import { useConversation, type VoiceStart } from "../hooks/useConversation";
 import { useAddFiles } from "../hooks/useAddFiles";
 import {
 	attachable,
@@ -80,7 +90,7 @@ import { useMissingLogin } from "../hooks/useMissingLogin";
 import { IncompleteTurnNotice } from "./chat/IncompleteTurnNotice";
 
 export interface ChatPanelProps {
-	onConversationSession?: () => Promise<string>;
+	onConversationSession: (voice: VoiceStart) => Promise<string | undefined>;
 	draft: ComposerDraft;
 	draftId: string;
 	sessionId?: string;
@@ -223,6 +233,7 @@ export function ChatPanel({
 	onSeedConsumed,
 }: ChatPanelProps) {
 	const workspace = useWorkspaceInfo();
+	const desktop = useContext(DesktopSessionContext);
 	const toast = useToast();
 	const { settings, setSettings, retryModels } = useSessionSettings(
 		sessionId,
@@ -230,6 +241,7 @@ export function ChatPanel({
 	);
 	const {
 		text: input,
+		worktree,
 		files,
 		images,
 		attachments,
@@ -243,10 +255,9 @@ export function ChatPanel({
 		images.length > 0 ||
 		files.length > 0 ||
 		!!linePrompt(attachments);
-	const blocked = !available || submitting || prompts.length > 0;
 	const [caret, setCaret] = useState(input.length);
 	const [dismissedToken, setDismissedToken] = useState<string | null>(null);
-	const [showPicker, setShowPicker] = useState(false);
+	const [picker, setPicker] = useState<"context" | "files" | null>(null);
 	// The sign-in bar stands in for the error of a turn that needs one.
 	const signedOut = !!useMissingLogin(agent).data?.length;
 	const needsLogin = !!agent && !!error && !!login;
@@ -264,7 +275,7 @@ export function ChatPanel({
 	const showQueue =
 		pendingInputs.length > 0 && (!queueSettling || revealSettling);
 	const textareaRef = useRef<HTMLTextAreaElement>(null);
-	const imageInputRef = useRef<HTMLInputElement>(null);
+	const uploadRef = useRef<HTMLInputElement>(null);
 	const [composer, setComposer] = useState<HTMLDivElement | null>(null);
 	const [filePickerButton, setFilePickerButton] =
 		useState<HTMLButtonElement | null>(null);
@@ -333,8 +344,8 @@ export function ChatPanel({
 	const tokenOpen = !!skillToken;
 	const skills = useChatCommands(
 		sessionId,
-		tokenOpen,
-		!!skillToken && skillToken.start > 0,
+		tokenOpen || picker === "context",
+		skillToken ? skillToken.start > 0 : !!input,
 	);
 	const canCompact = useCanCompact(sessionId);
 
@@ -382,14 +393,8 @@ export function ChatPanel({
 	);
 	const conversation = useConversation({
 		backend: voiceBackend,
-		owner: draftId ?? sessionId ?? "",
-		getSession:
-			onConversationSession ??
-			(async () => {
-				if (!sessionId || isDraft(sessionId))
-					throw new Error("Open a chat before starting a voice conversation.");
-				return sessionId;
-			}),
+		owner: draft,
+		getSession: onConversationSession,
 		onError: (error) =>
 			toast({
 				title: "Voice conversation ended",
@@ -400,7 +405,14 @@ export function ChatPanel({
 			toast({ title: "Voice conversation", description: message }),
 	});
 	const conversationActive = conversation.phase !== "idle";
-	// With nothing to send, the send button starts a voice conversation instead.
+	const worktreeBlocked =
+		!!worktree &&
+		(!validWorktreeName(worktree.name) ||
+			conversationActive ||
+			switchingFolder);
+	const blocked =
+		!available || submitting || prompts.length > 0 || worktreeBlocked;
+	// Only the draft contents determine whether to send or start voice.
 	const startsVoice =
 		conversationAvailable &&
 		!conversationActive &&
@@ -488,7 +500,8 @@ export function ChatPanel({
 		Math.max(0, skillMatches.length - 1),
 	);
 
-	const showSkills = skillMatches.length > 0 && tokenKey !== dismissedToken;
+	const showSkills =
+		!picker && skillMatches.length > 0 && tokenKey !== dismissedToken;
 
 	const history = useMemo(() => {
 		const out: string[] = [];
@@ -530,7 +543,7 @@ export function ChatPanel({
 		intent?: TurnInputIntent,
 		overrideText?: string,
 	): Promise<boolean> => {
-		if (!available || prompts.length) return false;
+		if (blocked) return false;
 		const current = draft.getSnapshot();
 		const text =
 			(overrideText ?? current.text).trim() || linePrompt(current.attachments);
@@ -646,6 +659,17 @@ export function ChatPanel({
 	const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
 		if (e.nativeEvent.isComposing) return;
 		if (handleVoiceKey(e)) return;
+		if (
+			desktop &&
+			(e.ctrlKey || e.metaKey) &&
+			!e.altKey &&
+			!e.shiftKey &&
+			e.key.toLowerCase() === "u"
+		) {
+			e.preventDefault();
+			uploadRef.current?.click();
+			return;
+		}
 		if (showSkills) {
 			switch (e.key) {
 				case "ArrowDown":
@@ -744,7 +768,7 @@ export function ChatPanel({
 
 	const addFile = (path: string) => {
 		attachFiles([path]);
-		setShowPicker(false);
+		setPicker(null);
 		textareaRef.current?.focus();
 	};
 
@@ -763,7 +787,7 @@ export function ChatPanel({
 					},
 				],
 			});
-		setShowPicker(false);
+		setPicker(null);
 		textareaRef.current?.focus();
 	};
 
@@ -800,16 +824,11 @@ export function ChatPanel({
 		});
 	};
 
-	const handleDrop = async (data: DataTransfer) => {
+	const attachItems = async (items: DroppedItem[]) => {
 		textareaRef.current?.focus();
-		const path = draggedWorkspaceFile(data);
-		if (path) {
-			attachFiles([path]);
-			return;
-		}
 		const images: File[] = [];
 		const others: DroppedItem[] = [];
-		for (const item of droppedItems(data)) {
+		for (const item of items) {
 			if (item.file?.type.startsWith("image/")) images.push(item.file);
 			else others.push(item);
 		}
@@ -832,8 +851,99 @@ export function ChatPanel({
 		void addImageFiles(pasted);
 	};
 
+	const selectMode = (mode: string) => {
+		void setSettings({ mode }).catch((error) =>
+			toast({
+				title: "Could not change mode",
+				description: String(error),
+				tone: "error",
+			}),
+		);
+	};
+	const changeUnattended = (unattended: boolean) => {
+		void setSettings({ unattended }).catch((error) =>
+			toast({
+				title: "Could not change unattended setting",
+				description: String(error),
+				tone: "error",
+			}),
+		);
+	};
+	const folderPicker = workspace?.name && (
+		<ComposerFolderPicker
+			workspace={workspace}
+			onChangeFolder={
+				(available || agentLoading) &&
+				entries.length === 0 &&
+				phase === "idle" &&
+				pendingInputs.length === 0 &&
+				prompts.length === 0 &&
+				!conversationActive &&
+				!submitting
+					? onChangeFolder
+					: undefined
+			}
+			onBrowseFiles={onBrowseFiles}
+			onTerminal={desktop?.projectFolder ? desktop.onTerminal : undefined}
+			switching={switchingFolder}
+		/>
+	);
 	const starting =
 		transcriptView === "empty" && !showQueue && !prompts.length && !incomplete;
+	const historyView = (
+		<div
+			data-chat-history
+			role="region"
+			aria-label="Chat history"
+			tabIndex={transcriptView === "entries" ? 0 : -1}
+			onKeyDown={(event) => {
+				// A native animated jump can stop midway when virtual rows
+				// are measured. Leave nested tool and code controls alone.
+				if (event.target !== event.currentTarget || event.shiftKey) return;
+				if (event.key === "Home") {
+					event.preventDefault();
+					scroll.jumpToStart();
+				} else if (event.key === "End") {
+					event.preventDefault();
+					scroll.jumpToLatest();
+				}
+			}}
+			className="h-full overflow-x-hidden overflow-y-auto overscroll-y-none [overflow-anchor:none]"
+			ref={scroll.container}
+		>
+			{transcriptView === "loading" ? (
+				<div className="h-full flex items-center justify-center">
+					<Loader2 size={16} className="text-fg-dim animate-spin" />
+				</div>
+			) : transcriptView === "error" ? (
+				<div className="h-full flex items-center justify-center">
+					<div className="max-w-sm px-4 text-center text-[13px] text-danger break-words">
+						{loadError}
+					</div>
+				</div>
+			) : transcriptView === "empty" ? null : (
+				<div
+					className="chat-column chat-transcript mx-auto w-full"
+					ref={scroll.content}
+				>
+					<VirtualTurns
+						replyActions={!!desktop}
+						settings={chatSettings}
+						turns={turns}
+						phase={phase}
+						scroll={scroll}
+						onOpenFile={onOpenFile}
+					/>
+					{isActive && (
+						<PhaseIndicator
+							key={turns.at(-1)?.key}
+							waiting={prompts.length > 0}
+						/>
+					)}
+				</div>
+			)}
+		</div>
+	);
 	return (
 		<div
 			data-session-start={starting || undefined}
@@ -844,7 +954,11 @@ export function ChatPanel({
 			<FileDropZone
 				label="Drop to attach"
 				accepts={attachable}
-				onDrop={(data) => void handleDrop(data)}
+				onDrop={(data) => {
+					const path = draggedWorkspaceFile(data);
+					if (path) addFile(path);
+					else void attachItems(droppedItems(data));
+				}}
 			/>
 			{agent && (
 				<AgentLogin
@@ -856,57 +970,21 @@ export function ChatPanel({
 				/>
 			)}
 			<div className={starting ? "hidden" : "relative min-h-0 flex-1"}>
-				<div
-					data-chat-history
-					role="region"
-					aria-label="Chat history"
-					tabIndex={transcriptView === "entries" ? 0 : -1}
-					onKeyDown={(event) => {
-						// A native animated jump can stop midway when virtual rows
-						// are measured. Leave nested tool and code controls alone.
-						if (event.target !== event.currentTarget || event.shiftKey) return;
-						if (event.key === "Home") {
-							event.preventDefault();
-							event.currentTarget.scrollTop = 0;
-						} else if (event.key === "End") {
-							event.preventDefault();
-							scroll.jumpToLatest();
-						}
-					}}
-					className="h-full overflow-x-hidden overflow-y-auto overscroll-y-none [overflow-anchor:none]"
-					ref={scroll.container}
-				>
-					{transcriptView === "loading" ? (
-						<div className="h-full flex items-center justify-center">
-							<Loader2 size={16} className="text-fg-dim animate-spin" />
-						</div>
-					) : transcriptView === "error" ? (
-						<div className="h-full flex items-center justify-center">
-							<div className="max-w-sm px-4 text-center text-[13px] text-danger break-words">
-								{loadError}
-							</div>
-						</div>
-					) : transcriptView === "empty" ? null : (
-						<div
-							className="chat-column chat-transcript mx-auto w-full"
-							ref={scroll.content}
-						>
-							<VirtualTurns
-								settings={chatSettings}
-								turns={turns}
-								phase={phase}
-								scroll={scroll}
-								onOpenFile={onOpenFile}
-							/>
-							{isActive && (
-								<PhaseIndicator
-									key={turns.at(-1)?.key}
-									waiting={prompts.length > 0}
-								/>
-							)}
-						</div>
-					)}
-				</div>
+				{desktop && sessionId && !isDraft(sessionId) ? (
+					<DesktopMessages
+						onFork={desktop.onFork}
+						onReuse={(text) => {
+							const before = draft.getSnapshot().text;
+							const next = before ? before + "\n" + text : text;
+							historyIdxRef.current = null;
+							setTextAndCaret(next, next.length);
+						}}
+					>
+						{historyView}
+					</DesktopMessages>
+				) : (
+					historyView
+				)}
 				{scroll.showJump && (
 					<button
 						type="button"
@@ -929,9 +1007,13 @@ export function ChatPanel({
 				<div className="chat-column mx-auto w-full">
 					{starting && (
 						<div className="session-greeting relative text-center">
-							<h1 aria-label="WINGMAN">
-								<span aria-hidden="true">{sessionWordmark}</span>
-							</h1>
+							{desktop ? (
+								<h1>What’s up next?</h1>
+							) : (
+								<h1 aria-label="WINGMAN">
+									<span aria-hidden="true">{sessionWordmark}</span>
+								</h1>
+							)}
 							<img
 								src="/wingman.png"
 								alt=""
@@ -971,7 +1053,10 @@ export function ChatPanel({
 						/>
 					)}
 					{inputError && (
-						<div className="mb-1.5 flex items-start gap-2 rounded border border-danger/40 bg-danger/5 px-2 py-1 text-[11px] text-danger">
+						<div
+							role="alert"
+							className="mb-1.5 flex items-start gap-2 rounded border border-danger/40 bg-danger/5 px-2 py-1 text-[11px] text-danger"
+						>
 							<span className="min-w-0 flex-1 break-words">{inputError}</span>
 							<button
 								type="button"
@@ -1142,33 +1227,76 @@ export function ChatPanel({
 												ref={setFilePickerButton}
 												type="button"
 												className="toolbar-button cursor-pointer"
-												onClick={() => setShowPicker((s) => !s)}
+												onClick={() =>
+													setPicker(
+														picker ? null : desktop ? "context" : "files",
+													)
+												}
+												aria-expanded={!!picker}
+												aria-haspopup={desktop ? "menu" : "dialog"}
 												title="Add context"
 											>
 												<Plus size={18} />
 											</button>
-											{showPicker && (
+											{picker === "context" && desktop && (
+												<ContextMenu
+													anchor={filePickerButton}
+													starting={starting}
+													settings={pickerSettings}
+													disabled={agentLoading || submitting}
+													onClose={() => setPicker(null)}
+													onUpload={() => uploadRef.current?.click()}
+													onFolder={desktop.projectFolder ? addFile : undefined}
+													onFind={() => setPicker("files")}
+													onCommands={() => {
+														if (!skills.length) {
+															toast({
+																title: input
+																	? "No inline skills available"
+																	: "No commands or skills available in this session",
+															});
+															textareaRef.current?.focus();
+															return;
+														}
+														setDismissedToken(null);
+														if (skillToken) setTextAndCaret(input, caret);
+														else {
+															const text =
+																input +
+																(input && !/\s$/.test(input) ? " /" : "/");
+															setTextAndCaret(text, text.length);
+														}
+													}}
+													onSelectMode={selectMode}
+													onUnattendedChange={changeUnattended}
+													onIntegrations={desktop.onIntegrations}
+												/>
+											)}
+											{picker === "files" && (
 												<FilePicker
 													anchor={filePickerButton}
 													chat={sessionId}
 													onSelect={addFile}
 													onSelectChat={addChat}
-													onClose={() => setShowPicker(false)}
+													onClose={() => setPicker(null)}
 													onUpload={() => {
-														setShowPicker(false);
-														imageInputRef.current?.click();
+														setPicker(null);
+														uploadRef.current?.click();
 													}}
 												/>
 											)}
 										</div>
 										<input
-											ref={imageInputRef}
+											ref={uploadRef}
 											type="file"
-											accept="image/*"
+											accept={desktop ? undefined : "image/*"}
 											multiple
 											className="hidden"
 											onChange={(e) => {
-												if (e.target.files) void addImageFiles(e.target.files);
+												if (e.target.files)
+													void attachItems(
+														Array.from(e.target.files, (file) => ({ file })),
+													);
 												e.target.value = "";
 											}}
 										/>
@@ -1223,7 +1351,12 @@ export function ChatPanel({
 												<button
 													type="button"
 													className={`group ${composerIconButton}`}
-													onClick={conversation.toggleMuted}
+													onMouseDown={(e) => e.preventDefault()}
+													onClick={(e) => {
+														if (!composer?.contains(document.activeElement))
+															e.currentTarget.focus({ preventScroll: true });
+														conversation.toggleMuted();
+													}}
 													aria-label={
 														conversation.muted
 															? "Unmute microphone"
@@ -1262,6 +1395,32 @@ export function ChatPanel({
 												<PhoneOff size={14} />
 											</button>
 										)}
+										{desktop &&
+											voiceAvailable &&
+											!conversationActive &&
+											voice.phase !== "transcribing" && (
+												<button
+													type="button"
+													className={composerIconButton}
+													title={
+														voice.phase === "recording"
+															? "Finish dictation"
+															: "Dictate (hold Space)"
+													}
+													onMouseDown={(e) => e.preventDefault()}
+													onClick={() => {
+														textareaRef.current?.focus();
+														if (voice.phase === "recording") void voice.stop();
+														else voice.start();
+													}}
+												>
+													{voice.phase === "recording" ? (
+														<Square size={12} fill="currentColor" />
+													) : (
+														<Mic size={17} />
+													)}
+												</button>
+											)}
 										{voice.phase !== "idle" && (
 											<span
 												role="status"
@@ -1281,6 +1440,11 @@ export function ChatPanel({
 										)}
 										<button
 											type="button"
+											hidden={
+												!!desktop &&
+												((isActive && !hasDraft) || voice.phase !== "idle")
+											}
+											data-send={startsVoice ? "voice" : "text"}
 											className="flex h-7 w-7 items-center justify-center rounded-full bg-fg text-bg transition-colors hover:bg-fg-muted disabled:bg-bg-active disabled:text-fg-dim"
 											// Starting voice keeps focus in the composer so Esc can end it.
 											onMouseDown={
@@ -1288,11 +1452,17 @@ export function ChatPanel({
 											}
 											onClick={() => {
 												if (!startsVoice) return void handleSubmit();
+												if (!matchMedia("(pointer: coarse)").matches)
+													textareaRef.current?.focus({ preventScroll: true });
 												endSpaceHold(false);
 												voice.cancel();
 												void conversation.start();
 											}}
-											disabled={startsVoice ? !available : blocked || !hasDraft}
+											disabled={
+												startsVoice
+													? !available || worktreeBlocked
+													: blocked || !hasDraft
+											}
 											title={
 												startsVoice
 													? "Start voice conversation"
@@ -1304,7 +1474,11 @@ export function ChatPanel({
 											}
 										>
 											{startsVoice ? (
-												<Headphones size={16} />
+												desktop ? (
+													<AudioLines size={17} />
+												) : (
+													<Headphones size={16} />
+												)
 											) : (
 												<ArrowUp size={16} />
 											)}
@@ -1317,6 +1491,7 @@ export function ChatPanel({
 								className="mt-1 flex min-w-0 items-center"
 							>
 								<AgentPicker
+									desktop={!!desktop}
 									loading={agentLoading}
 									currentId={
 										sessionId
@@ -1336,41 +1511,21 @@ export function ChatPanel({
 									modes={pickerSettings.modes}
 									mode={pickerSettings.mode}
 									unattended={pickerSettings.unattended}
-									onUnattendedChange={(unattended) =>
-										void setSettings({ unattended }).catch((error) =>
-											toast({
-												title: "Could not change unattended setting",
-												description: String(error),
-												tone: "error",
-											}),
-										)
-									}
-									onSelectMode={(mode) =>
-										void setSettings({ mode }).catch((error) =>
-											toast({
-												title: "Could not change mode",
-												description: String(error),
-												tone: "error",
-											}),
-										)
-									}
+									onSelectMode={selectMode}
+									onUnattendedChange={changeUnattended}
 								/>
-								{workspace?.name && (
-									<ComposerFolderPicker
-										workspace={workspace}
-										onChangeFolder={
-											(available || agentLoading) &&
-											entries.length === 0 &&
-											phase === "idle" &&
-											pendingInputs.length === 0 &&
-											prompts.length === 0 &&
-											!conversationActive &&
-											!submitting
-												? onChangeFolder
-												: undefined
+								{folderPicker}
+								{desktop && (desktop.git?.head || worktree) && (
+									<WorktreePicker
+										session={desktop}
+										target={worktree}
+										starting={starting}
+										disabled={
+											submitting ||
+											switchingFolder ||
+											(starting && conversationActive)
 										}
-										onBrowseFiles={onBrowseFiles}
-										switching={switchingFolder}
+										onChange={(worktree) => draft.update({ worktree })}
 									/>
 								)}
 								<ModelPicker
@@ -1379,6 +1534,7 @@ export function ChatPanel({
 									setSettings={setSettings}
 									retryModels={retryModels}
 								/>
+								{desktop && <UsageIndicator meter {...desktop.usage} />}
 							</div>
 						</div>
 					}
@@ -1417,7 +1573,7 @@ function PhaseIndicator({ waiting }: { waiting: boolean }) {
 		>
 			<span className="text-shimmer">{verb}…</span>
 			<span aria-hidden="true" className="text-fg-dim tabular-nums">
-				{elapsed}s · esc to interrupt
+				{formatElapsed(elapsed)} · esc to interrupt
 			</span>
 		</div>
 	);

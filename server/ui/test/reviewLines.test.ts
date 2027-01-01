@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { reviewLines } from "../src/state/reviewLines.ts";
+import {
+	reviewLines,
+	pairReviewLines,
+	hideWhitespaceChanges,
+} from "../src/state/reviewLines.ts";
 import { unifiedDiff } from "../src/state/unifiedDiff.ts";
 
 test("an expanded diff keeps line numbers across insertions and omitted context", () => {
@@ -50,4 +54,38 @@ test("added, deleted, missing-newline, and metadata-only diffs", () => {
 		[],
 	);
 	assert.deepEqual(reviewLines(unifiedDiff(undefined, undefined)), []);
+});
+
+test("split review aligns unequal replacements, context, gaps and notes", () => {
+	const rows = reviewLines(
+		"@@ -3,4 +3,4 @@\n-a\n-b\n+A\n same\n-c\n+C\n+D\n\\ No newline at end of file",
+	);
+	assert.deepEqual(pairReviewLines(rows), [
+		{ full: 0 },
+		{ left: 1, right: 3 },
+		{ left: 2, right: undefined },
+		{ left: 4, right: 4 },
+		{ left: 5, right: 6 },
+		{ left: undefined, right: 7 },
+		{ full: 8 },
+	]);
+});
+
+test("ignore whitespace keeps real replacements in order with both line numbers", () => {
+	const rows = reviewLines(
+		"@@ -1,5 +1,5 @@\n-first\n-second\n- x = 3;\n-last\n-  \n+one\n+two\n+\n+x=3;\n+END",
+	);
+	assert.deepEqual(hideWhitespaceChanges(rows), [
+		rows[0],
+		rows[1],
+		rows[5],
+		rows[6],
+		{ kind: "context", old: 3, next: 4, text: "x=3;" },
+		rows[3],
+		rows[9],
+	]);
+	assert.deepEqual(
+		hideWhitespaceChanges(reviewLines("@@ -1,2 +1,3 @@\n same\n-  a\n+\t\n+a")),
+		[],
+	);
 });

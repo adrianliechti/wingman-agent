@@ -7,11 +7,13 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
 
 	"github.com/adrianliechti/go-shell"
+	"github.com/google/uuid"
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
@@ -55,6 +57,13 @@ func main() {
 
 	app := newApp()
 
+	// The macOS overlay adds eight points to the minimum frame height
+	// when its toolbar is installed. Keep the outer minimum at 400 × 320.
+	minHeight := 320
+	if runtime.GOOS == "darwin" {
+		minHeight -= 8
+	}
+
 	err := shell.Run(shell.Options{
 		Title: "Wingman Agent",
 
@@ -66,14 +75,14 @@ func main() {
 		Width:  1280,
 		Height: 800,
 
-		MinWidth:  640,
-		MinHeight: 400,
+		MinWidth:  400,
+		MinHeight: minHeight,
 
 		Microphone: true,
 
 		TitleBar: shell.TitleBarOptions{
 			Overlay: true,
-			Height:  40,
+			Height:  44,
 		},
 		// Windows combines these commands in the title bar's File menu.
 		AppMenu: []shell.MenuItem{
@@ -116,6 +125,7 @@ func newApp() *App {
 	mux.HandleFunc("GET /app/workspaces", a.handleWorkspaces)
 	mux.HandleFunc("POST /app/workspaces/remove", a.handleRemoveWorkspace)
 	mux.HandleFunc("POST /app/workspaces/open", a.handleOpenWorkspace)
+	mux.HandleFunc("POST /app/workspaces/reveal", a.handleRevealWorkspace)
 	mux.HandleFunc("POST /app/workspaces/new", a.handleSessionFolder)
 	mux.HandleFunc("POST /app/folder", a.handleSelectFolder)
 	mux.HandleFunc("POST /app/window", a.handleNewWindow)
@@ -207,12 +217,23 @@ func (a *App) handleSessionFolder(w http.ResponseWriter, r *http.Request) {
 
 // handleNewWindow gives the new window its own renderer in this process.
 func (a *App) handleNewWindow(w http.ResponseWriter, r *http.Request) {
+	// Presentation windows receive only an ephemeral channel ID. Slide HTML
+	// travels between the two windows, without a project path in the URL.
+	params := make(map[string]string)
+	if channel := r.URL.Query().Get("presentation"); channel != "" {
+		if uuid.Validate(channel) != nil {
+			http.Error(w, "invalid presentation ID", http.StatusBadRequest)
+			return
+		}
+		params["presentation"] = channel
+	}
 	id := strconv.FormatUint(a.lastWindow.Add(1), 10)
+	params["window"] = id
 	renderer := new(shell.Renderer)
 	a.renderers.Store(id, renderer)
 	_, err := a.openWindow(shell.WindowOptions{
 		BackgroundColor: windowBackground(),
-		Params:          map[string]string{"window": id},
+		Params:          params,
 		Renderer:        renderer,
 		OnClose:         func() { a.renderers.Delete(id) },
 	})

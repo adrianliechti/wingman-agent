@@ -19,7 +19,6 @@ export function blockedReason(file: WorktreeFile): string {
 // already applied by hand can still be cleared from an agent's pending set.
 export function selectableFiles(
 	files: WorktreeFile[],
-
 	agent: boolean,
 ): WorktreeFile[] {
 	return files.filter(

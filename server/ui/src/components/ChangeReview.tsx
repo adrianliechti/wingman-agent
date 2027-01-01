@@ -13,31 +13,38 @@ import {
 import {
 	useCallback,
 	useEffect,
+	useEffectEvent,
 	useLayoutEffect,
 	useRef,
 	useState,
 	type MouseEvent,
 	type ReactNode,
 } from "react";
-import type { TurnFileChange } from "../api/turnReviews";
-import type { DiffLayer, DiffSummary, GitFileStatus } from "../types/protocol";
+import type { GitFileStatus } from "../types/protocol";
+import type { ReviewFile } from "../state/reviewDiff";
+import { useReviewSettings } from "../hooks/useReviewSettings";
+import { useReviewFind } from "./ReviewFind";
+import { ReviewCommands, ReviewOptions } from "./ReviewOptions";
+export type { ReviewFile } from "../state/reviewDiff";
 import { useNarrowPanel } from "../hooks/useNarrowPanel";
 import { workspaceClient } from "../state/workspaceClient";
 import { ChangeDiff } from "./ChangeDiff";
 import { ChangeList, ChangeCounts, FileName } from "./ChangeList";
 import { MenuItem, MenuSeparator, MoreMenu } from "./ui/Floating";
 
-export interface ReviewFile extends DiffSummary {
-	key: string;
-	git?: GitFileStatus;
-	layer?: DiffLayer;
-	recorded?: TurnFileChange;
+export interface ReviewControls {
+	wholeFile: boolean;
+	toggleWholeFile: () => void;
 }
 
 export interface ReviewActions {
 	disabled?: boolean;
 	onStage?: (staged: boolean, file?: GitFileStatus) => void;
-	onContextMenu?: (event: MouseEvent, file: ReviewFile) => void;
+	onContextMenu?: (
+		event: MouseEvent,
+		file: ReviewFile,
+		controls?: ReviewControls,
+	) => void;
 	onOpenFile?: (path: string) => void;
 	onOpenDiff?: (file: ReviewFile) => void;
 }
@@ -49,6 +56,8 @@ interface Props extends ReviewActions {
 	channel?: string;
 	selection?: { path?: string };
 	listOnly?: boolean;
+	onSearch?: () => void;
+	fullWidth?: boolean;
 	wrapList?: (list: ReactNode) => ReactNode;
 	onInteract?: () => void;
 }
@@ -62,23 +71,50 @@ export function ChangeReview({
 	channel,
 	selection,
 	listOnly,
+	onSearch,
+	fullWidth,
 	wrapList,
 	onInteract,
 	...actions
 }: Props) {
 	"use no memo";
-	const [panel, narrow] = useNarrowPanel(520);
+	const desktop = !!window.shell;
+	const settings = useReviewSettings();
+	const [panel, narrow] = useNarrowPanel(desktop ? 640 : 520);
+	const left =
+		desktop &&
+		!listOnly &&
+		(settings.listPosition === "Left" ||
+			(settings.listPosition === "Automatic" && fullWidth));
 	const [hidden, setHidden] = useState(false);
 	const [overlay, setOverlay] = useState(false);
 	const visible = listOnly || (narrow ? overlay : !hidden);
 	const overlayOpen = narrow && overlay && !listOnly;
 	const toggle = useRef<HTMLButtonElement>(null);
+	const toggleList = () => (narrow ? setOverlay(!overlay) : setHidden(!hidden));
+	const [wholeFiles, setWholeFiles] = useState<Set<string>>(new Set());
+	const contextMenu = (event: MouseEvent, file: ReviewFile) =>
+		actions.onContextMenu?.(
+			event,
+			file,
+			desktop && !listOnly && !file.binary
+				? {
+						wholeFile: wholeFiles.has(file.key),
+						toggleWholeFile: () =>
+							setWholeFiles((current) => {
+								const next = new Set(current);
+								if (!next.delete(file.key)) next.add(file.key);
+								return next;
+							}),
+					}
+				: undefined,
+		);
 	const dismiss = () => {
 		setOverlay(false);
 		toggle.current?.focus();
 	};
 	const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-	const scroll = useRef<HTMLDivElement>(null);
+	const [scroll, compactDiff] = useNarrowPanel(480, desktop && !listOnly);
 	const itemKey = useCallback((i: number) => files[i].key, [files]);
 	// Keep a comparison snapshot subscribed while scrolling, including between resource reads.
 	useEffect(
@@ -124,6 +160,45 @@ export function ChangeReview({
 		});
 		virtual.scrollToIndex(index, { align: "start" });
 	};
+	const find = useReviewFind(
+		files,
+		channel,
+		desktop && settings.hideWhitespace,
+		jump,
+		() => scroll.current?.focus({ preventScroll: true }),
+	);
+	// A shortcut that opens Changes can leave keyboard focus on the titlebar
+	// or the composer. Only the visible workspace should handle its shortcuts.
+	const handleReviewKey = useEffectEvent((event: KeyboardEvent) => {
+		if (
+			event.defaultPrevented ||
+			event.isComposing ||
+			event.altKey ||
+			!(event.metaKey || event.ctrlKey)
+		)
+			return;
+		const findKey = !event.shiftKey && event.key.toLowerCase() === "f";
+		const listKey = event.shiftKey && event.key.toLowerCase() === "y";
+		if (!findKey && !listKey) return;
+		const view = panel.current;
+		if (
+			!view?.getClientRects().length ||
+			view.closest("[inert]") ||
+			document.querySelector('[role="menu"], [aria-modal="true"]')
+		)
+			return;
+		event.preventDefault();
+		if (event.repeat) return;
+		if (findKey) {
+			setOverlay(false);
+			find.open();
+		} else toggleList();
+	});
+	useEffect(() => {
+		if (!desktop || listOnly) return;
+		window.addEventListener("keydown", handleReviewKey);
+		return () => window.removeEventListener("keydown", handleReviewKey);
+	}, [desktop, listOnly]);
 	const collapsedAll = useRef(false);
 	const setAllCollapsed = (collapse: boolean) => {
 		collapsedAll.current = true;
@@ -161,8 +236,10 @@ export function ChangeReview({
 		<ChangeList
 			files={files}
 			visible={visible}
+			overlay={overlayOpen}
 			active={active}
 			{...actions}
+			onContextMenu={contextMenu}
 			onSelect={(i) => {
 				onInteract?.();
 				if (listOnly) actions.onOpenDiff?.(files[i]);
@@ -180,15 +257,31 @@ export function ChangeReview({
 					e.preventDefault();
 					e.stopPropagation();
 					dismiss();
+				} else if (find.bar && e.key === "Escape" && !e.defaultPrevented) {
+					e.preventDefault();
+					e.stopPropagation();
+					find.close();
 				}
 			}}
 		>
 			<div
-				className="view-toolbar"
+				className="view-toolbar @container/review"
 				onPointerDown={onInteract}
 				onKeyDown={onInteract}
 			>
 				{toolbar}
+				{desktop &&
+					!visible &&
+					files.some((file) => file.layer === "staged") && (
+						<button
+							type="button"
+							onClick={toggleList}
+							className="rounded-md bg-bg-surface px-2 py-1 text-xs text-fg-muted hover:bg-bg-hover"
+							title="Show staged files and commit message"
+						>
+							Commit…
+						</button>
+					)}
 				{!listOnly && (
 					<button
 						ref={toggle}
@@ -197,7 +290,7 @@ export function ChangeReview({
 						aria-label={toggleLabel}
 						aria-pressed={visible}
 						className="toolbar-button"
-						onClick={() => (narrow ? setOverlay(!overlay) : setHidden(!hidden))}
+						onClick={toggleList}
 					>
 						<List size={16} />
 					</button>
@@ -208,6 +301,15 @@ export function ChangeReview({
 							<>
 								{!listOnly && (
 									<>
+										{desktop && (
+											<ReviewCommands
+												onSearch={onSearch}
+												onFind={find.open}
+												visible={visible}
+												onToggle={toggleList}
+												close={close}
+											/>
+										)}
 										<MenuItem
 											icon={<FoldVertical size={15} />}
 											label="Collapse all files"
@@ -224,6 +326,7 @@ export function ChangeReview({
 												setAllCollapsed(false);
 											}}
 										/>
+										{desktop && <ReviewOptions compact={compactDiff} />}
 									</>
 								)}
 								{!listOnly && menu && <MenuSeparator />}
@@ -233,6 +336,7 @@ export function ChangeReview({
 					</MoreMenu>
 				)}
 			</div>
+			{!listOnly && find.bar}
 			<div className="relative flex min-h-0 flex-1">
 				{!listOnly && (
 					<div
@@ -271,15 +375,18 @@ export function ChangeReview({
 										>
 											<div
 												data-compare-file={file.path}
+												data-found-file={
+													(find.current?.key === file.key &&
+														find.current.line === 0) ||
+													undefined
+												}
 												data-layer={file.layer}
 												data-active-file-header={
 													active === item.index || undefined
 												}
 												className={`sticky top-0 z-10 flex items-center gap-0.5 bg-bg-surface pr-2 ${open ? "" : "border-b border-border"}`}
 												style={{ height: headerHeight }}
-												onContextMenu={(event) =>
-													actions.onContextMenu?.(event, file)
-												}
+												onContextMenu={(event) => contextMenu(event, file)}
 											>
 												<button
 													type="button"
@@ -331,21 +438,24 @@ export function ChangeReview({
 														className="toolbar-button"
 														aria-label={`Open ${file.path} in Files`}
 														title="Open file"
+														data-open-review-file={
+															(desktop || file.git) && actions.onContextMenu
+																? ""
+																: undefined
+														}
 														onClick={() => actions.onOpenFile?.(file.path)}
 													>
 														<ArrowUpRight size={15} />
 													</button>
 												)}
-												{file.git && actions.onContextMenu && (
+												{(desktop || file.git) && actions.onContextMenu && (
 													<button
 														type="button"
 														className="toolbar-button"
 														aria-label={`More actions for ${file.path}`}
 														aria-haspopup="menu"
 														title="More actions"
-														onClick={(event) =>
-															actions.onContextMenu?.(event, file)
-														}
+														onClick={(event) => contextMenu(event, file)}
 													>
 														<Ellipsis size={15} />
 													</button>
@@ -357,6 +467,18 @@ export function ChangeReview({
 													channel={channel}
 													scroll={scroll}
 													top={item.start + headerHeight}
+													wholeFile={wholeFiles.has(file.key)}
+													sideBySide={
+														desktop && !compactDiff && settings.sideBySide
+													}
+													hideWhitespace={desktop && settings.hideWhitespace}
+													matches={find.grouped.get(file.key)}
+													current={
+														find.current?.key === file.key
+															? find.current
+															: undefined
+													}
+													navigationKey={find.cursor}
 												/>
 											)}
 										</section>
@@ -377,8 +499,8 @@ export function ChangeReview({
 				)}
 				<aside
 					aria-label="Changed files"
-					data-panel-side="right"
-					className={`min-h-0 shrink-0 flex-col overflow-hidden bg-bg ${visible ? "flex" : "hidden"} ${listOnly ? "w-full" : narrow ? "absolute inset-y-0 right-0 z-30 w-[min(85%,280px)] shadow-xl" : "w-[clamp(192px,33%,300px)]"} ${listOnly ? "" : "border-l border-border-subtle"}`}
+					data-panel-side={left ? "left" : "right"}
+					className={`min-h-0 shrink-0 flex-col overflow-hidden bg-bg ${visible ? "flex" : "hidden"} ${listOnly ? "w-full" : narrow ? "absolute inset-y-0 z-30 w-[min(85%,280px)] shadow-xl" : "w-[clamp(192px,33%,300px)]"} ${listOnly ? "" : left ? "order-first left-0 border-r border-border-subtle" : "right-0 border-l border-border-subtle"}`}
 				>
 					{wrapList ? wrapList(list) : list}
 				</aside>
