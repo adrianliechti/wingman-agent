@@ -18,6 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	"github.com/google/uuid"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -202,6 +203,7 @@ type Command struct {
 	requireIdle bool
 	tui         bool                             // use the terminal's skill catalog for this message
 	wait        bool                             // steering that waits for a turn instead of starting one
+	parent      trace.SpanContext                // the client's span that the turn belongs to
 	sync        bool                             // settings that its AHP chat wants when they run
 	option      *types.ConfirmationOption        // the approval option an AHP client chose
 	answers     map[string]types.ChatInputAnswer // an AHP client's answers with its drafts, as its reducer keeps them
@@ -377,7 +379,7 @@ func (c *sessionController) execute(command Command) error {
 		if command.Type == "queue_update" {
 			id = command.InputID
 		}
-		input := code.TurnInput{ID: id, Intent: command.Intent, Wait: command.wait, Origin: "user", Context: command.Context, Display: &code.TurnInputDisplay{Text: command.Text, Files: command.Files, Images: command.Images, Source: command.Message}}
+		input := code.TurnInput{ID: id, Intent: command.Intent, Wait: command.wait, TraceParent: command.parent, Origin: "user", Context: command.Context, Display: &code.TurnInputDisplay{Text: command.Text, Files: command.Files, Images: command.Images, Source: command.Message}}
 		if _, canCompact := b.agent.(code.Compactor); canCompact && isCompactCommand(command.Text) {
 			input.Compact = true
 			if focus := compactFocus(command.Text); focus != "" {

@@ -479,7 +479,7 @@ func (p *Project) turnCommand(id string, message types.Message) (Command, error)
 	if message.Agent != nil {
 		return Command{}, ahp.InvalidParams("custom agent selection is not supported")
 	}
-	command := Command{ID: id, Type: "send", Text: message.Text, requireIdle: true}
+	command := Command{ID: id, Type: "send", Text: message.Text, requireIdle: true, parent: p.telemetry.RemoteParent(message.Meta)}
 	command.Message, _ = json.Marshal(message)
 	return command, p.attachments(message, &command)
 }

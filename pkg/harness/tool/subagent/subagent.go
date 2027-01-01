@@ -18,6 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
+	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
 type subagentType struct {
@@ -279,6 +280,7 @@ func (r *subagentRunner) runTurn(execCtx, reportCtx context.Context, tk *task.Ta
 		}()
 	}
 
+	execCtx = telemetry.ContinueInvocation(execCtx, reportCtx)
 	runtime := hook.RuntimeFromContext(execCtx)
 	if runtime == (hook.Runtime{}) {
 		runtime = hook.RuntimeFromContext(reportCtx)

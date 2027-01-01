@@ -197,7 +197,7 @@ func buildToolCommand(ctx context.Context, command, workspaceDir, workingDir str
 			context.AfterFunc(ctx, func() { _ = os.RemoveAll(dir) })
 		}
 	}
-	environment := environmentForTools(opts, escalated)
+	environment := environmentTrace(ctx, environmentForTools(opts, escalated))
 	if sandbox == nil && opts != nil {
 		environment = environmentWithTemp(environment, opts.TempDir)
 	}

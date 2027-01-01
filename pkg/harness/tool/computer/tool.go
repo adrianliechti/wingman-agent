@@ -12,6 +12,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
 // View changes when input would land on a different page or window.
@@ -242,7 +243,9 @@ func (s *Session) execute(ctx context.Context, args map[string]any, opts Options
 			}
 		}
 		resume := tool.PauseDeadline(ctx)
-		allowed, err := opts.Approve(ctx, review)
+		waitCtx, decided := telemetry.StartPermissionWait(ctx)
+		allowed, err := opts.Approve(waitCtx, review)
+		decided()
 		resume()
 		if err != nil {
 			return tool.Result{}, err

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"slices"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 )
 
@@ -78,6 +80,9 @@ type TurnInput struct {
 	// Wait keeps a steer that no turn can take queued until a turn runs,
 	// instead of making it a follow-up that starts one.
 	Wait bool `json:"wait,omitempty"`
+	// TraceParent is the client's span that the turn belongs to. A queue does
+	// not save it: that span is long over when a recovered input runs.
+	TraceParent trace.SpanContext `json:"-"`
 }
 
 type TurnInputDisplay struct {

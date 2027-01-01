@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,10 +30,11 @@ import (
 )
 
 const (
-	instrumentationName = "github.com/adrianliechti/wingman-agent/pkg/telemetry"
-	genAISchemaURL      = "https://opentelemetry.io/schemas/gen-ai-dev/1.42.0-dev"
+	modulePath          = "github.com/adrianliechti/wingman-agent"
+	instrumentationName = modulePath + "/pkg/telemetry"
+	genAISchemaURL      = "https://opentelemetry.io/schemas/semconv-genai-dev/0.1.0-dev"
 	inferenceEventName  = "gen_ai.client.inference.operation.details"
-	exceptionEventName  = "gen_ai.client.operation.exception"
+	exceptionEventName  = "gen_ai.client.inference.exception"
 	captureContentEnv   = "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT"
 	emitEventEnv        = "OTEL_INSTRUMENTATION_GENAI_EMIT_EVENT"
 )
@@ -41,12 +43,15 @@ const (
 	operationChat        = "chat"
 	operationInvokeAgent = "invoke_agent"
 	operationExecuteTool = "execute_tool"
+
+	permissionWaitSpanName = "permission_wait"
 )
 
 var (
 	keyOperationName              = attribute.Key("gen_ai.operation.name")
 	keyProviderName               = attribute.Key("gen_ai.provider.name")
 	keyAgentName                  = attribute.Key("gen_ai.agent.name")
+	keyAgentInvocationRoot        = attribute.Key("gen_ai.agent.invocation.root")
 	keyConversationID             = attribute.Key("gen_ai.conversation.id")
 	keyRequestModel               = attribute.Key("gen_ai.request.model")
 	keyRequestStream              = attribute.Key("gen_ai.request.stream")
@@ -60,7 +65,6 @@ var (
 	keyUsageCacheWriteInputTokens = attribute.Key("gen_ai.usage.cache_write.input_tokens")
 	keyUsageOutputTokens          = attribute.Key("gen_ai.usage.output_tokens")
 	keyUsageReasoningOutputTokens = attribute.Key("gen_ai.usage.reasoning.output_tokens")
-	keyTokenType                  = attribute.Key("gen_ai.token.type")
 	keyToolName                   = attribute.Key("gen_ai.tool.name")
 	keyToolType                   = attribute.Key("gen_ai.tool.type")
 	keyToolCallID                 = attribute.Key("gen_ai.tool.call.id")
@@ -143,7 +147,7 @@ type Options struct {
 	DisableMetrics bool
 
 	// EmitEvents emits the standard gen_ai.client.inference.operation.details
-	// log event and gen_ai.client.operation.exception for failed operations.
+	// log event and gen_ai.client.inference.exception for failed operations.
 	// Events contain operation metadata and usage, but no message content in
 	// ContentCaptureNoContent or ContentCaptureSpanOnly mode.
 	EmitEvents bool
@@ -172,8 +176,9 @@ type Telemetry struct {
 	captureEventContent bool
 	propagator          propagation.TextMapPropagator
 
-	clientTokenUsage           metric.Int64Histogram
-	clientOperationDuration    metric.Float64Histogram
+	clientInputTokens          metric.Int64Histogram
+	clientOutputTokens         metric.Int64Histogram
+	clientInferenceDuration    metric.Float64Histogram
 	clientTimeToFirstChunk     metric.Float64Histogram
 	clientTimePerChunk         metric.Float64Histogram
 	agentDuration              metric.Float64Histogram
@@ -459,28 +464,44 @@ func directOTLPEnabled(signal string, requested bool) (bool, error) {
 func telemetryResource(ctx context.Context, serviceName string) *resource.Resource {
 	res := resource.DefaultWithContext(ctx)
 	serviceName = strings.TrimSpace(serviceName)
+	var attrs []attribute.KeyValue
 	current, ok := res.Set().Value(semconv.ServiceNameKey)
-	if serviceName == "" && ok && !strings.HasPrefix(current.AsString(), "unknown_service:") {
-		return res
+	if serviceName != "" || !ok || strings.HasPrefix(current.AsString(), "unknown_service:") {
+		attrs = append(attrs, semconv.ServiceName(firstNonEmpty(serviceName, "wingman-agent")))
 	}
-	serviceName = firstNonEmpty(serviceName, "wingman-agent")
-	withService, err := resource.Merge(res, resource.NewSchemaless(semconv.ServiceName(serviceName)))
+	if info, ok := debug.ReadBuildInfo(); ok && !res.Set().HasValue(semconv.ServiceVersionKey) {
+		if version := serviceVersion(info); version != "" {
+			attrs = append(attrs, semconv.ServiceVersion(version))
+		}
+	}
+	merged, err := resource.Merge(res, resource.NewSchemaless(attrs...))
 	if err != nil {
 		return res
 	}
-	return withService
+	return merged
+}
+
+// serviceVersion is the version Go stamped into a Wingman binary. A program
+// that embeds this module has its own.
+func serviceVersion(info *debug.BuildInfo) string {
+	if info.Main.Path != modulePath || info.Main.Version == "(devel)" {
+		return ""
+	}
+	return info.Main.Version
 }
 
 func (t *Telemetry) initMetrics() error {
 	var errs []error
-	t.clientTokenUsage, errs = intHistogram(t.meter, errs,
-		"gen_ai.client.token.usage", "{token}", "Number of input and output tokens used.", tokenBounds)
-	t.clientOperationDuration, errs = histogram(t.meter, errs,
-		"gen_ai.client.operation.duration", "s", "GenAI operation duration.", clientDurationBounds)
+	t.clientInputTokens, errs = intHistogram(t.meter, errs,
+		"gen_ai.client.inference.operation.input_tokens", "{token}", "The number of input (prompt) tokens used per inference operation.", tokenBounds)
+	t.clientOutputTokens, errs = intHistogram(t.meter, errs,
+		"gen_ai.client.inference.operation.output_tokens", "{token}", "The number of output (completion) tokens used per inference operation.", tokenBounds)
+	t.clientInferenceDuration, errs = histogram(t.meter, errs,
+		"gen_ai.client.inference.duration", "s", "GenAI client inference operation duration.", clientDurationBounds)
 	t.clientTimeToFirstChunk, errs = histogram(t.meter, errs,
-		"gen_ai.client.operation.time_to_first_chunk", "s", "Time to receive the first chunk, measured from when the client issues the generation request to when the first chunk is received in the response stream.", clientDurationBounds)
+		"gen_ai.client.inference.time_to_first_chunk", "s", "Time to receive the first chunk, measured from when the client issues the generation request to when the first chunk is received in the response stream.", clientDurationBounds)
 	t.clientTimePerChunk, errs = histogram(t.meter, errs,
-		"gen_ai.client.operation.time_per_output_chunk", "s", "Time per output chunk, recorded for each chunk received after the first one, measured as the time elapsed from the end of the previous chunk to the end of the current chunk.", clientDurationBounds)
+		"gen_ai.client.inference.time_per_output_chunk", "s", "Time per output chunk, recorded for each chunk received after the first one, measured as the time elapsed from the end of the previous chunk to the end of the current chunk.", clientDurationBounds)
 	t.agentDuration, errs = histogram(t.meter, errs,
 		"gen_ai.invoke_agent.duration", "s", "The end-to-end duration of a single in-process agent invocation, from the moment the invocation starts until the agent emits the last chunk of its final response or terminates with an error.", agentDurationBounds)
 	t.agentInferenceCalls, errs = intHistogram(t.meter, errs,
@@ -643,11 +664,13 @@ type AgentRequest struct {
 // AgentInvocation represents one in-process invocation and owns its per-turn
 // inference/tool call counters.
 type AgentInvocation struct {
-	telemetry *Telemetry
-	ctx       context.Context
-	span      trace.Span
-	started   time.Time
-	attrs     []attribute.KeyValue
+	telemetry      *Telemetry
+	ctx            context.Context
+	span           trace.Span
+	started        time.Time
+	attrs          []attribute.KeyValue
+	conversationID string
+	root           bool
 
 	inferenceCalls atomic.Int64
 	toolCalls      atomic.Int64
@@ -665,7 +688,11 @@ func (t *Telemetry) StartAgent(ctx context.Context, req AgentRequest) (context.C
 	}
 	name := firstNonEmpty(strings.TrimSpace(req.Name), t.agentName)
 	spanAttrs := []attribute.KeyValue{keyOperationName.String(operationInvokeAgent)}
-	metricAttrs := make([]attribute.KeyValue, 0, 1)
+	metricAttrs := []attribute.KeyValue{keyOperationName.String(operationInvokeAgent)}
+	_, nested := ctx.Value(invocationContextKey{}).(*AgentInvocation)
+	if !nested {
+		spanAttrs = append(spanAttrs, keyAgentInvocationRoot.Bool(true))
+	}
 	if name != "" {
 		spanAttrs = append(spanAttrs, keyAgentName.String(name))
 		metricAttrs = append(metricAttrs, keyAgentName.String(name))
@@ -688,13 +715,24 @@ func (t *Telemetry) StartAgent(ctx context.Context, req AgentRequest) (context.C
 		)
 	}
 	invocation := &AgentInvocation{
-		telemetry: t,
-		ctx:       ctx,
-		span:      span,
-		started:   started,
-		attrs:     metricAttrs,
+		telemetry:      t,
+		ctx:            ctx,
+		span:           span,
+		started:        started,
+		attrs:          metricAttrs,
+		conversationID: req.ConversationID,
+		root:           !nested,
 	}
 	return context.WithValue(ctx, invocationContextKey{}, invocation), invocation
+}
+
+// ContinueInvocation keeps work on a detached context, such as a background
+// agent, in the trace and agent invocation of the call that started it.
+func ContinueInvocation(ctx, from context.Context) context.Context {
+	if invocation, ok := from.Value(invocationContextKey{}).(*AgentInvocation); ok {
+		ctx = context.WithValue(ctx, invocationContextKey{}, invocation)
+	}
+	return trace.ContextWithSpan(ctx, trace.SpanFromContext(from))
 }
 
 // End completes the agent span and records its duration and per-invocation
@@ -706,6 +744,9 @@ func (invocation *AgentInvocation) End(outcome Outcome) {
 	invocation.endOnce.Do(func() {
 		ended := time.Now()
 		attrs := recordOutcome(invocation.span, append([]attribute.KeyValue(nil), invocation.attrs...), outcome)
+		if invocation.root {
+			attrs = append(attrs, keyAgentInvocationRoot.Bool(true))
+		}
 		t := invocation.telemetry
 		if t.agentDuration != nil {
 			t.agentDuration.Record(invocation.ctx, ended.Sub(invocation.started).Seconds(), metricOptions(attrs))
@@ -977,8 +1018,8 @@ func (inference *Inference) End(result InferenceResult) {
 		}
 		durationAttrs := recordOutcome(inference.span, append([]attribute.KeyValue(nil), attrs...), result.Outcome)
 		t := inference.telemetry
-		if t.clientOperationDuration != nil {
-			t.clientOperationDuration.Record(inference.ctx, ended.Sub(inference.started).Seconds(), metricOptions(durationAttrs))
+		if t.clientInferenceDuration != nil {
+			t.clientInferenceDuration.Record(inference.ctx, ended.Sub(inference.started).Seconds(), metricOptions(durationAttrs))
 		}
 		if firstChunkSeen && t.clientTimeToFirstChunk != nil {
 			t.clientTimeToFirstChunk.Record(inference.ctx, timeToFirstChunk.Seconds(), metricOptions(attrs))
@@ -988,11 +1029,13 @@ func (inference *Inference) End(result InferenceResult) {
 				t.clientTimePerChunk.Record(inference.ctx, duration.Seconds(), metricOptions(attrs))
 			}
 		}
-		if result.Usage != nil && t.clientTokenUsage != nil {
-			inputAttrs := append(append([]attribute.KeyValue(nil), attrs...), keyTokenType.String("input"))
-			outputAttrs := append(append([]attribute.KeyValue(nil), attrs...), keyTokenType.String("output"))
-			t.clientTokenUsage.Record(inference.ctx, result.Usage.InputTokens, metricOptions(inputAttrs))
-			t.clientTokenUsage.Record(inference.ctx, result.Usage.OutputTokens, metricOptions(outputAttrs))
+		if t.clientInputTokens != nil && t.clientOutputTokens != nil {
+			var usage TokenUsage // the conventions count an operation without usage as zero
+			if result.Usage != nil {
+				usage = *result.Usage
+			}
+			t.clientInputTokens.Record(inference.ctx, usage.InputTokens, metricOptions(durationAttrs))
+			t.clientOutputTokens.Record(inference.ctx, usage.OutputTokens, metricOptions(durationAttrs))
 		}
 		if result.Usage != nil && inference.invocation != nil {
 			inference.invocation.usageReports.Add(1)
@@ -1137,8 +1180,10 @@ func (t *Telemetry) StartTool(ctx context.Context, req ToolRequest) (context.Con
 	if t == nil {
 		return ctx, nil
 	}
+	conversationID := ""
 	if invocation, ok := ctx.Value(invocationContextKey{}).(*AgentInvocation); ok {
 		invocation.toolCalls.Add(1)
+		conversationID = invocation.conversationID
 	}
 	toolType := firstNonEmpty(strings.TrimSpace(req.Type), "function")
 	agentName := firstNonEmpty(strings.TrimSpace(req.AgentName), t.agentName)
@@ -1154,6 +1199,9 @@ func (t *Telemetry) StartTool(ctx context.Context, req ToolRequest) (context.Con
 	if agentName != "" {
 		spanAttrs = append(spanAttrs, keyAgentName.String(agentName))
 		metricAttrs = append(metricAttrs, keyAgentName.String(agentName))
+	}
+	if conversationID != "" {
+		spanAttrs = append(spanAttrs, keyConversationID.String(conversationID))
 	}
 	if req.CallID != "" {
 		spanAttrs = append(spanAttrs, keyToolCallID.String(req.CallID))
@@ -1194,6 +1242,18 @@ func (t *Telemetry) StartTool(ctx context.Context, req ToolRequest) (context.Con
 		attrs:     metricAttrs,
 	}
 	return context.WithValue(ctx, toolContextKey{}, execution), execution
+}
+
+// StartPermissionWait starts a child span of the active tool execution for the
+// time it waits for a decision on the call; the conventions define no operation
+// for it. The tool's span and duration still include the wait.
+func StartPermissionWait(ctx context.Context) (context.Context, func()) {
+	execution, ok := ctx.Value(toolContextKey{}).(*ToolExecution)
+	if !ok || execution.telemetry.tracer == nil {
+		return ctx, func() {}
+	}
+	ctx, span := execution.telemetry.tracer.Start(ctx, permissionWaitSpanName)
+	return ctx, func() { span.End() }
 }
 
 // SetResult associates a successful tool result with the active execution.
