@@ -1,10 +1,14 @@
 package shell
 
 import (
+	"context"
 	"os"
 	"runtime"
 	"slices"
 	"strings"
+
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Options controls the host capabilities exposed to model-generated commands.
@@ -68,6 +72,10 @@ var defaultDeniedEnvironment = []string{
 	"AWS_*", "AZURE_*", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_AUTH_*",
 	"SSH_AUTH_SOCK", "SSH_AGENT_PID", "DOCKER_HOST", "DOCKER_CONTEXT",
 	"DBUS_SESSION_BUS_ADDRESS", "KUBECONFIG",
+	"OTEL_EXPORTER_OTLP_HEADERS", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+	"OTEL_EXPORTER_OTLP_LOGS_HEADERS", "OTEL_EXPORTER_OTLP_PROFILES_HEADERS",
+	"OTEL_EXPORTER_OTLP_CLIENT_KEY", "OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY", "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
+	"OTEL_EXPORTER_OTLP_LOGS_CLIENT_KEY", "OTEL_EXPORTER_OTLP_PROFILES_CLIENT_KEY",
 }
 
 func DefaultEnvironmentPolicy() EnvironmentPolicy {
@@ -92,6 +100,26 @@ func environmentForTools(opts *Options, escalated bool) []string {
 		policy.Replace = opts.Environment.Replace
 	}
 	return policy.Filter(os.Environ())
+}
+
+// environmentTrace hands a command the W3C trace context of the tool span it
+// runs in. An inherited one belongs to whatever started this process.
+func environmentTrace(ctx context.Context, environment []string) []string {
+	carrier := propagation.MapCarrier{}
+	if trace.SpanFromContext(ctx).IsRecording() {
+		propagation.TraceContext{}.Inject(ctx, carrier)
+	}
+	for _, field := range (propagation.TraceContext{}).Fields() {
+		key := strings.ToUpper(field)
+		environment = slices.DeleteFunc(environment, func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return environmentKeysEqual(name, key)
+		})
+		if value := carrier.Get(field); value != "" {
+			environment = append(environment, key+"="+value)
+		}
+	}
+	return environment
 }
 
 // Only temp is redirected: a cache variable would override the tool's configured path (go env, .npmrc).

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
 type Effect string
@@ -177,6 +179,8 @@ type Elicitation struct {
 
 func (e *Elicitation) Approve(ctx context.Context, req Approval) (Verdict, error) {
 	defer PauseDeadline(ctx)()
+	ctx, decided := telemetry.StartPermissionWait(ctx)
+	defer decided()
 	if e.Review != nil {
 		return e.Review(ctx, req)
 	}

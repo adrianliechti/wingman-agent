@@ -2,8 +2,7 @@ package telemetry
 
 import (
 	"context"
-	"maps"
-	"slices"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -19,8 +18,10 @@ var (
 	keyMCPResourceURI    = attribute.Key("mcp.resource.uri")
 	keyMCPSessionID      = attribute.Key("mcp.session.id")
 	keyGenAIPromptName   = attribute.Key("gen_ai.prompt.name")
+	keyPromptVariables   = attribute.Key("gen_ai.prompt.variables")
 	keyToolCallArguments = attribute.Key("gen_ai.tool.call.arguments")
 	keyToolCallResult    = attribute.Key("gen_ai.tool.call.result")
+	keyRPCStatusCode     = attribute.Key("rpc.status_code") // newer than the semconv package
 )
 
 // MCPTransport describes the transport used for an MCP client operation or
@@ -125,8 +126,10 @@ func (t *Telemetry) startMCPOperation(ctx context.Context, req MCPClientRequest,
 		if arguments, ok := StructuredObjectValue(req.Arguments); ok {
 			spanAttrs = append(spanAttrs, attribute.KeyValue{Key: keyToolCallArguments, Value: arguments})
 		}
-		for _, key := range slices.Sorted(maps.Keys(req.PromptVariables)) {
-			spanAttrs = append(spanAttrs, attribute.String("gen_ai.prompt.variable."+key, req.PromptVariables[key]))
+		if len(req.PromptVariables) > 0 {
+			if variables, ok := StructuredObjectValue(req.PromptVariables); ok {
+				spanAttrs = append(spanAttrs, attribute.KeyValue{Key: keyPromptVariables, Value: variables})
+			}
 		}
 	}
 
@@ -186,12 +189,12 @@ func (operation *MCPOperation) End(result MCPClientResult) {
 			}
 		}
 		if result.ToolError && outcome.errorType() == "" {
-			outcome.ErrorType = "tool_error"
+			outcome.ErrorType = "_OTHER"
 		}
 
 		var statusAttrs []attribute.KeyValue
 		if statusCode != "" {
-			statusAttrs = append(statusAttrs, semconv.RPCResponseStatusCode(statusCode))
+			statusAttrs = append(statusAttrs, keyRPCStatusCode.String(statusCode))
 		}
 		endAttrs := append([]attribute.KeyValue(nil), statusAttrs...)
 		if operation.telemetry.captureSpanContent && outcome.errorType() == "" {
@@ -337,6 +340,23 @@ func (t *Telemetry) ExtractMCPContext(ctx context.Context, meta map[string]any) 
 	return context.WithValue(extracted, mcpAmbientSpanContextKey{}, link)
 }
 
+// RemoteParent reads the trace context of a protocol message's _meta. It is not
+// valid when traceparent is missing or malformed. Baggage is ignored: a client
+// places a turn in its trace, nothing more.
+func (t *Telemetry) RemoteParent(meta map[string]json.RawMessage) trace.SpanContext {
+	if t == nil || t.propagator == nil {
+		return trace.SpanContext{}
+	}
+	carrier := propagation.MapCarrier{}
+	for _, key := range []string{"traceparent", "tracestate"} {
+		var value string
+		if json.Unmarshal(meta[key], &value) == nil {
+			carrier[key] = value
+		}
+	}
+	return trace.SpanContextFromContext(t.propagator.Extract(context.Background(), carrier))
+}
+
 func resolvePropagator(configured propagation.TextMapPropagator) propagation.TextMapPropagator {
 	if configured != nil {
 		return configured
@@ -436,6 +456,8 @@ func mcpSessionAttributes(req MCPSessionRequest) []attribute.KeyValue {
 	if protocolVersion := strings.TrimSpace(req.ProtocolVersion); protocolVersion != "" {
 		attrs = append(attrs, keyMCPProtocolVersion.String(protocolVersion))
 	}
+	// Transport and protocol version describe operations, not sessions.
+	req.NetworkTransport, req.NetworkProtocolVersion = "", ""
 	return append(attrs, mcpTransportAttributes(req.MCPTransport)...)
 }
 

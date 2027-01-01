@@ -11,19 +11,24 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	"github.com/coder/websocket"
 	sdk "github.com/microsoft/agent-host-protocol/clients/go/ahp"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 	"github.com/microsoft/agent-host-protocol/clients/go/ahpws"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func protocolTestServer(t *testing.T) (*Server, *backendRuntime, *protocolAgent, string) {
@@ -573,5 +578,83 @@ func TestAHPUnknownSessionLeavesNoController(t *testing.T) {
 	b.mu.Unlock()
 	if kept {
 		t.Fatal("an unknown session id left a controller behind")
+	}
+}
+
+func TestAHPTurnContinuesTheClientsTrace(t *testing.T) {
+	protocolTestGateway(t)
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	tel, err := telemetry.New(t.Context(), telemetry.Options{TracerProvider: provider, DisableMetrics: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, _, _, endpoint := protocolTestServer(t)
+	ws, err := code.NewWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ws.Close)
+	cfg, err := agent.DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Telemetry = tel
+	s.Project.telemetry = tel
+	s.Project.backends["one"] = &backendEntry{runtime: s.Project.bindBackend("one", agent.New(ws, cfg, nil))}
+	client := protocolTestClient(t, endpoint, "tracing")
+	state, sub := subscribeChat(t, client, create(t, client, "ahp-session:/tracing"))
+
+	const traceID, spanID = "4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"
+	for i, tc := range []struct {
+		name, traceparent string
+		want              bool
+	}{
+		{"valid", "00-" + traceID + "-" + spanID + "-01", true},
+		{"malformed", "00-" + traceID + "-01", false},
+		{"absent", "", false},
+	} {
+		message := types.Message{Text: "hello", Origin: types.MessageOrigin{Kind: types.MessageKindUser}}
+		if tc.traceparent != "" {
+			message.Meta = map[string]json.RawMessage{
+				"traceparent": json.RawMessage(strconv.Quote(tc.traceparent)),
+				"tracestate":  json.RawMessage(`"vendor=1"`),
+				"baggage":     json.RawMessage(`"user=alice"`),
+			}
+		}
+		if err := client.Notify(t.Context(), "dispatchAction", types.DispatchActionParams{Channel: state.Resource, ClientSeq: int64(i + 1), Action: types.StateAction{Value: &types.ChatTurnStartedAction{
+			Type: types.ActionTypeChatTurnStarted, TurnId: tc.name, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Message: message,
+		}}}); err != nil {
+			t.Fatal(err)
+		}
+		until(t, state, sub, func(e types.ActionEnvelope) bool {
+			if e.RejectionReason != nil {
+				t.Fatalf("%s: turn rejected: %s", tc.name, *e.RejectionReason)
+			}
+			_, complete := e.Action.Value.(*types.ChatTurnCompleteAction)
+			return complete
+		})
+		var invocations []sdktrace.ReadOnlySpan
+		for _, span := range recorder.Ended() {
+			if strings.HasPrefix(span.Name(), "invoke_agent ") {
+				invocations = append(invocations, span)
+			}
+		}
+		if len(invocations) != i+1 {
+			t.Fatalf("%s: agent invocations = %d, want %d", tc.name, len(invocations), i+1)
+		}
+		span := invocations[i]
+		if tc.want {
+			if parent := span.Parent(); parent.TraceID().String() != traceID || parent.SpanID().String() != spanID || !parent.IsRemote() || span.SpanContext().TraceState().String() != "vendor=1" {
+				t.Errorf("%s: parent = %+v", tc.name, parent)
+			}
+			if span.SpanContext().TraceID().String() != traceID {
+				t.Errorf("%s: trace = %s, want the client's", tc.name, span.SpanContext().TraceID())
+			}
+		} else if span.Parent().IsValid() || span.SpanContext().TraceID().String() == traceID {
+			t.Errorf("%s: parent = %+v, want a new trace", tc.name, span.Parent())
+		}
 	}
 }

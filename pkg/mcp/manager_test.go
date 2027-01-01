@@ -251,6 +251,9 @@ func TestManagerEmitsMCPTelemetryAndPropagatesContext(t *testing.T) {
 	if !reflect.DeepEqual(sessionMetric.DataPoints[0].Bounds, operationMetric.DataPoints[0].Bounds) {
 		t.Errorf("MCP session bounds = %v, operation bounds = %v", sessionMetric.DataPoints[0].Bounds, operationMetric.DataPoints[0].Bounds)
 	}
+	if _, ok := sessionMetric.DataPoints[0].Attributes.Value("network.transport"); ok {
+		t.Error("MCP session metric contains an attribute of operations")
+	}
 	serverMetric, ok := metrics["mcp.server.operation.duration"]
 	if !ok {
 		t.Fatal("mcp.server.operation.duration was not recorded")
