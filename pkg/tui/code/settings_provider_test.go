@@ -95,7 +95,12 @@ func TestProviderSettings(t *testing.T) {
 	}
 	pick(t, a, "Forget the provider")
 	pick(t, a, "Forget it")
-	until(t, a, "the page again", func() bool { return stored() == nil && a.popup != nil && a.popup.title == "settings › provider" })
+	// The page opens once the file is gone. Looking for the file before that
+	// fails on Windows, which neither reads nor deletes a file in use.
+	until(t, a, "the page again", func() bool { return a.popup != nil && a.popup.title == "settings › provider" })
+	if stored() != nil {
+		t.Errorf("still stored, chat %q", a.chat)
+	}
 	if restarts != 1 {
 		t.Error("restarted although the environment decides")
 	}
