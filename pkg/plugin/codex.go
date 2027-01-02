@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Codex defines this client-owned Agent Plugins extension namespace in
@@ -25,21 +25,21 @@ type resolvedManifest struct {
 	LanguageServers json.RawMessage
 }
 
-func hasPluginManifest(root string) bool {
-	_, err := os.Lstat(filepath.Join(root, "plugin.json"))
+func (l loader) hasPluginManifest(root string) bool {
+	_, err := l.fsys.Lstat(filepath.Join(root, "plugin.json"))
 	return err == nil
 }
 
-func loadResolvedManifest(root string) (resolvedManifest, []string, error) {
+func (l loader) loadResolvedManifest(root string) (resolvedManifest, []string, error) {
 	manifestPath := filepath.Join(root, "plugin.json")
-	resolvedPath, err := resolvePath(manifestPath)
+	resolvedPath, err := l.resolvePath(manifestPath)
 	if err != nil {
 		return resolvedManifest{}, nil, err
 	}
 	if !contains(root, resolvedPath) {
 		return resolvedManifest{}, nil, fmt.Errorf("plugin manifest resolves outside the plugin root")
 	}
-	content, err := os.ReadFile(resolvedPath)
+	content, err := vfs.ReadFile(l.fsys, resolvedPath)
 	if err != nil {
 		return resolvedManifest{}, nil, err
 	}
@@ -89,7 +89,7 @@ func manifestPaths(raw json.RawMessage) ([]string, error) {
 	return many, nil
 }
 
-func resolveManifestPath(root, field, value string) (string, error) {
+func (l loader) resolveManifestPath(root, field, value string) (string, error) {
 	if !relativePath(value) {
 		return "", fmt.Errorf("%s path %q must start with ./ and use portable separators", field, value)
 	}
@@ -98,7 +98,7 @@ func resolveManifestPath(root, field, value string) (string, error) {
 			return "", fmt.Errorf("%s path %q must not contain ..", field, value)
 		}
 	}
-	resolved, err := resolvePath(filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(value, "./"))))
+	resolved, err := l.resolvePath(filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(value, "./"))))
 	if err != nil {
 		return "", err
 	}
@@ -108,7 +108,7 @@ func resolveManifestPath(root, field, value string) (string, error) {
 	return resolved, nil
 }
 
-func loadHooks(root string, manifest resolvedManifest) (*external.Config, []string) {
+func (l loader) loadHooks(root string, manifest resolvedManifest) (*external.Config, []string) {
 	config := &external.Config{}
 	var notes []string
 	if !manifest.HooksPresent {
@@ -121,12 +121,12 @@ func loadHooks(root string, manifest resolvedManifest) (*external.Config, []stri
 			return config, nil
 		}
 		for _, value := range paths {
-			path, pathErr := resolveManifestPath(root, "hooks", value)
+			path, pathErr := l.resolveManifestPath(root, "hooks", value)
 			if pathErr != nil {
 				notes = append(notes, "skipping hooks: "+pathErr.Error())
 				continue
 			}
-			if info, statErr := os.Stat(path); statErr != nil || !info.Mode().IsRegular() {
+			if info, statErr := l.fsys.Stat(path); statErr != nil || !info.Mode().IsRegular() {
 				if statErr != nil {
 					notes = append(notes, fmt.Sprintf("skipping hooks: read %s: %v", path, statErr))
 				} else {
@@ -134,7 +134,7 @@ func loadHooks(root string, manifest resolvedManifest) (*external.Config, []stri
 				}
 				continue
 			}
-			parsed, loadErr := external.Load(path)
+			parsed, loadErr := external.LoadIn(l.fsys, path)
 			if loadErr != nil {
 				notes = append(notes, "skipping hooks: "+loadErr.Error())
 				continue

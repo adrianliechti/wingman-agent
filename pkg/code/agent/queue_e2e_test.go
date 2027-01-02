@@ -9,6 +9,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 var _ code.TurnQueueStore = (*Agent)(nil)
@@ -24,7 +25,7 @@ func queueState(texts ...string) code.TurnQueueState {
 }
 
 func TestTurnQueueIsolatesSessions(t *testing.T) {
-	a := &Agent{sessionsDir: t.TempDir()}
+	a := &Agent{store: session.NewStore(vfs.Host, t.TempDir())}
 
 	if err := a.SaveTurnQueue("alpha", queueState("alpha work")); err != nil {
 		t.Fatal(err)
@@ -58,14 +59,14 @@ func TestTurnQueueIsolatesSessions(t *testing.T) {
 }
 
 func TestTurnQueueSurvivesInterruptedWrite(t *testing.T) {
-	a := &Agent{sessionsDir: t.TempDir()}
+	a := &Agent{store: session.NewStore(vfs.Host, t.TempDir())}
 	const sessionID = "interrupted"
 
 	if err := a.SaveTurnQueue(sessionID, queueState("survivor")); err != nil {
 		t.Fatal(err)
 	}
 
-	dir, err := session.ArtifactDir(a.sessionsDir, sessionID)
+	dir, err := session.ArtifactDir(a.SessionsDir(), sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestTurnQueueSurvivesInterruptedWrite(t *testing.T) {
 }
 
 func TestTurnQueueOverwriteShrinksAndClears(t *testing.T) {
-	a := &Agent{sessionsDir: t.TempDir()}
+	a := &Agent{store: session.NewStore(vfs.Host, t.TempDir())}
 	const sessionID = "shrinking"
 
 	if err := a.SaveTurnQueue(sessionID, queueState("one", "two", "three")); err != nil {
@@ -113,13 +114,13 @@ func TestTurnQueueOverwriteShrinksAndClears(t *testing.T) {
 }
 
 func TestTurnQueueCorruptFileReportsAndRecovers(t *testing.T) {
-	a := &Agent{sessionsDir: t.TempDir()}
+	a := &Agent{store: session.NewStore(vfs.Host, t.TempDir())}
 	const sessionID = "corrupt"
 
 	if err := a.SaveTurnQueue(sessionID, queueState("original")); err != nil {
 		t.Fatal(err)
 	}
-	dir, err := session.ArtifactDir(a.sessionsDir, sessionID)
+	dir, err := session.ArtifactDir(a.SessionsDir(), sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func TestTurnQueueCorruptFileReportsAndRecovers(t *testing.T) {
 }
 
 func TestTurnQueueRejectsSessionIDEscapingArtifactDir(t *testing.T) {
-	a := &Agent{sessionsDir: t.TempDir()}
+	a := &Agent{store: session.NewStore(vfs.Host, t.TempDir())}
 
 	if err := a.SaveTurnQueue("../escape", queueState("nope")); err == nil {
 		t.Fatal("save accepted a session ID that escapes the sessions directory")

@@ -1,7 +1,8 @@
 // The page's end of the worker: an ACP client, and requests about files.
 
 export class Connection {
-	#worker = new Worker("worker.js", { type: "module" });
+	#worker;
+	#failure;
 	#pending = new Map();
 	#nextId = 1;
 	#handlers;
@@ -9,10 +10,29 @@ export class Connection {
 	// Handlers are named after ACP methods, or events of the worker. Those for
 	// requests return the response. A handler gets an AbortSignal, which fires
 	// when the agent no longer wants an answer.
-	constructor(handlers) {
+	constructor(handlers, worker = new Worker("worker.js", { type: "module" })) {
 		this.#handlers = handlers;
-		this.#worker.addEventListener("message", ({ data }) => this.#receive(data));
-		this.#worker.addEventListener("error", ({ message }) => handlers.failed({ message }));
+		this.#worker = worker;
+		worker.addEventListener("message", ({ data }) => this.#receive(data));
+		worker.addEventListener("error", ({ message }) => this.#fail(message));
+		worker.addEventListener("messageerror", () => this.#fail("Could not read the worker response"));
+	}
+
+	#fail(message) {
+		if (this.#failure) {
+			return;
+		}
+		this.#failure = new Error(message);
+		this.#worker.terminate();
+		for (const { reject } of this.#pending.values()) {
+			reject(this.#failure);
+		}
+		this.#pending.clear();
+		for (const controller of this.#answering.values()) {
+			controller.abort();
+		}
+		this.#answering.clear();
+		this.#handlers.failed?.({ message });
 	}
 
 	// Sends an ACP request and returns its result.
@@ -21,7 +41,9 @@ export class Connection {
 	}
 
 	notify(method, params) {
-		this.#worker.postMessage(JSON.stringify({ jsonrpc: "2.0", method, params }));
+		if (!this.#failure) {
+			this.#worker.postMessage(JSON.stringify({ jsonrpc: "2.0", method, params }));
+		}
 	}
 
 	// Asks the worker itself; see requests in worker.js.
@@ -30,16 +52,21 @@ export class Connection {
 	}
 
 	#send(message) {
+		if (this.#failure) {
+			return Promise.reject(this.#failure);
+		}
 		const id = this.#nextId++;
 		return new Promise((resolve, reject) => {
-			this.#pending.set(id, { resolve, reject });
 			this.#worker.postMessage(message(id));
+			this.#pending.set(id, { resolve, reject });
 		});
 	}
 
 	#receive(data) {
 		const message = typeof data === "string" ? JSON.parse(data) : data;
-		if (message.event) {
+		if (message.event === "failed") {
+			this.#fail(message.message);
+		} else if (message.event) {
 			this.#handlers[message.event]?.(message);
 		} else if (message.method === "$/cancel_request") {
 			this.#answering.get(message.params.requestId ?? message.params.id)?.abort();
@@ -61,7 +88,11 @@ export class Connection {
 	#answering = new Map();
 
 	async #answer({ id, method, params }) {
-		const reply = (body) => this.#worker.postMessage(JSON.stringify({ jsonrpc: "2.0", id, ...body }));
+		const reply = (body) => {
+			if (!this.#failure) {
+				this.#worker.postMessage(JSON.stringify({ jsonrpc: "2.0", id, ...body }));
+			}
+		};
 		const handler = this.#handlers[method];
 		if (!handler) {
 			reply({ error: { code: -32601, message: `unknown method ${method}` } });

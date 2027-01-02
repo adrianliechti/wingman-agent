@@ -475,10 +475,8 @@ func TestReviewSeesUserRestrictionDroppedByCompaction(t *testing.T) {
 // hold beside a useful transcript is refused before any request is made.
 func TestReviewActionNeverSendsAnActionItCannotHoldInFull(t *testing.T) {
 	// The limit follows the reviewer model's window and always leaves a transcript.
-	t.Setenv("WINGMAN_CONTEXT_WINDOW", "400000")
-	large, _ := reviewBudget("", len(reviewInstructions("")))
-	t.Setenv("WINGMAN_CONTEXT_WINDOW", "16000")
-	limit, capacity := reviewBudget("", len(reviewInstructions("")))
+	large, _ := reviewBudget(400000, len(reviewInstructions("")))
+	limit, capacity := reviewBudget(16000, len(reviewInstructions("")))
 	if limit < reviewFloorBytes || capacity-limit < reviewFloorBytes || large < 1024*1024 || large <= limit {
 		t.Fatalf("action limit = %d of %d bytes; %d on a large model", limit, capacity, large)
 	}
@@ -487,6 +485,7 @@ func TestReviewActionNeverSendsAnActionItCannotHoldInFull(t *testing.T) {
 	}
 
 	a, bodies := newReviewTestAgent(t, completedReview(allowedReview))
+	a.ContextWindow = 16000
 	for range 40 {
 		a.Messages = append(a.Messages, Message{Role: RoleAssistant, Content: []Content{{ToolResult: &ToolResult{Name: "exec", Content: tool.TextContent(strings.Repeat("y", 1400))}}}})
 	}

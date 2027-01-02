@@ -282,6 +282,9 @@ type response struct {
 }
 
 func (c *Config) complete(ctx context.Context, r *request, yield func(Message, error) bool) (*response, error) {
+	if c.client == nil {
+		return nil, errMissingClient
+	}
 	computer := findTool("computer", r.tools)
 	nativeComputer := computer != nil && computer.NativeComputer && !r.disableTools
 	instructions := r.instructions

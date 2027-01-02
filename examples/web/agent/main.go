@@ -42,7 +42,7 @@ func run() error {
 		return err
 	}
 	cfg.Interpreter = workerShell{host.Get("shell")}
-	if err := startRepository(); err != nil {
+	if err := startRepository(cfg.FileSystem()); err != nil {
 		fmt.Fprintln(os.Stderr, "wingman: start a Git repository:", err)
 	}
 
@@ -58,17 +58,17 @@ func run() error {
 
 // startRepository makes the workspace a Git repository with an empty commit.
 // Helper agents can work in a checkout of their own only in one that has some.
-func startRepository() error {
-	dir, err := os.Getwd()
+func startRepository(fsys vfs.FS) error {
+	dir, err := vfs.Abs(fsys, ".")
 	if err != nil {
 		return err
 	}
-	if state, err := changes.ReadState(vfs.Host, dir); err == nil && state.Head != "" {
+	if state, err := changes.ReadState(fsys, dir); err == nil && state.Head != "" {
 		return nil
 	}
-	repo, err := changes.OpenRepository(vfs.Host, dir)
+	repo, err := changes.OpenRepository(fsys, dir)
 	if errors.Is(err, changes.ErrNotGitRepository) {
-		repo, err = changes.CreateRepository(vfs.Host, dir)
+		repo, err = changes.CreateRepository(fsys, dir)
 	}
 	if err != nil {
 		return err
@@ -196,7 +196,7 @@ func await(promise js.Value) (js.Value, error) {
 	})
 	defer resolve.Release()
 	reject := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		done <- settled{err: errors.New(args[0].Call("toString").String())}
+		done <- settled{err: errors.New(js.Global().Get("String").Invoke(args[0]).String())}
 		return nil
 	})
 	defer reject.Release()

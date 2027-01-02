@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Fingerprint hashes the hook declarations together with their source identity.
@@ -28,36 +28,42 @@ func (c *Config) Fingerprint(identity ...string) (string, error) {
 
 // ContentHash fingerprints a plugin bundle, skipping Python build artifacts like Codex.
 func ContentHash(root string) (string, error) {
-	info, err := os.Lstat(root)
+	return ContentHashIn(vfs.Host, root)
+}
+
+// ContentHashIn hashes only the bundle on fsys, without following links.
+func ContentHashIn(fsys vfs.FS, root string) (string, error) {
+	info, err := fsys.Lstat(root)
 	if err != nil {
 		return "", err
 	}
 	if !info.IsDir() {
 		return "", errors.New("plugin root is not a directory")
 	}
+	dir, err := vfs.FromFS(fsys, root)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
 	hash := sha256.New()
 	writeHashPart(hash, "wingman-plugin-bundle-v1")
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	err = fs.WalkDir(dir.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		name := entry.Name()
-		if path != root && (name == "__pycache__" || name == ".venv" || strings.HasSuffix(name, ".pyc") || strings.HasSuffix(name, ".egg-info")) {
+		if path != "." && (name == "__pycache__" || name == ".venv" || strings.HasSuffix(name, ".pyc") || strings.HasSuffix(name, ".egg-info")) {
 			if entry.IsDir() {
-				return filepath.SkipDir
+				return fs.SkipDir
 			}
 			return nil
 		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
-		writeHashPart(hash, filepath.ToSlash(relative))
+		writeHashPart(hash, path)
 		switch {
 		case entry.IsDir():
 			writeHashPart(hash, "directory")
 		case entry.Type()&fs.ModeSymlink != 0:
-			target, err := os.Readlink(path)
+			target, err := dir.Readlink(path)
 			if err != nil {
 				return err
 			}
@@ -70,7 +76,7 @@ func ContentHash(root string) (string, error) {
 			}
 			writeHashPart(hash, "file")
 			_ = binary.Write(hash, binary.LittleEndian, uint64(info.Size()))
-			file, err := os.Open(path)
+			file, err := dir.OpenFile(path, vfs.ReadFlags, 0)
 			if err != nil {
 				return err
 			}

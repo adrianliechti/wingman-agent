@@ -160,7 +160,7 @@ const (
 
 func (c *Checkout) preview(ctx context.Context, root *os.Root, p *Pending) (*Preview, error) {
 	preview := &Preview{Base: p.Base, Head: p.Head, Outside: p.Outside, Files: make([]PreviewFile, len(p.Changes))}
-	plan, err := c.plan(ctx, root, p, nil, "", preview)
+	plan, err := c.plan(ctx, vfs.FromRoot(root), p, nil, "", preview)
 	if err != nil {
 		return nil, err
 	}
@@ -262,6 +262,11 @@ type ApplyResult struct {
 // Apply merges selected changes as one file transaction. A nonempty revision
 // requires both the saved work and the destination to match a prior preview.
 func (c *Checkout) Apply(ctx context.Context, root *os.Root, paths []string, revision string) (*ApplyResult, error) {
+	return c.ApplyTo(ctx, vfs.FromRoot(root), paths, revision)
+}
+
+// ApplyTo writes the selected changes through the destination workspace root.
+func (c *Checkout) ApplyTo(ctx context.Context, root vfs.Root, paths []string, revision string) (*ApplyResult, error) {
 	p, err := c.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -278,7 +283,7 @@ func (c *Checkout) Apply(ctx context.Context, root *os.Root, paths []string, rev
 	return result, nil
 }
 
-func (c *Checkout) apply(ctx context.Context, root *os.Root, p *Pending, paths []string, revision string) (*ApplyResult, error) {
+func (c *Checkout) apply(ctx context.Context, root vfs.Root, p *Pending, paths []string, revision string) (*ApplyResult, error) {
 	plan, err := c.plan(ctx, root, p, paths, revision, nil)
 	if err != nil {
 		return nil, err
@@ -289,7 +294,7 @@ func (c *Checkout) apply(ctx context.Context, root *os.Root, p *Pending, paths [
 		files = append(files, fs.Replacement(u))
 		result.Updated = append(result.Updated, u.Path)
 	}
-	result.Written, result.Complete, err = fs.ReplaceFiles(ctx, vfs.FromRoot(root), files)
+	result.Written, result.Complete, err = fs.ReplaceFiles(ctx, root, files)
 	if err != nil {
 		return nil, fmt.Errorf("nothing was applied: %w", err)
 	}
@@ -332,7 +337,7 @@ func ApplySession(ctx context.Context, root *os.Root, name string, paths []strin
 		return nil, err
 	}
 	defer c.Close()
-	return c.apply(ctx, root, p, paths, revision)
+	return c.apply(ctx, vfs.FromRoot(root), p, paths, revision)
 }
 
 func sessionChanges(ctx context.Context, root *os.Root, name string) (_ *Checkout, _ *Pending, err error) {

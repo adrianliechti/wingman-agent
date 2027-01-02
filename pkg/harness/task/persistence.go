@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const registryVersion = 1
@@ -40,10 +42,17 @@ type registryFile struct {
 // process stopped become failed terminal snapshots and emit one notification;
 // they are never replayed automatically.
 func NewFileRegistry(path string) (*Registry, error) {
-	r := newRegistry(path)
-	data, err := os.ReadFile(path)
+	return NewFileRegistryIn(vfs.Host, path)
+}
+
+// NewFileRegistryIn keeps the registry and its child transcripts on fsys.
+func NewFileRegistryIn(fsys vfs.FS, path string) (*Registry, error) {
+	r := NewRegistry()
+	r.path = path
+	r.ledger = session.NewStore(fsys, filepath.Join(filepath.Dir(path), "agents"))
+	data, err := vfs.ReadFile(fsys, path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return r, nil
 		}
 		r.Close()
@@ -73,7 +82,7 @@ func NewFileRegistry(path string) (*Registry, error) {
 		}
 		if loaded, loadErr := r.loadAgentState(snapshot.ID); loadErr == nil {
 			state = loaded
-		} else if !errors.Is(loadErr, os.ErrNotExist) {
+		} else if !errors.Is(loadErr, fs.ErrNotExist) {
 			r.Close()
 			return nil, loadErr
 		}
@@ -135,27 +144,7 @@ func (r *Registry) persist() error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(r.path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(r.path)+".tmp-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), r.path)
+	return statefile.Save(r.ledger.System(), r.path, data)
 }
 
 // Retry only the save, never the task's work. Brief retries recover transient
@@ -192,17 +181,13 @@ func (t *Task) snapshot() taskSnapshot {
 	}
 }
 
-func (r *Registry) agentLedgerDir() string {
-	return filepath.Join(filepath.Dir(r.path), "agents")
-}
-
 // The follow-up index is bounded, but the parent session owns its child
 // transcripts. Never attach a new task to an older task's journal.
 func (r *Registry) hasArchivedJournal(id string) (bool, error) {
 	if r.path == "" {
 		return false, nil
 	}
-	return session.Exists(r.agentLedgerDir(), id)
+	return r.ledger.Exists(id)
 }
 
 func (r *Registry) childJournal(id string) (*session.Journal, error) {
@@ -212,7 +197,7 @@ func (r *Registry) childJournal(id string) (*session.Journal, error) {
 	if existing, ok := r.agentJournals.Load(id); ok {
 		return existing.(*session.Journal), nil
 	}
-	journal, err := session.OpenJournal(r.agentLedgerDir(), id)
+	journal, err := r.ledger.OpenJournal(id)
 	if err != nil {
 		return nil, err
 	}
@@ -242,14 +227,14 @@ func (r *Registry) saveAgentState(id string, state harness.State) error {
 	if r.ctx.Err() != nil {
 		return errRegistryClosed
 	}
-	return session.Save(r.agentLedgerDir(), id, state)
+	return r.ledger.Save(id, state)
 }
 
 func (r *Registry) loadAgentState(id string) (harness.State, error) {
 	if r.path == "" {
-		return harness.State{}, os.ErrNotExist
+		return harness.State{}, fs.ErrNotExist
 	}
-	loaded, err := session.Load(r.agentLedgerDir(), id)
+	loaded, err := r.ledger.Load(id)
 	if err != nil {
 		return harness.State{}, err
 	}

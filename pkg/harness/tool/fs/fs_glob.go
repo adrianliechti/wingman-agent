@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -160,10 +159,10 @@ func GlobTool(root vfs.Root, allowedReadRoots ...string) tool.Tool {
 }
 
 func resolveGlobSearch(searchDir, pattern, workingDir string, workspaceRoot vfs.Root, allowedReadRoots []string) (*searchTarget, string, bool, error) {
-	rawPattern := anchorRootedPath(expandHome(normalizePathArg(pattern)), workingDir)
+	rawPattern := expandPathArg(workspaceRoot.System(), pattern, workingDir)
 	pattern = filepath.ToSlash(rawPattern)
 
-	if filepath.IsAbs(rawPattern) {
+	if vfs.IsAbs(rawPattern) {
 		dir, rest := splitAbsoluteGlobPattern(workspaceRoot.System(), rawPattern, pattern, workingDir, allowedReadRoots)
 		target, err := resolveSearchTarget(dir, workingDir, workspaceRoot, allowedReadRoots, "search")
 		if err != nil {
@@ -256,7 +255,7 @@ func (f globSearchFS) Stat(name string) (fs.FileInfo, error) {
 		if info.Mode()&fs.ModeSymlink != 0 || (info.IsDir() && vcsDirs[component]) {
 			return nil, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrNotExist}
 		}
-		if f.hidden != nil && f.hidden(parent, component, func() (os.FileInfo, error) { return info, nil }) {
+		if f.hidden != nil && f.hidden(parent, component, func() (fs.FileInfo, error) { return info, nil }) {
 			return nil, &fs.PathError{Op: "stat", Path: prefix, Err: errCredentialStore}
 		}
 	}

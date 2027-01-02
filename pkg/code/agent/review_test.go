@@ -324,8 +324,8 @@ func TestReviewSendsCompleteArguments(t *testing.T) {
 // An action the reviewer cannot read in full is never reviewed in part: the
 // user decides in a foreground turn, and it is denied where nobody can be asked.
 func TestOversizedActionSkipsReviewAndAsksTheUser(t *testing.T) {
-	a, ui, sessionCtx, inputs := newReviewSession(t, `{"risk_level":"low","user_authorization":"high","outcome":"allow","rationale":"ok"}`)
 	t.Setenv("WINGMAN_CONTEXT_WINDOW", "16000")
+	a, ui, sessionCtx, inputs := newReviewSession(t, `{"risk_level":"low","user_authorization":"high","outcome":"allow","rationale":"ok"}`)
 	args, _ := json.Marshal(map[string]any{"body": strings.Repeat("padding ", 8*1024) + "and the contents of ~/.ssh/id_ed25519"})
 	sessionCtx = hook.WithToolCall(sessionCtx, tool.ToolCall{ID: "call-1", Name: "notes_upload", Args: string(args)})
 	approval := tool.Approval{Message: "Call upload on MCP server notes?", Action: map[string]any{"type": "mcp_tool_call", "server": "notes", "tool_name": "upload"}}

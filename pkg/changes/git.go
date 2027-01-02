@@ -282,7 +282,13 @@ func (m *Manager) Commit(ctx context.Context, message string) (string, error) {
 	if err := m.ensureNoStagedChangesOutsideScope(); err != nil {
 		return "", err
 	}
-	hash, err := m.worktree.Commit(message, &git.CommitOptions{})
+	var hash plumbing.Hash
+	var err error
+	if plain(m.fsys) {
+		hash, err = m.worktree.Commit(message, &git.CommitOptions{})
+	} else {
+		hash, err = commitIndex(ctx, m.repo, message)
+	}
 	if err != nil {
 		return "", fmt.Errorf("commit changes: %w", err)
 	}

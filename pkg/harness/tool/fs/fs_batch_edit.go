@@ -3,9 +3,10 @@ package fs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -85,7 +86,7 @@ func applyFileEdits(ctx context.Context, root vfs.Root, freshness *Freshness, gu
 			return nil, fmt.Sprintf("%s is a directory", displayPath)
 		case exists && !info.Mode().IsRegular():
 			return nil, fmt.Sprintf("%s is not a regular file", displayPath)
-		case statErr != nil && !os.IsNotExist(statErr):
+		case statErr != nil && !errors.Is(statErr, fs.ErrNotExist):
 			return nil, fmt.Sprintf("stat %s: %v", displayPath, statErr)
 		}
 		if exists && freshness.stale(ctx, target, info) {
@@ -100,7 +101,7 @@ func applyFileEdits(ctx context.Context, root vfs.Root, freshness *Freshness, gu
 				return nil, fmt.Sprintf("read %s: %v", displayPath, err)
 			}
 		}
-		mode := os.FileMode(0o644)
+		mode := fs.FileMode(0o644)
 		if exists {
 			mode = info.Mode().Perm()
 		}
@@ -345,7 +346,7 @@ func applyFileEdits(ctx context.Context, root vfs.Root, freshness *Freshness, gu
 	return tool.Result{Content: tool.TextContent(summary), Metadata: map[string]any{tool.FileChangesMetadata: changes}}, nil
 }
 
-func readEditContent(ctx context.Context, root vfs.Root, target fileTarget, expected os.FileInfo, guard sandboxpolicy.CredentialGuard, pureMove bool) ([]byte, *tool.FileContentRef, error) {
+func readEditContent(ctx context.Context, root vfs.Root, target fileTarget, expected fs.FileInfo, guard sandboxpolicy.CredentialGuard, pureMove bool) ([]byte, *tool.FileContentRef, error) {
 	file, err := openFileTarget(root, target)
 	if err != nil {
 		return nil, nil, err
@@ -395,9 +396,9 @@ type stagedFileState struct {
 	before         []byte
 	raw            []byte // Preserve the original bytes, including mixed line endings, through pure moves.
 	beforePresent  bool
-	beforeMode     os.FileMode
+	beforeMode     fs.FileMode
 	present        bool
-	mode           os.FileMode
+	mode           fs.FileMode
 	bom            string
 	ending         string
 	content        string
@@ -481,13 +482,13 @@ func mutationSource(root vfs.Root, path string, roots []string, guard sandboxpol
 }
 
 func rejectFileSymlink(root vfs.Root, path, action string) error {
-	name := cleanPathArg(path, root.Name())
-	if !filepath.IsAbs(name) {
+	name := cleanPathArg(root.System(), path, root.Name())
+	if !vfs.IsAbs(name) {
 		name = filepath.Join(root.Name(), name)
 	}
-	if info, err := root.System().Lstat(name); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if info, err := root.System().Lstat(name); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		return fmt.Errorf("cannot %s %q: path is a symbolic link", action, path)
-	} else if err != nil && !os.IsNotExist(err) {
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil

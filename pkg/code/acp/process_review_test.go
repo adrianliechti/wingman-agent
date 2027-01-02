@@ -109,7 +109,7 @@ func TestProcessExitDrainsFinalResponseOrFailsInheritedOutput(t *testing.T) {
 				t.Fatalf("waited for caller deadline after process exit: %v", ctx.Err())
 			}
 			select {
-			case <-a.processDone:
+			case <-a.process.Done:
 			case <-ctx.Done():
 				t.Fatal("process was not reaped")
 			}

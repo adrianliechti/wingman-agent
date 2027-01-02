@@ -2,8 +2,8 @@ package changes
 
 import (
 	"path/filepath"
-	"runtime"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/adrianliechti/wingman-agent/pkg/vfs/gitfs"
 
@@ -17,7 +17,7 @@ import (
 
 // plain reports whether go-git itself reaches the files. In a browser its
 // filesystem is not the one of package os.
-func plain(fsys vfs.FS) bool { return vfs.IsHost(fsys) && runtime.GOOS != "js" }
+func plain(fsys vfs.FS) bool { return hostenv.CanExecute(fsys) }
 
 // OpenRepository opens the repository of the checkout that contains dir.
 func OpenRepository(fsys vfs.FS, dir string) (*git.Repository, error) {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
@@ -92,7 +92,7 @@ func (a *Agent) showNotice(id string, notice *acp.Notice) {
 	if ui, ok := a.currentUI().(interface{ Notice(string, code.Notice) }); ok {
 		ui.Notice(id, advisory)
 	} else {
-		fmt.Fprintln(os.Stderr, advisory)
+		fmt.Fprintln(hostenv.Diagnostics(a.workspace.System()), advisory)
 	}
 }
 

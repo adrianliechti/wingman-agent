@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -51,7 +51,7 @@ func Tools(ctx context.Context, m *mcp.Manager, elicit *tool.Elicitation) ([]too
 			if ctx.Err() != nil {
 				return tools, ctx.Err()
 			}
-			fmt.Fprintf(os.Stderr, "warning: failed to list tools from MCP server %s: %v\n", serverName, err)
+			fmt.Fprintf(m.Diagnostics(), "warning: failed to list tools from MCP server %s: %v\n", serverName, err)
 			continue
 		}
 		tools = append(tools, serverTools...)
@@ -101,7 +101,7 @@ func convertTool(m *mcp.Manager, serverName, protocolVersion string, mcpTool sdk
 		Name:         fmt.Sprintf("%s_%s", serverName, mcpTool.Name),
 		Description:  text.TruncateHead(mcpTool.Description, maxDescriptionBytes),
 		Effect:       tool.StaticEffect(effect),
-		Parameters:   schemaToParams(serverName, mcpTool),
+		Parameters:   schemaToParams(m.Diagnostics(), serverName, mcpTool),
 		OutputSchema: outputSchema(mcpTool),
 		Telemetry: tool.TelemetryMetadata{
 			ToolType:           "extension",
@@ -174,7 +174,7 @@ func annotationHints(a *sdkmcp.ToolAnnotations) map[string]bool {
 	return hints
 }
 
-func schemaToParams(serverName string, mcpTool sdkmcp.Tool) map[string]any {
+func schemaToParams(diagnostics io.Writer, serverName string, mcpTool sdkmcp.Tool) map[string]any {
 	empty := map[string]any{"type": "object", "properties": map[string]any{}}
 
 	if mcpTool.InputSchema == nil {
@@ -189,13 +189,13 @@ func schemaToParams(serverName string, mcpTool sdkmcp.Tool) map[string]any {
 
 	schemaBytes, err := json.Marshal(mcpTool.InputSchema)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: marshal schema for %s_%s: %v\n", serverName, mcpTool.Name, err)
+		fmt.Fprintf(diagnostics, "warning: marshal schema for %s_%s: %v\n", serverName, mcpTool.Name, err)
 		return empty
 	}
 	var params map[string]any
 	if err := json.Unmarshal(schemaBytes, &params); err != nil || params == nil {
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: unmarshal schema for %s_%s: %v\n", serverName, mcpTool.Name, err)
+			fmt.Fprintf(diagnostics, "warning: unmarshal schema for %s_%s: %v\n", serverName, mcpTool.Name, err)
 		}
 		return empty
 	}

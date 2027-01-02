@@ -33,6 +33,18 @@ func (m *Manager) withLogin(ctx context.Context, remoteName string, operation fu
 	if remote == nil || len(remote.URLs) == 0 {
 		return fmt.Errorf("remote %q has no URL", remoteName)
 	}
+	if !plain(m.fsys) {
+		// The file transport can open host repositories. SSH can use host
+		// keys and an agent. HTTP(S) is usable without either capability.
+		for _, address := range remote.URLs {
+			endpoint, err := transport.ParseURL(address)
+			if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+				return fmt.Errorf("remote %q requires a native Git transport: %w", remoteName, errors.ErrUnsupported)
+			}
+		}
+		// Never consult the user's credential helpers for a virtual repository.
+		return operation(nil)
+	}
 	return withLogin(ctx, cfg, remote.URLs[0], operation)
 }
 

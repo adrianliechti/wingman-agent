@@ -4,6 +4,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	pathpkg "path"
 	"path/filepath"
@@ -72,6 +73,9 @@ func (m *Memory) find(name string, follow bool) (parent *node, base string, n *n
 	if name == "" {
 		return nil, "", nil, syscall.ENOENT
 	}
+	if strings.IndexByte(name, 0) >= 0 {
+		return nil, "", nil, syscall.EINVAL
+	}
 	type step struct {
 		node *node
 		name string
@@ -83,15 +87,15 @@ func (m *Memory) find(name string, follow bool) (parent *node, base string, n *n
 	for len(pending) > 0 {
 		part := pending[0]
 		pending = pending[1:]
-		if part == "" || part == "." {
-			continue
-		}
 		current := stack[len(stack)-1].node
 		if current == nil {
 			return nil, "", nil, syscall.ENOENT
 		}
 		if !current.mode.IsDir() {
 			return nil, "", nil, syscall.ENOTDIR
+		}
+		if part == "" || part == "." {
+			continue
 		}
 		if part == ".." {
 			if len(stack) > 1 {
@@ -100,7 +104,7 @@ func (m *Memory) find(name string, follow bool) (parent *node, base string, n *n
 			continue
 		}
 		next := current.entries[part]
-		last := !slices.ContainsFunc(pending, func(part string) bool { return part != "" && part != "." })
+		last := len(pending) == 0
 		if next != nil && next.mode&fs.ModeSymlink != 0 && (follow || !last) {
 			if links++; links > maxLinks {
 				return nil, "", nil, syscall.ELOOP
@@ -116,10 +120,6 @@ func (m *Memory) find(name string, follow bool) (parent *node, base string, n *n
 	end := stack[len(stack)-1]
 	if len(stack) == 1 {
 		return nil, end.name, end.node, nil
-	}
-	// "file/" names a directory.
-	if end.node != nil && !end.node.mode.IsDir() && strings.HasSuffix(slash, "/") {
-		return nil, "", nil, syscall.ENOTDIR
 	}
 	return stack[len(stack)-2].node, end.name, end.node, nil
 }
@@ -203,7 +203,12 @@ func (m *Memory) stat(op, name string, follow bool) (fs.FileInfo, error) {
 }
 
 func (m *Memory) Mkdir(name string, perm fs.FileMode) error {
-	err := m.create(name, func() *node { return m.node(fs.ModeDir | perm.Perm()) })
+	// A drive such as C:/ is itself a directory in the in-memory tree.
+	dir := strings.TrimRight(filepath.ToSlash(name), "/")
+	if dir == "" {
+		dir = name
+	}
+	err := m.create(dir, func() *node { return m.node(fs.ModeDir | perm.Perm()) })
 	if err != nil {
 		return pathError("mkdir", name, err)
 	}
@@ -212,6 +217,9 @@ func (m *Memory) Mkdir(name string, perm fs.FileMode) error {
 }
 
 func (m *Memory) Symlink(oldname, newname string) error {
+	if oldname == "" || strings.IndexByte(oldname, 0) >= 0 {
+		return &os.LinkError{Op: "symlink", Old: oldname, New: newname, Err: syscall.EINVAL}
+	}
 	err := m.create(newname, func() *node {
 		n := m.node(fs.ModeSymlink | 0o777)
 		n.target = filepath.ToSlash(oldname)
@@ -239,7 +247,11 @@ func (m *Memory) create(name string, create func() *node) error {
 }
 
 func (m *Memory) Remove(name string) error {
-	if err := m.remove(name); err != nil {
+	entry, err := entryName(name, m.Lstat)
+	if err != nil {
+		return err
+	}
+	if err := m.remove(entry); err != nil {
 		return pathError("remove", name, err)
 	}
 	m.notify(name)
@@ -265,7 +277,15 @@ func (m *Memory) remove(name string) error {
 }
 
 func (m *Memory) Rename(oldname, newname string) error {
-	if err := m.rename(oldname, newname); err != nil {
+	from, err := entryName(oldname, m.Lstat)
+	if err != nil {
+		return err
+	}
+	to, err := entryName(newname, m.Lstat)
+	if err != nil {
+		return err
+	}
+	if err := m.rename(from, to); err != nil {
 		return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: err}
 	}
 	m.notify(oldname, newname)
@@ -514,9 +534,9 @@ func (f *memoryFile) Write(p []byte) (n int, err error) {
 		if f.appends {
 			f.offset = int64(len(f.node.data))
 		}
-		n = f.writeAt(p, f.offset)
+		n, err = f.writeAt(p, f.offset)
 		f.offset += int64(n)
-		return nil
+		return err
 	})
 	return n, err
 }
@@ -526,18 +546,28 @@ func (f *memoryFile) WriteAt(p []byte, offset int64) (n int, err error) {
 		if offset < 0 {
 			return syscall.EINVAL
 		}
-		n = f.writeAt(p, offset)
-		return nil
+		n, err = f.writeAt(p, offset)
+		return err
 	})
 	return n, err
 }
 
-func (f *memoryFile) writeAt(p []byte, offset int64) int {
+// A memory file is one contiguous byte slice, even for sparse writes. Bound
+// both operations before adding offsets or converting lengths to int.
+const maxMemoryFileSize = math.MaxInt32
+
+func (f *memoryFile) writeAt(p []byte, offset int64) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if offset > maxMemoryFileSize-int64(len(p)) {
+		return 0, syscall.EFBIG
+	}
 	if end := offset + int64(len(p)); end > int64(len(f.node.data)) {
 		f.resize(end)
 	}
 	f.node.modTime, f.dirty = time.Now(), true
-	return copy(f.node.data[offset:], p)
+	return copy(f.node.data[offset:], p), nil
 }
 
 func (f *memoryFile) resize(size int64) {
@@ -554,6 +584,9 @@ func (f *memoryFile) Truncate(size int64) error {
 		if size < 0 {
 			return syscall.EINVAL
 		}
+		if size > maxMemoryFileSize {
+			return syscall.EFBIG
+		}
 		f.resize(size)
 		f.node.modTime, f.dirty = time.Now(), true
 		return nil
@@ -563,10 +596,13 @@ func (f *memoryFile) Truncate(size int64) error {
 func (f *memoryFile) Seek(offset int64, whence int) (position int64, err error) {
 	err = f.use("seek", true, func() error {
 		switch whence {
+		case io.SeekStart:
 		case io.SeekCurrent:
 			offset += f.offset
 		case io.SeekEnd:
 			offset += int64(len(f.node.data))
+		default:
+			return syscall.EINVAL
 		}
 		if offset < 0 {
 			return syscall.EINVAL
@@ -597,7 +633,7 @@ func (f *memoryFile) ReadDir(n int) (entries []fs.DirEntry, err error) {
 				f.listed = append(f.listed, fs.FileInfoToDirEntry(f.node.entries[name].info(name)))
 			}
 		}
-		rest := f.listed[min(int(f.offset), len(f.listed)):]
+		rest := f.listed[min(f.offset, int64(len(f.listed))):]
 		if n > 0 {
 			if len(rest) == 0 {
 				return io.EOF

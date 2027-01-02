@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
+
+	"github.com/adrianliechti/wingman-agent/internal/statefile"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type State struct {
@@ -307,41 +308,29 @@ func cloneToolPresentation(presentation *ToolPresentation) *ToolPresentation {
 }
 
 func (s *State) Save(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return fmt.Errorf("failed to create directory: %w", err)
-	}
+	return s.SaveTo(vfs.Host, path)
+}
 
+// SaveTo writes a private, atomic snapshot on fsys.
+func (s *State) SaveTo(fsys vfs.FS, path string) error {
 	data, err := json.Marshal(s)
-
 	if err != nil {
 		return fmt.Errorf("failed to marshal state: %w", err)
 	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
-	if err != nil {
+	if err := statefile.Save(fsys, path, data); err != nil {
 		return fmt.Errorf("failed to write state: %w", err)
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-
-	if _, err := tmp.Write(data); err != nil {
-		return fmt.Errorf("failed to write state: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("failed to write state: %w", err)
-	}
-
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("failed to write state: %w", err)
-	}
-
 	return nil
 }
 
 // Load replaces the state from path, leaving it unchanged on error.
 func (s *State) Load(path string) error {
-	data, err := os.ReadFile(path)
+	return s.LoadFrom(vfs.Host, path)
+}
 
+// LoadFrom restores a snapshot saved on fsys.
+func (s *State) LoadFrom(fsys vfs.FS, path string) error {
+	data, err := vfs.ReadFile(fsys, path)
 	if err != nil {
 		return fmt.Errorf("failed to read state: %w", err)
 	}

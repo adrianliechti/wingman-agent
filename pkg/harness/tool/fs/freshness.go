@@ -2,8 +2,9 @@ package fs
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"maps"
-	"os"
 	"slices"
 	"sync"
 	"time"
@@ -46,7 +47,7 @@ func (f *Freshness) record(ctx context.Context, target fileTarget) {
 	}
 }
 
-func (f *Freshness) recordInfo(ctx context.Context, target fileTarget, info os.FileInfo) {
+func (f *Freshness) recordInfo(ctx context.Context, target fileTarget, info fs.FileInfo) {
 	if f == nil || info == nil || info.IsDir() {
 		return
 	}
@@ -85,7 +86,7 @@ func (f *Freshness) forget(ctx context.Context, target fileTarget) {
 	delete(f.announced, target.AbsPath)
 }
 
-func (f *Freshness) stale(ctx context.Context, target fileTarget, info os.FileInfo) bool {
+func (f *Freshness) stale(ctx context.Context, target fileTarget, info fs.FileInfo) bool {
 	if f == nil {
 		return false
 	}
@@ -125,7 +126,7 @@ func (f *Freshness) Changed() []string {
 			continue
 		}
 		switch {
-		case os.IsNotExist(err):
+		case errors.Is(err, fs.ErrNotExist):
 			if !st.missing {
 				st.missing = true
 				f.announced[key] = st

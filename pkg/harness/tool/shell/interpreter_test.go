@@ -55,12 +55,29 @@ func interpreted(t *testing.T) (*scriptedInterpreter, *ExecManager, *Options) {
 func TestExecRunsCommandsWithInterpreter(t *testing.T) {
 	t.Setenv("SECRET_OF_THE_HOST", "1")
 	in, m, opts := interpreted(t)
-	execTool := ExecTools(m, "/workspace", nil, opts)[0]
+	tools := ExecTools(m, "/workspace", nil, opts)
+	execTool := tools[0]
 	if !strings.Contains(execTool.Description, in.Describe()) {
 		t.Error("the model is not told which shell it has")
 	}
 	if _, ok := execTool.Parameters["properties"].(map[string]any)["tty"]; ok {
 		t.Error("a terminal is offered")
+	}
+	for _, key := range []string{"input", "eof"} {
+		if _, ok := tools[1].Parameters["properties"].(map[string]any)[key]; ok {
+			t.Errorf("session offers unsupported %q", key)
+		}
+	}
+	if _, err := ToolCommand(t.Context(), "build", "/workspace", "/workspace", opts); err == nil {
+		t.Fatal("built a native command for an interpreter")
+	}
+	for _, args := range []map[string]any{
+		{"command": "build", "tty": true},
+		{"command": "build", "sandbox_permissions": "require_escalated", "justification": "test"},
+	} {
+		if _, err := execTool.Execute(t.Context(), args); err == nil || in.last.Command != "" {
+			t.Fatalf("accepted unsupported request %v: %v", args, err)
+		}
 	}
 
 	result, err := execTool.Execute(t.Context(), map[string]any{"command": "build", "workdir": "sub"})

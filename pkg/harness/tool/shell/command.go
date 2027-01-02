@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/layout"
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
@@ -116,13 +118,8 @@ func resolveWorkdir(workDir string, args map[string]any, opts *Options) (string,
 		return workDir, nil
 	}
 
-	if value == "~" || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			value = filepath.Join(home, value[1:])
-		}
-	}
-
-	if !filepath.IsAbs(value) {
+	value = layout.ExpandHome(opts.files(), value)
+	if !vfs.IsAbs(value) {
 		value = filepath.Join(workDir, value)
 	}
 	value = filepath.Clean(value)
@@ -151,6 +148,21 @@ func Command(ctx context.Context, command, workingDir string) *exec.Cmd {
 	return cmd
 }
 
+// RunHook runs a user-approved hook with its declared environment. Only
+// native hooks inherit the process environment.
+func RunHook(ctx context.Context, in Interpreter, script Script, environment map[string]string) error {
+	policy := EnvironmentPolicy{Replace: environment}
+	if in != nil {
+		script.Env = policy.Filter(nil)
+		return in.Run(ctx, script)
+	}
+	cmd := Command(ctx, script.Command, script.Dir)
+	cmd.Env = policy.Filter(cmd.Env)
+	cmd.Stdin = bytes.NewReader(script.Input)
+	cmd.Stdout, cmd.Stderr = script.Stdout, script.Stderr
+	return cmd.Run()
+}
+
 // ToolCommand applies the environment policy and workspace sandbox for model-generated scripts.
 func ToolCommand(ctx context.Context, command, workspaceDir, workingDir string, opts *Options) (*exec.Cmd, error) {
 	return buildToolCommand(ctx, command, workspaceDir, workingDir, opts, false)
@@ -174,6 +186,9 @@ func ensurePrivateTemp(opts *Options) error {
 }
 
 func buildToolCommand(ctx context.Context, command, workspaceDir, workingDir string, opts *Options, escalated bool) (*exec.Cmd, error) {
+	if opts.interpreter() != nil {
+		return nil, errors.New("cannot start a native command for an interpreter")
+	}
 	if err := ensurePrivateTemp(opts); err != nil {
 		return nil, err
 	}

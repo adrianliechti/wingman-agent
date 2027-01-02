@@ -5,7 +5,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	pathpkg "path"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -54,6 +53,15 @@ func (r *root) path(op, name string, follow bool) (string, error) {
 		return "", &fs.PathError{Op: op, Path: name, Err: syscall.ENOENT}
 	}
 	if filepath.VolumeName(name) != "" || IsAbs(name) {
+		return "", &fs.PathError{Op: op, Path: name, Err: errEscapes}
+	}
+	// The directory itself (or one of its parents) may have been replaced
+	// by a link since OpenRoot. Never resolve a new operation under that link.
+	base, err := EvalSymlinks(r.fsys, r.dir)
+	if err != nil {
+		return "", rename(err, op, name)
+	}
+	if base != r.dir {
 		return "", &fs.PathError{Op: op, Path: name, Err: errEscapes}
 	}
 	path, err := resolve(r.fsys, r.dir, name, follow, true)
@@ -131,13 +139,17 @@ func (r *root) Lstat(name string) (fs.FileInfo, error) {
 }
 
 func (r *root) MkdirAll(name string, perm fs.FileMode) error {
-	// The parts no longer show that name was absolute.
-	if _, err := r.path("mkdirat", name, true); errors.Is(err, errEscapes) {
+	// Validate the original spelling before splitting it into relative
+	// components. Resolve links before ".." instead of cleaning it away.
+	if _, err := r.path("mkdirat", name, true); err != nil && (!errors.Is(err, fs.ErrNotExist) || name == "") {
 		return err
 	}
 	current := "."
-	for part := range strings.SplitSeq(pathpkg.Clean(filepath.ToSlash(name)), "/") {
-		current = pathpkg.Join(current, part)
+	for part := range strings.SplitSeq(filepath.ToSlash(name), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		current += "/" + part
 		path, err := r.path("mkdirat", current, true)
 		if err != nil {
 			return err
@@ -149,8 +161,16 @@ func (r *root) MkdirAll(name string, perm fs.FileMode) error {
 	return nil
 }
 
+func (r *root) entry(op, name string) (string, error) {
+	bare, err := entryName(name, r.Lstat)
+	if err != nil {
+		return "", err
+	}
+	return r.path(op, bare, false)
+}
+
 func (r *root) Remove(name string) error {
-	path, err := r.path("unlinkat", name, false)
+	path, err := r.entry("unlinkat", name)
 	if err != nil {
 		return err
 	}
@@ -183,13 +203,16 @@ func (r *root) Link(oldname, newname string) error {
 }
 
 func (r *root) pair(op, oldname, newname string, apply func(string, string) error) error {
-	oldpath, err := r.path(op, oldname, false)
+	oldpath, err := r.entry(op, oldname)
 	if err != nil {
 		return err
 	}
-	newpath, err := r.path(op, newname, false)
+	newpath, err := r.entry(op, newname)
 	if err != nil {
 		return err
+	}
+	if oldpath == r.dir || newpath == r.dir {
+		return &os.LinkError{Op: op, Old: oldname, New: newname, Err: syscall.EINVAL}
 	}
 	return apply(oldpath, newpath)
 }

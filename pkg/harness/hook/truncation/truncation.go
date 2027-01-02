@@ -3,12 +3,13 @@ package truncation
 import (
 	"context"
 	"fmt"
-	"os"
+	"io"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const MaxBytes = tool.MaxInlineResultBytes
@@ -17,14 +18,25 @@ const headPreviewBytes = 4 * 1024
 
 const tailPreviewBytes = 8 * 1024
 
+// Scratch keeps oversized results on the filesystem the read tool uses.
+// The zero value produces previews without writing files.
+type Scratch struct {
+	FS  vfs.FS
+	Dir string
+}
+
 // New provides a post-tool adapter. Install Transform in Hooks.TransformToolResult
 // when persistence must include context added by lifecycle hooks.
 func New(scratchDir string) hook.PostToolUse {
+	return Scratch{FS: vfs.Host, Dir: scratchDir}.postToolUse()
+}
+
+func (s Scratch) postToolUse() hook.PostToolUse {
 	return func(_ context.Context, call tool.ToolCall, result string) (hook.Outcome, error) {
 		if len(result) <= MaxBytes {
 			return hook.Outcome{}, nil
 		}
-		path := WriteScratch(scratchDir, call.Name, result)
+		path := s.Write(call.Name, result)
 		updated := formatPersisted(result, path)
 		return hook.Outcome{UpdatedResult: &updated}, nil
 	}
@@ -32,7 +44,11 @@ func New(scratchDir string) hook.PostToolUse {
 
 // Transform persists the assembled result after lifecycle hooks add context.
 func Transform(scratchDir string) hook.TransformToolResult {
-	truncate := New(scratchDir)
+	return Scratch{FS: vfs.Host, Dir: scratchDir}.Transform()
+}
+
+func (s Scratch) Transform() hook.TransformToolResult {
+	truncate := s.postToolUse()
 	return func(ctx context.Context, call tool.ToolCall, result string) (string, error) {
 		outcome, err := truncate(ctx, call, result)
 		if outcome.UpdatedResult != nil {
@@ -44,25 +60,29 @@ func Transform(scratchDir string) hook.TransformToolResult {
 
 // WriteScratch saves content under scratchDir and returns its path, or "" on failure.
 func WriteScratch(scratchDir, toolName, content string) string {
-	if scratchDir == "" {
+	return Scratch{FS: vfs.Host, Dir: scratchDir}.Write(toolName, content)
+}
+
+func (s Scratch) Write(toolName, content string) string {
+	if s.Dir == "" || s.FS == nil {
 		return ""
 	}
-	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+	if err := vfs.MkdirAll(s.FS, s.Dir, 0o700); err != nil {
 		return ""
 	}
 
-	f, err := os.CreateTemp(scratchDir, "result-"+sanitizeName(toolName)+"-*.txt")
+	f, err := vfs.CreateTemp(s.FS, s.Dir, "result-"+sanitizeName(toolName)+"-*.txt")
 	if err != nil {
 		return ""
 	}
 	name := f.Name()
-	if _, err := f.WriteString(content); err != nil {
+	if _, err := io.WriteString(f, content); err != nil {
 		_ = f.Close()
-		_ = os.Remove(name)
+		_ = s.FS.Remove(name)
 		return ""
 	}
 	if err := f.Close(); err != nil {
-		_ = os.Remove(name)
+		_ = s.FS.Remove(name)
 		return ""
 	}
 	return name

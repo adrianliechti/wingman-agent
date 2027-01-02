@@ -101,7 +101,7 @@ func (a *Agent) ReviewAction(ctx context.Context, action map[string]any) (Review
 	}
 	modelID := a.utilityModelName()
 	instructions := reviewInstructions(a.ReviewExtraPolicy)
-	limit, capacity := reviewBudget(modelID, len(instructions))
+	limit, capacity := reviewBudget(a.contextWindowFor(modelID), len(instructions))
 	if len(planned) > limit {
 		return Review{}, fmt.Errorf("%w (%d bytes, limit %d)", ErrReviewActionTooLarge, len(planned), limit)
 	}
@@ -182,8 +182,8 @@ func reviewInstructions(extra string) string {
 // framing, for the planned action and the transcript together; the action,
 // which is never shortened, may use what a useful transcript does not need.
 // The floor keeps small actions reviewable when the window is tiny.
-func reviewBudget(modelID string, instructions int) (action, capacity int) {
-	tokens := ContextWindowFor(modelID) - reviewOutputTokens - reviewOverheadTokens
+func reviewBudget(window, instructions int) (action, capacity int) {
+	tokens := window - reviewOutputTokens - reviewOverheadTokens
 	capacity = max(2*reviewFloorBytes, tokens*3-instructions)
 	return capacity - min(reviewTranscriptBytes, capacity/2), capacity
 }

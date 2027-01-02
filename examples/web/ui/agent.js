@@ -10,12 +10,18 @@ import { createGoHost } from "./gofs.js";
 // receive, which takes ACP messages for it, and ended, which rejects when the
 // agent stops.
 export async function startAgent({ files, shell, cwd, env, instantiate, send, log }) {
+	const settings = { USER: "user", HOME: "/home/user", LANG: "C.UTF-8", TMPDIR: "/tmp", ...env };
+	for (const path of [settings.HOME, settings.TMPDIR, cwd]) {
+		files.mkdirAll(path);
+	}
 	Object.assign(globalThis, createGoHost(files, { cwd, log }));
 	const ready = new Promise((resolve) => {
-		globalThis.wingman = { shell, send, ready: resolve };
+		// Turn synchronous exceptions from a custom shell into rejected promises.
+		const run = async (...args) => shell.run(...args);
+		globalThis.wingman = { shell: { description: shell.description, run }, send, ready: resolve };
 	});
 	const go = new globalThis.Go();
-	go.env = { USER: "user", LANG: "C.UTF-8", TMPDIR: "/tmp", ...env };
+	go.env = settings;
 	const instance = await instantiate(go.importObject);
 	const ended = go.run(instance).then(() => {
 		throw new Error("the agent has ended");

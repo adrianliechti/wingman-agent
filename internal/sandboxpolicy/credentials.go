@@ -2,6 +2,7 @@ package sandboxpolicy
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -47,13 +48,13 @@ type credentialStore struct {
 
 func credentialStores(fsys vfs.FS) []credentialStore {
 	var names []string
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home, err := layout.UserHomeDir(fsys); err == nil && home != "" {
 		for _, rel := range CredentialHomePaths {
 			names = append(names, filepath.Join(home, filepath.FromSlash(rel)))
 		}
 	}
 	for _, name := range CredentialStateFiles {
-		if path, err := layout.WingmanPath(name); err == nil {
+		if path, err := layout.WingmanPathIn(fsys, name); err == nil {
 			names = append(names, path)
 		}
 	}
@@ -108,7 +109,7 @@ func NewCredentialGuard(workspace string) CredentialGuard {
 func NewCredentialGuardIn(fsys vfs.FS, workspace string) CredentialGuard {
 	guard := CredentialGuard{fsys: fsys, stores: credentialStores(fsys)}
 	names := SystemCredentialPaths
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && vfs.IsHost(fsys) {
 		names = nil
 		if dir := os.Getenv("SystemRoot"); dir != "" {
 			for _, base := range []string{"SAM", "SECURITY"} {
@@ -124,7 +125,7 @@ func NewCredentialGuardIn(fsys vfs.FS, workspace string) CredentialGuard {
 	if workspace == "" {
 		return guard
 	}
-	spelled, err := filepath.Abs(workspace)
+	spelled, err := vfs.Abs(fsys, workspace)
 	if err != nil {
 		return guard
 	}
@@ -170,6 +171,30 @@ func (g CredentialGuard) Check(path string) error {
 	}
 }
 
+// ReadFile checks both the requested path and the file actually opened.
+// Use it for repository-controlled text included in the model prompt.
+func (g CredentialGuard) ReadFile(path string) ([]byte, error) {
+	if err := g.Check(path); err != nil {
+		return nil, err
+	}
+	file, err := g.fsys.OpenFile(path, vfs.ReadFlags, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if err := g.CheckOpened(file, info); err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return io.ReadAll(file)
+}
+
 // CheckOpened checks the object that will supply the bytes, even when the
 // caller's original pathname has been rebound since it was approved.
 func (g CredentialGuard) CheckOpened(file vfs.File, info os.FileInfo) error {
@@ -183,7 +208,7 @@ func (g CredentialGuard) CheckOpened(file vfs.File, info os.FileInfo) error {
 	if err != nil {
 		return fmt.Errorf("check opened path: %w", err)
 	}
-	if !filepath.IsAbs(path) {
+	if !vfs.IsAbs(path) {
 		return fmt.Errorf("cannot establish the location of %q", file.Name())
 	}
 	if runtime.GOOS == "linux" && strings.HasPrefix(path, "/proc/") && filepath.Base(path) == "environ" {

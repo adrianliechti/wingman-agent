@@ -1,6 +1,5 @@
-// Package vfs is the filesystem that an agent's file tools and a shell.Interpreter
-// work on. Host is the one of the computer. An embedder that has none, such as
-// a browser, passes its own FS; Memory is one that keeps everything in memory.
+// Package vfs provides the filesystem shared by a workspace, its sessions
+// and its shell. Host uses the operating system. Memory keeps files in RAM.
 package vfs
 
 import (
@@ -9,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -16,6 +16,10 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 )
+
+// ExclusiveCreateFlags opens a new file for writing and fails if a file or
+// symlink already occupies the destination.
+const ExclusiveCreateFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
 
 // FS is a filesystem addressed by absolute path. Its methods follow the
 // functions of the same name in package os, including which of them follow a
@@ -80,6 +84,9 @@ type Root interface {
 
 // FromFS opens a directory of fsys.
 func FromFS(fsys FS, dir string) (Root, error) {
+	if fsys == nil {
+		return nil, &fs.PathError{Op: "open", Path: dir, Err: fs.ErrInvalid}
+	}
 	if IsHost(fsys) {
 		root, err := FromDir(dir)
 		if err != nil {
@@ -88,6 +95,12 @@ func FromFS(fsys FS, dir string) (Root, error) {
 		return root, nil
 	}
 	return openRoot(fsys, dir)
+}
+
+// SameSystem checks that two consumers received the same filesystem. Use
+// a pointer for stateful implementations so this can be checked by identity.
+func SameSystem(a, b FS) bool {
+	return a != nil && reflect.ValueOf(a).Comparable() && a == b
 }
 
 // SameFile reports whether two infos of one FS describe the same file.
@@ -135,6 +148,9 @@ func ReadDir(fsys FS, name string) ([]fs.DirEntry, error) {
 
 // MkdirAll creates a directory and those above it.
 func MkdirAll(fsys FS, name string, perm fs.FileMode) error {
+	if IsHost(fsys) {
+		return os.MkdirAll(name, perm)
+	}
 	info, err := fsys.Stat(name)
 	if err == nil {
 		if info.IsDir() {
@@ -142,7 +158,13 @@ func MkdirAll(fsys FS, name string, perm fs.FileMode) error {
 		}
 		return &fs.PathError{Op: "mkdir", Path: name, Err: syscall.ENOTDIR}
 	}
-	if parent := filepath.Dir(name); parent != name {
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	// Preserve symlink/.. pairs when walking up to an existing parent.
+	name = trimSeparators(name)
+	parent, _ := filepath.Split(name)
+	if parent = trimSeparators(parent); parent != "" && parent != name {
 		if err := MkdirAll(fsys, parent, perm); err != nil {
 			return err
 		}
@@ -157,9 +179,49 @@ func MkdirAll(fsys FS, name string, perm fs.FileMode) error {
 	return err
 }
 
+func trimSeparators(name string) string {
+	root := len(filepath.VolumeName(name)) + 1
+	for len(name) > root && os.IsPathSeparator(name[len(name)-1]) {
+		name = name[:len(name)-1]
+	}
+	return name
+}
+
+// entryName keeps destructive operations from following a final link via
+// a trailing slash, or targeting a parent through a final "." or "..".
+func entryName(name string, lstat func(string) (fs.FileInfo, error)) (string, error) {
+	bare := trimSeparators(name)
+	if base := filepath.Base(bare); base == "." || base == ".." || filepath.Dir(bare) == bare {
+		return "", &fs.PathError{Op: "entry", Path: name, Err: fs.ErrInvalid}
+	}
+	if bare != name {
+		info, err := lstat(bare)
+		if err != nil {
+			return "", err
+		}
+		if !info.IsDir() {
+			return "", &fs.PathError{Op: "entry", Path: name, Err: syscall.ENOTDIR}
+		}
+	}
+	return bare, nil
+}
+
 // RemoveAll removes a file, or a directory with everything in it. It is no
 // error if name does not exist.
 func RemoveAll(fsys FS, name string) error {
+	if IsHost(fsys) {
+		return os.RemoveAll(name)
+	}
+	if name == "" {
+		return nil
+	}
+	name, err := entryName(name, fsys.Lstat)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
 	info, err := fsys.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -173,7 +235,7 @@ func RemoveAll(fsys FS, name string) error {
 			return err
 		}
 		for _, entry := range entries {
-			if err := RemoveAll(fsys, filepath.Join(name, entry.Name())); err != nil {
+			if err := RemoveAll(fsys, name+string(filepath.Separator)+entry.Name()); err != nil {
 				return err
 			}
 		}
@@ -181,12 +243,21 @@ func RemoveAll(fsys FS, name string) error {
 	return fsys.Remove(name)
 }
 
-// IsAbs reports whether name starts at the top of a filesystem. Unlike
-// filepath.IsAbs it accepts a name without a drive on Windows, because only the
-// filesystem of the computer has drives.
+// Abs resolves host paths against the process directory. Other filesystems
+// have no implicit working directory.
+func Abs(fsys FS, name string) (string, error) {
+	if IsHost(fsys) {
+		return filepath.Abs(name)
+	}
+	if !IsAbs(name) {
+		return "", &fs.PathError{Op: "abs", Path: name, Err: errors.New("expected an absolute path")}
+	}
+	return filepath.Clean(name), nil
+}
+
+// IsAbs also accepts names rooted without a drive on Windows.
 func IsAbs(name string) bool {
-	rest := name[len(filepath.VolumeName(name)):]
-	return rest != "" && os.IsPathSeparator(rest[0])
+	return filepath.IsAbs(name) || name != "" && os.IsPathSeparator(name[0])
 }
 
 // top returns the directory above all others on the drive of name, if it has one.
@@ -198,6 +269,9 @@ const maxLinks = 40
 func EvalSymlinks(fsys FS, name string) (string, error) {
 	if IsHost(fsys) {
 		return pathutil.Resolve(name)
+	}
+	if !IsAbs(name) {
+		return "", &fs.PathError{Op: "resolve", Path: name, Err: fs.ErrInvalid}
 	}
 	return resolve(fsys, top(name), name[len(filepath.VolumeName(name)):], true, false)
 }
@@ -213,16 +287,27 @@ func ResolveExistingPrefix(fsys FS, name string) (string, error) {
 	for {
 		resolved, err := EvalSymlinks(fsys, existing)
 		if err == nil {
+			if len(missing) > 0 {
+				info, err := fsys.Stat(resolved)
+				if err != nil {
+					return "", err
+				}
+				if !info.IsDir() {
+					return "", &fs.PathError{Op: "resolve", Path: existing, Err: syscall.ENOTDIR}
+				}
+			}
 			for _, part := range slices.Backward(missing) {
 				resolved = filepath.Join(resolved, part)
 			}
 			return resolved, nil
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
+		if !errors.Is(err, fs.ErrNotExist) || filepath.Dir(existing) == existing {
 			return "", err
 		}
 		if _, err := fsys.Lstat(existing); err == nil {
 			return "", &fs.PathError{Op: "resolve", Path: existing, Err: errors.New("link points nowhere")}
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
 		}
 		missing = append(missing, filepath.Base(existing))
 		existing = filepath.Dir(existing)
@@ -259,7 +344,7 @@ func resolve(fsys FS, base, name string, followLast, confined bool) (string, err
 			return fail(errEscapes)
 		}
 		next := filepath.Join(current, part)
-		last := !slices.ContainsFunc(pending, func(part string) bool { return part != "" && part != "." })
+		last := len(pending) == 0
 		info, err := fsys.Lstat(next)
 		if err != nil {
 			if last && confined && errors.Is(err, fs.ErrNotExist) {

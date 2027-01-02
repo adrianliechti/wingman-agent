@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
-	"os"
 	"regexp"
 	"runtime"
 	"slices"
@@ -17,12 +17,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/truncation"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 	"github.com/adrianliechti/wingman-agent/pkg/httpclient"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const (
@@ -157,15 +159,20 @@ func (c *Config) RuleCount() int {
 }
 
 func Load(paths ...string) (*Config, error) {
+	return LoadIn(vfs.Host, paths...)
+}
+
+// LoadIn reads the hook configuration from fsys.
+func LoadIn(fsys vfs.FS, paths ...string) (*Config, error) {
 	cfg := &Config{}
 	var errs []error
 	for _, path := range paths {
 		if path == "" {
 			continue
 		}
-		data, err := os.ReadFile(path)
+		data, err := vfs.ReadFile(fsys, path)
 		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
+			if !errors.Is(err, fs.ErrNotExist) {
 				errs = append(errs, fmt.Errorf("read %s: %w", path, err))
 			}
 			continue
@@ -307,6 +314,9 @@ type BuildOptions struct {
 	Source      string
 	Gate        *Gate
 	Environment map[string]string
+	// FS holds working directories and hook output. The default is the
+	// interpreter's filesystem, or the host for native hooks.
+	FS vfs.FS
 	// Interpreter runs command handlers where no program can be started.
 	Interpreter shell.Interpreter
 	// Async runs handlers marked async; without it they are skipped.
@@ -327,6 +337,12 @@ type MCPCaller func(ctx context.Context, server, tool string, input map[string]a
 func (c *Config) BuildWithOptions(workDir string, options BuildOptions) hook.Hooks {
 	if c == nil {
 		return hook.Hooks{}
+	}
+	if options.FS == nil {
+		options.FS = vfs.Host
+		if options.Interpreter != nil {
+			options.FS = options.Interpreter.FS()
+		}
 	}
 	// Freeze matching rules for the built hooks, including configs constructed
 	// in Go. Parsed groups already retain their validated compiled matchers.
@@ -395,7 +411,7 @@ type runResult struct {
 	stderr                 string
 	err                    error
 	additionalContextLimit *int
-	spillDir               string
+	scratch                truncation.Scratch
 }
 
 func runEvent(ctx context.Context, workDir string, options BuildOptions, event string, groups []MatcherGroup, matcherInputs []string, payload map[string]any) []runResult {
@@ -497,24 +513,31 @@ func (h Handler) run(ctx context.Context, workDir, event string, input []byte, o
 	var result runResult
 	switch h.Type {
 	case "http":
-		result = h.post(ctx, input)
+		result = h.post(ctx, input, options.Interpreter == nil && vfs.IsHost(options.FS))
 	case "mcp_tool":
 		result = h.callMCP(ctx, input, options.MCP)
 	default:
-		// An agent in a worktree of its own names files relative to that.
-		if dir := hook.RuntimeFromContext(ctx).CWD; dir != "" {
-			if info, err := os.Stat(dir); err == nil && info.IsDir() {
-				workDir = dir
-			}
-		}
 		result = h.runCommand(ctx, workDir, input, options)
 	}
 	result.additionalContextLimit = h.AdditionalContextLimit
-	result.spillDir = options.SpillDir
+	result.scratch = truncation.Scratch{FS: options.FS, Dir: options.SpillDir}
 	return result
 }
 
 func (h Handler) runCommand(ctx context.Context, workDir string, input []byte, options BuildOptions) runResult {
+	if options.Interpreter != nil {
+		if !vfs.SameSystem(options.FS, options.Interpreter.FS()) {
+			return runResult{exitCode: -1, err: errors.New("command hook and interpreter must use the same filesystem")}
+		}
+	} else if !hostenv.CanExecute(options.FS) {
+		return runResult{exitCode: -1, err: errors.New("command hook requires an interpreter on this filesystem")}
+	}
+	// An agent in a worktree of its own names files relative to that.
+	if dir := hook.RuntimeFromContext(ctx).CWD; dir != "" {
+		if info, err := options.FS.Stat(dir); err == nil && info.IsDir() {
+			workDir = dir
+		}
+	}
 	command := h.Command
 	if runtime.GOOS == "windows" && options.Interpreter == nil {
 		if h.CommandWindows != "" {
@@ -527,36 +550,21 @@ func (h Handler) runCommand(ctx context.Context, workDir string, input []byte, o
 	command = Expand(command, options.Environment)
 	stdout := cappedBuffer{limit: maxHookOutput + 1}
 	stderr := cappedBuffer{limit: maxHookStderr + 1}
-	exitCode := -1
-	var err error
-	if options.Interpreter != nil {
-		err = options.Interpreter.Run(ctx, shell.Script{
-			Command: command, Dir: workDir, Env: mergedEnvironment(nil, options.Environment), Input: input,
-			Stdout: &stdout, Stderr: &stderr,
-		})
+	err := shell.RunHook(ctx, options.Interpreter, shell.Script{
+		Command: command, Dir: workDir, Input: input, Stdout: &stdout, Stderr: &stderr,
+	}, options.Environment)
+	exitCode := 0
+	if err != nil {
+		exitCode = -1
 		var exit interface{ ExitCode() int }
-		if err == nil {
-			exitCode = 0
-		} else if errors.As(err, &exit) {
-			exitCode = exit.ExitCode()
-		}
-	} else {
-		cmd := shell.Command(ctx, command, workDir)
-		if len(options.Environment) > 0 {
-			cmd.Env = mergedEnvironment(os.Environ(), options.Environment)
-		}
-		cmd.Stdin = bytes.NewReader(input)
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		err = cmd.Run()
-		if cmd.ProcessState != nil {
-			exitCode = cmd.ProcessState.ExitCode()
+		if errors.As(err, &exit) {
+			exitCode, err = exit.ExitCode(), nil
 		}
 	}
 	return runResult{
 		exitCode: exitCode, stdout: limit(stdout.String()), stderr: limit(stderr.String()),
 		stdoutTruncated: stdout.Len() > maxHookOutput,
-		err:             nonExitError(err),
+		err:             err,
 	}
 }
 
@@ -622,51 +630,21 @@ func (b *cappedBuffer) String() string {
 	return b.buf.String()
 }
 
-func mergedEnvironment(base []string, overrides map[string]string) []string {
-	environment := append([]string(nil), base...)
-	for name, value := range overrides {
-		prefix := name + "="
-		replaced := false
-		for i, entry := range environment {
-			entryName, _, _ := strings.Cut(entry, "=")
-			if sameEnvironmentName(entryName, name) {
-				environment[i] = prefix + value
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
-			environment = append(environment, prefix+value)
-		}
-	}
-	return environment
-}
-
-func sameEnvironmentName(left, right string) bool {
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(left, right)
-	}
-	return left == right
-}
-
-func (h Handler) post(ctx context.Context, input []byte) runResult {
+func (h Handler) post(ctx context.Context, input []byte, hostEnv bool) runResult {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.URL, bytes.NewReader(input))
 	if err != nil {
 		return runResult{exitCode: -1, err: err}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	allowed := make(map[string]bool, len(h.AllowedEnvVars))
-	for _, name := range h.AllowedEnvVars {
-		allowed[name] = true
+	if hostEnv {
+		for _, name := range h.AllowedEnvVars {
+			allowed[name] = true
+		}
 	}
 	headers := make(map[string]string, len(h.Headers))
 	for name, value := range h.Headers {
-		headers[name] = os.Expand(value, func(key string) string {
-			if allowed[key] {
-				return os.Getenv(key)
-			}
-			return ""
-		})
+		headers[name] = hostenv.ExpandAllowed(value, allowed)
 	}
 	client, err := httpclient.WithOriginHeaders(http.DefaultClient, h.URL, headers)
 	if err != nil {
@@ -682,17 +660,6 @@ func (h Handler) post(ctx context.Context, input []byte) runResult {
 		return runResult{exitCode: -1, stdout: limit(string(body)), err: fmt.Errorf("hook endpoint returned %s", resp.Status)}
 	}
 	return runResult{exitCode: 0, stdout: limit(string(body)), stdoutTruncated: len(body) > maxHookOutput}
-}
-
-func nonExitError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var exitError interface{ ExitCode() int }
-	if errors.As(err, &exitError) {
-		return nil
-	}
-	return err
 }
 
 func limit(value string) string {
@@ -829,7 +796,7 @@ func parseResult(event string, result runResult) parsedResult {
 	if err := decoder.Decode(&output); err != nil {
 		if plainContext {
 			return parsedResult{Outcome: hook.Outcome{AdditionalContext: []string{
-				boundAdditionalContext(result.stdout, result.additionalContextLimit, result.spillDir),
+				boundAdditionalContext(result.stdout, result.additionalContextLimit, result.scratch),
 			}}}
 		}
 		return parsedResult{diagnostic: errors.New("hook response is invalid JSON or contains unsupported fields")}
@@ -855,7 +822,7 @@ func parseResult(event string, result runResult) parsedResult {
 	if specific != nil && specific.AdditionalContext != nil {
 		if context := strings.TrimSpace(*specific.AdditionalContext); context != "" {
 			parsed.AdditionalContext = append(parsed.AdditionalContext,
-				boundAdditionalContext(context, result.additionalContextLimit, result.spillDir))
+				boundAdditionalContext(context, result.additionalContextLimit, result.scratch))
 		}
 	}
 	switch event {
@@ -892,18 +859,18 @@ func parseResult(event string, result runResult) parsedResult {
 }
 
 // spillFeedback bounds reasons fed back to the model, after every parseResult return path.
-func spillFeedback(event string, parsed parsedResult, spillDir string) parsedResult {
+func spillFeedback(event string, parsed parsedResult, scratch truncation.Scratch) parsedResult {
 	switch event {
 	case "PostToolUse", "Stop", "SubagentStop":
 		if parsed.Block && parsed.Reason != "" {
-			parsed.Reason = boundAdditionalContext(parsed.Reason, nil, spillDir)
+			parsed.Reason = boundAdditionalContext(parsed.Reason, nil, scratch)
 		}
 	}
 	return parsed
 }
 
-// boundAdditionalContext applies Codex's token threshold (0 disables it), spilling the full text to spillDir.
-func boundAdditionalContext(value string, configured *int, spillDir string) string {
+// boundAdditionalContext applies Codex's token threshold (0 disables it), saving the full text in scratch.
+func boundAdditionalContext(value string, configured *int, scratch truncation.Scratch) string {
 	tokenLimit := defaultAdditionalContextTokens
 	if configured != nil {
 		tokenLimit = *configured
@@ -913,7 +880,7 @@ func boundAdditionalContext(value string, configured *int, spillDir string) stri
 	}
 
 	footer := ""
-	if path := truncation.WriteScratch(spillDir, "hook", value); path != "" {
+	if path := scratch.Write("hook", value); path != "" {
 		footer = "\n\nFull output saved to: " + path
 	}
 	byteBudget := tokenLimit * 4
@@ -1022,7 +989,7 @@ func aggregate(ctx context.Context, event, source string, results []runResult) p
 	var combined parsedResult
 	latestRewrite := -1
 	for _, result := range results {
-		parsed := spillFeedback(event, parseReportedResult(ctx, event, source, result), result.spillDir)
+		parsed := spillFeedback(event, parseReportedResult(ctx, event, source, result), result.scratch)
 		combined.AdditionalContext = append(combined.AdditionalContext, parsed.AdditionalContext...)
 		if parsed.Stop && !combined.Stop {
 			combined.Stop = true

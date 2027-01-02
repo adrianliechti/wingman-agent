@@ -51,7 +51,7 @@ func CheckWrite(root, path string) error { return CheckWriteIn(vfs.Host, root, p
 
 // CheckWriteIn is CheckWrite for paths of fsys.
 func CheckWriteIn(fsys vfs.FS, root, path string) error {
-	if !filepath.IsAbs(path) {
+	if !vfs.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
 	for _, pair := range [][2]string{{filepath.Clean(root), filepath.Clean(path)}, {CanonicalIn(fsys, root), CanonicalIn(fsys, path)}} {

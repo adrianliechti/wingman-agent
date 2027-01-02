@@ -3,6 +3,7 @@ package skill
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -12,9 +13,9 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
-	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type Skill struct {
@@ -36,6 +37,7 @@ type Skill struct {
 	Plugin string `yaml:"-"`
 
 	nonPortableFrontmatter bool
+	fsys                   vfs.FS // The source for deferred reads of discovered skills.
 }
 
 // Qualified returns the plugin-scoped name "<plugin>:<skill>", or the bare name
@@ -56,7 +58,7 @@ func (s *Skill) Scope() string {
 		return "plugin"
 	case s.Bundled:
 		return "builtin"
-	case filepath.IsAbs(s.Location):
+	case vfs.IsAbs(s.Location):
 		return "personal"
 	default:
 		return "project"
@@ -81,6 +83,13 @@ func (s *Skill) Portable() bool {
 	return !s.nonPortableFrontmatter
 }
 
+func (s *Skill) system() vfs.FS {
+	if s.fsys == nil {
+		return vfs.Host
+	}
+	return s.fsys
+}
+
 func (s *Skill) GetContent(workingDir string) (string, error) {
 	if s.Content != "" {
 		return s.Content, nil
@@ -91,14 +100,14 @@ func (s *Skill) GetContent(workingDir string) (string, error) {
 	}
 
 	var path string
-	if filepath.IsAbs(s.Location) {
+	if vfs.IsAbs(s.Location) {
 		path = filepath.Join(s.Location, "SKILL.md")
 	} else {
 		path = filepath.Join(workingDir, s.Location, "SKILL.md")
 	}
 	// Checked on every read: the file or its directory may have become a link
 	// since the skill was discovered.
-	return readSkillContent(path, sandboxpolicy.NewCredentialGuard(workingDir))
+	return readSkillContent(path, sandboxpolicy.NewCredentialGuardIn(s.system(), workingDir))
 }
 
 // ApplySubstitutions renders Wingman's body-only skill extensions. The neutral
@@ -296,38 +305,39 @@ func splitArguments(value string) []string {
 	return fields
 }
 
-func Discover(root string) ([]Skill, error) {
-	return discoverProject(root, true), nil
+// Loader discovers skills on one filesystem. A nil Diagnostics suppresses
+// messages on repeated scans of the same directories.
+type Loader struct {
+	FS          vfs.FS
+	Diagnostics io.Writer
 }
 
-func discoverProject(root string, report bool) []Skill {
+func Discover(root string) ([]Skill, error) {
+	return Loader{FS: vfs.Host, Diagnostics: os.Stderr}.Project(root), nil
+}
+
+func (l Loader) Project(root string) []Skill {
 	// A workspace at the home directory shares its roots with the personal ones.
-	systemRoot, _ := SystemSkillsRoot()
-	return discover(projectDiscoveryRoots(root), root, report, systemRoot)
+	systemRoot, _ := l.SystemRoot()
+	return l.discover(l.projectDiscoveryRoots(root), root, systemRoot)
 }
 
 func DiscoverPersonal() ([]Skill, error) {
-	return discoverPersonal(true)
+	return Loader{FS: vfs.Host, Diagnostics: os.Stderr}.Personal()
 }
 
-func discoverPersonal(report bool) ([]Skill, error) {
-	sources := layout.PersonalRoots("skills")
-	if len(sources) == 0 {
-		_, err := os.UserHomeDir()
-		return nil, err
-	}
-
-	systemRoot, err := SystemSkillsRoot()
+func (l Loader) Personal() ([]Skill, error) {
+	sources := layout.PersonalRootsIn(l.FS, "skills")
+	systemRoot, err := l.SystemRoot()
 	if err != nil {
 		return nil, err
 	}
 	// The Claude apps sync their own skills here; they depend on tools Wingman does not have.
 	var claudeSynced string
-	if home, err := os.UserHomeDir(); err == nil {
+	if home, err := layout.UserHomeDir(l.FS); err == nil {
 		claudeSynced = filepath.Join(home, ".claude", "skills", "synced")
 	}
-	// Discover in precedence order so only duplicate names are shadowed.
-	return discover(sources, "", report, systemRoot, claudeSynced), nil
+	return l.discover(sources, "", systemRoot, claudeSynced), nil
 }
 
 func MustDiscoverPersonal() []Skill {
@@ -335,26 +345,28 @@ func MustDiscoverPersonal() []Skill {
 	return skills
 }
 
-// Rediscover repeats project discovery without reprinting diagnostics already
-// reported at startup. It is intended for runtime catalog reconciliation.
+// Rediscover repeats project discovery without reprinting diagnostics.
 func Rediscover(root string) ([]Skill, error) {
-	return discoverProject(root, false), nil
+	return Loader{FS: vfs.Host}.Project(root), nil
 }
 
-// RediscoverPersonal repeats personal discovery without reprinting diagnostics
-// already reported at startup.
+// RediscoverPersonal repeats personal discovery without reprinting diagnostics.
 func RediscoverPersonal() ([]Skill, error) {
-	return discoverPersonal(false)
+	return Loader{FS: vfs.Host}.Personal()
 }
 
 // SystemSkillsRoot returns Wingman's reserved bundled-skill directory.
 func SystemSkillsRoot() (string, error) {
-	return layout.WingmanPath("skills", ".system")
+	return Loader{FS: vfs.Host}.SystemRoot()
 }
 
-func projectDiscoveryRoots(root string) []string {
+func (l Loader) SystemRoot() (string, error) {
+	return layout.WingmanPathIn(l.FS, "skills", ".system")
+}
+
+func (l Loader) projectDiscoveryRoots(root string) []string {
 	sources := []string{filepath.Join(root, ".wingman", "skills")}
-	dirs := layout.RepositoryDirs(root)
+	dirs := layout.RepositoryDirsIn(l.FS, root)
 	for _, configDir := range [...]string{".agents", ".github", ".claude"} {
 		for _, dir := range dirs {
 			sources = append(sources, filepath.Join(dir, configDir, "skills"))
@@ -369,16 +381,16 @@ func projectDiscoveryRoots(root string) []string {
 // Symbolic links and Windows junctions are followed once, with their resolved
 // paths used to prevent cycles.
 func LoadDir(dir string) []Skill {
-	return loadDir(dir, true, "", make(map[string]bool))
+	return Loader{FS: vfs.Host, Diagnostics: os.Stderr}.loadDir(dir, "", make(map[string]bool))
 }
 
 // loadDir skips directories and SKILL.md files that resolve into a credential
 // store: a repository controls its skill links, and loaded text reaches the
 // prompt. workspace keeps a project located inside such a store usable.
 // visited holds the resolved directories already read.
-func loadDir(dir string, report bool, workspace string, visited map[string]bool, excludedRoots ...string) []Skill {
+func (l Loader) loadDir(dir, workspace string, visited map[string]bool, excludedRoots ...string) []Skill {
 	var skills []Skill
-	credentials := sandboxpolicy.NewCredentialGuard(workspace)
+	credentials := sandboxpolicy.NewCredentialGuardIn(l.FS, workspace)
 	type excludedRoot struct {
 		path string
 		info fs.FileInfo
@@ -386,13 +398,13 @@ func loadDir(dir string, report bool, workspace string, visited map[string]bool,
 	var excluded []excludedRoot
 	for _, root := range excludedRoots {
 		if root != "" {
-			info, _ := os.Stat(root)
+			info, _ := l.FS.Stat(root)
 			excluded = append(excluded, excludedRoot{filepath.Clean(root), info})
 		}
 	}
 	isExcluded := func(current string, info fs.FileInfo) bool {
 		for _, root := range excluded {
-			if filepath.Clean(current) == root.path || (info != nil && root.info != nil && os.SameFile(info, root.info)) {
+			if filepath.Clean(current) == root.path || (info != nil && root.info != nil && vfs.SameFile(info, root.info)) {
 				return true
 			}
 		}
@@ -404,11 +416,11 @@ func loadDir(dir string, report bool, workspace string, visited map[string]bool,
 		if isExcluded(current, nil) {
 			return
 		}
-		resolved, err := pathutil.Resolve(current)
+		resolved, err := vfs.EvalSymlinks(l.FS, current)
 		if err != nil || visited[resolved] {
 			return
 		}
-		info, err := os.Stat(resolved)
+		info, err := l.FS.Stat(resolved)
 		if err != nil || !info.IsDir() {
 			return
 		}
@@ -417,37 +429,37 @@ func loadDir(dir string, report bool, workspace string, visited map[string]bool,
 		}
 		visited[resolved] = true
 		if err := credentials.Check(current); err != nil {
-			if report {
-				fmt.Fprintf(os.Stderr, "skill: skipped %s: %v\n", current, err)
+			if l.Diagnostics != nil {
+				fmt.Fprintf(l.Diagnostics, "skill: skipped %s: %v\n", current, err)
 			}
 			return
 		}
 
 		skillFile := filepath.Join(current, "SKILL.md")
-		if info, err := os.Stat(skillFile); err == nil && info.Mode().IsRegular() {
-			sk, err := loadFile(skillFile, credentials)
+		if info, err := l.FS.Stat(skillFile); err == nil && info.Mode().IsRegular() {
+			sk, err := l.loadFile(skillFile, credentials)
 			if err != nil {
-				if report {
-					fmt.Fprintf(os.Stderr, "skill: skipped %s: %v\n", skillFile, err)
+				if l.Diagnostics != nil {
+					fmt.Fprintf(l.Diagnostics, "skill: skipped %s: %v\n", skillFile, err)
 				}
 				return
 			}
-			if report {
+			if l.Diagnostics != nil {
 				if msg := DirectoryMismatchWarning(sk.Name, filepath.Base(current)); msg != "" {
-					fmt.Fprintf(os.Stderr, "skill: %s\n", msg)
+					fmt.Fprintf(l.Diagnostics, "skill: %s\n", msg)
 				}
 			}
 			skills = append(skills, sk)
 			return
 		}
 
-		entries, err := os.ReadDir(current)
+		entries, err := vfs.ReadDir(l.FS, current)
 		if err != nil {
 			return
 		}
 		for _, entry := range entries {
 			child := filepath.Join(current, entry.Name())
-			if info, err := os.Stat(child); err == nil && info.IsDir() {
+			if info, err := l.FS.Stat(child); err == nil && info.IsDir() {
 				walk(child)
 			}
 		}
@@ -460,31 +472,36 @@ func loadDir(dir string, report bool, workspace string, visited map[string]bool,
 
 // LoadFile parses one SKILL.md and records its containing directory.
 func LoadFile(path string) (Skill, error) {
-	return loadFile(path, sandboxpolicy.NewCredentialGuard(""))
+	return Loader{FS: vfs.Host}.LoadFile(path)
 }
 
-func loadFile(path string, credentials sandboxpolicy.CredentialGuard) (Skill, error) {
+func (l Loader) LoadFile(path string) (Skill, error) {
+	return l.loadFile(path, sandboxpolicy.NewCredentialGuardIn(l.FS, ""))
+}
+
+func (l Loader) loadFile(path string, credentials sandboxpolicy.CredentialGuard) (Skill, error) {
 	skill, err := parseSkillFile(path, credentials)
 	if err != nil {
 		return Skill{}, err
 	}
 	skill.Location = filepath.Dir(path)
+	skill.fsys = l.FS
 	return skill, nil
 }
 
-func discover(sources []string, relativeTo string, report bool, excludedRoots ...string) []Skill {
+func (l Loader) discover(sources []string, relativeTo string, excludedRoots ...string) []Skill {
 	var skills []Skill
 	seen := make(map[string]string)
 	// Shared across sources so a root linked to another one is read once.
 	visited := make(map[string]bool)
 
 	for _, source := range sources {
-		for _, sk := range loadDir(source, report, relativeTo, visited, excludedRoots...) {
+		for _, sk := range l.loadDir(source, relativeTo, visited, excludedRoots...) {
 			key := strings.ToLower(sk.Name)
 
 			if winner, ok := seen[key]; ok {
-				if report {
-					fmt.Fprintf(os.Stderr, "skill: %s in %s is shadowed by %s\n", sk.Name, sk.Location, winner)
+				if l.Diagnostics != nil {
+					fmt.Fprintf(l.Diagnostics, "skill: %s in %s is shadowed by %s\n", sk.Name, sk.Location, winner)
 				}
 				continue
 			}
@@ -504,17 +521,17 @@ func discover(sources []string, relativeTo string, report bool, excludedRoots ..
 }
 
 func LoadBundled(fsys fs.FS, root string) ([]Skill, error) {
-	return loadBundled(fsys, root, "")
+	return LoadBundledAt(fsys, root, "")
 }
 
 // LoadBundledAt loads bundled skill metadata and assigns each skill the
 // corresponding directory beneath locationRoot. The caller owns copying the
 // complete resource tree to that location.
 func LoadBundledAt(fsys fs.FS, root, locationRoot string) ([]Skill, error) {
-	return loadBundled(fsys, root, locationRoot)
+	return Loader{FS: vfs.Host}.LoadBundledAt(fsys, root, locationRoot)
 }
 
-func loadBundled(fsys fs.FS, root, locationRoot string) ([]Skill, error) {
+func (l Loader) LoadBundledAt(fsys fs.FS, root, locationRoot string) ([]Skill, error) {
 	var skills []Skill
 
 	entries, err := fs.ReadDir(fsys, root)
@@ -544,6 +561,7 @@ func loadBundled(fsys fs.FS, root, locationRoot string) ([]Skill, error) {
 		}
 
 		skill.Content = content
+		skill.fsys = l.FS
 		skill.Bundled = true
 		if locationRoot != "" {
 			skill.Location = filepath.Join(locationRoot, entry.Name())
@@ -558,7 +576,7 @@ func (s *Skill) AbsoluteDir(workDir string) string {
 	if s.Location == "" {
 		return ""
 	}
-	if filepath.IsAbs(s.Location) {
+	if vfs.IsAbs(s.Location) {
 		return s.Location
 	}
 	return filepath.Join(workDir, s.Location)
@@ -617,6 +635,10 @@ func Merge(bundled, discovered []Skill) []Skill {
 }
 
 func FormatForPrompt(skills []Skill) string {
+	return Loader{FS: vfs.Host}.FormatForPrompt(skills)
+}
+
+func (l Loader) FormatForPrompt(skills []Skill) string {
 	var sb strings.Builder
 	for _, skill := range skills {
 		// Of the bundled skills, only skill-creator supports implicit invocation.
@@ -630,7 +652,7 @@ func FormatForPrompt(skills []Skill) string {
 		fmt.Fprintf(&sb, "    <name>%s</name>\n", promptTextEscaper.Replace(skill.Qualified()))
 		fmt.Fprintf(&sb, "    <description>%s</description>\n", promptTextEscaper.Replace(skill.Description))
 		if skill.Location != "" {
-			fmt.Fprintf(&sb, "    <location>%s/SKILL.md</location>\n", promptTextEscaper.Replace(displayLocation(skill.Location)))
+			fmt.Fprintf(&sb, "    <location>%s/SKILL.md</location>\n", promptTextEscaper.Replace(l.displayLocation(skill.Location)))
 		}
 		fmt.Fprint(&sb, "  </skill>\n")
 	}
@@ -645,9 +667,9 @@ func FormatForPrompt(skills []Skill) string {
 // would just cost tokens.
 var promptTextEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
-func displayLocation(loc string) string {
-	if filepath.IsAbs(loc) {
-		if home, err := os.UserHomeDir(); err == nil {
+func (l Loader) displayLocation(loc string) string {
+	if vfs.IsAbs(loc) {
+		if home, err := layout.UserHomeDir(l.FS); err == nil {
 			if rel, err := filepath.Rel(home, loc); err == nil && !strings.HasPrefix(rel, "..") {
 				return "~/" + filepath.ToSlash(rel)
 			}
@@ -658,10 +680,7 @@ func displayLocation(loc string) string {
 
 // readSkillFile reads a SKILL.md unless it resolves into a credential store.
 func readSkillFile(path string, credentials sandboxpolicy.CredentialGuard) ([]byte, error) {
-	if err := credentials.Check(path); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(path)
+	return credentials.ReadFile(path)
 }
 
 func parseSkillFile(path string, credentials sandboxpolicy.CredentialGuard) (Skill, error) {

@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // MCPEnablement holds the explicit decisions about one server. The
@@ -46,8 +47,8 @@ func (e mcpEnablements) of(name string) MCPEnablement {
 }
 
 func (w *Workspace) mcpEnablementPaths() (global, workspace string, err error) {
-	global, err = layout.WingmanPath("mcp-enablement.json")
-	return global, filepath.Join(ProjectStateDir(w.RootPath), "mcp-enablement.json"), err
+	global, err = layout.WingmanPathIn(w.System(), "mcp-enablement.json")
+	return global, filepath.Join(w.StateDir(), "mcp-enablement.json"), err
 }
 
 // SetMCPEnablement stores the decisions about a server, configured already or
@@ -65,7 +66,7 @@ func (w *Workspace) SetMCPEnablement(name string, enablement MCPEnablement) erro
 	}
 	w.mcpReloadMu.Lock()
 	defer w.mcpReloadMu.Unlock()
-	if err := errors.Join(storeEnablement(global, name, enablement.Global), storeEnablement(workspace, name, enablement.Workspace)); err != nil {
+	if err := errors.Join(w.storeEnablement(global, name, enablement.Global), w.storeEnablement(workspace, name, enablement.Workspace)); err != nil {
 		return err
 	}
 	err = w.applyMCPEnablement(manager)
@@ -79,8 +80,8 @@ func (w *Workspace) applyMCPEnablement(manager *mcp.Manager) error {
 	if err != nil {
 		return err
 	}
-	global, globalErr := readEnablement(globalPath)
-	workspace, workspaceErr := readEnablement(workspacePath)
+	global, globalErr := w.readEnablement(globalPath)
+	workspace, workspaceErr := w.readEnablement(workspacePath)
 	if err := errors.Join(globalErr, workspaceErr); err != nil {
 		return err
 	}
@@ -103,9 +104,9 @@ func (w *Workspace) applyMCPEnablement(manager *mcp.Manager) error {
 	return nil
 }
 
-func readEnablement(path string) (map[string]bool, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
+func (w *Workspace) readEnablement(path string) (map[string]bool, error) {
+	data, err := vfs.ReadFile(w.System(), path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
@@ -118,8 +119,8 @@ func readEnablement(path string) (map[string]bool, error) {
 	return result, nil
 }
 
-func storeEnablement(path, name string, enabled *bool) error {
-	stored, err := readEnablement(path)
+func (w *Workspace) storeEnablement(path, name string, enabled *bool) error {
+	stored, err := w.readEnablement(path)
 	if err != nil {
 		return err
 	}
@@ -139,8 +140,5 @@ func storeEnablement(path, name string, enabled *bool) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	return statefile.Write(path, data)
+	return statefile.Save(w.System(), path, data)
 }

@@ -41,6 +41,9 @@ type GenerateResult struct {
 // requests strict JSON schema output; callers remain responsible for decoding
 // and semantically validating that JSON.
 func (c *Config) Generate(ctx context.Context, opts GenerateOptions) (GenerateResult, error) {
+	if c.client == nil {
+		return GenerateResult{}, errMissingClient
+	}
 	modelID := strings.TrimSpace(opts.Model)
 	if modelID == "" {
 		modelID = c.utilityModelName()

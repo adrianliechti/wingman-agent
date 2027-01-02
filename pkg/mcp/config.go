@@ -10,6 +10,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type Config struct {
@@ -69,7 +70,12 @@ func GlobalConfigPath() string {
 
 // LoadConfig reads one mcp.json. A missing file yields os.ErrNotExist.
 func LoadConfig(path string) (*Config, error) {
-	data, err := os.ReadFile(path)
+	return LoadConfigIn(vfs.Host, path)
+}
+
+// LoadConfigIn reads the server definitions from fsys.
+func LoadConfigIn(fsys vfs.FS, path string) (*Config, error) {
+	data, err := vfs.ReadFile(fsys, path)
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to read mcp.json: %w", err)

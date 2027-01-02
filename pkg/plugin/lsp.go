@@ -2,15 +2,17 @@ package plugin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/lsp"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Claude Code's plugin files for language servers.
@@ -21,8 +23,8 @@ const (
 )
 
 // loadClaudePlugin reads the language servers of a plugin in Claude Code's layout, which needs no manifest.
-func loadClaudePlugin(dir, dataRoot string) (*Plugin, []string) {
-	root, err := resolvePath(dir)
+func (l loader) loadClaudePlugin(dir, dataRoot string) (*Plugin, []string) {
+	root, err := l.resolvePath(dir)
 	if err != nil {
 		return nil, nil
 	}
@@ -31,11 +33,11 @@ func loadClaudePlugin(dir, dataRoot string) (*Plugin, []string) {
 		LanguageServers json.RawMessage `json:"lspServers"`
 	}
 	var notes []string
-	if data, err := readPluginFile(root, claudeManifest); err == nil {
+	if data, err := l.readPluginFile(root, claudeManifest); err == nil {
 		if err := json.Unmarshal(data, &manifest); err != nil {
 			notes = append(notes, fmt.Sprintf("ignoring %s: %v", claudeManifest, err))
 		}
-	} else if !os.IsNotExist(err) {
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		notes = append(notes, fmt.Sprintf("ignoring %s: %v", claudeManifest, err))
 	}
 	name := manifest.Name
@@ -43,7 +45,7 @@ func loadClaudePlugin(dir, dataRoot string) (*Plugin, []string) {
 		name = filepath.Base(root)
 	}
 	p := &Plugin{Name: name, Root: root, Manifest: Manifest{Name: name}, Hooks: &external.Config{}}
-	servers, serverNotes := loadLanguageServers(p, manifest.LanguageServers)
+	servers, serverNotes := l.loadLanguageServers(p, manifest.LanguageServers)
 	notes = append(notes, serverNotes...)
 	if len(servers) == 0 {
 		return nil, notes
@@ -51,7 +53,7 @@ func loadClaudePlugin(dir, dataRoot string) (*Plugin, []string) {
 	if err := validateName(name); err != nil {
 		return nil, append(notes, err.Error())
 	}
-	if p.Data, err = dataDirectory(dataRoot, name); err != nil {
+	if p.Data, err = l.dataDirectory(dataRoot, name); err != nil {
 		return nil, append(notes, err.Error())
 	}
 	p.LanguageServers = servers
@@ -59,7 +61,7 @@ func loadClaudePlugin(dir, dataRoot string) (*Plugin, []string) {
 }
 
 // lspServers is a path, an inline map of servers, or a list of either; later names replace earlier ones.
-func loadLanguageServers(p *Plugin, manifest json.RawMessage) ([]lsp.Server, []string) {
+func (l loader) loadLanguageServers(p *Plugin, manifest json.RawMessage) ([]lsp.Server, []string) {
 	var notes []string
 	var servers []lsp.Server
 	add := func(source string, data []byte) {
@@ -73,9 +75,9 @@ func loadLanguageServers(p *Plugin, manifest json.RawMessage) ([]lsp.Server, []s
 		}
 	}
 	addFile := func(path string, optional bool) {
-		data, err := readPluginFile(p.Root, path)
+		data, err := l.readPluginFile(p.Root, path)
 		if err != nil {
-			if !optional || !os.IsNotExist(err) {
+			if !optional || !errors.Is(err, fs.ErrNotExist) {
 				notes = append(notes, fmt.Sprintf("ignoring language servers in %s: %v", path, err))
 			}
 			return
@@ -107,22 +109,22 @@ func loadLanguageServers(p *Plugin, manifest json.RawMessage) ([]lsp.Server, []s
 	return servers, notes
 }
 
-func readPluginFile(root, path string) ([]byte, error) {
-	if filepath.IsAbs(path) {
+func (l loader) readPluginFile(root, path string) ([]byte, error) {
+	if vfs.IsAbs(path) {
 		return nil, fmt.Errorf("the path must be relative to the plugin")
 	}
 	file := filepath.Join(root, filepath.FromSlash(path))
-	if _, err := os.Lstat(file); err != nil {
+	if _, err := l.fsys.Lstat(file); err != nil {
 		return nil, err
 	}
-	resolved, err := resolvePath(file)
+	resolved, err := l.resolvePath(file)
 	if err != nil || !contains(root, resolved) {
 		return nil, fmt.Errorf("the path resolves outside the plugin root")
 	}
-	if info, err := os.Stat(resolved); err != nil || !info.Mode().IsRegular() {
+	if info, err := l.fsys.Stat(resolved); err != nil || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("not a regular file")
 	}
-	return os.ReadFile(resolved)
+	return vfs.ReadFile(l.fsys, resolved)
 }
 
 func isArray(raw json.RawMessage) bool {

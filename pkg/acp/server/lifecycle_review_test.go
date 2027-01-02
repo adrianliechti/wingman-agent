@@ -149,13 +149,13 @@ func TestCloseWaitsForPromptWorkspaceRelease(t *testing.T) {
 		t.Error("shutdown returned while a prompt still retained its workspace")
 	case <-time.After(20 * time.Millisecond):
 	}
-	if _, err := sess.workspace.ws.Root.Stat("."); err != nil {
+	if _, err := sess.workspace.ws.Files.Stat("."); err != nil {
 		t.Errorf("shutdown closed a retained workspace: %v", err)
 	}
 	finish()
 	s.releaseWorkspace(sess.workspace)
 	<-done
-	if _, err := sess.workspace.ws.Root.Stat("."); !errors.Is(err, os.ErrClosed) {
+	if _, err := sess.workspace.ws.Files.Stat("."); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("shutdown left the workspace open: %v", err)
 	}
 }

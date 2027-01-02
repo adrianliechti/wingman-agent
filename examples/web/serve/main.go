@@ -97,10 +97,14 @@ func modelProxy(address, token string) (http.Handler, error) {
 	if address == "" {
 		return nil, errors.New("set WINGMAN_URL to the address of the model provider, and WINGMAN_TOKEN to its token")
 	}
-	target, err := url.Parse(strings.TrimSuffix(strings.TrimRight(address, "/"), "/v1"))
+	target, err := url.Parse(address)
 	if err != nil {
 		return nil, fmt.Errorf("WINGMAN_URL: %w", err)
 	}
+	if (target.Scheme != "https" && target.Scheme != "http") || target.Hostname() == "" {
+		return nil, errors.New("WINGMAN_URL must be an absolute HTTP or HTTPS URL")
+	}
+	target.Path = strings.TrimSuffix(strings.TrimRight(target.Path, "/"), "/v1")
 	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)

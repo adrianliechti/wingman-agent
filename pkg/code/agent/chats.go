@@ -64,7 +64,7 @@ func (a *Agent) chatTurns(id string) ([]chatTurn, error) {
 	if s := a.session(id); s != nil {
 		messages = s.harness.MessagesSnapshot()
 	} else {
-		saved, err := session.Load(a.sessionsDir, id)
+		saved, err := a.store.Load(id)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +142,7 @@ func (s *sessionState) chatTools() []tool.Tool {
 }
 
 func (s *sessionState) otherChats() ([]session.Session, error) {
-	chats, err := session.List(s.parent.sessionsDir)
+	chats, err := s.parent.store.List()
 	if err != nil {
 		return nil, fmt.Errorf("list chats: %w", err)
 	}

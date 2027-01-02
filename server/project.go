@@ -68,6 +68,10 @@ type Project struct {
 	sessionFolder    *sessionFolder // held only for desktop sessions without a user-selected folder
 }
 
+// hostRoot is for server features that require a native handle, such as file
+// previews. Projects opened by the desktop server always use vfs.Host.
+func (p *Project) hostRoot() *os.Root { return p.workspace.Files.(vfs.HostRoot).Root }
+
 // newProject starts a project's resources under the host's lifetime.
 func (h *Host) newProject(workDir string) (_ *Project, err error) {
 	cfg, err := agent.DefaultConfig()

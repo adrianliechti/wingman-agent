@@ -155,10 +155,7 @@ func workspaceSandboxEnabled(opts *Options) bool {
 	// Native sandboxes are inherited by descendants. Avoid trying to apply a
 	// second Seatbelt profile or Bubblewrap namespace when a sandboxed command
 	// starts another Wingman shell runner.
-	if os.Getenv(workspaceSandboxActiveEnv) == "1" {
-		return false
-	}
-	return opts == nil || !opts.DisableSandbox && opts.Interpreter == nil
+	return (opts == nil || !opts.DisableSandbox && opts.Interpreter == nil) && os.Getenv(workspaceSandboxActiveEnv) != "1"
 }
 
 func pathWithin(root, candidate string) bool {

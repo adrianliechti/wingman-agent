@@ -86,18 +86,20 @@ func TestTaskBudgetStopsBeforeToolExecution(t *testing.T) {
 	}
 }
 func TestTaskLimitEnvironmentValidation(t *testing.T) {
+	t.Setenv("WINGMAN_URL", "https://fixture.invalid")
 	for _, value := range []string{"bad", "-1"} {
 		t.Setenv("WINGMAN_TASK_MAX_TOKENS", value)
-		if (&Config{}).loadTaskLimits() == nil {
+		if _, err := ConfigFromEnvironment(); err == nil {
 			t.Fatalf("accepted %q", value)
 		}
 	}
 	t.Setenv("WINGMAN_TASK_MAX_TOKENS", "1000")
 	t.Setenv("WINGMAN_TASK_TIMEOUT", "20m")
-	cfg := &Config{}
-	if err := cfg.loadTaskLimits(); err != nil {
+	cfg, err := ConfigFromEnvironment()
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer cfg.Telemetry.Shutdown(context.Background())
 	if derived := cfg.Derive(); derived.MaxTaskTokens != 1000 || derived.MaxTaskDuration != 20*time.Minute {
 		t.Fatalf("limits lost: %+v", derived)
 	}

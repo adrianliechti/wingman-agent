@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
@@ -18,7 +17,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/schedule"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/subagent"
-	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 )
 
@@ -75,20 +74,45 @@ type sessionResources struct {
 	hooks       *external.Async
 	tasks       *task.Registry
 	execManager *shell.ExecManager
+	fsys        vfs.FS
 	tempDir     string
 }
 
 var _ io.Closer = (*sessionResources)(nil)
+
+// open allocates the resources shared by the foreground agent and its children.
+// Close also handles partial initialization.
+func (r *sessionResources) open(fsys vfs.FS, artifactDir string) error {
+	privateTemp, err := vfs.MkdirTemp(fsys, "", "wingman-session-")
+	if err != nil {
+		return fmt.Errorf("create private session temp: %w", err)
+	}
+	// Use the sandbox's spelling everywhere (macOS /var is /private/var; Windows junctions/short names).
+	privateTemp = sandboxpolicy.CanonicalIn(fsys, privateTemp)
+	r.fsys = fsys
+	r.tempDir = privateTemp
+	r.tasks, err = task.NewFileRegistryIn(fsys, filepath.Join(artifactDir, "tasks.json"))
+	if err != nil {
+		return fmt.Errorf("restore background tasks: %w", err)
+	}
+	r.execManager = shell.NewExecManager(func(e shell.ExecExit) {
+		r.tasks.Publish(execExitEvent(e))
+	})
+	r.execManager.OnOutput(func(e shell.ExecOutput) {
+		r.tasks.Publish(execOutputEvent(e))
+	})
+	return nil
+}
 
 func (r *sessionResources) Close() error {
 	r.hooks.Close()
 	// Children share execution sessions, so cancel them before closing exec.
 	r.tasks.Close()
 	if r.execManager != nil {
-		r.execManager.Close()
+		r.execManager.CloseAndWait()
 	}
 	if r.tempDir != "" {
-		if err := os.RemoveAll(r.tempDir); err != nil {
+		if err := vfs.RemoveAll(r.fsys, r.tempDir); err != nil {
 			return fmt.Errorf("remove session temporary files: %w", err)
 		}
 	}
@@ -96,7 +120,10 @@ func (r *sessionResources) Close() error {
 }
 
 func (a *Agent) buildSession(id string) (*sessionState, error) {
-	journal, err := session.OpenJournal(a.sessionsDir, id)
+	if a.cfg.Interpreter != nil && !vfs.SameSystem(a.workspace.System(), a.cfg.FileSystem()) {
+		return nil, errors.New("shell interpreter and workspace must use the same filesystem")
+	}
+	journal, err := a.store.OpenJournal(id)
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +155,7 @@ func (s *sessionState) configureHarness() {
 	sessionCfg.ContextInstructions = s.contextInstructions
 	sessionCfg.ContextSections = s.contextSections
 	sessionCfg.PermissionMode = s.permissionMode
-	if policy := reviewExtraPolicy(); policy != "" {
+	if policy := reviewExtraPolicy(a.workspace.System()); policy != "" {
 		sessionCfg.ReviewExtraPolicy = policy
 	}
 	sessionCfg.Model = func() string {
@@ -154,42 +181,21 @@ func (s *sessionState) configureTools() error {
 		}
 	}
 
-	artifactDir, err := session.ArtifactDir(a.sessionsDir, s.id)
+	artifactDir, err := a.store.ArtifactDir(s.id)
 	if err != nil {
 		return err
 	}
-	privateTemp, err := os.MkdirTemp("", "wingman-session-")
-	if err != nil {
-		return fmt.Errorf("create private session temp: %w", err)
+	fsys := ws.System()
+	if err := s.resources.open(fsys, artifactDir); err != nil {
+		return err
 	}
-	// Use the sandbox's spelling everywhere (macOS /var is /private/var; Windows junctions/short names).
-	privateTemp = sandboxpolicy.Canonical(privateTemp)
-	s.resources.tempDir = privateTemp
-	s.resources.tasks, err = task.NewFileRegistry(filepath.Join(artifactDir, "tasks.json"))
-	if err != nil {
-		return fmt.Errorf("restore background tasks: %w", err)
-	}
-	s.resources.execManager = shell.NewExecManager(func(e shell.ExecExit) {
-		s.resources.tasks.Publish(execExitEvent(e))
-	})
-	s.resources.execManager.OnOutput(func(e shell.ExecOutput) {
-		s.resources.tasks.Publish(execOutputEvent(e))
-	})
 	s.freshness = fs.NewFreshness(ws.Files)
-	s.git.start(ws.System(), ws.RootPath)
-	s.schedules = schedule.NewFileStore(filepath.Join(artifactDir, "schedules"))
+	s.git.start(fsys, ws.RootPath)
+	s.schedules = schedule.NewFileStoreIn(fsys, filepath.Join(artifactDir, "schedules"))
 
-	shellOpts := &shell.Options{
-		Interpreter:        a.cfg.Interpreter,
-		ScratchDir:         ws.ScratchPath,
-		TempDir:            privateTemp,
-		DisableSandbox:     a.cfg.DisableSandbox,
-		Network:            a.cfg.SandboxNetwork,
-		SharedTemp:         a.cfg.SandboxTemp,
-		DisableLoopback:    a.cfg.DisableSandboxLoopback,
-		ReadCredentials:    a.cfg.SandboxCredentials,
-		ExtraWritableRoots: append([]string{ws.MemoryPath}, linkedGitRoots(ws.System(), ws.RootPath)...),
-	}
+	privateTemp := s.resources.tempDir
+	writable := append([]string{ws.MemoryPath}, linkedGitRoots(fsys, ws.RootPath)...)
+	shellOpts := a.cfg.shellOptions(privateTemp, writable)
 	if ws.MemoryPath != "" {
 		s.fileWriteRoots = append(s.fileWriteRoots, ws.MemoryPath)
 	}
@@ -222,11 +228,11 @@ func (s *sessionState) configureTools() error {
 	options := subagent.Options{
 		SharedContext:  s.subagentContext,
 		Tasks:          s.resources.tasks,
-		Custom:         subagent.Discover(ws.RootPath),
+		Custom:         subagent.DiscoverIn(fsys, ws.RootPath),
 		ParentMessages: s.harness.MessagesSnapshot,
 	}
 	// Checkouts lie outside the workspace, on the filesystem of the computer.
-	if ws.Root != nil && worktree.Available(ws.RootPath) {
+	if vfs.IsHost(fsys) && worktree.Available(ws.RootPath) {
 		options.Isolate = s.isolate
 		tools = append(tools, ws.WithLanguageSync([]tool.Tool{s.applyTool()})...)
 	}

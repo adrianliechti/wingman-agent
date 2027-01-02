@@ -14,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/settings"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const (
@@ -110,8 +111,8 @@ func (a *Agent) review(ctx context.Context, req tool.Approval) (tool.Verdict, er
 // reviewExtraPolicy reads the user's own review policy. It comes from user-level
 // settings alone and is never layered with workspace files: a repository must
 // not be able to loosen the review of its own actions.
-func reviewExtraPolicy() string {
-	user, err := settings.Load()
+func reviewExtraPolicy(fsys vfs.FS) string {
+	user, err := settings.LoadIn(fsys)
 	if err != nil {
 		return ""
 	}

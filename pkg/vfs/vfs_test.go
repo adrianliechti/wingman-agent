@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -302,5 +303,172 @@ func TestMemoryReportsChanges(t *testing.T) {
 	_ = fsys.Remove("/a/moved")
 	if got := strings.Join(changed, " "); got != "/a /a/file /a/file /a/file /a/moved /a/moved" {
 		t.Errorf("changes = %s", got)
+	}
+}
+
+func TestMemoryInvalidOffsets(t *testing.T) {
+	files := NewMemory()
+	f, err := files.OpenFile("/test", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Seek(0, 101); err == nil {
+		t.Error("invalid whence accepted")
+	}
+	if _, err := f.Seek(math.MaxInt64, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.Write(nil); err != nil || n != 0 {
+		t.Fatalf("empty write: %d, %v", n, err)
+	}
+	if _, err := f.Write([]byte("bad")); err == nil {
+		t.Error("oversized write accepted")
+	}
+	if _, err := f.WriteAt([]byte("bad"), math.MaxInt64); err == nil {
+		t.Error("oversized write at offset accepted")
+	}
+	if err := f.Truncate(math.MaxInt64); err == nil {
+		t.Error("oversized truncate accepted")
+	}
+	if info, err := f.Stat(); err != nil || info.Size() != 0 {
+		t.Fatalf("file changed: %v, %v", info, err)
+	}
+}
+
+func TestVirtualRootCannotReplaceItself(t *testing.T) {
+	files := NewMemory()
+	if err := files.Mkdir("/root", 0755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := FromFS(files, "/root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll("", 0755); err == nil {
+		t.Error("accepted empty name")
+	}
+	if err := root.MkdirAll("dir/inner", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink("dir/inner", "link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.MkdirAll("link/../new", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Stat("dir/new"); err != nil {
+		t.Fatalf("did not resolve link before ..: %v", err)
+	}
+	if err := root.Rename(".", "other"); err == nil {
+		t.Error("renamed root")
+	}
+	if err := root.Rename("dir", "dir/.."); err == nil {
+		t.Error("replaced root")
+	}
+	if err := RemoveAll(files, "/root/."); err == nil {
+		t.Error("removed contents of .")
+	}
+	if _, err := root.Stat("dir/new"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivateTemporaryFiles(t *testing.T) {
+	files := NewMemory()
+	f, err := CreateTemp(files, "", "prefix-*.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 || filepath.Dir(f.Name()) != TempDir(files) || !strings.HasPrefix(info.Name(), "prefix-") || !strings.HasSuffix(info.Name(), ".json") {
+		t.Fatalf("temporary file: %s %v", f.Name(), info.Mode())
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateTemp(files, "", "../escape"); err == nil {
+		t.Error("accepted parent path in temporary filename")
+	}
+	if _, err := MkdirTemp(files, "", "../escape"); err == nil {
+		t.Error("accepted parent path in temporary directory name")
+	}
+	if _, err := MkdirTemp(files, "/missing", "dir"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing parent: %v", err)
+	}
+}
+
+func TestVirtualMutationsResolveParentsButNeverTheFinalLink(t *testing.T) {
+	files := NewMemory()
+	if err := MkdirAll(files, "/root/real/empty/", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.Symlink("real/empty", "/root/link"); err != nil {
+		t.Fatal(err)
+	}
+	root, err := FromFS(files, "/root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, name := range []string{"link/", "link/.", "real/empty/.", "real/empty/../empty/."} {
+		if err := root.Remove(name); err == nil {
+			t.Fatalf("removed %q", name)
+		}
+		if err := files.Rename("/root/"+name, "/root/new"); err == nil {
+			t.Fatalf("renamed %q", name)
+		}
+	}
+	if err := MkdirAll(files, "/root/link/../project/child", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Stat("real/project/child"); err != nil {
+		t.Fatal(err)
+	}
+	if err := MkdirAll(files, "/root/project/child", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveAll(files, "/root/link/../project"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Stat("project/child"); err != nil {
+		t.Fatalf("removed the wrong tree: %v", err)
+	}
+	if err := RemoveAll(files, "/root/link/"); err == nil {
+		t.Fatal("followed a trailing directory symlink")
+	}
+	if _, err := root.Stat("real/empty"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVirtualOpenRootRejectsRedirectedAncestor(t *testing.T) {
+	files := NewMemory()
+	for _, name := range []string{"/project/subdir", "/elsewhere/subdir"} {
+		if err := MkdirAll(files, name, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := FromFS(files, "/project/subdir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := files.Rename("/project", "/moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := files.Symlink("/elsewhere", "/project"); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := root.OpenFile("data", os.O_CREATE|os.O_WRONLY, 0644); err == nil {
+		f.Close()
+		t.Fatal("open root followed a replacement symlink")
+	}
+	if _, err := files.Stat("/elsewhere/subdir/data"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("unexpected write outside the opened root: %v", err)
 	}
 }

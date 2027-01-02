@@ -112,16 +112,11 @@ func Stamp(fsys vfs.FS, dir string) string {
 }
 
 func findCheckout(fsys vfs.FS, dir string) (State, error) {
-	if vfs.IsHost(fsys) {
-		absolute, err := filepath.Abs(dir)
-		if err != nil {
-			return State{}, err
-		}
-		dir = absolute
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			dir = resolved
-		}
-	} else if resolved, err := vfs.EvalSymlinks(fsys, dir); err == nil {
+	dir, err := vfs.Abs(fsys, dir)
+	if err != nil {
+		return State{}, err
+	}
+	if resolved, err := vfs.EvalSymlinks(fsys, dir); err == nil {
 		dir = resolved
 	}
 	for root := dir; ; root = filepath.Dir(root) {

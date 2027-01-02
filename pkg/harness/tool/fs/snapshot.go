@@ -5,7 +5,6 @@ import (
 	"context"
 	"io/fs"
 	"maps"
-	"os"
 	pathpkg "path"
 	"path/filepath"
 	"slices"
@@ -23,7 +22,7 @@ const (
 )
 
 type snapshotEntry struct {
-	mode    os.FileMode
+	mode    fs.FileMode
 	content []byte
 }
 
@@ -47,7 +46,7 @@ func CaptureWorkspaceSnapshot(ctx context.Context, root vfs.Root) (*WorkspaceSna
 	fsys := root.FS()
 	credentials := sandboxpolicy.NewCredentialGuardIn(root.System(), root.Name())
 	resolvedRoot := sandboxpolicy.CanonicalIn(root.System(), root.Name())
-	hidden := func(dir, name string, info func() (os.FileInfo, error)) bool {
+	hidden := func(dir, name string, info func() (fs.FileInfo, error)) bool {
 		return credentials.Named(name) && credentials.Hides(filepath.Join(resolvedRoot, filepath.FromSlash(dir), name), info)
 	}
 	files := make(map[string]snapshotEntry, 256)

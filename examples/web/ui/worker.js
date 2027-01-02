@@ -24,17 +24,27 @@ function tree(path) {
 }
 
 const requests = {
-	tree: () => tree(WORKSPACE),
-	read: ({ path }) => files.readFile(path),
+	tree: () => files.exists(WORKSPACE) ? tree(WORKSPACE) : [],
+	read({ path }) {
+		const target = files.realpath(path);
+		if (!target.startsWith(`${WORKSPACE}/`)) {
+			throw new Error("This link points outside the workspace");
+		}
+		return files.readFile(target);
+	},
 	write({ path, content }) {
+		if (!path || path.includes("/") || path === "." || path === "..") {
+			throw new Error("Expected a file name");
+		}
 		const target = `${WORKSPACE}/${path}`;
-		files.mkdirAll(target.slice(0, target.lastIndexOf("/")));
+		files.mkdirAll(WORKSPACE);
+		if (files.realpath(WORKSPACE) !== WORKSPACE || (files.exists(target, false) && files.stat(target, false).type === "link")) {
+			throw new Error("Cannot upload through a symbolic link");
+		}
 		files.writeFile(target, content);
+		return store?.flush();
 	},
 	flush: () => store?.flush(),
-	async erase() {
-		await (await navigator.storage.getDirectory()).removeEntry("wingman", { recursive: true });
-	},
 };
 
 addEventListener("message", async ({ data }) => {
@@ -51,28 +61,38 @@ addEventListener("message", async ({ data }) => {
 });
 
 // Only one page can keep the files, because each has its own copy of them.
-async function claimStorage() {
-	return new Promise((resolve) => {
+function claimStorage() {
+	return new Promise((resolve, reject) => {
 		navigator.locks.request("wingman", { ifAvailable: true }, (lock) => {
 			resolve(lock !== null);
 			return lock && new Promise(() => {});
-		});
+		}).catch(reject);
+	});
+}
+
+async function storage() {
+	let directory;
+	try {
+		if (!(await claimStorage())) {
+			postMessage({ event: "notice", message: "Wingman is open in another tab. This one starts empty and saves nothing." });
+			return;
+		}
+		directory = await navigator.storage.getDirectory();
+	} catch {
+		postMessage({ event: "notice", message: "Browser storage is unavailable. Files and chats will be lost when this tab closes." });
+		return;
+	}
+	// Fail visibly on an unreadable snapshot. Starting a new store here
+	// could overwrite the saved files.
+	return openStore(files, [HOME, WORKSPACE], {
+		root: await directory.getDirectoryHandle("wingman", { create: true }),
+		onError: (error) => postMessage({ event: "notice", message: `Files could not be saved: ${error.message}` }),
 	});
 }
 
 async function start() {
 	const config = await (await fetch("config.json")).json();
-	if (await claimStorage()) {
-		store = await openStore(files, [HOME, WORKSPACE], {
-			onError: (error) => postMessage({ event: "notice", message: `Files could not be saved: ${error.message}` }),
-		});
-	} else {
-		postMessage({ event: "notice", message: "Wingman is open in another tab. This one starts empty and saves nothing." });
-	}
-	for (const path of [HOME, WORKSPACE, "/tmp"]) {
-		files.mkdirAll(path);
-	}
-
+	store = await storage();
 	let scheduled;
 	files.onChange(() => {
 		scheduled ??= setTimeout(() => {

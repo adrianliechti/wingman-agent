@@ -38,7 +38,7 @@ type resourceParams struct {
 }
 
 func (p *Project) files() resourceFiles {
-	return resourceFiles{root: p.workspace.Root, dir: p.workspace.RootPath}
+	return resourceFiles{root: p.hostRoot(), dir: p.workspace.RootPath}
 }
 
 func (p *Project) resourcePath(uri string) (string, error) {
@@ -283,7 +283,7 @@ func (p *Project) mutateResource(req ahp.Request) (any, error) {
 	if rel == "." {
 		return nil, ahp.InvalidParams("cannot mutate the workspace root")
 	}
-	s, root := p, p.workspace.Root
+	s, root := p, p.hostRoot()
 	s.fileWriteMu.Lock()
 	defer s.fileWriteMu.Unlock()
 	switch req.Method {
@@ -423,7 +423,7 @@ func (p *Project) writeResource(rel string, params types.ResourceWriteParams) er
 	if len(data) > resourceLimit {
 		return ahp.InvalidParams("resource exceeds 16 MiB")
 	}
-	root := p.workspace.Root
+	root := p.hostRoot()
 	info, err := root.Lstat(rel)
 	exists := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

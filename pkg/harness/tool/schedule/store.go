@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"sync"
 
 	"github.com/adrianliechti/wingman-agent/internal/statefile"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -32,12 +33,17 @@ type taskFile struct {
 }
 
 type FileStore struct {
+	fsys    vfs.FS
 	dir     string
 	changed chan struct{}
 }
 
 func NewFileStore(dir string) *FileStore {
-	return &FileStore{dir: dir, changed: make(chan struct{}, 1)}
+	return NewFileStoreIn(vfs.Host, dir)
+}
+
+func NewFileStoreIn(fsys vfs.FS, dir string) *FileStore {
+	return &FileStore{fsys: fsys, dir: dir, changed: make(chan struct{}, 1)}
 }
 
 // dirLocks are keyed by path, not by store, so independent FileStore values
@@ -54,7 +60,7 @@ func (s *FileStore) Path() string {
 }
 
 func (s *FileStore) Exists() bool {
-	_, err := os.Stat(s.Path())
+	_, err := s.fsys.Stat(s.Path())
 	return err == nil
 }
 
@@ -89,9 +95,9 @@ func (s *FileStore) Mutate(fn func([]Task) ([]Task, error)) error {
 }
 
 func (s *FileStore) load() ([]Task, error) {
-	data, err := os.ReadFile(s.Path())
+	data, err := vfs.ReadFile(s.fsys, s.Path())
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
@@ -118,11 +124,7 @@ func (s *FileStore) save(tasks []Task) error {
 		return err
 	}
 
-	if err := os.MkdirAll(s.dir, 0700); err != nil {
-		return err
-	}
-
-	return statefile.Write(s.Path(), out)
+	return statefile.Save(s.fsys, s.Path(), out)
 }
 
 type MemoryStore struct {

@@ -2,8 +2,9 @@ package fs
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
@@ -20,7 +21,7 @@ func UndoFileChanges(ctx context.Context, root vfs.Root, changes []tool.FileChan
 		return err
 	}
 	for _, change := range changes {
-		if !filepath.IsLocal(change.Path) && !(filepath.IsAbs(change.Path) && len(allowedWriteRoots) > 0) {
+		if !filepath.IsLocal(change.Path) && !(vfs.IsAbs(change.Path) && len(allowedWriteRoots) > 0) {
 			return fmt.Errorf("cannot undo a change outside the workspace: %s", change.Path)
 		}
 	}
@@ -48,7 +49,7 @@ func UndoFileChanges(ctx context.Context, root vfs.Root, changes []tool.FileChan
 		if err := checkUndoPath(root, target); err != nil {
 			return err
 		}
-		mode := os.FileMode(file.Mode)
+		mode := fs.FileMode(file.Mode)
 		tx.changes = append(tx.changes, fileChange{
 			target:        target,
 			displayPath:   file.Path,
@@ -56,7 +57,7 @@ func UndoFileChanges(ctx context.Context, root vfs.Root, changes []tool.FileChan
 			before:        []byte(file.After),
 			beforeRef:     file.AfterRef,
 			beforePresent: file.AfterExists,
-			beforeMode:    os.FileMode(file.ResultMode()),
+			beforeMode:    fs.FileMode(file.ResultMode()),
 			after:         []byte(file.Before),
 			afterRef:      file.BeforeRef,
 			afterPresent:  file.BeforeExists,
@@ -77,10 +78,10 @@ func checkUndoPath(workspace vfs.Root, target fileTarget) error {
 	}
 	for part := filepath.Clean(path); part != "."; part = filepath.Dir(part) {
 		info, err := root.Lstat(part)
-		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if err == nil && info.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("cannot write through symlink: %s", part)
 		}
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}

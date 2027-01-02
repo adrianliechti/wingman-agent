@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -12,6 +11,8 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/truncation"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // configureHooks preserves registration order: host hooks, invalid-config guard,
@@ -20,10 +21,11 @@ import (
 func (s *sessionState) configureHooks() {
 	a, sessionCfg := s.parent, s.harness.Config
 	ws := a.workspace
-	globalHooksPath := userHooksConfigPath()
-	globalHooks, globalErr := external.Load(globalHooksPath)
+	fsys := ws.System()
+	globalHooksPath := userHooksConfigPath(fsys)
+	globalHooks, globalErr := external.LoadIn(fsys, globalHooksPath)
 	workspaceHooksPath := filepath.Join(ws.RootPath, ".codex", "hooks.json")
-	workspaceHooks, workspaceErr := external.Load(workspaceHooksPath)
+	workspaceHooks, workspaceErr := external.LoadIn(fsys, workspaceHooksPath)
 
 	// Fail closed: a hook config the user wrote but that no longer parses must
 	// not silently disable the guards it configures.
@@ -46,7 +48,12 @@ func (s *sessionState) configureHooks() {
 		}
 	})
 	hookOptions := external.BuildOptions{
-		Source: globalHooksPath, Interpreter: a.cfg.Interpreter, Async: s.resources.hooks, MCP: ws.CallMCPTool, SpillDir: ws.ScratchPath,
+		FS:          fsys,
+		Source:      globalHooksPath,
+		Interpreter: a.cfg.Interpreter,
+		Async:       s.resources.hooks,
+		MCP:         ws.CallMCPTool,
+		SpillDir:    ws.ScratchPath,
 	}
 	hookTrust := attendedTrust{TrustStore: ws.HookTrust(), session: s}
 
@@ -78,7 +85,7 @@ func (s *sessionState) configureHooks() {
 			Confirm: a.confirm,
 			Message: fmt.Sprintf("Run %d hook rule(s) from plugin %q at %s?\n\nApproval is remembered until the plugin changes.", p.Hooks.RuleCount(), p.Name, p.Root),
 			Fingerprint: func() string {
-				content, err := external.ContentHash(p.Root)
+				content, err := external.ContentHashIn(fsys, p.Root)
 				if declarationsErr != nil || err != nil {
 					return ""
 				}
@@ -95,7 +102,7 @@ func (s *sessionState) configureHooks() {
 		sessionCfg.Hooks.Append(p.Hooks.BuildWithOptions(ws.RootPath, pluginOptions))
 	}
 	sessionCfg.Hooks.TransformToolResult = append(sessionCfg.Hooks.TransformToolResult,
-		truncation.Transform(ws.ScratchPath),
+		truncation.Scratch{FS: fsys, Dir: ws.ScratchPath}.Transform(),
 	)
 
 	sessionCfg.Hooks.UserPromptSubmit = append(sessionCfg.Hooks.UserPromptSubmit,
@@ -110,8 +117,8 @@ func (s *sessionState) configureHooks() {
 	)
 }
 
-func userHooksConfigPath() string {
-	home, err := os.UserHomeDir()
+func userHooksConfigPath(fsys vfs.FS) string {
+	home, err := layout.UserHomeDir(fsys)
 	if err != nil {
 		return ""
 	}

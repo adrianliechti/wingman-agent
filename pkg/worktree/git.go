@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/gitobject"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/go-git/go-git/v6"
@@ -63,23 +64,12 @@ func (r *repository) owns(root string, state changes.State) bool {
 	return err == nil && target == root
 }
 
-func (r *repository) store(o object.Object) (plumbing.Hash, error) {
-	encoded := r.repo.Storer.NewEncodedObject()
-	if err := o.Encode(encoded); err != nil {
-		return plumbing.ZeroHash, err
-	}
-	if r.repo.Storer.HasEncodedObject(encoded.Hash()) == nil {
-		return encoded.Hash(), nil
-	}
-	return r.repo.Storer.SetEncodedObject(encoded)
-}
-
 func (r *repository) commitTree(ctx context.Context, tree, parent, message string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	author := object.Signature{Name: "Wingman", Email: changes.SnapshotEmail, When: time.Now()}
-	hash, err := r.store(&object.Commit{
+	hash, err := gitobject.Store(r.repo.Storer, &object.Commit{
 		Author: author, Committer: author, Message: message + "\n",
 		TreeHash: plumbing.NewHash(tree), ParentHashes: []plumbing.Hash{plumbing.NewHash(parent)},
 	})

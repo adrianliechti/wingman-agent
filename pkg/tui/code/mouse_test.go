@@ -14,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
 	"github.com/adrianliechti/wingman-agent/pkg/tui/theme"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestMouseResizesDiffPanelAcrossDivider(t *testing.T) {
@@ -255,7 +256,7 @@ func TestMouseFooterFilesAndExpandPaste(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	a.agent.(*uiTestAgent).workspace.Root = root
+	a.agent.(*uiTestAgent).workspace.Files = vfs.FromRoot(root)
 	clickFooterLabel(t, a, "files")
 	select {
 	case fn := <-a.queue:

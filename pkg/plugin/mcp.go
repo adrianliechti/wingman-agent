@@ -43,7 +43,7 @@ var (
 // parseMCP translates a plugin's mcp.json into Wingman server configs. A fatal
 // error disables MCP for the plugin; per-server problems are returned as notes
 // and skip only that entry.
-func parseMCP(content []byte, manifestSchema, root, dataDir string) (map[string]mcp.ServerConfig, []string, error) {
+func (l loader) parseMCP(content []byte, manifestSchema, root, dataDir string) (map[string]mcp.ServerConfig, []string, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(content, &raw); err != nil {
 		return nil, nil, fmt.Errorf("parse mcp.json: %w", err)
@@ -84,7 +84,7 @@ func parseMCP(content []byte, manifestSchema, root, dataDir string) (map[string]
 	servers := make(map[string]mcp.ServerConfig, len(file.Servers))
 
 	for _, name := range slices.Sorted(maps.Keys(file.Servers)) {
-		server, err := parseMCPServer(file.Servers[name], root, dataDir)
+		server, err := l.parseMCPServer(file.Servers[name], root, dataDir)
 
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("skipping MCP server %q: %v", name, err))
@@ -97,7 +97,7 @@ func parseMCP(content []byte, manifestSchema, root, dataDir string) (map[string]
 	return servers, notes, nil
 }
 
-func parseMCPServer(raw json.RawMessage, root, data string) (mcp.ServerConfig, error) {
+func (l loader) parseMCPServer(raw json.RawMessage, root, data string) (mcp.ServerConfig, error) {
 	var probe struct {
 		Type string `json:"type"`
 	}
@@ -133,13 +133,13 @@ func parseMCPServer(raw json.RawMessage, root, data string) (mcp.ServerConfig, e
 	}
 
 	if probe.Type == "stdio" {
-		return stdioServer(server, root, data)
+		return l.stdioServer(server, root, data)
 	}
 
 	return remoteServer(server)
 }
 
-func stdioServer(server mcpServer, root, data string) (mcp.ServerConfig, error) {
+func (l loader) stdioServer(server mcpServer, root, data string) (mcp.ServerConfig, error) {
 	if data == "" {
 		return mcp.ServerConfig{}, fmt.Errorf("PLUGIN_DATA is unavailable")
 	}
@@ -149,7 +149,7 @@ func stdioServer(server mcpServer, root, data string) (mcp.ServerConfig, error) 
 	switch {
 	case bareCommand(command):
 	case relativePath(command):
-		resolved, err := resolveContained(filepath.FromSlash(strings.TrimPrefix(command, "./")), root, root)
+		resolved, err := l.resolveContained(filepath.FromSlash(strings.TrimPrefix(command, "./")), root, root)
 		if err != nil {
 			return mcp.ServerConfig{}, fmt.Errorf("command %w", err)
 		}
@@ -177,7 +177,7 @@ func stdioServer(server mcpServer, root, data string) (mcp.ServerConfig, error) 
 		args = append(args, expand(arg, root, data))
 	}
 
-	dir, err := resolveDir(server.Dir, root, data)
+	dir, err := l.resolveDir(server.Dir, root, data)
 	if err != nil {
 		return mcp.ServerConfig{}, err
 	}
@@ -197,17 +197,17 @@ func stdioServer(server mcpServer, root, data string) (mcp.ServerConfig, error) 
 
 // resolveDir validates the three cwd forms the spec allows and resolves each
 // against the root it is anchored to. An omitted cwd means the plugin root.
-func resolveDir(value, root, data string) (string, error) {
+func (l loader) resolveDir(value, root, data string) (string, error) {
 	if value == "" {
 		return root, nil
 	}
 
 	if value == "./" {
-		return resolveContained("", root, root)
+		return l.resolveContained("", root, root)
 	}
 
 	if relativePath(value) {
-		return resolveContained(filepath.FromSlash(strings.TrimPrefix(value, "./")), root, root)
+		return l.resolveContained(filepath.FromSlash(strings.TrimPrefix(value, "./")), root, root)
 	}
 
 	for _, anchor := range []struct {
@@ -218,14 +218,14 @@ func resolveDir(value, root, data string) (string, error) {
 		{dataPlaceholder, data},
 	} {
 		if value == anchor.placeholder {
-			return resolveContained("", anchor.base, anchor.base)
+			return l.resolveContained("", anchor.base, anchor.base)
 		}
 
 		if suffix, ok := strings.CutPrefix(value, anchor.placeholder+"/"); ok {
 			if strings.Contains(suffix, `\`) {
 				return "", fmt.Errorf("cwd %q must use forward slashes", value)
 			}
-			return resolveContained(filepath.FromSlash(suffix), anchor.base, anchor.base)
+			return l.resolveContained(filepath.FromSlash(suffix), anchor.base, anchor.base)
 		}
 	}
 

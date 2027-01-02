@@ -3,7 +3,7 @@ package fs
 import (
 	"context"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"unicode/utf8"
 
@@ -17,11 +17,11 @@ type Replacement struct {
 
 	Before       []byte
 	BeforeExists bool
-	BeforeMode   os.FileMode
+	BeforeMode   fs.FileMode
 
 	After       []byte
 	AfterExists bool
-	AfterMode   os.FileMode
+	AfterMode   fs.FileMode
 }
 
 // ReplaceFiles writes all files or none. It refuses files that are no longer

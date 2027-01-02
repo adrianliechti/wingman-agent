@@ -6,7 +6,7 @@
 	"scripts": {
 		"build": "node build.mjs",
 		"start": "node build.mjs && go run ./serve",
-		"test": "node --test test/*.test.mjs"
+		"test": "node build.mjs && node --test test/*.test.mjs"
 	},
 	"dependencies": {
 		"dompurify": "^3.4.0",

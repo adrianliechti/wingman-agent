@@ -12,6 +12,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func writeInstructions(t *testing.T, path, content string) {
@@ -36,7 +37,7 @@ func TestInstructionsSkipFilesLinkedIntoCredentialStore(t *testing.T) {
 	writeInstructions(t, ordinary, "ordinary claude rule")
 
 	var cache instructionCache
-	if rendered, warnings := cache.load(root); !strings.Contains(rendered, "ordinary agents rule") || len(warnings) != 0 {
+	if rendered, warnings := cache.load(vfs.Host, root); !strings.Contains(rendered, "ordinary agents rule") || len(warnings) != 0 {
 		t.Fatalf("initial=%q warnings=%v", rendered, warnings)
 	}
 
@@ -47,14 +48,14 @@ func TestInstructionsSkipFilesLinkedIntoCredentialStore(t *testing.T) {
 	if err := os.Symlink(filepath.Join(store, "config"), linked); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	rendered, warnings := cache.load(root)
+	rendered, warnings := cache.load(vfs.Host, root)
 	if strings.Contains(rendered, "credential-fixture") || strings.Contains(rendered, "ordinary agents rule") || !strings.Contains(rendered, "ordinary claude rule") {
 		t.Fatalf("rendered after the link appeared:\n%s", rendered)
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "skipped instructions from "+linked) || !strings.Contains(warnings[0], "protected credential location") || strings.Contains(warnings[0], "credential-fixture") {
 		t.Fatalf("warnings = %v", warnings)
 	}
-	if again, warnings := cache.load(root); again != rendered || len(warnings) != 0 {
+	if again, warnings := cache.load(vfs.Host, root); again != rendered || len(warnings) != 0 {
 		t.Fatalf("repeated load: %q %v", again, warnings)
 	}
 
@@ -65,7 +66,7 @@ func TestInstructionsSkipFilesLinkedIntoCredentialStore(t *testing.T) {
 	}
 	writeInstructions(t, filepath.Join(store, "AGENTS.md"), "credential-fixture instructions")
 	var fresh instructionCache
-	if rendered, warnings := fresh.load(nested); strings.Contains(rendered, "credential-fixture") || len(warnings) != 2 {
+	if rendered, warnings := fresh.load(vfs.Host, nested); strings.Contains(rendered, "credential-fixture") || len(warnings) != 2 {
 		t.Fatalf("workspace path through a linked directory: %q %v", rendered, warnings)
 	}
 
@@ -74,7 +75,7 @@ func TestInstructionsSkipFilesLinkedIntoCredentialStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeInstructions(t, linked, "restored agents rule")
-	if rendered, warnings := cache.load(root); !strings.Contains(rendered, "restored agents rule") || len(warnings) != 0 {
+	if rendered, warnings := cache.load(vfs.Host, root); !strings.Contains(rendered, "restored agents rule") || len(warnings) != 0 {
 		t.Fatalf("restored=%q warnings=%v", rendered, warnings)
 	}
 }
@@ -142,7 +143,7 @@ func TestInstructionsStayWithinRepository(t *testing.T) {
 	check := func(want ...string) {
 		t.Helper()
 		var got []string
-		for _, entry := range findInstructions(wd) {
+		for _, entry := range findInstructions(vfs.Host, wd) {
 			got = append(got, filepath.ToSlash(entry.rel))
 		}
 		if !slices.Equal(got, want) {

@@ -1,7 +1,7 @@
 // Package os in the agent calls the functions of Node's fs, process and path.
 // These work on the shared files instead of a disk.
 
-import { FileError } from "./files.js";
+import { FileError, resolvePath } from "./files.js";
 
 const constants = { O_WRONLY: 1, O_RDWR: 2, O_CREAT: 0o100, O_EXCL: 0o200, O_TRUNC: 0o1000, O_APPEND: 0o2000, O_DIRECTORY: 0o200000 };
 
@@ -38,6 +38,7 @@ export function createGoHost(files, { cwd, log }) {
 		open(path, flags, mode) {
 			const access = flags & 3;
 			const file = files.open(absolute(path), {
+				read: access !== constants.O_WRONLY,
 				write: access === constants.O_WRONLY || access === constants.O_RDWR,
 				create: (flags & constants.O_CREAT) !== 0,
 				exclusive: (flags & constants.O_EXCL) !== 0,
@@ -110,18 +111,6 @@ export function createGoHost(files, { cwd, log }) {
 		},
 	};
 
-	const path = {
-		resolve(...parts) {
-			const names = [];
-			for (const name of absolute(parts.join("/")).split("/")) {
-				if (name === "..") {
-					names.pop();
-				} else if (name !== "" && name !== ".") {
-					names.push(name);
-				}
-			}
-			return "/" + names.join("/");
-		},
-	};
+	const path = { resolve: (...parts) => resolvePath(cwd, ...parts) };
 	return { fs, process, path };
 }

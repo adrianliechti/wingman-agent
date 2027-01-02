@@ -127,10 +127,7 @@ func (a *Agent) compactionOvershoot(model string, inputTokens int64) int64 {
 }
 
 func (a *Agent) contextInputBudget(model string) int {
-	window := a.Config.ContextWindow
-	if window <= 0 {
-		window = ContextWindowFor(model)
-	}
+	window := a.Config.contextWindowFor(model)
 
 	reserve := a.Config.ReserveTokens
 	if reserve <= 0 {

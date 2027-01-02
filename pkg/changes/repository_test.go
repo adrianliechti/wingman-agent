@@ -3,6 +3,7 @@ package changes
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,8 +14,11 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/vfs/gitfs"
 
 	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/client"
 	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v6/plumbing/transport"
 	"github.com/go-git/go-git/v6/storage/filesystem"
 	linked "github.com/go-git/go-git/v6/x/plumbing/worktree"
 )
@@ -220,5 +224,135 @@ func TestRepositoryIsPortable(t *testing.T) {
 	}
 	if ref, err := plain.Head(); err != nil || ref.Hash().String() != head || ref.Name().Short() != "main" {
 		t.Errorf("head = %v, %v", ref, err)
+	}
+}
+
+func TestVirtualRemoteDoesNotUseHostTransportsOrHelpers(t *testing.T) {
+	files := vfs.NewMemory()
+	dir := filepath.FromSlash("/project")
+	if err := files.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := CreateRepository(files, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	for name, addresses := range map[string][]string{
+		"local": {t.TempDir()},
+		"file":  {"file:///repo"},
+		"ssh":   {"git@example.org:repo"},
+		"mixed": {"https://example.org/repo", "file:///elsewhere"},
+		"web":   {"https://example.org/repo"},
+	} {
+		if _, err := repo.CreateRemote(&config.RemoteConfig{Name: name, URLs: addresses}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager := New(files, dir)
+	defer manager.Close()
+	if err := manager.ready(); err != nil {
+		t.Fatal(err)
+	}
+	for _, remote := range []string{"local", "file", "ssh", "mixed"} {
+		err := manager.withLogin(t.Context(), remote, func([]client.Option) error {
+			t.Fatalf("used native transport for %q", remote)
+			return nil
+		})
+		if !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("%s: %v", remote, err)
+		}
+	}
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, []byte("[credential]\n helper = !echo username=fixture && echo password=fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	calls := 0
+	err = manager.withLogin(t.Context(), "web", func(opts []client.Option) error {
+		calls++
+		if len(opts) > 0 {
+			t.Error("inherited host credentials")
+		}
+		return transport.ErrAuthenticationRequired
+	})
+	if calls != 1 || !errors.Is(err, transport.ErrAuthenticationRequired) {
+		t.Fatalf("HTTP attempts %d, error %v", calls, err)
+	}
+}
+
+func TestVirtualCommitUsesOnlyRepositorySettings(t *testing.T) {
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(global, []byte("[user]\n name = Host\n email = host@example.org\n[commit]\n gpgSign = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	files := vfs.NewMemory()
+	dir := filepath.FromSlash("/repo")
+	if err := files.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := CreateRepository(files, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	m := New(files, dir)
+	defer m.Close()
+	ctx := t.Context()
+	stage := func(text string) {
+		t.Helper()
+		put(t, files, filepath.Join(dir, "nested", "test.txt"), text)
+		if err := m.Stage(ctx, []string{"nested/test.txt"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stage("one")
+	if _, err := m.Commit(ctx, "no user"); !errors.Is(err, git.ErrMissingAuthor) {
+		t.Fatalf("unconfigured author: %v", err)
+	}
+	cfg, err := repo.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.User.Name, cfg.User.Email = "Local", "local@example.org"
+	if err := repo.SetConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	var previous plumbing.Hash
+	for _, text := range []string{"one", "two"} {
+		if text == "two" {
+			stage(text)
+		}
+		if _, err := m.Commit(ctx, text); err != nil {
+			t.Fatal(err)
+		}
+		ref, err := repo.Head()
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit, err := repo.CommitObject(ref.Hash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if commit.Author.Name != "Local" || commit.Committer.Email != "local@example.org" || commit.Message != text {
+			t.Fatalf("commit: %+v", commit)
+		}
+		if text == "two" && (len(commit.ParentHashes) != 1 || commit.ParentHashes[0] != previous) {
+			t.Fatalf("parent: %v", commit.ParentHashes)
+		}
+		previous = ref.Hash()
+		file, err := commit.File("nested/test.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := file.Contents(); err != nil || got != text {
+			t.Fatalf("contents: %q, %v", got, err)
+		}
+		if _, err := m.Commit(ctx, "no changes"); !errors.Is(err, git.ErrEmptyCommit) {
+			t.Fatalf("empty commit: %v", err)
+		}
 	}
 }

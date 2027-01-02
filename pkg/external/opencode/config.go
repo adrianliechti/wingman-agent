@@ -3,6 +3,7 @@ package opencode
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/external"
@@ -87,4 +88,29 @@ func NewConfig(ctx context.Context, options *Options) (string, error) {
 	data, _ := json.Marshal(cfg)
 
 	return string(data), nil
+}
+
+// ACPEnv adapts the final permission rules from OPENCODE_PERMISSION.
+// The last matching rule wins. Keep the order of other rules, including
+// wildcard and path rules, when replacing the built-in browser rule.
+func ACPEnv() map[string]string {
+	permissions := os.Getenv("OPENCODE_PERMISSION")
+	var rules []string
+	if permissions != "" {
+		dec := json.NewDecoder(strings.NewReader(permissions))
+		if first, err := dec.Token(); err != nil || first != json.Delim('{') || !json.Valid([]byte(permissions)) {
+			return nil // leave unrecognized settings to the CLI
+		}
+		for dec.More() {
+			key, _ := dec.Token()
+			var value json.RawMessage
+			_ = dec.Decode(&value)
+			if key != "browser" {
+				name, _ := json.Marshal(key)
+				rules = append(rules, string(name)+":"+string(value))
+			}
+		}
+	}
+	rules = append(rules, `"browser":"deny"`)
+	return map[string]string{"OPENCODE_PERMISSION": "{" + strings.Join(rules, ",") + "}"}
 }

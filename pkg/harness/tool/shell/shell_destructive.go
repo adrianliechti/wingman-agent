@@ -1,12 +1,15 @@
 package shell
 
 import (
-	"os"
 	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
+	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const (
@@ -26,7 +29,7 @@ const (
 // reviewed first. Inside the OS sandbox only destructive commands are; without
 // it the full classifier decides. dirs are passed to IsDestructiveCommand.
 func RequiresApproval(command string, opts *Options, dirs ...string) bool {
-	return requiresApproval(command, confined(opts), dirs...)
+	return requiresApproval(command, confined(opts), opts, dirs...)
 }
 
 // protectedNamesEnforced reports whether the OS sandbox refuses protected
@@ -34,16 +37,16 @@ func RequiresApproval(command string, opts *Options, dirs ...string) bool {
 // backends cover only the paths present at launch.
 var protectedNamesEnforced = runtime.GOOS == "darwin"
 
-func requiresApproval(command string, sandboxed bool, dirs ...string) bool {
+func requiresApproval(command string, sandboxed bool, opts *Options, dirs ...string) bool {
 	if !sandboxed {
 		return IsDangerousCommand(command)
 	}
 	// Where the sandbox cannot stop a command from creating protected
 	// configuration, commands that name it keep the full classifier.
-	if !protectedNamesEnforced && namesProtectedConfiguration(command) && IsDangerousCommand(command) {
+	if (!protectedNamesEnforced || opts.interpreter() != nil) && namesProtectedConfiguration(command) && IsDangerousCommand(command) {
 		return true
 	}
-	return IsDestructiveCommand(command, dirs...)
+	return isDestructiveScript(command, platformShellDialect(), broadRoots(opts.files(), dirs), 0)
 }
 
 func namesProtectedConfiguration(command string) bool {
@@ -78,10 +81,10 @@ func IsDestructiveCommand(command string, dirs ...string) bool {
 }
 
 func isDestructiveCommandDialect(command string, dialect shellDialect, dirs ...string) bool {
-	return isDestructiveScript(command, dialect, broadRoots(dirs), 0)
+	return isDestructiveScript(command, dialect, broadRoots(vfs.Host, dirs), 0)
 }
 
-func isDestructiveScript(script string, dialect shellDialect, roots []string, depth int) bool {
+func isDestructiveScript(script string, dialect shellDialect, roots commandRoots, depth int) bool {
 	script = strings.TrimSpace(script)
 	if script == "" {
 		return false
@@ -105,7 +108,7 @@ func isDestructiveScript(script string, dialect shellDialect, roots []string, de
 	return false
 }
 
-func isDestructiveStatement(statement string, dialect shellDialect, roots []string, depth int) bool {
+func isDestructiveStatement(statement string, dialect shellDialect, roots commandRoots, depth int) bool {
 	statement = strings.TrimSpace(statement)
 	if dialect == dialectPowerShell {
 		// The backtick escapes there and the backslash only separates paths.
@@ -128,7 +131,7 @@ func isDestructiveStatement(statement string, dialect shellDialect, roots []stri
 
 // isDestructiveWords judges one command. source is the text the words came
 // from, when they are a whole statement.
-func isDestructiveWords(words []string, source string, dialect shellDialect, roots []string, depth int) bool {
+func isDestructiveWords(words []string, source string, dialect shellDialect, roots commandRoots, depth int) bool {
 	wrapped := words
 	words, cmd, unresolved := unwrapCommandWords(words)
 	if unresolved {
@@ -174,7 +177,7 @@ func elevatesPrivilege(cmd string) bool {
 
 // destroysFiles covers the categories that are decided by one command's own
 // arguments, without reading a script nested in them.
-func destroysFiles(cmd string, args []string, dialect shellDialect, roots []string) bool {
+func destroysFiles(cmd string, args []string, dialect shellDialect, roots commandRoots) bool {
 	switch cmd {
 	case "git":
 		return gitDiscardsWork(args, roots)
@@ -204,7 +207,7 @@ func evaluatesDownload(statement string, dialect shellDialect) bool {
 // gitDiscardsWork reports git commands that drop uncommitted work across the
 // working tree or overwrite remote history. Stashes and deleted branches stay
 // in the object database and are not reported.
-func gitDiscardsWork(args []string, roots []string) bool {
+func gitDiscardsWork(args []string, roots commandRoots) bool {
 	rest := gitOperands(args)
 	options, operands := splitOptions(rest)
 	long := func(names ...string) bool {
@@ -245,7 +248,7 @@ func gitDiscardsWork(args []string, roots []string) bool {
 	return false
 }
 
-func isWholeTreePathspec(pathspec string, roots []string) bool {
+func isWholeTreePathspec(pathspec string, roots commandRoots) bool {
 	// ":/" and ":(top)" anchor a pathspec at the repository root.
 	for _, magic := range []string{":(top)", ":/"} {
 		if rest, ok := strings.CutPrefix(pathspec, magic); ok {
@@ -258,7 +261,7 @@ func isWholeTreePathspec(pathspec string, roots []string) bool {
 
 // removesBroadTarget reports rm -r, and Remove-Item -Recurse with its aliases
 // in PowerShell, on a broad path or a .git directory.
-func removesBroadTarget(cmd string, args []string, dialect shellDialect, roots []string) bool {
+func removesBroadTarget(cmd string, args []string, dialect shellDialect, roots commandRoots) bool {
 	recursive := false
 	var operands []string
 	switch {
@@ -301,7 +304,7 @@ var findNeutralPrimaries = map[string]bool{
 // findRemovesBroadTree reports find deleting everything below a broad starting
 // point: -delete or an rm payload with no test that narrows the matches.
 // Deleting by name, age or size is routine cleanup and is not reported.
-func findRemovesBroadTree(args []string, roots []string) bool {
+func findRemovesBroadTree(args []string, roots commandRoots) bool {
 	for len(args) > 0 {
 		if arg := args[0]; arg == "-D" && len(args) > 1 {
 			args = args[2:]
@@ -392,7 +395,7 @@ func hasShortFlag(options []string, flag byte, valued string) bool {
 	return false
 }
 
-func removalIsBroad(operand string, roots []string) bool {
+func removalIsBroad(operand string, roots commandRoots) bool {
 	return slices.ContainsFunc(expandBraces(operand), func(target string) bool {
 		return path.Base(trimWildcardTail(target)) == ".git" || isBroadPath(target, roots)
 	})
@@ -414,19 +417,18 @@ var catchAllPatterns = map[string]bool{
 // home directory, one of roots, or a directory containing any of them, with or
 // without a trailing wildcard. A named file or subdirectory is not broad, nor
 // is a path built on any other variable: its value is not known here.
-func isBroadPath(target string, roots []string) bool {
+func isBroadPath(target string, roots commandRoots) bool {
 	target = strings.ReplaceAll(target, `\`, "/")
 	if rest, ok := cutPathAnchor(target, workdirAnchors); ok {
 		target = "." + rest
 	} else if rest, ok := cutPathAnchor(target, homeAnchors); ok {
-		if isBroadPath("."+rest, nil) {
+		if isBroadPath("."+rest, commandRoots{}) {
 			return true
 		}
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
+		if roots.home == "" {
 			return false
 		}
-		target = filepath.ToSlash(home) + rest
+		target = filepath.ToSlash(roots.home) + rest
 	}
 	if strings.ContainsAny(target, "$`") {
 		return false
@@ -441,7 +443,7 @@ func isBroadPath(target string, roots []string) bool {
 	}
 	if strings.HasPrefix(target, "/") || filepath.IsAbs(filepath.FromSlash(target)) {
 		clean := filepath.Clean(filepath.FromSlash(target))
-		return filepath.Dir(clean) == clean || slices.ContainsFunc(roots, func(root string) bool { return containsPath(clean, root) })
+		return filepath.Dir(clean) == clean || slices.ContainsFunc(roots.dirs, func(root string) bool { return containsPath(clean, root) })
 	}
 	for part := range strings.SplitSeq(path.Clean(target), "/") {
 		if part != "." && part != ".." && !catchAllPatterns[part] {
@@ -481,20 +483,23 @@ func trimWildcardTail(target string) string {
 	}
 }
 
+type commandRoots struct {
+	home string
+	dirs []string
+}
+
 // broadRoots lists the directories whose removal by absolute path is broad:
 // dirs and the home directory, each as given and with symlinks resolved.
-func broadRoots(dirs []string) []string {
-	if home, err := os.UserHomeDir(); err == nil {
-		dirs = append(slices.Clone(dirs), home)
-	}
-	var roots []string
-	for _, dir := range dirs {
-		if !filepath.IsAbs(dir) {
+func broadRoots(fsys vfs.FS, dirs []string) commandRoots {
+	home, _ := layout.UserHomeDir(fsys)
+	roots := commandRoots{home: home}
+	for _, dir := range append(slices.Clone(dirs), home) {
+		if !vfs.IsAbs(dir) {
 			continue
 		}
-		for _, spelling := range []string{filepath.Clean(dir), canonicalPath(dir)} {
-			if !slices.Contains(roots, spelling) {
-				roots = append(roots, spelling)
+		for _, spelling := range []string{filepath.Clean(dir), sandboxpolicy.CanonicalIn(fsys, dir)} {
+			if !slices.Contains(roots.dirs, spelling) {
+				roots.dirs = append(roots.dirs, spelling)
 			}
 		}
 	}
@@ -620,7 +625,7 @@ type wordSegment struct {
 // word may name a command whose arguments run to the next control operator.
 // Privilege elevation is only read where a command starts, since prose in
 // such text would otherwise match.
-func scanDestructiveWords(text string, dialect shellDialect, roots []string) bool {
+func scanDestructiveWords(text string, dialect shellDialect, roots commandRoots) bool {
 	// A download and an interpreter in different stages of one pipeline or
 	// substitution are remote code, whichever is written first.
 	var interpreters, downloads, both int

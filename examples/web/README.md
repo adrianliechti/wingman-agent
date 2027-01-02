@@ -12,8 +12,8 @@ export WINGMAN_URL=https://your-provider.example/v1 WINGMAN_TOKEN=...
 npm start
 ```
 
-Then open http://127.0.0.1:8080. `npm test` runs the built agent in Node.js with
-a scripted model, and the tests of the filesystem and the shell.
+Then open http://127.0.0.1:8080. Run `npm test` to build the agent and test it
+in Node.js with a scripted model. These tests require no provider credentials.
 
 `WINGMAN_MODEL`, `WINGMAN_EFFORT`, `WINGMAN_MODEL_COMPLEX` and
 `WINGMAN_MODEL_UTILITY` work as for the command-line agent. The dev server adds
@@ -39,12 +39,50 @@ worker     agent/main.go   the agent: pkg/acp/server with an Interpreter
   option of `createShell`.
 - `/workspace` is a Git repository, so helper agents can work in a worktree of
   their own. go-git keeps it in the same tree, through `pkg/vfs/gitfs`.
-- `/home/user` and `/workspace` are kept in the browser's origin private file
-  system, and with them the chats. Only one tab at a time saves.
+- The browser saves `/home/user`, `/workspace` and the chats in its origin
+  private file system. A completed turn flushes the journal before the page
+  enables the next turn. Only one tab at a time saves. A second tab or a tab
+  without storage access shows a warning and keeps its changes in memory.
 
 To use another shell or other files, pass them to `startAgent` in
-`ui/agent.js`. An embedder in Go sets `Options.Interpreter` and passes its
-filesystem to `code.NewWorkspace`.
+`ui/agent.js`.
+
+## Embedding the coding agent in Go
+
+Given a configured `openai.Client`, a `shell.Interpreter` and an existing
+absolute workspace directory, construct the agent with the same filesystem
+the interpreter exposes. The caller owns the workspace.
+
+```go
+cfg := agent.Config{Config: *harness.NewConfig(client)}
+cfg.Model = func() string { return modelID }
+cfg.Interpreter = interpreter
+ws, err := code.NewWorkspace(cfg.FileSystem(), workDir)
+if err != nil {
+    return err
+}
+defer ws.Close()
+ws.WarmUp()
+coding := agent.New(ws, cfg, ui)
+defer coding.Close()
+```
+
+Use `agent.DefaultConfig()` for the native launcher's provider, model, task
+limits and telemetry settings. Use `harness.NewConfig` to supply a client
+directly. For ACP, `server.RunWithConfig` opens workspaces from the config.
+
+The interpreter's `FS()` must return the same filesystem for its lifetime.
+`ws.Files` replaces `ws.Root` for operations confined to the project.
+`ws.System()` also holds user settings, skills, journals and temporary files.
+On `vfs.NewMemory()` the home directory is `/home/user` and the temporary
+directory is `/tmp`.
+
+Opening a virtual workspace without an interpreter disables shell commands.
+Native language servers, external coding CLIs and stdio MCP servers require
+native process support. An interpreter is responsible for its own isolation
+and cancellation. On custom filesystems the generic root checks symlinks
+before each operation. If untrusted code can replace directories between a
+check and the operation, isolate it in a separate filesystem.
 
 ## What is missing
 

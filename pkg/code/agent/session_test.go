@@ -19,6 +19,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type failingResources struct {
@@ -82,7 +83,7 @@ func TestDeleteSessionReportsCleanupFailureAndCompletesDeletion(t *testing.T) {
 	if a.HasSession(id) {
 		t.Fatal("deleted session is still registered")
 	}
-	if _, err := session.Load(a.sessionsDir, id); !errors.Is(err, os.ErrNotExist) {
+	if _, err := session.Load(a.SessionsDir(), id); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("deleted session can still be loaded: %v", err)
 	}
 }
@@ -119,7 +120,7 @@ func TestFailedSessionConstructionRemovesPrivateTemp(t *testing.T) {
 		}},
 	}, nil)
 	defer a.Close()
-	artifacts, err := session.ArtifactDir(a.sessionsDir, "invalid-tasks")
+	artifacts, err := session.ArtifactDir(a.SessionsDir(), "invalid-tasks")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func TestRestoredSubagentInheritsHooksBeforeToolConstruction(t *testing.T) {
 		fmt.Fprint(w, `{}`)
 	}))
 	defer server.Close()
-	path := userHooksConfigPath()
+	path := userHooksConfigPath(vfs.Host)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}

@@ -63,7 +63,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 		checkout.Close()
 		return nil, err
 	}
-	root, err := vfs.FromDir(checkout.Dir)
+	root, err := vfs.FromFS(ws.System(), checkout.Dir)
 	if err != nil {
 		defer checkout.Close()
 		_, collectErr := checkout.Collect(context.WithoutCancel(ctx))
@@ -71,7 +71,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 	}
 
 	shellOpts := *s.scriptOptions.Shell
-	shellOpts.ExtraWritableRoots = append(slices.Clone(shellOpts.ExtraWritableRoots), linkedGitRoots(vfs.Host, checkout.Dir)...)
+	shellOpts.ExtraWritableRoots = append(slices.Clone(shellOpts.ExtraWritableRoots), linkedGitRoots(ws.System(), checkout.Dir)...)
 	manager := shell.NewExecManager(nil)
 	own := fs.Tools(root, &fs.Options{
 		AllowedReadRoots:  s.fileReadRoots,
@@ -219,7 +219,7 @@ func (s *sessionState) applyChanges(ctx context.Context, args map[string]any) (t
 			return tool.Text(fmt.Sprintf("Discarded the changes of agent %s to %s.", id, plural(count, "file"))), nil
 		}
 	} else {
-		applied, err = checkout.Apply(ctx, ws.Root, paths, "")
+		applied, err = checkout.ApplyTo(ctx, ws.Files, paths, "")
 	}
 	if errors.Is(err, worktree.ErrInUse) {
 		return tool.Result{}, fmt.Errorf("agent %s is still running. Wait for its report", id)

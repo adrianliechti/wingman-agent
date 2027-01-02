@@ -8,9 +8,18 @@ const WORKSPACE = "/workspace";
 const find = (id) => document.getElementById(id);
 const [options, newChat, requests, composer, prompt, send, upload, fileList, viewer] = ["options", "new-chat", "requests", "composer", "prompt", "send", "upload", "files", "viewer"].map(find);
 const log = new Log(find("log"));
+const add = find("add");
 
 let session;
 let running = false;
+let stopped = false;
+let stateVersion = 0;
+
+function report(error) {
+	if (!stopped) {
+		log.notice(error.message, "error");
+	}
+}
 
 const agent = new Connection({
 	"session/update"({ sessionId, update }) {
@@ -28,19 +37,30 @@ const agent = new Connection({
 	},
 	"session/request_permission": (request, signal) => askPermission(requests, request, signal),
 	"elicitation/create": (request, signal) => askForm(requests, request, signal),
-	files: showFiles,
+	files: () => showFiles().catch(report),
 	notice: ({ message }) => log.notice(message, "warning"),
 	failed({ message }) {
+		stopped = true;
 		log.notice(`The agent stopped: ${message}`, "error");
-		prompt.disabled = send.disabled = newChat.disabled = true;
+		prompt.disabled = send.disabled = newChat.disabled = add.disabled = true;
+		options.replaceChildren();
 		prompt.placeholder = "Reload the page to start again";
 	},
 });
 
-function setRunning(value) {
+async function setRunning(value) {
+	const version = ++stateVersion;
+	if (running && !value) {
+		// Once the page shows the turn is complete, reloading should replay it.
+		await agent.files("flush").catch(report);
+		if (version !== stateVersion || stopped) {
+			return;
+		}
+	}
 	running = value;
 	send.textContent = running ? "Stop" : "Send";
 	send.classList.toggle("stop", running);
+	newChat.disabled = stopped || running || prompt.disabled;
 }
 
 function showOptions(list) {
@@ -50,8 +70,18 @@ function showOptions(list) {
 			.map(({ configId, name, currentValue, options }) => {
 				const choices = options.flatMap((option) => option.options ?? option);
 				const change = async ({ target }) => {
-					const { configOptions } = await agent.call("session/set_config_option", { sessionId: session, type: "id", configId, value: target.value });
-					showOptions(configOptions);
+					const sessionId = session;
+					target.disabled = true;
+					try {
+						const { configOptions } = await agent.call("session/set_config_option", { sessionId, type: "id", configId, value: target.value });
+						if (session === sessionId) {
+							showOptions(configOptions);
+						}
+					} catch (error) {
+						target.value = currentValue;
+						target.disabled = false;
+						report(error);
+					}
 				};
 				const select = element("select", { onchange: change }, choices.map(({ value, name, description }) => element("option", { value, title: description, selected: value === currentValue }, name)));
 				return element("label", {}, element("span", {}, name), select);
@@ -60,12 +90,18 @@ function showOptions(list) {
 }
 
 async function startChat() {
+	if (session) {
+		// Closing the last session releases the worker's workspace and its
+		// background tasks before the next chat opens a fresh one.
+		await agent.call("session/close", { sessionId: session });
+		session = undefined;
+		options.replaceChildren();
+	}
 	const { sessionId, configOptions } = await agent.call("session/new", { cwd: WORKSPACE });
 	session = sessionId;
 	setRunning(false);
 	showOptions(configOptions);
 	document.title = "Wingman";
-	prompt.focus();
 }
 
 // Continues the latest chat, whose messages the agent then sends again.
@@ -83,15 +119,22 @@ async function resumeChat() {
 
 async function start() {
 	await agent.call("initialize", { protocolVersion: 2, info: { name: "wingman-web", version: "0.0.0" }, capabilities: { elicitation: { form: {} } } });
-	if (!(await resumeChat().catch((error) => log.notice(`The last chat could not be opened: ${error.message}`, "error")))) {
+	if (!(await resumeChat().catch((error) => {
+		session = undefined;
+		report(new Error(`The last chat could not be opened: ${error.message}`));
+	}))) {
 		await startChat();
 	}
-	prompt.disabled = send.disabled = newChat.disabled = false;
+	add.disabled = prompt.disabled = send.disabled = false;
+	newChat.disabled = running;
 	prompt.placeholder = "Ask the agent to build, change or explain something";
 	prompt.focus();
 }
 
 async function submit() {
+	if (send.disabled) {
+		return;
+	}
 	if (running) {
 		agent.notify("session/cancel", { sessionId: session });
 		return;
@@ -106,7 +149,7 @@ async function submit() {
 		await agent.call("session/prompt", { sessionId: session, prompt: [{ type: "text", text }] });
 	} catch (error) {
 		setRunning(false);
-		log.notice(error.message, "error");
+		report(error);
 		prompt.value ||= text;
 	}
 }
@@ -123,11 +166,24 @@ prompt.addEventListener("keydown", (event) => {
 		}
 	}
 });
-newChat.addEventListener("click", () => {
-	log.clear();
-	startChat().catch((error) => log.notice(error.message, "error"));
+newChat.addEventListener("click", async () => {
+	prompt.disabled = send.disabled = newChat.disabled = true;
+	try {
+		await startChat();
+		log.clear();
+	} catch (error) {
+		report(error);
+	} finally {
+		prompt.disabled = send.disabled = stopped || !session;
+		newChat.disabled = stopped || running;
+		prompt.focus();
+	}
 });
-addEventListener("visibilitychange", () => agent.files("flush").catch(() => {}));
+document.addEventListener("visibilitychange", () => {
+	if (document.hidden) {
+		agent.files("flush").catch(report);
+	}
+});
 
 const closed = new Set([".git", "node_modules"]);
 
@@ -140,7 +196,7 @@ async function showFiles() {
 				.toSorted((a, b) => (b.type === "directory") - (a.type === "directory"))
 				.map(({ name, path, type, size, entries }) => {
 					if (type !== "directory") {
-						return element("li", {}, element("button", { type: "button", title: `${size} bytes`, onclick: () => openFile(name, path) }, name));
+						return element("li", {}, element("button", { type: "button", title: `${size} bytes`, onclick: () => openFile(name, path).catch(report) }, name));
 					}
 					const toggle = ({ target }) => (target.open ? closed.delete(path) : closed.add(path));
 					return element("li", {}, element("details", { open: !closed.has(path) && !closed.has(name), ontoggle: toggle }, element("summary", {}, name), view(entries)));
@@ -169,12 +225,17 @@ viewer.addEventListener("click", ({ target }) => {
 		viewer.close();
 	}
 });
-find("add").addEventListener("click", () => upload.click());
+add.addEventListener("click", () => upload.click());
 upload.addEventListener("change", async () => {
-	for (const file of upload.files) {
-		await agent.files("write", { path: file.name, content: await file.bytes() });
+	try {
+		for (const file of upload.files) {
+			await agent.files("write", { path: file.name, content: await file.bytes() });
+		}
+	} catch (error) {
+		report(error);
+	} finally {
+		upload.value = "";
 	}
-	upload.value = "";
 });
 
-start().catch((error) => log.notice(`The agent did not start: ${error.message}`, "error"));
+start().catch(report);

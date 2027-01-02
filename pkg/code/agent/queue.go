@@ -2,32 +2,19 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
-	"github.com/adrianliechti/wingman-agent/pkg/session"
 )
 
 const turnQueueFile = "turn-queue.json"
 
-func (a *Agent) turnQueuePath(sessionID string) (string, error) {
-	artifactDir, err := session.ArtifactDir(a.sessionsDir, sessionID)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(artifactDir, turnQueueFile), nil
-}
-
 func (a *Agent) LoadTurnQueue(sessionID string) (code.TurnQueueState, error) {
-	path, err := a.turnQueuePath(sessionID)
+	data, err := a.store.ReadArtifact(sessionID, turnQueueFile)
 	if err != nil {
-		return code.TurnQueueState{}, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return code.TurnQueueState{}, nil
 		}
 		return code.TurnQueueState{}, err
@@ -40,13 +27,9 @@ func (a *Agent) LoadTurnQueue(sessionID string) (code.TurnQueueState, error) {
 }
 
 func (a *Agent) SaveTurnQueue(sessionID string, state code.TurnQueueState) error {
-	path, err := a.turnQueuePath(sessionID)
-	if err != nil {
-		return err
-	}
 	data, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(filepath.Dir(path), turnQueueFile, data)
+	return a.store.WriteArtifact(sessionID, turnQueueFile, data)
 }

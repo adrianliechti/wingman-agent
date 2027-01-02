@@ -6,9 +6,10 @@
 package plugin
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/lsp"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Plugin is one loaded plugin package.
@@ -57,24 +59,34 @@ func (d Diagnostic) String() string {
 // PLUGIN_DATA directories are created; the caller owns their location so plugin
 // state sits alongside the rest of a project's state.
 func Discover(workDir, projectData, personalData string) ([]Plugin, []Diagnostic) {
+	return DiscoverIn(vfs.Host, workDir, projectData, personalData)
+}
+
+type loader struct {
+	fsys vfs.FS
+}
+
+// DiscoverIn resolves plugin manifests, paths and contributions on fsys.
+func DiscoverIn(fsys vfs.FS, workDir, projectData, personalData string) ([]Plugin, []Diagnostic) {
+	l := loader{fsys}
 	var plugins []Plugin
 	var diagnostics []Diagnostic
 
 	seen := make(map[string]string)
 
 	for _, root := range layout.ProjectRoots(workDir, "plugins") {
-		plugins, diagnostics = discover(root, projectData, false, plugins, diagnostics, seen)
+		plugins, diagnostics = l.discover(root, projectData, false, plugins, diagnostics, seen)
 	}
 
-	for _, root := range layout.PersonalRoots("plugins") {
-		plugins, diagnostics = discover(root, personalData, true, plugins, diagnostics, seen)
+	for _, root := range layout.PersonalRootsIn(fsys, "plugins") {
+		plugins, diagnostics = l.discover(root, personalData, true, plugins, diagnostics, seen)
 	}
 
 	return plugins, diagnostics
 }
 
-func discover(root, dataRoot string, personal bool, plugins []Plugin, diagnostics []Diagnostic, seen map[string]string) ([]Plugin, []Diagnostic) {
-	entries, err := os.ReadDir(root)
+func (l loader) discover(root, dataRoot string, personal bool, plugins []Plugin, diagnostics []Diagnostic, seen map[string]string) ([]Plugin, []Diagnostic) {
+	entries, err := vfs.ReadDir(l.fsys, root)
 
 	if err != nil {
 		return plugins, diagnostics
@@ -82,7 +94,7 @@ func discover(root, dataRoot string, personal bool, plugins []Plugin, diagnostic
 
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if info, err := os.Stat(filepath.Join(root, entry.Name())); err == nil && info.IsDir() {
+		if info, err := l.fsys.Stat(filepath.Join(root, entry.Name())); err == nil && info.IsDir() {
 			names = append(names, entry.Name())
 		}
 	}
@@ -94,10 +106,10 @@ func discover(root, dataRoot string, personal bool, plugins []Plugin, diagnostic
 		var p *Plugin
 		var notes []string
 		var err error
-		if hasPluginManifest(dir) {
-			p, notes, err = loadPlugin(dir, dataRoot)
+		if l.hasPluginManifest(dir) {
+			p, notes, err = l.loadPlugin(dir, dataRoot)
 		} else {
-			p, notes = loadClaudePlugin(dir, dataRoot)
+			p, notes = l.loadClaudePlugin(dir, dataRoot)
 		}
 
 		for _, note := range notes {
@@ -132,16 +144,16 @@ func discover(root, dataRoot string, personal bool, plugins []Plugin, diagnostic
 // is unusable; a component that fails to load is reported and skipped so the
 // remaining components still work.
 func Load(dir, dataRoot string) (*Plugin, []string, error) {
-	return loadPlugin(dir, dataRoot)
+	return loader{vfs.Host}.loadPlugin(dir, dataRoot)
 }
 
-func loadPlugin(dir, dataRoot string) (*Plugin, []string, error) {
-	root, err := resolvePath(dir)
+func (l loader) loadPlugin(dir, dataRoot string) (*Plugin, []string, error) {
+	root, err := l.resolvePath(dir)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	resolved, notes, err := loadResolvedManifest(root)
+	resolved, notes, err := l.loadResolvedManifest(root)
 	if err != nil {
 		return nil, notes, err
 	}
@@ -153,27 +165,27 @@ func loadPlugin(dir, dataRoot string) (*Plugin, []string, error) {
 		Manifest: manifest,
 	}
 
-	if p.Data, err = dataDirectory(dataRoot, manifest.Name); err != nil {
+	if p.Data, err = l.dataDirectory(dataRoot, manifest.Name); err != nil {
 		return nil, notes, err
 	}
 
-	skills, skillNotes := loadSkills(root, manifest.Name)
+	skills, skillNotes := l.loadSkills(root, manifest.Name)
 	p.Skills = skills
 	notes = append(notes, skillNotes...)
 
-	servers, serverNotes := loadServers(p)
+	servers, serverNotes := l.loadServers(p)
 	p.Servers = servers
 	notes = append(notes, serverNotes...)
 
-	languageServers, languageNotes := loadLanguageServers(p, resolved.LanguageServers)
+	languageServers, languageNotes := l.loadLanguageServers(p, resolved.LanguageServers)
 	p.LanguageServers = languageServers
 	notes = append(notes, languageNotes...)
 
-	hooks, hookNotes := loadHooks(root, resolved)
+	hooks, hookNotes := l.loadHooks(root, resolved)
 	p.Hooks = hooks
 	notes = append(notes, hookNotes...)
 	if hooks.RuleCount() > 0 && p.Data != "" {
-		if err := os.MkdirAll(p.Data, 0755); err != nil {
+		if err := vfs.MkdirAll(l.fsys, p.Data, 0755); err != nil {
 			notes = append(notes, fmt.Sprintf("disabling hooks: create data directory: %v", err))
 			p.Hooks = &external.Config{}
 		}
@@ -182,15 +194,15 @@ func loadPlugin(dir, dataRoot string) (*Plugin, []string, error) {
 	return p, notes, nil
 }
 
-func dataDirectory(dataRoot, name string) (string, error) {
+func (l loader) dataDirectory(dataRoot, name string) (string, error) {
 	if dataRoot == "" {
 		return "", nil
 	}
-	resolvedDataRoot, err := resolvePath(dataRoot)
+	resolvedDataRoot, err := l.resolvePath(dataRoot)
 	if err != nil {
 		return "", fmt.Errorf("resolve plugin data root: %w", err)
 	}
-	data, err := resolvePath(filepath.Join(resolvedDataRoot, name))
+	data, err := l.resolvePath(filepath.Join(resolvedDataRoot, name))
 	if err != nil {
 		return "", fmt.Errorf("resolve plugin data directory: %w", err)
 	}
@@ -200,16 +212,16 @@ func dataDirectory(dataRoot, name string) (string, error) {
 	return data, nil
 }
 
-func loadSkills(root, name string) ([]skill.Skill, []string) {
+func (l loader) loadSkills(root, name string) ([]skill.Skill, []string) {
 	var notes []string
 	var skills []skill.Skill
-	dir, err := resolveManifestPath(root, "skills", "./skills")
+	dir, err := l.resolveManifestPath(root, "skills", "./skills")
 	if err != nil {
 		return nil, []string{"skipping skills: " + err.Error()}
 	}
-	info, err := os.Stat(dir)
+	info, err := l.fsys.Stat(dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, []string{"skipping skills: " + err.Error()}
@@ -217,33 +229,33 @@ func loadSkills(root, name string) ([]skill.Skill, []string) {
 	if !info.IsDir() {
 		return nil, []string{"skills is not a directory"}
 	}
-	entries, err := os.ReadDir(dir)
+	entries, err := vfs.ReadDir(l.fsys, dir)
 	if err != nil {
 		return nil, []string{"skipping skills: " + err.Error()}
 	}
 	for _, entry := range entries {
 		skillDir := filepath.Join(dir, entry.Name())
-		dirInfo, statErr := os.Stat(skillDir)
+		dirInfo, statErr := l.fsys.Stat(skillDir)
 		if statErr != nil || !dirInfo.IsDir() {
 			continue
 		}
 
 		skillFile := filepath.Join(skillDir, "SKILL.md")
-		fileInfo, statErr := os.Stat(skillFile)
-		if os.IsNotExist(statErr) {
+		fileInfo, statErr := l.fsys.Stat(skillFile)
+		if errors.Is(statErr, fs.ErrNotExist) {
 			continue
 		}
 		if statErr != nil || !fileInfo.Mode().IsRegular() {
 			notes = append(notes, fmt.Sprintf("skipping skill %q: SKILL.md is not a regular file", entry.Name()))
 			continue
 		}
-		resolvedFile, resolveErr := resolvePath(skillFile)
+		resolvedFile, resolveErr := l.resolvePath(skillFile)
 		if resolveErr != nil || !contains(root, resolvedFile) {
 			notes = append(notes, fmt.Sprintf("skipping skill %q: SKILL.md resolves outside the plugin root", entry.Name()))
 			continue
 		}
 
-		sk, loadErr := skill.LoadFile(skillFile)
+		sk, loadErr := skill.Loader{FS: l.fsys}.LoadFile(skillFile)
 		if loadErr != nil {
 			notes = append(notes, fmt.Sprintf("skipping skill %q: %v", entry.Name(), loadErr))
 			continue
@@ -255,7 +267,7 @@ func loadSkills(root, name string) ([]skill.Skill, []string) {
 			notes = append(notes, fmt.Sprintf("skipping skill %q: plugin skills must use portable Agent Skills frontmatter", entry.Name()))
 			continue
 		}
-		resolvedDir, resolveErr := resolvePath(skillDir)
+		resolvedDir, resolveErr := l.resolvePath(skillDir)
 		if resolveErr != nil || !contains(root, resolvedDir) {
 			notes = append(notes, fmt.Sprintf("skipping skill %q: resolves outside the plugin root", sk.Name))
 			continue
@@ -268,37 +280,37 @@ func loadSkills(root, name string) ([]skill.Skill, []string) {
 	return skills, notes
 }
 
-func loadServers(p *Plugin) (map[string]mcp.ServerConfig, []string) {
+func (l loader) loadServers(p *Plugin) (map[string]mcp.ServerConfig, []string) {
 	path := filepath.Join(p.Root, "mcp.json")
 
-	_, err := os.Lstat(path)
+	_, err := l.fsys.Lstat(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, []string{fmt.Sprintf("disabling MCP: inspect mcp.json: %v", err)}
 	}
-	resolved, err := resolvePath(path)
+	resolved, err := l.resolvePath(path)
 	if err != nil || !contains(p.Root, resolved) {
 		return nil, []string{"mcp.json resolves outside the plugin root"}
 	}
-	info, err := os.Stat(resolved)
+	info, err := l.fsys.Stat(resolved)
 	if err != nil || !info.Mode().IsRegular() {
 		return nil, []string{"mcp.json is not a regular file"}
 	}
 
-	content, err := os.ReadFile(resolved)
+	content, err := vfs.ReadFile(l.fsys, resolved)
 	if err != nil {
 		return nil, []string{fmt.Sprintf("disabling MCP: %v", err)}
 	}
 
-	servers, notes, err := parseMCP(content, p.Manifest.Schema, p.Root, p.Data)
+	servers, notes, err := l.parseMCP(content, p.Manifest.Schema, p.Root, p.Data)
 	if err != nil {
 		return nil, append(notes, "disabling MCP: "+err.Error())
 	}
 
 	if needsData(servers) {
-		if err := os.MkdirAll(p.Data, 0755); err != nil {
+		if err := vfs.MkdirAll(l.fsys, p.Data, 0755); err != nil {
 			return nil, append(notes, fmt.Sprintf("disabling MCP: create data directory: %v", err))
 		}
 	}

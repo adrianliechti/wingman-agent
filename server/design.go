@@ -32,7 +32,7 @@ func (s *Server) handleArtboards(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	result := findArtboards(ctx, s.Project.workspace.Root.FS())
+	result := findArtboards(ctx, s.Project.workspace.Files.FS())
 	// The response is buffered. A slow reader needn't hold a search slot.
 	s.searches.Add(-1)
 	w.Header().Set("Cache-Control", "no-store")
@@ -158,7 +158,7 @@ func (s *Server) handleDesignFiles(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid design folder", http.StatusBadRequest)
 		return
 	}
-	root := s.Project.workspace.Root.FS()
+	root := s.Project.workspace.Files.FS()
 	entries, err := fs.ReadDir(root, request.Path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		http.Error(w, err.Error(), http.StatusBadRequest)

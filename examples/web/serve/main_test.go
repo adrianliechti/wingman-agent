@@ -124,3 +124,11 @@ func TestAgentIsCompressed(t *testing.T) {
 		t.Errorf("content differs: %v", err)
 	}
 }
+
+func TestModelProxyRequiresHTTPProvider(t *testing.T) {
+	for _, address := range []string{"", "localhost:1234", "relative/v1", "https:///v1", "file:///tmp/provider"} {
+		if _, err := modelProxy(address, token); err == nil {
+			t.Errorf("accepted provider %q", address)
+		}
+	}
+}

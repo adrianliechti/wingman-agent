@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 	"unicode/utf8"
 
@@ -19,6 +20,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/layout"
 	"github.com/adrianliechti/wingman-agent/pkg/lsp"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
@@ -192,7 +194,7 @@ func TestNewWorkspaceNormalizesRelativeRoot(t *testing.T) {
 	if w.RootPath != workDir {
 		t.Fatalf("RootPath = %q, want %q", w.RootPath, workDir)
 	}
-	if got, want := projectKey("project"), projectKey(workDir); got != want {
+	if got, want := projectKey(vfs.Host, "project"), projectKey(vfs.Host, workDir); got != want {
 		t.Fatalf("relative project key = %q, want %q", got, want)
 	}
 }
@@ -205,17 +207,17 @@ func TestWingmanHomeOwnsPersonalWorkspaceState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	projectDir := filepath.Join(home, "projects", projectKey(workDir))
+	projectDir := filepath.Join(home, "projects", projectKey(vfs.Host, workDir))
 	tests := map[string]struct {
 		got  string
 		want string
 	}{
 		"agents config":     {agentsPath, filepath.Join(home, "agents.json")},
-		"global MCP config": {globalMCPConfigPath(), filepath.Join(home, "mcp.json")},
+		"global MCP config": {globalMCPConfigPath(vfs.Host), filepath.Join(home, "mcp.json")},
 		"project state":     {ProjectStateDir(workDir), projectDir},
-		"memory":            {projectMemoryDir(workDir), filepath.Join(projectDir, "memory")},
-		"project plugins":   {projectPluginDataDir(workDir), filepath.Join(projectDir, "plugin-data")},
-		"personal plugins":  {personalPluginDataDir(), filepath.Join(home, "plugin-data")},
+		"memory":            {filepath.Join(ProjectStateDir(workDir), "memory"), filepath.Join(projectDir, "memory")},
+		"project plugins":   {filepath.Join(ProjectStateDir(workDir), "plugin-data"), filepath.Join(projectDir, "plugin-data")},
+		"personal plugins":  {personalPluginDataDir(vfs.Host), filepath.Join(home, "plugin-data")},
 		"sessions":          {SessionsDir(workDir), filepath.Join(projectDir, "sessions")},
 	}
 
@@ -433,7 +435,7 @@ func initWorktree(t *testing.T, mainRoot, worktreeRoot, name string) {
 
 func TestFindCanonicalGitRoot_NoGit(t *testing.T) {
 	dir := t.TempDir()
-	if got := findCanonicalGitRoot(dir); got != "" {
+	if got := findCanonicalGitRoot(vfs.Host, dir); got != "" {
 		t.Errorf("expected empty for non-git dir, got %q", got)
 	}
 }
@@ -442,7 +444,7 @@ func TestFindCanonicalGitRoot_PlainRepo(t *testing.T) {
 	dir := t.TempDir()
 	initRepo(t, dir)
 
-	if got := findCanonicalGitRoot(dir); got != filepath.Clean(dir) {
+	if got := findCanonicalGitRoot(vfs.Host, dir); got != filepath.Clean(dir) {
 		t.Errorf("expected %q, got %q", dir, got)
 	}
 }
@@ -455,7 +457,7 @@ func TestFindCanonicalGitRoot_RepoSubdir(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	if got := findCanonicalGitRoot(sub); got != filepath.Clean(dir) {
+	if got := findCanonicalGitRoot(vfs.Host, sub); got != filepath.Clean(dir) {
 		t.Errorf("expected %q, got %q", dir, got)
 	}
 }
@@ -471,7 +473,7 @@ func TestFindCanonicalGitRoot_WorktreeResolvesToMain(t *testing.T) {
 	initRepo(t, mainRoot)
 	initWorktree(t, mainRoot, worktree, "feature")
 
-	got := findCanonicalGitRoot(worktree)
+	got := findCanonicalGitRoot(vfs.Host, worktree)
 	if got != filepath.Clean(mainRoot) {
 		t.Errorf("expected worktree to resolve to main %q, got %q", mainRoot, got)
 	}
@@ -492,7 +494,7 @@ func TestFindCanonicalGitRoot_WorktreeFallbackWithoutCommondir(t *testing.T) {
 		t.Fatalf("remove commondir: %v", err)
 	}
 
-	got := findCanonicalGitRoot(worktree)
+	got := findCanonicalGitRoot(vfs.Host, worktree)
 	if got != filepath.Clean(mainRoot) {
 		t.Errorf("expected fallback to resolve to main %q, got %q", mainRoot, got)
 	}
@@ -509,7 +511,7 @@ func TestFindCanonicalGitRoot_GitFileWithoutWorktreeIsItsOwnRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(submodule, ".git"), "gitdir: ../.git/modules/sub\n")
-	if got := findCanonicalGitRoot(filepath.Join(submodule, "pkg")); got != filepath.Clean(submodule) {
+	if got := findCanonicalGitRoot(vfs.Host, filepath.Join(submodule, "pkg")); got != filepath.Clean(submodule) {
 		t.Errorf("submodule resolved to %q, want %q", got, submodule)
 	}
 
@@ -518,7 +520,7 @@ func TestFindCanonicalGitRoot_GitFileWithoutWorktreeIsItsOwnRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustWrite(t, filepath.Join(separate, ".git"), "gitdir: "+filepath.Join(t.TempDir(), "repo.git")+"\n")
-	if got := findCanonicalGitRoot(filepath.Join(separate, "pkg")); got != filepath.Clean(separate) {
+	if got := findCanonicalGitRoot(vfs.Host, filepath.Join(separate, "pkg")); got != filepath.Clean(separate) {
 		t.Errorf("separate git dir resolved to %q, want %q", got, separate)
 	}
 }
@@ -534,9 +536,9 @@ func TestProjectKey_WorktreesShareKey(t *testing.T) {
 	initRepo(t, mainRoot)
 	initWorktree(t, mainRoot, worktree, "feature")
 
-	mainKey := projectKey(mainRoot)
-	worktreeKey := projectKey(worktree)
-	subKey := projectKey(filepath.Join(mainRoot, "src"))
+	mainKey := projectKey(vfs.Host, mainRoot)
+	worktreeKey := projectKey(vfs.Host, worktree)
+	subKey := projectKey(vfs.Host, filepath.Join(mainRoot, "src"))
 
 	if mainKey != worktreeKey {
 		t.Errorf("main and worktree should share key: main=%q worktree=%q", mainKey, worktreeKey)
@@ -665,7 +667,7 @@ func TestMemoryContent_CacheInvalidatesOnFileChange(t *testing.T) {
 func TestExtractMemoryHookSkipsEmptyFrontmatter(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "note.md")
 	mustWrite(t, path, "---\n---\n# Heading\n")
-	if got := extractMemoryHook(path); got != "Heading" {
+	if got := extractMemoryHook(vfs.Host, path); got != "Heading" {
 		t.Errorf("hook = %q, want %q", got, "Heading")
 	}
 }
@@ -673,7 +675,7 @@ func TestExtractMemoryHookSkipsEmptyFrontmatter(t *testing.T) {
 func TestLoadBundledSkillsIncludesCoreWorkflows(t *testing.T) {
 	testenv.UserHome(t)
 	home := testenv.WingmanHome(t)
-	skills, systemRoot, err := loadBundledSkills()
+	skills, systemRoot, err := loadBundledSkills(vfs.Host)
 	if err != nil {
 		t.Fatalf("loadBundledSkills: %v", err)
 	}
@@ -761,7 +763,7 @@ func TestLoadBundledSkillsRefreshesMismatchedSystemSnapshot(t *testing.T) {
 	mustWrite(t, filepath.Join(systemRoot, "simplify", "SKILL.md"), "tampered")
 	mustWrite(t, filepath.Join(systemRoot, bundledSkillsMarkerFile), "old-fingerprint")
 
-	_, gotRoot, err := loadBundledSkills()
+	_, gotRoot, err := loadBundledSkills(vfs.Host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -792,18 +794,46 @@ func TestLoadBundledSkillsRefreshesMismatchedSystemSnapshot(t *testing.T) {
 func TestLoadBundledSkillsReusesMatchingSystemSnapshot(t *testing.T) {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
-	_, systemRoot, err := loadBundledSkills()
+	_, systemRoot, err := loadBundledSkills(vfs.Host)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sentinel := filepath.Join(systemRoot, "sentinel")
 	mustWrite(t, sentinel, "keep")
 
-	if _, _, err := loadBundledSkills(); err != nil {
+	if _, _, err := loadBundledSkills(vfs.Host); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
 		t.Fatalf("matching system snapshot was unnecessarily replaced: %q, %v", data, err)
+	}
+}
+
+type failingSkillsInstall struct {
+	vfs.FS
+	destination string
+}
+
+func (f failingSkillsInstall) Rename(from, to string) error {
+	if to == f.destination && !strings.HasSuffix(from, "-previous") {
+		return fs.ErrPermission
+	}
+	return f.FS.Rename(from, to)
+}
+
+func TestInstallBundledSkillsRollsBackFailedSwap(t *testing.T) {
+	destination := filepath.FromSlash("/home/test/skills/.system")
+	files := failingSkillsInstall{vfs.NewMemory(), destination}
+	marker := filepath.Join(destination, bundledSkillsMarkerFile)
+	if err := vfs.WriteFile(files, marker, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	source := fstest.MapFS{"SKILL.md": {Data: []byte("updated")}}
+	if err := installBundledSkills(files, source, destination, "new"); err == nil {
+		t.Fatal("installation succeeded despite failed rename")
+	}
+	if !bundledSkillsInstalled(files, destination, "old") {
+		t.Fatal("failed installation lost the previous snapshot")
 	}
 }
 
@@ -828,7 +858,7 @@ func TestInstallBundledSkillsToleratesConcurrentInstallers(t *testing.T) {
 	errs := make(chan error, 8)
 	var wg sync.WaitGroup
 	for range cap(errs) {
-		wg.Go(func() { errs <- installBundledSkills(source, destination, fingerprint) })
+		wg.Go(func() { errs <- installBundledSkills(vfs.Host, source, destination, fingerprint) })
 	}
 	wg.Wait()
 	close(errs)
@@ -837,7 +867,7 @@ func TestInstallBundledSkillsToleratesConcurrentInstallers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !bundledSkillsInstalled(destination, fingerprint) {
+	if !bundledSkillsInstalled(vfs.Host, destination, fingerprint) {
 		t.Fatal("system skills snapshot was not installed")
 	}
 	if _, err := os.Stat(filepath.Join(destination, "simplify", "SKILL.md")); err != nil {
@@ -891,7 +921,7 @@ description: Personal override
 ---
 Use the personal workflow.`)
 
-	bundled, systemRoot, err := loadBundledSkills()
+	bundled, systemRoot, err := loadBundledSkills(vfs.Host)
 	if err != nil {
 		t.Fatalf("loadBundledSkills: %v", err)
 	}
@@ -1067,7 +1097,7 @@ func mustWrite(t *testing.T, path, content string) {
 
 func TestProjectKey_NonGitDirUsesRawPath(t *testing.T) {
 	dir := t.TempDir()
-	key := projectKey(dir)
+	key := projectKey(vfs.Host, dir)
 
 	if key == "" {
 		t.Fatal("expected non-empty key")
@@ -1077,6 +1107,25 @@ func TestProjectKey_NonGitDirUsesRawPath(t *testing.T) {
 	}
 	if key != strings.ToLower(key) {
 		t.Errorf("expected lowercased key, got %q", key)
+	}
+}
+
+func TestVirtualProjectStateSeparatesDistinctPaths(t *testing.T) {
+	files := vfs.NewMemory()
+	projects, err := layout.WingmanPathIn(files, "projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, dir := range []string{"/", "/a/b", "/a_b", "/A/B", "/root"} {
+		state := projectStateDir(files, filepath.FromSlash(dir))
+		if filepath.Dir(state) != projects {
+			t.Errorf("%q has no project directory of its own: %q", dir, state)
+		}
+		if other, ok := seen[state]; ok {
+			t.Errorf("%q and %q share state at %q", dir, other, state)
+		}
+		seen[state] = dir
 	}
 }
 

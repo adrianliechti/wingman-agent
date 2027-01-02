@@ -31,14 +31,22 @@ import (
 // remoteModel answers by what the user said last. Any other request, such as
 // an automatic review, gets an answer that is no verdict.
 type remoteModel struct {
-	mu      sync.Mutex
-	started chan struct{} // receives once a slow answer has begun
-	resume  chan struct{} // lets a slow answer end
-	calls   int
+	modelsReady <-chan struct{}
+	mu          sync.Mutex
+	started     chan struct{} // receives once a slow answer has begun
+	resume      chan struct{} // lets a slow answer end
+	calls       int
 }
 
 func (m *remoteModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/models" {
+		if m.modelsReady != nil {
+			select {
+			case <-m.modelsReady:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"object":"list","data":[{"id":"gpt-6-sol"},{"id":"gpt-6-luna"}]}`)
 		return
@@ -228,8 +236,13 @@ type remoteSite struct {
 
 func newRemoteSite(t *testing.T) *remoteSite {
 	t.Helper()
+	return newRemoteSiteWithDiscovery(t, nil)
+}
+
+func newRemoteSiteWithDiscovery(t *testing.T, ready <-chan struct{}) *remoteSite {
+	t.Helper()
 	testenv.WingmanHome(t)
-	model := &remoteModel{started: make(chan struct{}, 8), resume: make(chan struct{}, 8)}
+	model := &remoteModel{modelsReady: ready, started: make(chan struct{}, 8), resume: make(chan struct{}, 8)}
 	gateway := httptest.NewServer(model)
 	t.Cleanup(gateway.Close)
 	t.Setenv("WINGMAN_URL", gateway.URL)
@@ -338,8 +351,20 @@ func remoteWait(t *testing.T, what string, done func() bool) {
 }
 
 func TestRemoteAgentRunsATurn(t *testing.T) {
-	site := newRemoteSite(t)
+	// Finish discovery after the session receives the initial model schema.
+	ready := make(chan struct{})
+	site := newRemoteSiteWithDiscovery(t, ready)
 	agent, _, id := site.session(t)
+	var refreshed atomic.Bool
+	agent.SetSessionUpdateHandler(func(session string) {
+		models, _ := agent.Models(id)
+		if session == id && len(models) == 2 {
+			refreshed.Store(true)
+		}
+	})
+	close(ready)
+	remoteWait(t, "model discovery notification", refreshed.Load)
+	agent.SetSessionUpdateHandler(nil)
 	if computer, folder := agent.Location(); agent.Name() != "wingman@home" || computer != "home" || folder != filepath.ToSlash(site.folder) {
 		t.Fatalf("the agent %s works on %s in %s", agent.Name(), computer, folder)
 	}

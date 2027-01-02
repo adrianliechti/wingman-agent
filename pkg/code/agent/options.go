@@ -1,11 +1,8 @@
 package agent
 
 import (
-	"os"
-	"strings"
-
 	"github.com/adrianliechti/wingman-agent/internal/feature"
-	"github.com/adrianliechti/wingman-agent/pkg/harness"
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 )
 
@@ -50,44 +47,40 @@ type Options struct {
 	RealtimeModel   string
 }
 
+// shellOptions binds the session paths to the startup policy. Exec, scheduled
+// scripts and child agents all derive their options from this one policy.
+func (o Options) shellOptions(privateTemp string, writable []string) *shell.Options {
+	return &shell.Options{
+		Interpreter:        o.Interpreter,
+		TempDir:            privateTemp,
+		DisableSandbox:     o.DisableSandbox,
+		Network:            o.SandboxNetwork,
+		SharedTemp:         o.SandboxTemp,
+		DisableLoopback:    o.DisableSandboxLoopback,
+		ReadCredentials:    o.SandboxCredentials,
+		ExtraWritableRoots: writable,
+	}
+}
+
 // optionsFromEnvironment reads startup settings for DefaultConfig.
 func optionsFromEnvironment() Options {
+	models := hostenv.ModelDefaults()
 	return Options{
 		DisableShell:             feature.Disabled(feature.Shell),
-		DisableSandbox:           environmentSwitch("WINGMAN_SANDBOX") == "off",
-		SandboxNetwork:           environmentEnabled("WINGMAN_SANDBOX_NETWORK"),
-		SandboxTemp:              environmentSwitch("WINGMAN_SANDBOX_TEMP") != "off",
-		DisableSandboxLoopback:   environmentSwitch("WINGMAN_SANDBOX_LOOPBACK") == "off",
-		SandboxCredentials:       environmentSwitch("WINGMAN_SANDBOX_CREDENTIALS") != "off",
+		DisableSandbox:           feature.Disabled("SANDBOX"),
+		SandboxNetwork:           feature.ExplicitlyEnabled("SANDBOX_NETWORK"),
+		SandboxTemp:              !feature.Disabled("SANDBOX_TEMP"),
+		DisableSandboxLoopback:   feature.Disabled("SANDBOX_LOOPBACK"),
+		SandboxCredentials:       !feature.Disabled("SANDBOX_CREDENTIALS"),
 		DisableBrowserAutomation: feature.Disabled(feature.Browser),
 		BrowserViewOnly:          !feature.BrowserInput(),
 		DisableComputerUse:       feature.Disabled(feature.Computer),
 		ComputerViewOnly:         !feature.ComputerInput(),
-		ComputerFunction:         strings.EqualFold(strings.TrimSpace(os.Getenv("WINGMAN_COMPUTER_USE")), "function"),
+		ComputerFunction:         feature.Value("COMPUTER_USE") == "function",
 		DisableVoice:             feature.Disabled(feature.Voice),
-		ComplexModel:             harness.DefaultComplexModel(),
-		UtilityModel:             harness.DefaultUtilityModel(),
-		TranscribeModel:          harness.DefaultTranscribeModel(),
-		RealtimeModel:            harness.DefaultRealtimeModel(),
-	}
-}
-
-// environmentSwitch reads a setting that can be forced on or off; empty leaves the default.
-func environmentSwitch(name string) string {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-	case "on", "true", "1", "yes", "enabled":
-		return "on"
-	case "off", "false", "0", "no", "disabled":
-		return "off"
-	}
-	return ""
-}
-
-func environmentEnabled(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
+		ComplexModel:             models.Complex,
+		UtilityModel:             models.Utility,
+		TranscribeModel:          models.Transcribe,
+		RealtimeModel:            models.Realtime,
 	}
 }

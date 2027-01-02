@@ -1,57 +1,99 @@
-// Keeps files in the origin private file system (OPFS) of the browser, so they
-// are there again after a reload. "tree.json" holds names, modes and links;
-// each file's content is in "data", under the file's number.
+// Keeps files in the browser's origin private file system. The manifest
+// selects one of two content files per inode. A failed save leaves the
+// previous manifest and every file it references usable.
 
 const DELAY = 300;
+const dataName = (number, alternate) => (alternate ? `${number}-b` : String(number));
 
-export async function openStore(files, paths, { root, onError = () => {} } = {}) {
-	root ??= await (await navigator.storage.getDirectory()).getDirectoryHandle("wingman", { create: true });
-	const data = await root.getDirectoryHandle("data", { create: true });
-	const saved = new Map(); // The version of each file that is in "data".
+async function read(directory, name) {
+	const handle = await directory.getFileHandle(name);
+	return new Uint8Array(await (await handle.getFile()).arrayBuffer());
+}
 
-	const read = async (directory, name) => new Uint8Array(await (await (await directory.getFileHandle(name)).getFile()).arrayBuffer());
-	const write = async (directory, name, content) => {
-		// The browser replaces the file when the stream is closed, not earlier.
-		const stream = await (await directory.getFileHandle(name, { create: true })).createWritable();
+async function write(directory, name, content) {
+	// OPFS replaces the file on close.
+	const handle = await directory.getFileHandle(name, { create: true });
+	const stream = await handle.createWritable();
+	try {
 		await stream.write(content);
 		await stream.close();
-	};
+	} catch (error) {
+		await stream.abort?.().catch(() => {});
+		throw error;
+	}
+}
 
-	let trees = {};
+export async function openStore(files, paths, { root, onError = () => {} }) {
+	const data = await root.getDirectoryHandle("data", { create: true });
+	let manifest = {};
 	try {
-		trees = JSON.parse(new TextDecoder().decode(await read(root, "tree.json")));
+		const bytes = await read(root, "tree.json");
+		// Creating the manifest handle can leave an empty file before the
+		// first successful write.
+		if (bytes.length > 0) {
+			manifest = JSON.parse(new TextDecoder().decode(bytes));
+		}
 	} catch (error) {
 		if (error.name !== "NotFoundError") {
 			throw error;
 		}
 	}
+
+	// Older stores have only the trees and use the numbered data file.
+	let alternate = new Set(manifest.alternate);
+	let saved = new Map();
+	const names = new Set();
 	const contents = new Map();
 	for await (const name of data.keys()) {
-		contents.set(Number(name), await read(data, name));
-		saved.set(Number(name), 0);
+		names.add(name);
+		const number = Number(name.replace(/-b$/, ""));
+		if (name === dataName(number, alternate.has(number))) {
+			contents.set(number, await read(data, name));
+		}
 	}
-	files.import(trees, (number) => contents.get(number) ?? new Uint8Array(0));
+	files.import(manifest.trees ?? manifest, (number) => {
+		const content = contents.get(number);
+		if (!content) {
+			throw new Error(`Missing stored content for file ${number}`);
+		}
+		saved.set(number, 0);
+		return content;
+	});
 	contents.clear();
 
 	async function save() {
 		const changed = [];
+		const versions = new Map();
+		const next = new Set();
 		const present = new Set();
 		const trees = files.export(paths, (number, version, content) => {
-			if (!present.has(number) && saved.get(number) !== version) {
-				changed.push([number, version, content()]);
+			if (versions.has(number)) {
+				return; // Another hard link to this file.
 			}
-			present.add(number);
+			const modified = version !== saved.get(number);
+			const useAlternate = modified && saved.has(number) ? !alternate.has(number) : alternate.has(number);
+			const name = dataName(number, useAlternate);
+			if (useAlternate) {
+				next.add(number);
+			}
+			if (modified) {
+				changed.push([name, content()]);
+			}
+			versions.set(number, version);
+			present.add(name);
 		});
-		// The trees go last, so they never name content that is not there.
-		for (const [number, version, content] of changed) {
-			await write(data, String(number), content);
-			saved.set(number, version);
+
+		for (const [name, content] of changed) {
+			await write(data, name, content);
+			names.add(name);
 		}
-		await write(root, "tree.json", JSON.stringify(trees));
-		for (const number of [...saved.keys()]) {
-			if (!present.has(number)) {
-				await data.removeEntry(String(number));
-				saved.delete(number);
+		await write(root, "tree.json", JSON.stringify({ trees, alternate: [...next] }));
+		saved = versions;
+		alternate = next;
+		for (const name of names) {
+			if (!present.has(name)) {
+				await data.removeEntry(name);
+				names.delete(name);
 			}
 		}
 	}
@@ -59,22 +101,27 @@ export async function openStore(files, paths, { root, onError = () => {} } = {})
 	let timer;
 	let dirty = false;
 	let running;
-	const flush = () => {
+	async function flush() {
 		clearTimeout(timer);
 		timer = undefined;
-		running ??= (async () => {
-			while (dirty) {
+		// Share one write at a time. Every caller rechecks for changes
+		// after that write, including callers that cleared the save timer.
+		while (running || dirty) {
+			if (!running) {
 				dirty = false;
-				await save();
+				running = save()
+					.catch((error) => {
+						dirty = true;
+						throw error;
+					})
+					.finally(() => (running = undefined));
 			}
-		})()
-			.catch(onError)
-			.finally(() => (running = undefined));
-		return running;
-	};
+			await running;
+		}
+	}
 	files.onChange(() => {
 		dirty = true;
-		timer ??= setTimeout(flush, DELAY);
+		timer ??= setTimeout(() => flush().catch(onError), DELAY);
 	});
 	return { flush };
 }

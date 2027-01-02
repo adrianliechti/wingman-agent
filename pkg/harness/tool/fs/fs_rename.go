@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
@@ -66,7 +65,7 @@ func stageRename(ctx context.Context, src, dst *fileChange, temp string, guard s
 	if err := guard.CheckOpened(source, info); err != nil {
 		return err
 	}
-	out, err := dst.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	out, err := dst.root.OpenFile(temp, vfs.ExclusiveCreateFlags, 0600)
 	if err != nil {
 		return err
 	}

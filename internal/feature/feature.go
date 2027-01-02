@@ -23,7 +23,7 @@ const (
 
 // Disabled reports whether a feature is turned off.
 func Disabled(f Feature) bool {
-	switch value(f) {
+	switch Value(f) {
 	case "off", "false", "0", "no", "disabled":
 		return true
 	}
@@ -39,13 +39,31 @@ func BrowserInput() bool { return enabled(Browser) }
 func ComputerInput() bool { return enabled(Computer) }
 
 func enabled(f Feature) bool {
-	switch value(f) {
+	switch Value(f) {
 	case "", "on", "true", "1", "yes", "enabled":
 		return true
 	}
 	return false
 }
 
-func value(f Feature) string {
+// Value returns the normalized setting, including specialized modes such as view.
+func Value(f Feature) string {
 	return strings.ToLower(strings.TrimSpace(os.Getenv("WINGMAN_" + string(f))))
+}
+
+// ExplicitlyEnabled reports whether an opt-in setting was turned on.
+func ExplicitlyEnabled(f Feature) bool {
+	switch Value(f) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// FullContextWindow also honors the deprecated WINGMAN_LARGE_CONTEXT alias.
+func FullContextWindow() bool {
+	if mode := Value("CONTEXT_WINDOW_MODE"); mode != "" {
+		return mode == "full"
+	}
+	return ExplicitlyEnabled("LARGE_CONTEXT")
 }

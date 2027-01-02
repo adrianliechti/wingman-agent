@@ -172,8 +172,11 @@ func (a *Agent) Recap(ctx context.Context) (string, error) {
 }
 
 func (a *Agent) generateBriefing(ctx context.Context, instructions string, messages []Message, outputTokens int) (string, error) {
+	if a.client == nil {
+		return "", errMissingClient
+	}
 	modelID := a.utilityModelName()
-	window := ContextWindowFor(modelID)
+	window := a.contextWindowFor(modelID)
 	outputLimit := window / 4
 	effort := utilityEffort(modelID)
 	if m, ok := model.Find(modelID); ok && m.OutputTokens() > 0 {

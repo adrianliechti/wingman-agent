@@ -3,11 +3,38 @@
 // by one side is complete before the other one looks.
 
 const MAX_LINKS = 40;
+const MAX_FILE_SIZE = 0x7fffffff;
+
+// Lexical path resolution for the shell and Go's path.resolve. Actual
+// filesystem operations must still follow each link before processing "..".
+export function resolvePath(...parts) {
+	const names = [];
+	for (const part of parts) {
+		if (part.startsWith("/")) {
+			names.length = 0;
+		}
+		for (const name of part.split("/")) {
+			if (name === "..") {
+				names.pop();
+			} else if (name && name !== ".") {
+				names.push(name);
+			}
+		}
+	}
+	return "/" + names.join("/");
+}
+
+function checkOffset(value, operation) {
+	if (!Number.isSafeInteger(value) || value < 0) {
+		throw new FileError("EINVAL", operation);
+	}
+}
 
 const messages = {
 	EBADF: "bad file descriptor",
 	EBUSY: "resource busy or locked",
 	EEXIST: "file already exists",
+	EFBIG: "file too large",
 	EINVAL: "invalid argument",
 	EISDIR: "illegal operation on a directory",
 	ELOOP: "too many symbolic links encountered",
@@ -89,8 +116,8 @@ export class Files {
 		if (path.includes("\0")) {
 			throw fail("EINVAL");
 		}
-		const names = (text) => text.split("/").filter((name) => name !== "" && name !== ".").reverse();
-		const mustBeDirectory = /\/\.?$/.test(path);
+		const names = (text) => text.split("/").filter(Boolean).reverse();
+		let mustBeDirectory = path.endsWith("/");
 		const rest = names(path);
 		let trail = [{ name: "", node: this.#root }];
 		let links = 0;
@@ -100,6 +127,9 @@ export class Files {
 			const directory = trail.at(-1).node;
 			if (directory.type !== "directory") {
 				throw fail("ENOTDIR");
+			}
+			if (name === ".") {
+				continue;
 			}
 			if (name === "..") {
 				if (trail.length > 1) {
@@ -120,6 +150,9 @@ export class Files {
 				}
 				if (node.target.startsWith("/")) {
 					trail = [trail[0]];
+				}
+				if (rest.length === 0 && node.target.endsWith("/")) {
+					mustBeDirectory = true;
 				}
 				rest.push(...names(node.target));
 				continue;
@@ -149,9 +182,26 @@ export class Files {
 		return found;
 	}
 
-	exists(path) {
+	// A trailing slash must never turn removal of a link into removal of
+	// its target. Refuse attempts to rename or remove "." and ".." too.
+	#entry(path, operation, required = true) {
+		const bare = path.replace(/\/+$/, "") || "/";
+		if (/\/\.\.?$/.test(bare)) {
+			throw new FileError("EINVAL", operation, path);
+		}
+		const found = this.#find(bare, operation, false);
+		if (required && !found.node) {
+			throw new FileError("ENOENT", operation, path);
+		}
+		if (bare !== path && found.node?.type !== "directory") {
+			throw new FileError("ENOTDIR", operation, path);
+		}
+		return found;
+	}
+
+	exists(path, follow = true) {
 		try {
-			return this.#find(path, "access").node !== undefined;
+			return this.#find(path, "access", follow).node !== undefined;
 		} catch {
 			return false;
 		}
@@ -161,8 +211,8 @@ export class Files {
 		return describe(this.#existing(path, follow ? "stat" : "lstat", follow).node);
 	}
 
-	realpath(path) {
-		return this.#existing(path, "realpath").path;
+	realpath(path, { allowMissing = false } = {}) {
+		return allowMissing ? this.#find(path, "realpath").path : this.#existing(path, "realpath").path;
 	}
 
 	readlink(path) {
@@ -203,6 +253,9 @@ export class Files {
 	}
 
 	symlink(target, path) {
+		if (!target || target.includes("\0")) {
+			throw new FileError("EINVAL", "symlink", path);
+		}
 		const { directory, name } = this.#absent(path, "symlink");
 		this.#attach(directory, name, this.#create("link", 0o777, { target }));
 	}
@@ -217,7 +270,7 @@ export class Files {
 	}
 
 	unlink(path) {
-		const { directory, name, node } = this.#existing(path, "unlink", false);
+		const { directory, name, node } = this.#entry(path, "unlink");
 		if (node.type === "directory") {
 			throw new FileError("EISDIR", "unlink", path);
 		}
@@ -225,7 +278,7 @@ export class Files {
 	}
 
 	rmdir(path) {
-		const { directory, name, node } = this.#existing(path, "rmdir", false);
+		const { directory, name, node } = this.#entry(path, "rmdir");
 		if (node.type !== "directory") {
 			throw new FileError("ENOTDIR", "rmdir", path);
 		}
@@ -239,7 +292,7 @@ export class Files {
 	}
 
 	removeAll(path) {
-		const { directory, name, node } = this.#existing(path, "rm", false);
+		const { directory, name, node } = this.#entry(path, "rm");
 		if (!directory) {
 			throw new FileError("EBUSY", "rm", path);
 		}
@@ -252,8 +305,8 @@ export class Files {
 	}
 
 	rename(from, to) {
-		const source = this.#existing(from, "rename", false);
-		const target = this.#find(to, "rename", false);
+		const source = this.#entry(from, "rename");
+		const target = this.#entry(to, "rename", false);
 		const fail = (code) => new FileError(code, "rename", from);
 		if (!source.directory || (target.node && !target.directory)) {
 			throw fail("EBUSY");
@@ -273,8 +326,6 @@ export class Files {
 			}
 		} else if (target.node?.type === "directory") {
 			throw fail("EISDIR");
-		} else if (target.mustBeDirectory) {
-			throw fail("ENOTDIR");
 		}
 		if (target.node) {
 			this.#detach(target.directory, target.name);
@@ -314,11 +365,15 @@ export class Files {
 	}
 
 	#resize(node, size) {
+		checkOffset(size, "truncate");
+		if (size > MAX_FILE_SIZE) {
+			throw new FileError("EFBIG", "truncate");
+		}
 		if (node.discards) {
 			return;
 		}
 		if (size > node.data.length) {
-			const data = new Uint8Array(Math.max(size, node.data.length * 2));
+			const data = new Uint8Array(Math.min(MAX_FILE_SIZE, Math.max(size, node.data.length * 2)));
 			data.set(node.data.subarray(0, node.size));
 			node.data = data;
 		} else if (size < node.size) {
@@ -351,14 +406,14 @@ export class Files {
 		file.write(bytes);
 	}
 
-	open(path, { write = false, create = false, exclusive = false, truncate = false, append = false, directory = false, mode = 0o644 } = {}) {
+	open(path, { read = true, write = false, create = false, exclusive = false, truncate = false, append = false, directory = false, mode = 0o644 } = {}) {
 		const found = this.#find(path, "open", !(create && exclusive));
 		let { node } = found;
 		if (node && create && exclusive) {
 			throw new FileError("EEXIST", "open", path);
 		}
 		if (!node) {
-			if (!create) {
+			if (!create || directory) {
 				throw new FileError("ENOENT", "open", path);
 			}
 			if (found.mustBeDirectory) {
@@ -391,10 +446,14 @@ export class Files {
 				this.#resize(node, size);
 			},
 			read: (buffer, position = null) => {
+				if (!read) {
+					throw new FileError("EBADF", "read");
+				}
 				if (node.type === "directory") {
 					throw new FileError("EISDIR", "read");
 				}
-				const start = Math.min(position ?? offset, node.size);
+				const start = position ?? offset;
+				checkOffset(start, "read");
 				const bytes = node.data.subarray(start, Math.min(start + buffer.length, node.size));
 				buffer.set(bytes);
 				if (position === null) {
@@ -407,6 +466,7 @@ export class Files {
 					throw new FileError("EBADF", "write");
 				}
 				const start = append ? node.size : (position ?? offset);
+				checkOffset(start, "write");
 				this.#store(node, bytes, start);
 				if (position === null) {
 					offset = start + bytes.length;
@@ -431,7 +491,7 @@ export class Files {
 					return { type, number, mode, mtime };
 			}
 		};
-		return Object.fromEntries(paths.map((path) => [path, plain(this.#existing(path, "export").node)]));
+		return Object.fromEntries(paths.filter((path) => this.exists(path, false)).map((path) => [path, plain(this.#existing(path, "export", false).node)]));
 	}
 
 	// Puts back what export described. load returns a file's content by number.

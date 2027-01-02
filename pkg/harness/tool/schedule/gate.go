@@ -43,16 +43,7 @@ func runGate(ctx context.Context, dir, script string, opts *Options) (bool, stri
 		workspace = cmp.Or(opts.WorkDir, dir)
 	}
 	var out gateOutput
-	interpreted, err := shell.Interpret(ctx, script, dir, &out, shellOpts)
-	if !interpreted {
-		cmd, buildErr := shell.ToolCommand(ctx, script, workspace, dir, shellOpts)
-		if buildErr != nil {
-			return true, fmt.Sprintf("pre-check script failed (%v); fix the script or remove it from the task.", buildErr), buildErr
-		}
-		cmd.Stdout, cmd.Stderr = &out, &out
-		err = cmd.Run()
-	}
-
+	err := shell.RunTool(ctx, script, workspace, dir, &out, shellOpts)
 	output := out.String()
 
 	if err != nil {

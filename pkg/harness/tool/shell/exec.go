@@ -601,6 +601,12 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 		"kill":       map[string]any{"type": "boolean"},
 		"wait":       map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds for output (default %d, cap %d, 0 immediate).", defaultSessionWait, maxExecWait)},
 	}
+	sessionDescription := "Collect exec output and status. Avoid short polling. Stdin requires separate approval. Never bypass denials or expand access via input. Cancelling a blocked write closes stdin and requests termination."
+	if opts.interpreter() != nil {
+		delete(sessionProperties, "input")
+		delete(sessionProperties, "eof")
+		sessionDescription = "Collect exec output and status or stop a running command. Avoid short polling."
+	}
 	if watchable {
 		properties["notify_on"] = map[string]any{"type": "string", "description": fmt.Sprintf("Go regex for success or failure. First match ends wait (default %ds). Later matches wake you in batches, so end turn.", defaultWatchWait)}
 		sessionProperties["notify_on"] = map[string]any{"type": "string", "description": "Replace the output regex. Empty disables notifications."}
@@ -639,7 +645,7 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 		},
 		{
 			Name:        "exec_session",
-			Description: "Collect exec output and status. Avoid short polling. Stdin requires separate approval. Never bypass denials or expand access via input. Cancelling a blocked write closes stdin and requests termination.",
+			Description: sessionDescription,
 			Effect:      classifyExecSession,
 
 			Parameters: parameters(sessionProperties, "session_id"),
@@ -946,10 +952,13 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 	}()
 
 	if in != nil {
-		s.stdin = noInput{}
 		go func() {
 			defer cancel(nil)
-			s.recordExit(sctx, nil, s.interpret(sctx, in, run))
+			err := opts.runInterpreted(sctx, run.command, run.dir, s)
+			if err != nil && sctx.Err() != nil {
+				s.interrupted.Store(true)
+			}
+			s.recordExit(sctx, nil, err)
 			_ = ensurePrivateTemp(opts)
 			close(s.done)
 			m.notifyExit(s)
@@ -1155,6 +1164,9 @@ func executeExecSession(ctx context.Context, m *ExecManager, elicit *tool.Elicit
 	}
 
 	eof, _ := args["eof"].(bool)
+	if s.interpreted && (input != "" || eof) {
+		return tool.Result{}, errors.New("commands take no input here; pass it in the command, such as with a here-document")
+	}
 	if result, err := applySessionInput(ctx, m, s, elicit, input, eof); err != nil || result != nil {
 		if result != nil {
 			return *result, err

@@ -3,11 +3,7 @@ package harness
 import (
 	"context"
 	"errors"
-	"os"
-	"strconv"
-	"strings"
 	"sync/atomic"
-	"time"
 )
 
 var ErrTaskTokenBudget = errors.New("task token budget reached; start a new turn to continue")
@@ -48,22 +44,4 @@ func taskOutcomeError(ctx context.Context, err error) error {
 		return errors.Join(cause, err)
 	}
 	return err
-}
-
-func (c *Config) loadTaskLimits() error {
-	if value := strings.TrimSpace(os.Getenv("WINGMAN_TASK_MAX_TOKENS")); value != "" {
-		limit, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || limit < 0 {
-			return errors.New("WINGMAN_TASK_MAX_TOKENS must be a nonnegative integer")
-		}
-		c.MaxTaskTokens = limit
-	}
-	if value := strings.TrimSpace(os.Getenv("WINGMAN_TASK_TIMEOUT")); value != "" {
-		limit, err := time.ParseDuration(value)
-		if err != nil || limit < 0 {
-			return errors.New("WINGMAN_TASK_TIMEOUT must be a nonnegative duration, such as 20m")
-		}
-		c.MaxTaskDuration = limit
-	}
-	return nil
 }

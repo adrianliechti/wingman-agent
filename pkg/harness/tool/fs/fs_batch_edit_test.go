@@ -3,6 +3,8 @@ package fs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,43 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
+
+type wrappedStatRoot struct{ vfs.Root }
+
+func (r wrappedStatRoot) Stat(name string) (fs.FileInfo, error) {
+	info, err := r.Root.Stat(name)
+	if err != nil {
+		return nil, fmt.Errorf("stat in virtual project: %w", err)
+	}
+	return info, nil
+}
+
+func TestEditAndFreshnessAcceptWrappedMissingFile(t *testing.T) {
+	files := vfs.NewMemory()
+	dir := filepath.FromSlash("/work")
+	if err := files.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	base, err := vfs.FromFS(files, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	root := wrappedStatRoot{base}
+	fresh := NewFreshness(root)
+	_, err = batchEditTool(root, fresh).Execute(t.Context(), map[string]any{
+		"edits": []any{map[string]any{"file_path": "new.txt", "old_string": "", "new_string": "content"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Remove("new.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if changes := fresh.Changed(); len(changes) != 1 || changes[0] != filepath.Join(dir, "new.txt")+" (deleted)" {
+		t.Fatalf("expected deletion, got %v", changes)
+	}
+}
 
 func TestCancelledBatchEditDoesNotWriteAfterWaitingForTransaction(t *testing.T) {
 	root, err := vfs.FromDir(t.TempDir())

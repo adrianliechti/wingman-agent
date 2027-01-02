@@ -5,20 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
-
-func TestLocalShellAndTimezoneFromEnvironment(t *testing.T) {
-	t.Setenv("SHELL", filepath.Join("opt", "bin", "zsh"))
-	t.Setenv("TZ", "Europe/Berlin")
-
-	if got := localShell(); got != "zsh" {
-		t.Fatalf("localShell() = %q, want zsh", got)
-	}
-	if got := localTimezone(time.Now()); got != "Europe/Berlin" {
-		t.Fatalf("localTimezone() = %q, want Europe/Berlin", got)
-	}
-}
 
 func TestInstructionsRootFirstAndDeduped(t *testing.T) {
 	root := t.TempDir()
@@ -39,7 +28,7 @@ func TestInstructionsRootFirstAndDeduped(t *testing.T) {
 	write(filepath.Join(sub, "AGENTS.md"), "sub rules")
 	write(filepath.Join(sub, "CLAUDE.md"), "sub rules")
 
-	found := findInstructions(sub)
+	found := findInstructions(vfs.Host, sub)
 	if len(found) != 3 {
 		t.Fatalf("expected 3 entries, got %d", len(found))
 	}
@@ -78,7 +67,7 @@ func TestInstructionsPreserveLargeSources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rendered, _, _ := renderInstructions(findInstructions(sub), nil)
+	rendered, _, _ := renderInstructions(findInstructions(vfs.Host, sub), nil)
 	if !strings.Contains(rendered, "subproject-specific rule") {
 		t.Fatal("the most specific instruction file must survive the budget cut")
 	}
@@ -100,7 +89,7 @@ func TestInstructionsRetainFailedSourcesAndRefreshOthers(t *testing.T) {
 	write(path, "old-a")
 	write(other, "rule-b")
 	var cache instructionCache
-	initial, warnings := cache.load(root)
+	initial, warnings := cache.load(vfs.Host, root)
 	if !strings.Contains(initial, "old-a") || !strings.Contains(initial, "rule-b") || len(warnings) != 0 {
 		t.Fatalf("initial=%q warnings=%v", initial, warnings)
 	}
@@ -118,11 +107,11 @@ func TestInstructionsRetainFailedSourcesAndRefreshOthers(t *testing.T) {
 	if err := os.Remove(other); err != nil {
 		t.Fatal(err)
 	}
-	retained, warnings := cache.load(root)
+	retained, warnings := cache.load(vfs.Host, root)
 	if !strings.Contains(retained, "old-a") || strings.Contains(retained, "rule-b") || len(warnings) != 1 || !strings.Contains(warnings[0], path) {
 		t.Fatalf("failed refresh=%q warnings=%v", retained, warnings)
 	}
-	if again, warnings := cache.load(root); again != retained || len(warnings) != 0 {
+	if again, warnings := cache.load(vfs.Host, root); again != retained || len(warnings) != 0 {
 		t.Fatalf("ongoing failure repeated warning: %q %v", again, warnings)
 	}
 	// Recovery must reread even if the restored source has its original stat data.
@@ -136,7 +125,7 @@ func TestInstructionsRetainFailedSourcesAndRefreshOthers(t *testing.T) {
 	if err := os.Rename(backup, path); err != nil {
 		t.Fatal(err)
 	}
-	if got, warnings := cache.load(root); !strings.Contains(got, "new-a") || strings.Contains(got, "old-a") || len(warnings) != 0 {
+	if got, warnings := cache.load(vfs.Host, root); !strings.Contains(got, "new-a") || strings.Contains(got, "old-a") || len(warnings) != 0 {
 		t.Fatalf("recovered=%q warnings=%v", got, warnings)
 	}
 	if err := os.Remove(path); err != nil {
@@ -145,22 +134,22 @@ func TestInstructionsRetainFailedSourcesAndRefreshOthers(t *testing.T) {
 	if err := os.Mkdir(path, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if _, warnings := cache.load(root); len(warnings) != 1 {
+	if _, warnings := cache.load(vfs.Host, root); len(warnings) != 1 {
 		t.Fatalf("failure after recovery did not warn again: %v", warnings)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
 	write(path, " \n")
-	if got, warnings := cache.load(root); got != "" || len(warnings) != 0 {
+	if got, warnings := cache.load(vfs.Host, root); got != "" || len(warnings) != 0 {
 		t.Fatalf("blank source retained guidance: %q %v", got, warnings)
 	}
 	write(path, "remove me")
-	cache.load(root)
+	cache.load(vfs.Host, root)
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if got, warnings := cache.load(root); got != "" || len(warnings) != 0 || len(cache.files) != 0 {
+	if got, warnings := cache.load(vfs.Host, root); got != "" || len(warnings) != 0 || len(cache.files) != 0 {
 		t.Fatalf("deleted source retained guidance: %q %v", got, warnings)
 	}
 }
@@ -171,7 +160,7 @@ func TestInstructionsStatFailureAndReadRace(t *testing.T) {
 	if err := os.WriteFile(path, []byte("retained"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	entries := findInstructions(root)
+	entries := findInstructions(vfs.Host, root)
 	_, previous, _ := renderInstructions(entries, nil)
 	entries[0].err = &os.PathError{Op: "stat", Path: path, Err: os.ErrPermission}
 	got, files, warnings := renderInstructions(entries, previous)
@@ -198,7 +187,7 @@ func TestInstructionsInitialFailureIsRetried(t *testing.T) {
 	}
 	var cache instructionCache
 	for attempt := range 2 {
-		got, warnings := cache.load(root)
+		got, warnings := cache.load(vfs.Host, root)
 		if got != "" || len(warnings) != 1-attempt {
 			t.Fatalf("attempt %d: invented guidance or repeated warning: %q %v", attempt, got, warnings)
 		}
@@ -212,7 +201,7 @@ func TestInstructionsInitialFailureIsRetried(t *testing.T) {
 	if err := os.WriteFile(path, []byte("recovered guidance"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if got, warnings := cache.load(root); !strings.Contains(got, "recovered guidance") || len(warnings) != 0 {
+	if got, warnings := cache.load(vfs.Host, root); !strings.Contains(got, "recovered guidance") || len(warnings) != 0 {
 		t.Fatalf("failed to recover: %q %v", got, warnings)
 	}
 }

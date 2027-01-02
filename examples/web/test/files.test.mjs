@@ -175,3 +175,112 @@ test("files are there again after a reload", async () => {
 	const numbers = ["new.txt", "later.txt", "src/a.txt"].map((name) => again.stat(`/workspace/${name}`).number);
 	assert.equal(new Set(numbers).size, 3);
 });
+
+test("a failed manifest write keeps the previous snapshot and can be retried", async () => {
+	const root = new Directory();
+	const files = workspace();
+	const store = await openStore(files, ["/workspace"], { root });
+	files.link("/workspace/src/a.txt", "/workspace/hard");
+	await store.flush();
+	const open = root.getFileHandle.bind(root);
+	root.getFileHandle = async (name, options) => {
+		if (name === "tree.json" && options?.create) {
+			throw new Error("interrupted");
+		}
+		return open(name, options);
+	};
+	files.writeFile("/workspace/hard", bytes("new content"));
+	files.rename("/workspace/src/a.txt", "/workspace/renamed");
+	await assert.rejects(store.flush(), /interrupted/);
+
+	const previous = new Files();
+	await openStore(previous, ["/workspace"], { root });
+	assert.equal(text(previous.readFile("/workspace/src/a.txt")), "one\ntwo\n");
+	assert.equal(previous.exists("/workspace/renamed"), false);
+	root.getFileHandle = open;
+	await store.flush();
+
+	const updated = new Files();
+	await openStore(updated, ["/workspace"], { root });
+	assert.equal(text(updated.readFile("/workspace/renamed")), "new content");
+	assert.equal(updated.stat("/workspace/hard").links, 2);
+	assert.equal((await root.getDirectoryHandle("data")).entries.size, 1);
+});
+
+test("overlapping flushes include changes made after an idle flush", async () => {
+	const root = new Directory();
+	const files = workspace();
+	const store = await openStore(files, ["/workspace"], { root });
+	const path = "/workspace/src/a.txt";
+	const idle = store.flush();
+	files.writeFile(path, bytes("first"));
+	const first = store.flush();
+	files.writeFile(path, bytes("second"));
+	await Promise.all([idle, first, store.flush()]);
+	const again = new Files();
+	await openStore(again, ["/workspace"], { root });
+	assert.equal(text(again.readFile(path)), "second");
+});
+
+test("restoring a missing data file reports an error", async () => {
+	const root = new Directory();
+	const files = workspace();
+	const store = await openStore(files, ["/workspace"], { root });
+	files.writeFile("/workspace/src/a.txt", bytes("important"));
+	await store.flush();
+	(await root.getDirectoryHandle("data")).entries.clear();
+	await assert.rejects(openStore(new Files(), ["/workspace"], { root }), /Missing stored content/);
+});
+
+test("a previous unversioned manifest still opens", async () => {
+	const root = new Directory();
+	const data = await root.getDirectoryHandle("data");
+	const files = workspace();
+	const trees = files.export(["/workspace"], (number, _, content) => data.entries.set(String(number), content()));
+	root.entries.set("tree.json", JSON.stringify(trees));
+	const restored = new Files();
+	await openStore(restored, ["/workspace"], { root });
+	assert.equal(text(restored.readFile("/workspace/src/a.txt")), "one\ntwo\n");
+});
+
+test("a trailing link cannot redirect recursive removal or a rename", () => {
+	const files = workspace();
+	files.symlink("src", "/workspace/link");
+	assert.throws(() => files.removeAll("/workspace/link/"), code("ENOTDIR"));
+	assert.throws(() => files.removeAll("/workspace/link/."), code("EINVAL"));
+	assert.throws(() => files.rename("/workspace/link/", "/workspace/other"), code("ENOTDIR"));
+	assert.throws(() => files.rename("/workspace/src/..", "/other"), code("EINVAL"));
+	assert.throws(() => files.symlink("", "/workspace/missing"), code("EINVAL"));
+	assert.throws(() => files.symlink("a\0b", "/workspace/nul"), code("EINVAL"));
+	assert.equal(text(files.readFile("/workspace/src/a.txt")), "one\ntwo\n");
+});
+
+test("invalid offsets and open flags cannot change the filesystem", async () => {
+	const files = workspace();
+	const path = "/workspace/src/a.txt";
+	const file = files.open(path, { write: true });
+	for (const value of [-1, 0.5, Infinity, NaN]) {
+		assert.throws(() => file.truncate(value), code("EINVAL"));
+		assert.throws(() => file.write(bytes("oops"), value), code("EINVAL"));
+		assert.throws(() => file.read(new Uint8Array(1), value), code("EINVAL"));
+	}
+	assert.throws(() => file.truncate(2 ** 31), code("EFBIG"));
+	assert.throws(() => files.open("/workspace/dir", { create: true, directory: true }), code("ENOENT"));
+	assert.equal(files.exists("/workspace/dir"), false);
+	assert.equal(text(files.readFile(path)), "one\ntwo\n");
+	const host = createGoHost(files, { cwd: "/workspace" });
+	assert.equal(host.path.resolve(), "/workspace");
+	assert.equal(host.path.resolve("a", "/b", "c/../d"), "/b/d");
+	const { fs } = host;
+	const descriptor = await new Promise((resolve, reject) => fs.open(path, fs.constants.O_WRONLY, 0, (err, fd) => (err ? reject(err) : resolve(fd))));
+	fs.read(descriptor, new Uint8Array(1), 0, 1, null, (err) => assert.equal(err.code, "EBADF"));
+});
+
+test("a recursive copy cannot enter its source through a symlink", { timeout: 3000 }, async () => {
+	const files = workspace();
+	files.symlink("src", "/workspace/link");
+	const shell = createShell(files, { home: "/home/user", cwd: "/workspace" });
+	const { exitCode } = await shell.run("cp -r src link/child", { dir: "/workspace", env: {} });
+	assert.notEqual(exitCode, 0);
+	assert.equal(files.exists("/workspace/src/child"), false);
+});

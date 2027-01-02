@@ -2,7 +2,6 @@ package shell
 
 import (
 	"context"
-	"errors"
 	"io"
 
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
@@ -12,12 +11,13 @@ import (
 // browser. A command reaches only what the interpreter offers, so the OS
 // sandbox does not apply, and there is no wider access to ask for.
 type Interpreter interface {
-	// FS holds the files that commands work on.
+	// FS returns the same non-nil filesystem for the interpreter's lifetime.
+	// Use a pointer for stateful filesystems so callers can verify identity.
 	FS() vfs.FS
 	// Describe tells the model which shell and programs there are.
 	Describe() string
-	// Run returns once the command ended. The error of a command that ran and
-	// failed has an ExitCode() int method, as *exec.ExitError does.
+	// Run waits for the command to end and stops it on context cancellation.
+	// A command that ran and failed returns an error with an ExitCode() int method.
 	Run(ctx context.Context, script Script) error
 }
 
@@ -57,45 +57,31 @@ func confined(opts *Options) bool {
 	return opts.interpreter() != nil || workspaceSandboxEnabled(opts)
 }
 
-// interpretedEnvironment leaves the variables of this process out. Those that
-// matter to a command, such as HOME, are the interpreter's to define.
-func interpretedEnvironment(ctx context.Context, opts *Options) []string {
-	policy := EnvironmentPolicy{}
-	if opts.Environment != nil {
-		policy.Replace = opts.Environment.Replace
+// Exec and scheduled checks get identical inputs. Interpreters supply their
+// own defaults such as HOME and never inherit this process's environment.
+func (o *Options) runInterpreted(ctx context.Context, command, dir string, out io.Writer) error {
+	var env []string
+	if o.Environment != nil {
+		env = o.Environment.Filter(nil)
 	}
-	environment := environmentTrace(ctx, policy.Filter(nil))
-	environment = environmentWithTemp(environment, opts.TempDir)
-	return setEnvironment(environment, "WINGMAN", "1")
+	env = environmentWithTemp(environmentTrace(ctx, env), o.TempDir)
+	env = setEnvironment(env, "WINGMAN", "1")
+	return o.Interpreter.Run(ctx, Script{Command: command, Dir: dir, Env: env, Stdout: out, Stderr: out})
 }
 
-// Interpret runs a model-generated script to its end with the interpreter of
-// opts. It reports false when opts has none.
-func Interpret(ctx context.Context, command, dir string, out io.Writer, opts *Options) (bool, error) {
-	in := opts.interpreter()
-	if in == nil {
-		return false, nil
+// RunTool runs a model-generated script to completion under the same
+// execution policy as exec. Callers approve the script before calling it.
+func RunTool(ctx context.Context, command, workspace, dir string, out io.Writer, opts *Options) error {
+	if opts.interpreter() != nil {
+		if err := ensurePrivateTemp(opts); err != nil {
+			return err
+		}
+		return opts.runInterpreted(ctx, command, dir, out)
 	}
-	if err := ensurePrivateTemp(opts); err != nil {
-		return true, err
+	cmd, err := ToolCommand(ctx, command, workspace, dir, opts)
+	if err != nil {
+		return err
 	}
-	return true, in.Run(ctx, Script{Command: command, Dir: dir, Env: interpretedEnvironment(ctx, opts), Stdout: out, Stderr: out})
+	cmd.Stdout, cmd.Stderr = out, out
+	return cmd.Run()
 }
-
-// interpret runs the command of run as part of the session.
-func (s *execSession) interpret(ctx context.Context, in Interpreter, run execRun) error {
-	err := in.Run(ctx, Script{Command: run.command, Dir: run.dir, Env: interpretedEnvironment(ctx, run.opts), Stdout: s, Stderr: s})
-	if err != nil && ctx.Err() != nil {
-		s.interrupted.Store(true)
-	}
-	return err
-}
-
-// noInput is the standard input of an interpreted command.
-type noInput struct{}
-
-func (noInput) Write([]byte) (int, error) {
-	return 0, errors.New("commands take no input here; pass it in the command, such as with a here-document")
-}
-
-func (noInput) Close() error { return nil }

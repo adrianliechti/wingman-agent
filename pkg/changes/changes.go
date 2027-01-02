@@ -93,7 +93,7 @@ type Manager struct {
 }
 
 func New(fsys vfs.FS, workingDir string) *Manager {
-	if absolute, err := filepath.Abs(workingDir); err == nil && vfs.IsHost(fsys) {
+	if absolute, err := vfs.Abs(fsys, workingDir); err == nil {
 		workingDir = absolute
 	}
 	m := &Manager{

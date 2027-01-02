@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -8,7 +9,35 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
+
+func TestVirtualManagerKeepsCredentialsLocalAndRefusesStdio(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("WINGMAN_HOME", home)
+	files := vfs.NewMemory()
+	manager := NewManagerIn(files, &Config{})
+	if _, err := manager.dial(t.Context(), "local", ServerConfig{Command: "missing-local-command"}); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("stdio on virtual filesystem returned %v", err)
+	}
+	const endpoint = "https://example.com/mcp"
+	if err := manager.Credentials.Set(endpoint, &Credential{ClientID: "virtual"}); err != nil {
+		t.Fatal(err)
+	}
+	other := NewManagerIn(files, &Config{})
+	cred, err := other.Credentials.Get(endpoint)
+	if err != nil || cred == nil || cred.ClientID != "virtual" {
+		t.Fatalf("credential missing after reopening: %+v, %v", cred, err)
+	}
+	info, err := files.Stat(manager.Credentials.Path())
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("virtual credentials file: %v, %v", info, err)
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("host state changed: %v, %v", entries, err)
+	}
+}
 
 func TestCredentialStoreRoundTrip(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "creds.json")
@@ -49,6 +78,17 @@ func TestCredentialStoreRoundTrip(t *testing.T) {
 	removed, err = store.Delete("https://example.com/mcp")
 	if err != nil || removed {
 		t.Fatalf("second Delete = %v, %v", removed, err)
+	}
+}
+
+func TestCredentialStoreAcceptsNullAsEmpty(t *testing.T) {
+	files := vfs.NewMemory()
+	store := defaultCredentialStore(files)
+	if err := vfs.WriteFile(files, store.Path(), []byte("null"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Set("https://example.com/mcp", &Credential{ClientID: "new"}); err != nil {
+		t.Fatal(err)
 	}
 }
 

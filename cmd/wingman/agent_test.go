@@ -14,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
@@ -51,7 +52,7 @@ func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer host.Close()
-	root.Store(host.workspace.Root)
+	root.Store(host.workspace.Files.(vfs.HostRoot).Root)
 	if host.telemetry == nil {
 		t.Fatal("host did not initialize telemetry")
 	}
@@ -59,7 +60,7 @@ func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
 	if err := host.agent.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := host.workspace.Root.Stat("."); err != nil {
+	if _, err := host.workspace.Files.Stat("."); err != nil {
 		t.Fatalf("agent closed its borrowed workspace: %v", err)
 	}
 	_, invocation := host.telemetry.StartAgent(t.Context(), telemetry.AgentRequest{Name: "after-agent-close"})
@@ -69,7 +70,7 @@ func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
 	closes := 0
 	host.agent = &closeTestAgent{Agent: host.agent, close: func() error {
 		closes++
-		if _, err := host.workspace.Root.Stat("."); err != nil {
+		if _, err := host.workspace.Files.Stat("."); err != nil {
 			t.Errorf("workspace closed before its agent: %v", err)
 		}
 		return closeErr
@@ -82,7 +83,7 @@ func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
 	if closes != 1 || exports.Load() != 1 {
 		t.Fatalf("agent closes=%d telemetry exports=%d, want one each", closes, exports.Load())
 	}
-	if _, err := host.workspace.Root.Stat("."); !errors.Is(err, os.ErrClosed) {
+	if _, err := host.workspace.Files.Stat("."); !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("host left workspace open: %v", err)
 	}
 }

@@ -71,7 +71,7 @@ func (s *Project) searchWorkspace(ctx context.Context, request workspaceSearchRe
 	if err != nil {
 		return err
 	}
-	fys := s.workspace.Root.FS()
+	fys := s.workspace.Files.FS()
 	gitignore := toolfs.NewGitignore(ctx, fys)
 	ignored := func(path string, directory bool) bool {
 		ignored, _ := gitignore.Ignored(path, directory) // an unreadable ignore file excludes nothing
@@ -110,7 +110,7 @@ func (s *Project) searchWorkspace(ctx context.Context, request workspaceSearchRe
 			return nil
 		}
 
-		content, readErr := s.workspace.Root.ReadFile(filepath.FromSlash(filePath))
+		content, readErr := s.workspace.Files.ReadFile(filepath.FromSlash(filePath))
 		if readErr != nil || isBinary(content) || !utf8.Valid(content) {
 			return nil
 		}

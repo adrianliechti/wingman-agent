@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
+	"io/fs"
 	pathpkg "path"
 	"path/filepath"
 	"runtime"
@@ -28,10 +28,10 @@ type fileChange struct {
 	displayPath         string
 	before              []byte
 	beforePresent       bool
-	beforeMode          os.FileMode
+	beforeMode          fs.FileMode
 	after               []byte
 	afterPresent        bool
-	afterMode           *os.FileMode
+	afterMode           *fs.FileMode
 
 	root       vfs.Root
 	path       string
@@ -118,7 +118,7 @@ func commitFileTransactionLocked(ctx context.Context, workspaceRoot vfs.Root, tx
 			}
 			continue
 		}
-		file, openErr := change.root.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		file, openErr := change.root.OpenFile(temp, vfs.ExclusiveCreateFlags, 0o600)
 		if openErr != nil {
 			return fmt.Errorf("stage %s: %w", change.displayPath, openErr)
 		}
@@ -262,10 +262,10 @@ func closeTransactionRoots(tx *fileTransaction) {
 	}
 }
 
-// transactionLocation turns all supported target forms into an os.Root plus
+// transactionLocation turns all supported target forms into a vfs.Root plus
 // a relative path. The symlink fallback preserves the existing file-tool
 // behavior for absolute in-root links while keeping containment enforced by
-// os.Root during staging and renames.
+// vfs.Root during staging and renames.
 func transactionLocation(workspaceRoot vfs.Root, target fileTarget, keepFinalName bool) (vfs.Root, string, func(), error) {
 	root, path, closeRoot, err := fileTargetRoot(workspaceRoot, target)
 	if err != nil {
@@ -291,7 +291,7 @@ func transactionLocation(workspaceRoot vfs.Root, target fileTarget, keepFinalNam
 
 func validateFileChange(ctx context.Context, change *fileChange, compareContent bool, guard sandboxpolicy.CredentialGuard) error {
 	info, err := change.root.Lstat(change.path)
-	if !change.beforePresent && os.IsNotExist(err) {
+	if !change.beforePresent && errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
@@ -316,7 +316,7 @@ func validateFileChange(ctx context.Context, change *fileChange, compareContent 
 // samePermissions compares the permission bits the platform can represent.
 // Windows only reports the read-only attribute (0444 or 0666), so a mode
 // recorded or staged as 0644 must still match once it is read back.
-func samePermissions(a, b os.FileMode) bool {
+func samePermissions(a, b fs.FileMode) bool {
 	if runtime.GOOS == "windows" {
 		return a.Perm()&0o200 == b.Perm()&0o200
 	}

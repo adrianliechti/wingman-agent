@@ -10,12 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type legacyRecord struct {
@@ -27,26 +29,26 @@ type legacyRecord struct {
 	Usage     *harness.Usage   `json:"usage,omitempty"`
 }
 
-func ensureCurrentFormat(sessionsDir, id string) error {
-	path := sessionPath(sessionsDir, id)
-	current, err := isCurrentJournal(path)
+func (store *Store) ensureCurrentFormat(id string) error {
+	path := sessionPath(store.dir, id)
+	current, err := store.isCurrentJournal(path)
 	if err == nil {
 		if current {
 			return nil
 		}
-		legacy, loadErr := loadLegacyJSONL(path, id)
+		legacy, loadErr := store.loadLegacyJSONL(path, id)
 		if loadErr != nil {
 			return loadErr
 		}
-		return migrateLegacySession(path, legacy)
-	} else if !errors.Is(err, os.ErrNotExist) {
+		return store.migrateLegacySession(path, legacy)
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("detect session journal format: %w", err)
 	}
 
-	legacyPath := filepath.Join(sessionsDir, id+".json")
-	legacy, err := loadLegacyJSON(legacyPath)
+	legacyPath := filepath.Join(store.dir, id+".json")
+	legacy, err := store.loadLegacyJSON(legacyPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return err
@@ -54,14 +56,14 @@ func ensureCurrentFormat(sessionsDir, id string) error {
 	if legacy.ID == "" {
 		legacy.ID = id
 	}
-	if err := migrateLegacySession(path, legacy); err != nil {
+	if err := store.migrateLegacySession(path, legacy); err != nil {
 		return err
 	}
-	return os.Remove(legacyPath)
+	return store.fsys.Remove(legacyPath)
 }
 
-func loadLegacyJSONL(path, fallbackID string) (Session, error) {
-	f, err := os.Open(path)
+func (store *Store) loadLegacyJSONL(path, fallbackID string) (Session, error) {
+	f, err := store.fsys.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return Session{}, fmt.Errorf("failed to read legacy session file: %w", err)
 	}
@@ -107,7 +109,7 @@ func loadLegacyJSONL(path, fallbackID string) (Session, error) {
 	if s.CreatedAt.IsZero() && len(s.State.Messages) == 0 {
 		return Session{}, fmt.Errorf("failed to parse legacy session file")
 	}
-	if stat, err := os.Stat(path); err == nil {
+	if stat, err := store.fsys.Stat(path); err == nil {
 		s.UpdatedAt = stat.ModTime()
 	}
 	if s.CreatedAt.IsZero() {
@@ -119,8 +121,8 @@ func loadLegacyJSONL(path, fallbackID string) (Session, error) {
 	return s, nil
 }
 
-func loadLegacyJSON(path string) (Session, error) {
-	data, err := os.ReadFile(path)
+func (store *Store) loadLegacyJSON(path string) (Session, error) {
+	data, err := vfs.ReadFile(store.fsys, path)
 	if err != nil {
 		return Session{}, fmt.Errorf("failed to read legacy session file: %w", err)
 	}
@@ -145,7 +147,7 @@ func loadLegacyJSON(path string) (Session, error) {
 	return s, nil
 }
 
-func migrateLegacySession(path string, legacy Session) error {
+func (store *Store) migrateLegacySession(path string, legacy Session) error {
 	state, err := normalizeState(legacy.State)
 	if err != nil {
 		return err
@@ -159,10 +161,10 @@ func migrateLegacySession(path string, legacy Session) error {
 		id = strings.TrimSuffix(filepath.Base(path), ".jsonl")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := vfs.MkdirAll(store.fsys, filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	if err := writeJournal(path, record{Type: "meta", Version: journalVersion, ID: id, CreatedAt: &created, Title: legacy.Title}, state.Events); err != nil {
+	if err := store.writeJournal(path, record{Type: "meta", Version: journalVersion, ID: id, CreatedAt: &created, Title: legacy.Title}, state.Events); err != nil {
 		return fmt.Errorf("migrate legacy session: %w", err)
 	}
 	return nil

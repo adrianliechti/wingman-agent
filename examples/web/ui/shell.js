@@ -1,7 +1,7 @@
 // Runs commands with just-bash, a Bash in JavaScript, on the shared files.
 
 import { Bash, getCommandNames } from "just-bash/browser";
-import { FileError } from "./files.js";
+import { FileError, resolvePath } from "./files.js";
 
 const utf8 = new TextEncoder();
 
@@ -46,18 +46,6 @@ function fromBytes(bytes, options) {
 		default:
 			return new TextDecoder().decode(bytes);
 	}
-}
-
-function resolve(base, path) {
-	const names = [];
-	for (const name of (path.startsWith("/") ? path : `${base}/${path}`).split("/")) {
-		if (name === "..") {
-			names.pop();
-		} else if (name !== "" && name !== ".") {
-			names.push(name);
-		}
-	}
-	return "/" + names.join("/");
 }
 
 const types = ({ type }) => ({ isFile: type === "file", isDirectory: type === "directory", isSymbolicLink: type === "link" });
@@ -152,7 +140,9 @@ class ShellFiles {
 		if (!recursive) {
 			throw new FileError("EISDIR", "cp", from);
 		}
-		if (resolve("/", to).startsWith(resolve("/", from) + "/")) {
+		const source = this.files.realpath(from);
+		const target = this.files.realpath(to, { allowMissing: true });
+		if (source === "/" || source === target || target.startsWith(source + "/")) {
 			throw new FileError("EINVAL", "cp", to);
 		}
 		this.files.mkdirAll(to, mode);
@@ -187,7 +177,7 @@ class ShellFiles {
 		this.files.utimes(path, mtime.getTime());
 	}
 	resolvePath(base, path) {
-		return resolve(base, path);
+		return resolvePath(base, path);
 	}
 	// Patterns are then matched through readdir.
 	getAllPaths() {

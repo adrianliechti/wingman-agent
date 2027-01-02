@@ -110,6 +110,9 @@ func (a *Agent) utilityProgress(ctx context.Context, input string) (bool, Usage,
 }
 
 func (a *Agent) decisionProgress(ctx context.Context, model, input string) (progress bool, usage Usage, err error) {
+	if a.client == nil {
+		return false, Usage{}, errMissingClient
+	}
 	ctx, op := a.Telemetry.StartInference(ctx, telemetry.InferenceRequest{Model: model, ConversationID: conversationID(ctx, a.CacheKey)})
 	defer func() {
 		op.End(telemetry.InferenceResult{Outcome: telemetryOutcome(err), ResponseModel: model, Usage: telemetryTokenUsage(usage)})
