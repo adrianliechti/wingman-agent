@@ -119,7 +119,7 @@ func (a *App) refreshBranch(now time.Time) {
 	}
 	a.branchAt = now
 	branch := ""
-	if state, err := changes.ReadState(workspace.RootPath); err == nil {
+	if state, err := changes.ReadState(workspace.System(), workspace.RootPath); err == nil {
 		switch {
 		case state.Rebasing != "":
 			branch = state.Rebasing

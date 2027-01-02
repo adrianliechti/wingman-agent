@@ -15,6 +15,12 @@ import (
 func ExecutionContext(workspace string, opts *Options, listedRoots ...string) string {
 	var b strings.Builder
 	switch {
+	case opts.interpreter() != nil:
+		fmt.Fprintf(&b, "- Shell: %s\n", opts.Interpreter.Describe())
+		if opts.TempDir != "" {
+			fmt.Fprintf(&b, "- Temporary files go to `$TMPDIR`, `%s`, which is deleted on close. Keep deliverables in the project.", opts.TempDir)
+		}
+		return strings.TrimSpace(b.String())
 	case os.Getenv(workspaceSandboxActiveEnv) == "1":
 		b.WriteString("- Shell sandbox: inherited; the parent determines filesystem and network access. This runner cannot expand it.\n")
 	case !workspaceSandboxEnabled(opts):

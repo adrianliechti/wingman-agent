@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -22,6 +21,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/adrianliechti/wingman-agent/internal/feature"
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
@@ -29,6 +30,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func Run(ctx context.Context, in io.Reader, out io.Writer) error {
@@ -36,11 +38,20 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return RunWithConfig(ctx, cfg, in, out)
+}
+
+// RunWithConfig serves agents with the settings of cfg and shuts down its
+// telemetry at the end.
+func RunWithConfig(ctx context.Context, cfg agent.Config, in io.Reader, out io.Writer) error {
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = cfg.Telemetry.Shutdown(shutdownCtx)
 		cancel()
 	}()
+	if cfg.System() == nil {
+		return errors.New("shell interpreter must provide a filesystem")
+	}
 	s := &Server{
 		config:      cfg,
 		sessions:    map[acp.SessionId]*sessionEntry{},
@@ -195,7 +206,7 @@ func (s *Server) Elicit(ctx context.Context, req tool.ElicitRequest) (tool.Elici
 	if err := ctx.Err(); err != nil {
 		return tool.ElicitResult{Action: tool.ElicitCancel}, err
 	}
-	if result, handled := environmentElicitation(req); handled {
+	if result, handled := s.environmentElicitation(req); handled {
 		return result, nil
 	}
 	if s.conn == nil || !s.formElicitation.Load() || code.SessionIDFromContext(ctx) == "" {
@@ -236,8 +247,11 @@ func (s *Server) Elicit(ctx context.Context, req tool.ElicitRequest) (tool.Elici
 	}
 }
 
-func environmentElicitation(req tool.ElicitRequest) (tool.ElicitResult, bool) {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("WINGMAN_ELICITATION"))) {
+func (s *Server) environmentElicitation(req tool.ElicitRequest) (tool.ElicitResult, bool) {
+	if !vfs.IsHost(s.config.System()) {
+		return tool.ElicitResult{}, false
+	}
+	switch feature.Value("ELICITATION") {
 	case "cancel":
 		return tool.ElicitResult{Action: tool.ElicitCancel}, true
 	case "accept":
@@ -302,6 +316,10 @@ func elicitationSchema(req tool.ElicitRequest) (acp.ElicitationSchema, error) {
 		}
 		if field.CustomAnswerFor != "" {
 			property["_meta"] = map[string]any{acp.MetaKey("customAnswerFor"): field.CustomAnswerFor}
+		} else if choices := elicitationChoices(field); len(choices) > 0 && !field.Multiple && !field.Strict {
+			// A form has no open choice, so the description lists the answers.
+			// Clients that know this can offer them next to a text field.
+			property["_meta"] = map[string]any{acp.MetaKey("suggestions"): map[string]any{"description": field.Description, "options": choices}}
 		}
 		properties[field.Name] = property
 		if companion, ok := companions[field.Name]; ok {
@@ -386,23 +404,33 @@ func elicitationAnswers(req tool.ElicitRequest, content map[string]any) tool.Eli
 	return tool.ElicitResult{Action: tool.ElicitAccept, Content: content}
 }
 
+// elicitationChoices lists the answers of a field with their descriptions.
+func elicitationChoices(field tool.ElicitField) []map[string]any {
+	var choices []map[string]any
+	for i, value := range field.Enum {
+		choice := map[string]any{"const": value, "title": value}
+		if i < len(field.EnumDescriptions) && field.EnumDescriptions[i] != "" {
+			choice["description"] = field.EnumDescriptions[i]
+		}
+		choices = append(choices, choice)
+	}
+	return choices
+}
+
 func addElicitationEnum(schema map[string]any, describedKey string, field tool.ElicitField) {
 	if len(field.Enum) == 0 {
 		return
 	}
-	var choices []map[string]any
-	var suggestions []string
-	for i, value := range field.Enum {
-		choice := map[string]any{"const": value, "title": value}
-		suggestion := value
-		if i < len(field.EnumDescriptions) && field.EnumDescriptions[i] != "" {
-			choice["description"] = field.EnumDescriptions[i]
-			suggestion += " (" + field.EnumDescriptions[i] + ")"
-		}
-		choices = append(choices, choice)
-		suggestions = append(suggestions, suggestion)
-	}
+	choices := elicitationChoices(field)
 	if !field.Multiple && !field.Strict {
+		var suggestions []string
+		for _, choice := range choices {
+			suggestion := choice["const"].(string)
+			if description, ok := choice["description"].(string); ok {
+				suggestion += " (" + description + ")"
+			}
+			suggestions = append(suggestions, suggestion)
+		}
 		schema["description"] = strings.TrimSpace(field.Description + " Suggested answers: " + strings.Join(suggestions, ", ") + ".")
 	} else if len(field.EnumDescriptions) > 0 {
 		if field.Multiple {
@@ -489,7 +517,7 @@ func (s *Server) finishPermissionToolCall(ctx context.Context, sid acp.SessionId
 }
 
 func (s *Server) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
-	cwd, err := normalizeCwd(params.Cwd)
+	cwd, err := s.normalizeCwd(params.Cwd)
 	if err != nil {
 		return acp.NewSessionResponse{}, err
 	}
@@ -521,6 +549,14 @@ func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServ
 	if err != nil {
 		return nil, err
 	}
+	fsys := s.config.System()
+	if !hostenv.CanExecute(fsys) {
+		for _, server := range requested {
+			if server.Command != "" {
+				return nil, acp.NewInvalidParams("stdio MCP servers require native process support")
+			}
+		}
+	}
 	key := workspaceKey(cwd, requested)
 
 	s.mu.Lock()
@@ -536,16 +572,12 @@ func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServ
 	}
 	s.mu.Unlock()
 
-	ws, err := code.NewWorkspace(cwd)
+	ws, err := code.NewWorkspace(fsys, cwd)
 	if err != nil {
 		s.workspaceRefs.Done()
 		return nil, err
 	}
 	if len(requested) > 0 {
-		if ws.MCP == nil {
-			ws.MCP = mcp.NewManager(&mcp.Config{Servers: map[string]mcp.ServerConfig{}})
-			ws.MCP.Dir = cwd
-		}
 		maps.Copy(ws.MCP.Servers, requested)
 		for name := range requested {
 			delete(ws.MCP.TrustRequired, name)
@@ -721,7 +753,11 @@ func (s *Server) replaceLoadedSession(id acp.SessionId, w *workspaceEntry) error
 	return nil
 }
 
-func normalizeCwd(cwd string) (string, error) {
+func (s *Server) normalizeCwd(cwd string) (string, error) {
+	// A virtual filesystem can be rooted at / without a drive on Windows.
+	if !vfs.IsHost(s.config.System()) && vfs.IsAbs(cwd) && !strings.ContainsRune(cwd, 0) {
+		return filepath.Clean(cwd), nil
+	}
 	cwd, _, err := acp.NormalizeSessionRoots(cwd, nil)
 	return cwd, err
 }
@@ -771,7 +807,7 @@ func (s *Server) DeleteSession(ctx context.Context, params acp.DeleteSessionRequ
 		// deferred Save from recreating the session after deletion.
 		err = sess.agent.DeleteSession(ctx, string(params.SessionId))
 	} else if dir != "" {
-		err = session.Delete(dir, string(params.SessionId))
+		err = session.NewStore(s.config.System(), dir).Delete(string(params.SessionId))
 	}
 	if cancel != nil {
 		cancel()
@@ -781,7 +817,7 @@ func (s *Server) DeleteSession(ctx context.Context, params acp.DeleteSessionRequ
 		sess.tasks.stop()
 		s.releaseWorkspace(sess.workspace)
 	}
-	if err != nil && !os.IsNotExist(err) {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return acp.DeleteSessionResponse{}, err
 	}
 
@@ -893,7 +929,7 @@ func (s *Server) pushSessionInfo(ctx context.Context, sess *sessionEntry) {
 	if s.conn == nil || sess.workspace == nil || sess.workspace.ws == nil {
 		return
 	}
-	info, err := session.Load(code.SessionsDir(sess.workspace.ws.RootPath), string(sess.id))
+	info, err := session.NewStore(sess.workspace.ws.System(), sess.agent.SessionsDir()).Load(string(sess.id))
 	if err != nil || info.Title == "" {
 		return
 	}
@@ -1046,18 +1082,17 @@ func (s *Server) ListSessions(_ context.Context, params acp.ListSessionsRequest)
 	if params.Cursor != nil {
 		return acp.ListSessionsResponse{}, acp.NewInvalidParams("unknown session list cursor")
 	}
-	if params.Cwd != nil && !filepath.IsAbs(*params.Cwd) {
-		return acp.ListSessionsResponse{}, acp.NewInvalidParams("cwd must be absolute")
-	}
-	if params.Cwd == nil || *params.Cwd == "" {
+	if params.Cwd == nil {
 		return acp.ListSessionsResponse{Sessions: []acp.SessionInfo{}}, nil
 	}
-	cwd, err := normalizeCwd(*params.Cwd)
+	cwd, err := s.normalizeCwd(*params.Cwd)
 	if err != nil {
 		return acp.ListSessionsResponse{}, err
 	}
 
-	infos, err := session.List(code.SessionsDir(cwd))
+	fsys := s.config.System()
+	dir := code.SessionsDirIn(fsys, cwd)
+	infos, err := session.NewStore(fsys, dir).List()
 	if err != nil {
 		return acp.ListSessionsResponse{}, err
 	}
@@ -1082,7 +1117,7 @@ func (s *Server) ListSessions(_ context.Context, params acp.ListSessionsRequest)
 		s.sessionDirs = map[acp.SessionId]string{}
 	}
 	for _, info := range out {
-		s.sessionDirs[info.SessionId] = code.SessionsDir(cwd)
+		s.sessionDirs[info.SessionId] = dir
 	}
 	s.mu.Unlock()
 	return acp.ListSessionsResponse{Sessions: out}, nil
@@ -1107,7 +1142,7 @@ func (s *Server) ResumeSession(ctx context.Context, params acp.ResumeSessionRequ
 }
 
 func (s *Server) ForkSession(ctx context.Context, params acp.ForkSessionRequest) (acp.ForkSessionResponse, error) {
-	cwd, err := normalizeCwd(params.Cwd)
+	cwd, err := s.normalizeCwd(params.Cwd)
 	if err != nil {
 		return acp.ForkSessionResponse{}, err
 	}
@@ -1140,7 +1175,7 @@ func (s *Server) ForkSession(ctx context.Context, params acp.ForkSessionRequest)
 }
 
 func (s *Server) loadAndAttach(ctx context.Context, cwdParam string, id acp.SessionId, servers []acp.McpServer) (*workspaceEntry, []harness.Message, error) {
-	cwd, err := normalizeCwd(cwdParam)
+	cwd, err := s.normalizeCwd(cwdParam)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1225,6 +1260,12 @@ func notifyContent(notify func(acp.SessionUpdate), role harness.MessageRole, c h
 		}
 		if rawInput := parseRawInput(presentation.Args); rawInput != nil {
 			opts = append(opts, acp.WithStartRawInput(rawInput))
+		}
+		// The display input leaves out what the hint says, such as a command.
+		if presentation.Hint != "" {
+			opts = append(opts, func(call *acp.ToolCall) {
+				call.Meta = acp.Meta{acp.MetaKey("hint"): presentation.Hint}
+			})
 		}
 		notify(acp.StartToolCall(
 			acp.ToolCallId(c.ToolCall.ID),

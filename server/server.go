@@ -113,7 +113,7 @@ func (s *Server) startWeb(opts *ServerOptions) (err error) {
 
 // startWindow starts what a browser window of the server's project uses.
 func (s *Server) startWindow() (err error) {
-	if s.preview, err = newFilePreviewServer(s.Project.workspace.Root); err != nil {
+	if s.preview, err = newFilePreviewServer(s.Project.hostRoot()); err != nil {
 		return err
 	}
 	s.mux = chi.NewRouter()

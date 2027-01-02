@@ -15,6 +15,7 @@ import (
 	claudecli "github.com/adrianliechti/wingman-agent/pkg/external/claude"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type scriptedUI struct {
@@ -56,7 +57,7 @@ func TestLiveWebPipelineAskUserQuestion(t *testing.T) {
 	testenv.WingmanHome(t)
 
 	dir := t.TempDir()
-	ws, err := code.NewWorkspace(dir)
+	ws, err := code.NewWorkspace(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

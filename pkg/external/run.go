@@ -22,6 +22,9 @@ type Options struct {
 func MergeEnv(parent []string, overrides map[string]string, remove ...string) []string {
 	if parent == nil {
 		parent = os.Environ()
+		if len(overrides) == 0 && len(remove) == 0 {
+			return parent
+		}
 	}
 	env := make([]string, 0, len(parent)+len(overrides))
 	for _, entry := range parent {

@@ -6,10 +6,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Limit the read to the observed length and check EOF separately. A growing
@@ -43,14 +43,14 @@ func stageRename(ctx context.Context, src, dst *fileChange, temp string, guard s
 		if err != nil {
 			return err
 		}
-		if os.SameFile(a, b) {
+		if vfs.SameFile(a, b) {
 			if err := dst.root.Link(src.path, temp); err == nil {
 				dst.tempPath = temp
 				return nil
 			}
 		}
 	}
-	source, err := src.root.OpenFile(src.path, readFlags, 0)
+	source, err := src.root.OpenFile(src.path, vfs.ReadFlags, 0)
 	if err != nil {
 		return err
 	}
@@ -65,7 +65,7 @@ func stageRename(ctx context.Context, src, dst *fileChange, temp string, guard s
 	if err := guard.CheckOpened(source, info); err != nil {
 		return err
 	}
-	out, err := dst.root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	out, err := dst.root.OpenFile(temp, vfs.ExclusiveCreateFlags, 0600)
 	if err != nil {
 		return err
 	}

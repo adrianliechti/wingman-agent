@@ -3,20 +3,20 @@ package fs
 import (
 	"context"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func DeleteTool(root *os.Root, allowedWriteRoots ...string) tool.Tool {
+func DeleteTool(root *vfs.Root, allowedWriteRoots ...string) tool.Tool {
 	return deleteTool(root, nil, allowedWriteRoots...)
 }
 
 // deleteTool runs deletions through the edit transaction, so validation, rollback, and change tracking are shared.
 // Deletion is its own tool because models that write arguments in schema order cannot reach a flag on an edit entry.
-func deleteTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
+func deleteTool(root *vfs.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
 	return tool.Tool{
 		Name:        "delete",
 		Effect:      tool.StaticEffect(tool.EffectMutates),
@@ -38,7 +38,7 @@ func deleteTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...string
 			if len(paths) == 0 {
 				return tool.Result{}, fmt.Errorf("file_paths must be a non-empty array")
 			}
-			guard := sandboxpolicy.NewCredentialGuard(root.Name())
+			guard := sandboxpolicy.NewCredentialGuardIn(root.System(), root.Name())
 			entries := make([]parsedBatchEntry, 0, len(paths))
 			for index, value := range paths {
 				if err := ctx.Err(); err != nil {
@@ -50,7 +50,7 @@ func deleteTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...string
 					return tool.Result{}, fmt.Errorf("%s must be a path (no files changed)", argument)
 				}
 				op := editOp{deleteFile: true}
-				target, err := mutationSource(path, root.Name(), allowedWriteRoots, guard, op)
+				target, err := mutationSource(root, path, allowedWriteRoots, guard, op)
 				if err != nil {
 					return tool.Result{}, fmt.Errorf("%s: %w (no files changed)", argument, err)
 				}

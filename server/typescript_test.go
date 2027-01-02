@@ -18,6 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Exercise the real browser facade and official TypeScript client against the
@@ -62,7 +63,7 @@ func TestAHPTypeScriptIntegration(t *testing.T) {
 			t.Fatalf("git fixture: %v: %s", err, out)
 		}
 	}
-	workspace, err := code.NewWorkspace(root)
+	workspace, err := code.NewWorkspace(vfs.Host, root)
 	if err != nil {
 		t.Fatal(err)
 	}

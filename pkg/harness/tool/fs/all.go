@@ -1,9 +1,8 @@
 package fs
 
 import (
-	"os"
-
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type Options struct {
@@ -18,7 +17,7 @@ type Options struct {
 	MaxReadFileBytes int64
 }
 
-func Tools(root *os.Root, opts *Options) []tool.Tool {
+func Tools(root *vfs.Root, opts *Options) []tool.Tool {
 	if opts == nil {
 		opts = &Options{}
 	}

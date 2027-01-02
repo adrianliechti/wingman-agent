@@ -8,15 +8,21 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"weak"
 
+	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const journalVersion = 2
@@ -42,6 +48,7 @@ type record struct {
 // same path share a process-local lock, so a final Save and live Agent writes
 // cannot interleave JSON records.
 type Journal struct {
+	fsys  vfs.System
 	path  string
 	id    string
 	coord *journalCoordinator
@@ -55,11 +62,64 @@ type journalCoordinator struct {
 	createdAt    time.Time
 }
 
-var journalCoordinators sync.Map
+// Store owns the journals and sidecar files of one sessions directory.
+type Store struct {
+	fsys vfs.System
+	dir  string
+}
 
-func journalCoord(path string) *journalCoordinator {
-	coord, _ := journalCoordinators.LoadOrStore(filepath.Clean(path), &journalCoordinator{})
-	return coord.(*journalCoordinator)
+func NewStore(fsys vfs.System, dir string) *Store {
+	return &Store{fsys: fsys, dir: dir}
+}
+
+func (store *Store) System() vfs.System { return store.fsys }
+func (store *Store) Dir() string {
+	if store == nil {
+		return ""
+	}
+	return store.dir
+}
+
+// Independent workspaces may share a journal, including the short-lived
+// stores used to list and delete detached sessions. Equal paths on different
+// filesystems have separate lifetimes. A weak value releases the filesystem
+// once no writer or operation still needs this coordinator.
+type journalKey struct {
+	system any
+	path   string
+}
+
+var journalCoordinators sync.Map // journalKey -> weak.Pointer[journalCoordinator]
+
+func (store *Store) key(path string) journalKey {
+	key := journalKey{store.fsys, filepath.Clean(path)}
+	if !reflect.ValueOf(store.fsys).Comparable() {
+		// Share a single Store when the implementation has no stable identity.
+		key.system = store
+	}
+	return key
+}
+
+func (store *Store) journalCoord(path string) *journalCoordinator {
+	key := store.key(path)
+	for {
+		if cached, ok := journalCoordinators.Load(key); ok {
+			if live := cached.(weak.Pointer[journalCoordinator]).Value(); live != nil {
+				return live
+			}
+			journalCoordinators.CompareAndDelete(key, cached)
+			continue
+		}
+		coord := new(journalCoordinator)
+		ref := weak.Make(coord)
+		if _, loaded := journalCoordinators.LoadOrStore(key, ref); loaded {
+			continue
+		}
+		runtime.AddCleanup(coord, func(ref weak.Pointer[journalCoordinator]) {
+			journalCoordinators.CompareAndDelete(key, ref)
+		}, ref)
+		return coord
+	}
 }
 
 func sessionPath(dir, id string) string { return filepath.Join(dir, id+".jsonl") }
@@ -76,39 +136,79 @@ func ArtifactDir(sessionsDir, id string) (string, error) {
 	return filepath.Join(sessionsDir, id+".data"), nil
 }
 
-func OpenJournal(sessionsDir, id string) (*Journal, error) {
-	if sessionsDir == "" {
+func (store *Store) ArtifactDir(id string) (string, error) {
+	return ArtifactDir(store.dir, id)
+}
+
+func (store *Store) artifactPath(id, name string) (string, error) {
+	dir, err := store.ArtifactDir(id)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsLocal(name) || filepath.Base(name) != name || name == "." {
+		return "", fmt.Errorf("invalid artifact name %q", name)
+	}
+	return filepath.Join(dir, name), nil
+}
+
+func (store *Store) HasArtifact(id, name string) bool {
+	path, err := store.artifactPath(id, name)
+	if err != nil {
+		return false
+	}
+	_, err = store.fsys.Stat(path)
+	return err == nil
+}
+
+func (store *Store) ReadArtifact(id, name string) ([]byte, error) {
+	path, err := store.artifactPath(id, name)
+	if err != nil {
+		return nil, err
+	}
+	return vfs.ReadFile(store.fsys, path)
+}
+
+func (store *Store) WriteArtifact(id, name string, data []byte) error {
+	path, err := store.artifactPath(id, name)
+	if err != nil {
+		return err
+	}
+	return statefile.Save(store.fsys, path, data)
+}
+
+func (store *Store) OpenJournal(id string) (*Journal, error) {
+	if store.dir == "" {
 		return nil, fmt.Errorf("no sessions directory available")
 	}
 	if err := validateSessionID(id); err != nil {
 		return nil, err
 	}
-	path := sessionPath(sessionsDir, id)
-	coord := journalCoord(path)
+	path := sessionPath(store.dir, id)
+	coord := store.journalCoord(path)
 	coord.mu.Lock()
 	defer coord.mu.Unlock()
 	if coord.deleted {
 		return nil, fmt.Errorf("session journal %s was deleted", id)
 	}
-	if err := ensureCurrentFormat(sessionsDir, id); err != nil {
+	if err := store.ensureCurrentFormat(id); err != nil {
 		return nil, err
 	}
-	if err := repairIncompleteTail(path); err != nil {
+	if err := store.repairIncompleteTail(path); err != nil {
 		return nil, err
 	}
 	if !coord.initialized {
 		coord.createdAt = time.Now().UTC()
-		if loaded, err := loadCurrent(path, id, true); err == nil {
+		if loaded, err := store.loadCurrent(path, id, true); err == nil {
 			coord.lastSequence = loaded.lastSequence
 			if !loaded.session.CreatedAt.IsZero() {
 				coord.createdAt = loaded.session.CreatedAt
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
 		coord.initialized = true
 	}
-	return &Journal{path: path, id: id, coord: coord}, nil
+	return &Journal{fsys: store.fsys, path: path, id: id, coord: coord}, nil
 }
 
 func (j *Journal) AppendEvents(events []harness.RuntimeEvent) error {
@@ -145,12 +245,12 @@ func (j *Journal) appendLocked(events []harness.RuntimeEvent, skipExisting bool)
 		return nil
 	}
 
-	if err := os.MkdirAll(filepath.Dir(j.path), 0700); err != nil {
+	if err := vfs.MkdirAll(j.fsys, filepath.Dir(j.path), 0700); err != nil {
 		return fmt.Errorf("create sessions directory: %w", err)
 	}
-	_, statErr := os.Stat(j.path)
-	newFile := os.IsNotExist(statErr)
-	f, err := os.OpenFile(j.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	_, statErr := j.fsys.Stat(j.path)
+	newFile := errors.Is(statErr, fs.ErrNotExist)
+	f, err := j.fsys.OpenFile(j.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return fmt.Errorf("open session journal: %w", err)
 	}
@@ -187,8 +287,8 @@ func (j *Journal) appendLocked(events []harness.RuntimeEvent, skipExisting bool)
 
 // Save is a compatibility/backstop API. Live built-in sessions append through
 // Journal as facts happen; Save only fills events absent from the file.
-func Save(sessionsDir, id string, state harness.State) error {
-	if sessionsDir == "" {
+func (store *Store) Save(id string, state harness.State) error {
+	if store.dir == "" {
 		return fmt.Errorf("no sessions directory available")
 	}
 	if err := validateSessionID(id); err != nil {
@@ -201,7 +301,7 @@ func Save(sessionsDir, id string, state harness.State) error {
 	if len(normalized.Events) == 0 {
 		return nil
 	}
-	j, err := OpenJournal(sessionsDir, id)
+	j, err := store.OpenJournal(id)
 	if err != nil {
 		return err
 	}
@@ -209,41 +309,41 @@ func Save(sessionsDir, id string, state harness.State) error {
 }
 
 // Fork copies id's journal, not its sidecar artifacts, into newID; title defaults to "Fork of <source>".
-func Fork(sessionsDir, id, newID, title string) error {
-	return fork(sessionsDir, id, newID, title, "")
+func (store *Store) Fork(id, newID, title string) error {
+	return store.fork(id, newID, title, "")
 }
 
 // ForkThrough forks history up to the next user input after inputID, so the
 // fork ends with that input's turn.
-func ForkThrough(sessionsDir, id, newID, title, inputID string) error {
+func (store *Store) ForkThrough(id, newID, title, inputID string) error {
 	if inputID == "" {
 		return fmt.Errorf("input id required")
 	}
-	return fork(sessionsDir, id, newID, title, inputID)
+	return store.fork(id, newID, title, inputID)
 }
 
 // Truncate drops what a session recorded after the turn of an input, or
 // everything when inputID is empty, and returns the state that remains.
 // Nothing may record to the session meanwhile.
-func Truncate(sessionsDir, id, inputID string) (harness.State, error) {
-	if sessionsDir == "" {
+func (store *Store) Truncate(id, inputID string) (harness.State, error) {
+	if store.dir == "" {
 		return harness.State{}, fmt.Errorf("no sessions directory available")
 	}
 	if err := validateSessionID(id); err != nil {
 		return harness.State{}, err
 	}
-	path := sessionPath(sessionsDir, id)
-	coord := journalCoord(path)
+	path := sessionPath(store.dir, id)
+	coord := store.journalCoord(path)
 	coord.mu.Lock()
 	defer coord.mu.Unlock()
 	if coord.deleted {
 		return harness.State{}, fmt.Errorf("session journal %s was deleted", id)
 	}
-	if err := ensureCurrentFormat(sessionsDir, id); err != nil {
+	if err := store.ensureCurrentFormat(id); err != nil {
 		return harness.State{}, err
 	}
-	loaded, err := loadCurrent(path, id, false)
-	if inputID == "" && errors.Is(err, os.ErrNotExist) {
+	loaded, err := store.loadCurrent(path, id, false)
+	if inputID == "" && errors.Is(err, fs.ErrNotExist) {
 		return harness.State{}, nil // nothing was recorded yet
 	}
 	if err != nil {
@@ -262,7 +362,7 @@ func Truncate(sessionsDir, id, inputID string) (harness.State, error) {
 	if err != nil {
 		return harness.State{}, err
 	}
-	if err := writeJournal(path, meta, events); err != nil {
+	if err := store.writeJournal(path, meta, events); err != nil {
 		return harness.State{}, fmt.Errorf("write truncated session journal: %w", err)
 	}
 	coord.initialized, coord.createdAt, coord.lastSequence = true, loaded.session.CreatedAt, 0
@@ -307,11 +407,11 @@ func cutThrough(events []harness.RuntimeEvent, inputID string) ([]harness.Runtim
 	return events, true
 }
 
-func fork(sessionsDir, id, newID, title, through string) error {
+func (store *Store) fork(id, newID, title, through string) error {
 	if err := validateSessionID(newID); err != nil {
 		return err
 	}
-	source, err := Load(sessionsDir, id)
+	source, err := store.Load(id)
 	if err != nil {
 		return err
 	}
@@ -329,21 +429,21 @@ func fork(sessionsDir, id, newID, title, through string) error {
 		title = "Fork of " + cmp.Or(source.Title, "untitled session")
 	}
 
-	path := sessionPath(sessionsDir, newID)
-	coord := journalCoord(path)
+	path := sessionPath(store.dir, newID)
+	coord := store.journalCoord(path)
 	coord.mu.Lock()
 	defer coord.mu.Unlock()
 	if coord.deleted {
 		return fmt.Errorf("session journal %s was deleted", newID)
 	}
-	if exists, err := Exists(sessionsDir, newID); err != nil {
+	if exists, err := store.Exists(newID); err != nil {
 		return err
 	} else if exists {
 		return fmt.Errorf("session %s already exists", newID)
 	}
 
 	created := time.Now().UTC()
-	if err := writeJournal(path, record{Type: "meta", Version: journalVersion, ID: newID, CreatedAt: &created, Title: title}, events); err != nil {
+	if err := store.writeJournal(path, record{Type: "meta", Version: journalVersion, ID: newID, CreatedAt: &created, Title: title}, events); err != nil {
 		return fmt.Errorf("write forked session journal: %w", err)
 	}
 	coord.initialized = true
@@ -353,12 +453,12 @@ func fork(sessionsDir, id, newID, title, through string) error {
 }
 
 // writeJournal atomically replaces path with a journal of meta and events.
-func writeJournal(path string, meta record, events []harness.RuntimeEvent) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-")
+func (store *Store) writeJournal(path string, meta record, events []harness.RuntimeEvent) error {
+	tmp, err := vfs.CreateTemp(store.fsys, filepath.Dir(path), filepath.Base(path)+".tmp-")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer store.fsys.Remove(tmp.Name())
 	w := bufio.NewWriter(tmp)
 	enc := json.NewEncoder(w)
 	err = enc.Encode(meta)
@@ -377,42 +477,42 @@ func writeJournal(path string, meta record, events []harness.RuntimeEvent) error
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	return store.fsys.Rename(tmp.Name(), path)
 }
 
-func Load(sessionsDir, id string) (Session, error) {
-	if sessionsDir == "" {
+func (store *Store) Load(id string) (Session, error) {
+	if store.dir == "" {
 		return Session{}, fmt.Errorf("no sessions directory available")
 	}
-	path := sessionPath(sessionsDir, id)
-	if exists, err := Exists(sessionsDir, id); err != nil {
+	path := sessionPath(store.dir, id)
+	if exists, err := store.Exists(id); err != nil {
 		return Session{}, err
 	} else if !exists {
-		return Session{}, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+		return Session{}, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
 	}
-	coord := journalCoord(path)
+	coord := store.journalCoord(path)
 	coord.mu.Lock()
 	defer coord.mu.Unlock()
 	if coord.deleted {
-		return Session{}, &os.PathError{Op: "open", Path: path, Err: os.ErrNotExist}
+		return Session{}, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
 	}
-	if err := ensureCurrentFormat(sessionsDir, id); err != nil {
+	if err := store.ensureCurrentFormat(id); err != nil {
 		return Session{}, err
 	}
-	loaded, err := loadCurrent(path, id, false)
+	loaded, err := store.loadCurrent(path, id, false)
 	if err != nil {
 		return Session{}, err
 	}
 	return loaded.session, nil
 }
 
-func List(sessionsDir string) ([]Session, error) {
-	if sessionsDir == "" {
+func (store *Store) List() ([]Session, error) {
+	if store.dir == "" {
 		return nil, nil
 	}
-	entries, err := os.ReadDir(sessionsDir)
+	entries, err := vfs.ReadDir(store.fsys, store.dir)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
@@ -428,21 +528,21 @@ func List(sessionsDir string) ([]Session, error) {
 		if validateSessionID(id) != nil {
 			continue
 		}
-		path := filepath.Join(sessionsDir, entry.Name())
+		path := filepath.Join(store.dir, entry.Name())
 		seen[id] = true
-		current, err := isCurrentJournal(path)
+		current, err := store.isCurrentJournal(path)
 		if err != nil {
 			continue
 		}
 		var s Session
 		if current {
-			loaded, err := loadCurrent(path, id, true)
+			loaded, err := store.loadCurrent(path, id, true)
 			if err != nil {
 				continue
 			}
 			s = loaded.session
 		} else {
-			legacy, err := loadLegacyJSONL(path, id)
+			legacy, err := store.loadLegacyJSONL(path, id)
 			if err != nil {
 				continue
 			}
@@ -462,7 +562,7 @@ func List(sessionsDir string) ([]Session, error) {
 		if seen[id] {
 			continue
 		}
-		s, err := loadLegacyJSON(filepath.Join(sessionsDir, entry.Name()))
+		s, err := store.loadLegacyJSON(filepath.Join(store.dir, entry.Name()))
 		if err != nil {
 			continue
 		}
@@ -475,50 +575,50 @@ func List(sessionsDir string) ([]Session, error) {
 
 // Exists reports whether a sessions directory holds anything of a session: its
 // journal, in the current or the earlier format, or its sidecar directory.
-func Exists(sessionsDir, id string) (bool, error) {
+func (store *Store) Exists(id string) (bool, error) {
 	if err := validateSessionID(id); err != nil {
 		return false, err
 	}
 	// Migration publishes the journal before removing the old JSON file.
 	for _, suffix := range []string{".json", ".jsonl", ".data"} {
-		_, err := os.Lstat(filepath.Join(sessionsDir, id+suffix))
+		_, err := store.fsys.Lstat(filepath.Join(store.dir, id+suffix))
 		if err == nil {
 			return true, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) {
+		if !errors.Is(err, fs.ErrNotExist) {
 			return false, err
 		}
 	}
 	return false, nil
 }
 
-func Delete(sessionsDir, id string) error {
-	if sessionsDir == "" {
+func (store *Store) Delete(id string) error {
+	if store.dir == "" {
 		return nil
 	}
 	if err := validateSessionID(id); err != nil {
 		return err
 	}
-	artifactDir, err := ArtifactDir(sessionsDir, id)
+	artifactDir, err := ArtifactDir(store.dir, id)
 	if err != nil {
 		return err
 	}
 	// Serialize deletion with append, and invalidate every existing writer.
 	// Cancelling a turn does not stop its deferred terminal events immediately.
-	key := filepath.Clean(sessionPath(sessionsDir, id))
-	coord := journalCoord(key)
+	path := sessionPath(store.dir, id)
+	coord := store.journalCoord(path)
 	coord.mu.Lock()
 	defer coord.mu.Unlock()
 	coord.deleted = true
-	defer journalCoordinators.CompareAndDelete(key, coord)
-	paths := []string{sessionPath(sessionsDir, id), filepath.Join(sessionsDir, id+".json")}
+	defer journalCoordinators.CompareAndDelete(store.key(path), weak.Make(coord))
+	paths := []string{path, filepath.Join(store.dir, id+".json")}
 	var errs []error
 	for _, path := range paths {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		if err := store.fsys.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}
 	}
-	if err := os.RemoveAll(artifactDir); err != nil && !os.IsNotExist(err) {
+	if err := vfs.RemoveAll(store.fsys, artifactDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
@@ -536,8 +636,8 @@ type currentLoad struct {
 	lastSequence uint64
 }
 
-func loadCurrent(path, fallbackID string, infoOnly bool) (currentLoad, error) {
-	data, err := os.ReadFile(path)
+func (store *Store) loadCurrent(path, fallbackID string, infoOnly bool) (currentLoad, error) {
+	data, err := vfs.ReadFile(store.fsys, path)
 	if err != nil {
 		return currentLoad{}, fmt.Errorf("failed to read session journal: %w", err)
 	}
@@ -585,7 +685,7 @@ func loadCurrent(path, fallbackID string, infoOnly bool) (currentLoad, error) {
 	if s.CreatedAt.IsZero() && len(events) == 0 {
 		return currentLoad{}, fmt.Errorf("failed to parse session journal")
 	}
-	if stat, err := os.Stat(path); err == nil {
+	if stat, err := store.fsys.Stat(path); err == nil {
 		s.UpdatedAt = stat.ModTime()
 	}
 	if s.CreatedAt.IsZero() {
@@ -607,10 +707,10 @@ func loadCurrent(path, fallbackID string, infoOnly bool) (currentLoad, error) {
 
 // repairIncompleteTail removes a torn final record, or terminates a complete
 // one missing its newline. Loading and reopening must preserve the same facts.
-func repairIncompleteTail(path string) error {
-	data, err := os.ReadFile(path)
+func (store *Store) repairIncompleteTail(path string) error {
+	data, err := vfs.ReadFile(store.fsys, path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
 		return err
@@ -620,7 +720,7 @@ func repairIncompleteTail(path string) error {
 	}
 	cut := bytes.LastIndexByte(data, '\n') + 1
 	if json.Valid(data[cut:]) {
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		f, err := store.fsys.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 		if err != nil {
 			return err
 		}
@@ -633,7 +733,11 @@ func repairIncompleteTail(path string) error {
 	if cut == 0 {
 		return fmt.Errorf("session journal has no complete record")
 	}
-	if err := os.Truncate(path, int64(cut)); err != nil {
+	f, err := store.fsys.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(f.Truncate(int64(cut)), f.Close()); err != nil {
 		return fmt.Errorf("repair incomplete session journal tail: %w", err)
 	}
 	return nil
@@ -715,8 +819,8 @@ func equalMessages(left, right []harness.Message) bool {
 	return err == nil && bytes.Equal(a, b)
 }
 
-func isCurrentJournal(path string) (bool, error) {
-	f, err := os.Open(path)
+func (store *Store) isCurrentJournal(path string) (bool, error) {
+	f, err := store.fsys.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return false, err
 	}

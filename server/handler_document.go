@@ -316,7 +316,7 @@ func (s *Server) openPreviewFile(w http.ResponseWriter, name string) (*os.File, 
 	if !ok {
 		return nil, nil
 	}
-	f, err := s.Project.workspace.Root.Open(rel)
+	f, err := s.Project.hostRoot().Open(rel)
 	if err != nil {
 		http.Error(w, "file not found", http.StatusNotFound)
 		return nil, nil

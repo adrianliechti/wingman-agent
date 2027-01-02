@@ -8,6 +8,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
@@ -26,12 +27,12 @@ func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			root, err := os.OpenRoot(workspace)
+			root, err := vfs.OpenRoot(vfs.Host, workspace)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			target, err := resolveFileTarget(filepath.Join(allowed, "note.txt"), workspace, []string{allowed}, "read file")
+			target, err := resolveFileTarget(vfs.Host, filepath.Join(allowed, "note.txt"), workspace, []string{allowed}, "read file")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -78,7 +79,16 @@ func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
 			if pinned {
 				return
 			}
-			if data, err := search.Root.ReadFile("note.txt"); err != nil || string(data) != "allowed" {
+			data, err := search.Root.ReadFile("note.txt")
+			if runtime.GOOS == "js" || runtime.GOOS == "plan9" {
+				// These platforms only have a path. A moved directory must
+				// invalidate the search before it reads the replacement.
+				if err == nil || data != nil {
+					t.Errorf("search followed a replaced directory: %q, %v", data, err)
+				}
+				return
+			}
+			if err != nil || string(data) != "allowed" {
 				t.Errorf("search lost its original allowed root: %q, %v", data, err)
 			}
 		})
@@ -87,12 +97,12 @@ func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
 
 func TestEditTransactionRefusesTargetAdmittedOnlyForReading(t *testing.T) {
 	workspace, outside := t.TempDir(), t.TempDir()
-	root, err := os.OpenRoot(workspace)
+	root, err := vfs.OpenRoot(vfs.Host, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	target, err := resolveReadTarget(filepath.Join(outside, "note.txt"), workspace, nil, nil, "read file", sandboxpolicy.NewCredentialGuard(workspace))
+	target, err := resolveReadTarget(vfs.Host, filepath.Join(outside, "note.txt"), workspace, nil, nil, "read file", sandboxpolicy.NewCredentialGuard(workspace))
 	if err != nil || target.InWorkspace || target.RootPath != "" {
 		t.Fatalf("unconfined read target = %+v, %v", target, err)
 	}

@@ -153,11 +153,11 @@ func TestSandboxedGateReviewsProtectedConfigurationWhereTheSandboxCannotBlockIt(
 		{"PYTHONPATH=src pytest", false},
 	} {
 		protectedNamesEnforced = false
-		if got := requiresApproval(tc.command, true); got != tc.reviewed {
+		if got := requiresApproval(tc.command, true, nil); got != tc.reviewed {
 			t.Errorf("without name enforcement, %q reviewed = %v, want %v", tc.command, got, tc.reviewed)
 		}
 		protectedNamesEnforced = true
-		if requiresApproval(tc.command, true) {
+		if requiresApproval(tc.command, true, nil) {
 			t.Errorf("with name enforcement, %q is reviewed", tc.command)
 		}
 	}

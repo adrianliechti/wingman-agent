@@ -10,6 +10,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	. "github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const credentialDenial = "protected credential location"
@@ -31,9 +32,9 @@ func credentialStore(t *testing.T) (home, store string) {
 	return home, store
 }
 
-func openRoot(t *testing.T, dir string) *os.Root {
+func openRoot(t *testing.T, dir string) *vfs.Root {
 	t.Helper()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenRoot(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

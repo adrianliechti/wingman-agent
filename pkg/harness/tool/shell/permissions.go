@@ -40,6 +40,9 @@ func executionOptions(workspace string, args map[string]any, base *Options) (*Op
 		if !ok {
 			return nil, "", fmt.Errorf("writable_roots must be an array of directory paths")
 		}
+		if len(values) != 0 && mode != "require_permissions" {
+			return nil, "", fmt.Errorf("network and writable_roots require sandbox_permissions require_permissions")
+		}
 		for _, value := range values {
 			path, ok := value.(string)
 			if !ok || strings.TrimSpace(path) == "" {
@@ -66,7 +69,7 @@ func executionOptions(workspace string, args map[string]any, base *Options) (*Op
 			roots = append(roots, path)
 		}
 	}
-	if (network || len(roots) > 0) && mode != "require_permissions" {
+	if network && mode != "require_permissions" {
 		return nil, "", fmt.Errorf("network and writable_roots require sandbox_permissions require_permissions")
 	}
 	if mode == "require_permissions" && !network && len(roots) == 0 {
@@ -102,10 +105,10 @@ const (
 // needed and given. denial, when set, quotes the failed sandboxed run of the
 // same command that this request retries.
 func confirmExecution(ctx context.Context, elicit *tool.Elicitation, command, workspace, workdir, mode, justification, denial string, opts *Options, scope approvalScope) (bool, error) {
-	sandboxed := workspaceSandboxEnabled(opts) && mode != "require_escalated"
+	sandboxed := confined(opts) && mode != "require_escalated"
 	// Permission requests are always reviewed. A default command is reviewed
 	// when destructive inside the sandbox, or by the full classifier without one.
-	if mode == "use_default" && !requiresApproval(command, sandboxed, workspace, workdir) {
+	if mode == "use_default" && !RequiresApproval(command, opts, workspace, workdir) {
 		return false, nil
 	}
 	if elicit == nil || (elicit.Review == nil && elicit.Confirm == nil) {
@@ -117,27 +120,7 @@ func confirmExecution(ctx context.Context, elicit *tool.Elicitation, command, wo
 	} else if mode == "require_permissions" {
 		kind = "sandbox_permissions"
 	}
-	policy := map[string]any{
-		"sandboxed": sandboxed, "network": !sandboxed || opts.Network,
-		"writable_roots": opts.writableRoots(workspace), "protected_directories": protectedDirs,
-		"protected_files":   append(slices.Clone(protectedFiles), protectedRootFiles...),
-		"denied_read_paths": []string{}, "host_unix_sockets": false,
-	}
-	if !opts.ReadCredentials {
-		policy["denied_read_paths"] = credentialPaths()
-	}
-	if opts.SharedTemp {
-		policy["shared_temp_writable"] = sharedTempDirs()
-	}
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		policy["host_unix_sockets"] = "not specified by this backend"
-	}
-	if runtime.GOOS != "darwin" {
-		policy["protected_path_limit"] = "Only existing protected paths at each writable root are enforced; newly created and nested protected paths are not covered."
-	}
-	if !sandboxed {
-		policy = map[string]any{"sandboxed": false, "network": true, "filesystem": "user privileges", "host_unix_sockets": true}
-	}
+	policy := executionPolicy(workspace, opts, sandboxed)
 	rerun := scope == approveWithRerun && sandboxed && mode == "use_default"
 	if rerun {
 		policy["rerun_if_blocked"] = true
@@ -162,7 +145,7 @@ func confirmExecution(ctx context.Context, elicit *tool.Elicitation, command, wo
 	boundaries := map[string]string{}
 	for _, path := range append([]string{workspace, workdir, opts.TempDir}, opts.ExtraWritableRoots...) {
 		if path != "" {
-			boundaries[path] = canonicalPath(path)
+			boundaries[path] = sandboxpolicy.CanonicalIn(opts.files(), path)
 		}
 	}
 	action := map[string]any{"type": kind, "command": command, "workdir": workdir,
@@ -184,9 +167,39 @@ func confirmExecution(ctx context.Context, elicit *tool.Elicitation, command, wo
 		return false, err
 	}
 	for path, approved := range boundaries {
-		if canonicalPath(path) != approved {
+		if sandboxpolicy.CanonicalIn(opts.files(), path) != approved {
 			return false, fmt.Errorf("execution path %q changed during approval; request review again", path)
 		}
 	}
 	return true, nil
+}
+
+// Build only the policy of the selected backend. In particular, describing
+// an interpreter must not inspect host paths or promise network isolation.
+func executionPolicy(workspace string, opts *Options, sandboxed bool) map[string]any {
+	if opts.Interpreter != nil {
+		return map[string]any{"sandboxed": true, "interpreter": opts.Interpreter.Describe(), "filesystem": "provided by the interpreter"}
+	}
+	if !sandboxed {
+		return map[string]any{"sandboxed": false, "network": true, "filesystem": "user privileges", "host_unix_sockets": true}
+	}
+	policy := map[string]any{
+		"sandboxed": sandboxed, "network": !sandboxed || opts.Network,
+		"writable_roots": opts.writableRoots(workspace), "protected_directories": protectedDirs,
+		"protected_files":   append(slices.Clone(protectedFiles), protectedRootFiles...),
+		"denied_read_paths": []string{}, "host_unix_sockets": false,
+	}
+	if !opts.ReadCredentials {
+		policy["denied_read_paths"] = credentialPaths()
+	}
+	if opts.SharedTemp {
+		policy["shared_temp_writable"] = sharedTempDirs()
+	}
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		policy["host_unix_sockets"] = "not specified by this backend"
+	}
+	if runtime.GOOS != "darwin" {
+		policy["protected_path_limit"] = "Only existing protected paths at each writable root are enforced; newly created and nested protected paths are not covered."
+	}
+	return policy
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
@@ -25,7 +26,7 @@ func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
 			t.Setenv(name, "")
 		}
 	}
-	var root atomic.Pointer[os.Root]
+	var root atomic.Pointer[vfs.Root]
 	var exports atomic.Int32
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)

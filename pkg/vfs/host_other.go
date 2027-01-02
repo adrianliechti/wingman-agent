@@ -1,13 +1,14 @@
-//go:build !unix && !windows
+//go:build !unix && !windows && !js
 
-package fs
+package vfs
 
 import (
 	"errors"
 	"os"
 )
 
-const readFlags = os.O_RDONLY
+// ReadFlags open a file to read it.
+const ReadFlags = os.O_RDONLY
 
 // Directory pruning is optional on hosts without a rooted directory-only removal.
 func removeEmptyDir(_ *os.File, _ string) error { return errors.ErrUnsupported }

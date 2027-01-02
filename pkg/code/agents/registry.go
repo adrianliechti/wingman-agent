@@ -2,14 +2,13 @@ package agents
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"strings"
 	"sync"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/internal/hostmcp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/acp/agy"
@@ -24,6 +23,7 @@ import (
 	agycli "github.com/adrianliechti/wingman-agent/pkg/external/agy"
 	claudecli "github.com/adrianliechti/wingman-agent/pkg/external/claude"
 	codexcli "github.com/adrianliechti/wingman-agent/pkg/external/codex"
+	"github.com/adrianliechti/wingman-agent/pkg/external/opencode"
 	picli "github.com/adrianliechti/wingman-agent/pkg/external/pi"
 )
 
@@ -75,30 +75,6 @@ func nativePiOptions(env []string) pi.Options {
 	}
 }
 
-// OpenCode takes a final set of permission rules from OPENCODE_PERMISSION.
-// The last matching rule wins. Keep the order of other rules, including
-// wildcard and path rules, when replacing the built-in browser rule.
-func nativeOpenCodeEnv(permissions string) map[string]string {
-	var rules []string
-	if permissions != "" {
-		dec := json.NewDecoder(strings.NewReader(permissions))
-		if first, err := dec.Token(); err != nil || first != json.Delim('{') || !json.Valid([]byte(permissions)) {
-			return nil // leave unrecognized settings to the CLI
-		}
-		for dec.More() {
-			key, _ := dec.Token()
-			var value json.RawMessage
-			_ = dec.Decode(&value)
-			if key != "browser" {
-				name, _ := json.Marshal(key)
-				rules = append(rules, string(name)+":"+string(value))
-			}
-		}
-	}
-	rules = append(rules, `"browser":"deny"`)
-	return map[string]string{"OPENCODE_PERMISSION": "{" + strings.Join(rules, ",") + "}"}
-}
-
 // inProcessAgent is an agent's adapter that runs in this process: the host
 // serves it over ACP, and closes it when it is done with it.
 type inProcessAgent interface {
@@ -114,6 +90,9 @@ type inProcessAgent interface {
 // one that speaks ACP v1 is started again behind a bridge, and the next time
 // at once.
 func newExternal(ctx context.Context, ws *code.Workspace, def code.AgentDef) (code.Agent, error) {
+	if !hostenv.CanExecute(ws.System()) {
+		return nil, errors.ErrUnsupported
+	}
 	key := strings.Join(append([]string{def.Command}, def.Args...), "\x00")
 	if _, known := speaksV1.Load(key); !known {
 		a, err := host.New(ctx, ws, def)
@@ -124,10 +103,7 @@ func newExternal(ctx context.Context, ws *code.Workspace, def code.AgentDef) (co
 			return nil, err
 		}
 	}
-	env := os.Environ()
-	for name, value := range def.Env {
-		env = append(env, name+"="+value)
-	}
+	env := external.MergeEnv(nil, def.Env)
 	bridge := v1.New(v1.Options{Name: def.Name, Path: def.Command, Args: def.Args, Dir: ws.RootPath, Env: env})
 	a, err := host.NewInProcess(ctx, ws, def, bridge, bridge.Close)
 	if err != nil {
@@ -145,12 +121,15 @@ var speaksV1 sync.Map
 
 // inProcess registers an agent whose adapter runs in this process. Each of
 // them reads its agent's own store, which holds the sessions of every folder.
-func inProcess(id, name string, start func(context.Context, *code.Workspace) (inProcessAgent, error)) Registration {
+func inProcess(id, name string, start func(context.Context, string, []string) (inProcessAgent, error)) Registration {
 	def := code.AgentDef{Name: id, AllFolders: true}
 	return Registration{
 		ID: id, Name: name, AllFolders: def.AllFolders,
 		Constructor: func(ctx context.Context, ws *code.Workspace) (code.Agent, error) {
-			srv, err := start(ctx, ws)
+			if !hostenv.CanExecute(ws.System()) {
+				return nil, errors.ErrUnsupported
+			}
+			srv, err := start(ctx, ws.RootPath, external.MergeEnv(nil, nil))
 			if err != nil {
 				return nil, err
 			}
@@ -167,15 +146,15 @@ func inProcess(id, name string, start func(context.Context, *code.Workspace) (in
 func detected() []Registration {
 	var out []Registration
 
-	if _, err := exec.LookPath(claudecli.BinPath()); err == nil {
-		out = append(out, inProcess("claude", "Claude", func(_ context.Context, ws *code.Workspace) (inProcessAgent, error) {
-			return claude.New(nativeClaudeOptions(ws.RootPath, os.Environ())), nil
+	if _, ok := external.Find(claudecli.BinPath()); ok {
+		out = append(out, inProcess("claude", "Claude", func(_ context.Context, dir string, env []string) (inProcessAgent, error) {
+			return claude.New(nativeClaudeOptions(dir, env)), nil
 		}))
 	}
 
-	if _, err := exec.LookPath(codexcli.BinPath()); err == nil {
-		out = append(out, inProcess("codex", "Codex", func(ctx context.Context, ws *code.Workspace) (inProcessAgent, error) {
-			srv, err := codex.Spawn(ctx, nativeCodexOptions(ws.RootPath, os.Environ()))
+	if _, ok := external.Find(codexcli.BinPath()); ok {
+		out = append(out, inProcess("codex", "Codex", func(ctx context.Context, dir string, env []string) (inProcessAgent, error) {
+			srv, err := codex.Spawn(ctx, nativeCodexOptions(dir, env))
 			if err != nil {
 				return nil, fmt.Errorf("codex spawn: %w", err)
 			}
@@ -183,38 +162,31 @@ func detected() []Registration {
 		}))
 	}
 
-	if path, err := exec.LookPath(agycli.BinPath()); err == nil {
-		out = append(out, inProcess("agy", "Antigravity", func(_ context.Context, ws *code.Workspace) (inProcessAgent, error) {
-			return agy.New(agy.Options{Path: path, Dir: ws.RootPath, Env: os.Environ()}), nil
+	if path, ok := external.Find(agycli.BinPath()); ok {
+		out = append(out, inProcess("agy", "Antigravity", func(_ context.Context, dir string, env []string) (inProcessAgent, error) {
+			return agy.New(agy.Options{Path: path, Dir: dir, Env: env}), nil
 		}))
 	}
 
-	if path, err := exec.LookPath(external.LookupPath("copilot", "copilot")); err == nil {
-		out = append(out, inProcess("copilot", "Copilot", func(_ context.Context, ws *code.Workspace) (inProcessAgent, error) {
-			return copilot.New(nativeCopilotOptions(path, ws.RootPath, os.Environ())), nil
+	if path, ok := external.Find(external.LookupPath("copilot", "copilot")); ok {
+		out = append(out, inProcess("copilot", "Copilot", func(_ context.Context, dir string, env []string) (inProcessAgent, error) {
+			return copilot.New(nativeCopilotOptions(path, dir, env)), nil
 		}))
 	}
 
-	for _, def := range []code.AgentDef{
-		{Name: "opencode", Command: external.LookupPath("opencode", "opencode"), Args: []string{"acp"}, Env: nativeOpenCodeEnv(os.Getenv("OPENCODE_PERMISSION"))},
-	} {
-		path, err := exec.LookPath(def.Command)
-		if err != nil {
-			continue
-		}
-		def.Command = path
-		name := def.Name
+	if path, ok := external.Find(external.LookupPath("opencode", "opencode")); ok {
+		def := code.AgentDef{Name: "opencode", Command: path, Args: []string{"acp"}, Env: opencode.ACPEnv()}
 		out = append(out, Registration{
-			ID: ID(name), Name: name, AllFolders: def.AllFolders,
+			ID: def.Name, Name: def.Name,
 			Constructor: func(ctx context.Context, ws *code.Workspace) (code.Agent, error) {
 				return newExternal(ctx, ws, def)
 			},
 		})
 	}
 
-	if _, err := exec.LookPath(picli.BinPath()); err == nil {
-		out = append(out, inProcess("pi", "Pi", func(context.Context, *code.Workspace) (inProcessAgent, error) {
-			return pi.New(nativePiOptions(os.Environ())), nil
+	if _, ok := external.Find(picli.BinPath()); ok {
+		out = append(out, inProcess("pi", "Pi", func(_ context.Context, _ string, env []string) (inProcessAgent, error) {
+			return pi.New(nativePiOptions(env)), nil
 		}))
 	}
 
@@ -294,6 +266,9 @@ func ListsAllFolders(name string) bool {
 // NewExternal constructs a detected/configured ACP agent. Hosts construct the
 // built-in code agent directly and own its provider resources.
 func NewExternal(ctx context.Context, ws *code.Workspace, name string) (code.Agent, error) {
+	if !hostenv.CanExecute(ws.System()) {
+		return nil, errors.ErrUnsupported
+	}
 	name = ID(name)
 
 	available, err := Available()

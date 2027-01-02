@@ -2,13 +2,12 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"slices"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
-	"github.com/adrianliechti/wingman-agent/pkg/session"
 )
 
 const sessionSettingsFile = "settings.json"
@@ -21,13 +20,9 @@ type sessionSettings struct {
 }
 
 func (a *Agent) loadSessionSettings(id string) (sessionSettings, error) {
-	dir, err := session.ArtifactDir(a.sessionsDir, id)
+	data, err := a.store.ReadArtifact(id, sessionSettingsFile)
 	if err != nil {
-		return sessionSettings{}, err
-	}
-	data, err := os.ReadFile(filepath.Join(dir, sessionSettingsFile))
-	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return sessionSettings{}, nil
 		}
 		return sessionSettings{}, err
@@ -40,19 +35,12 @@ func (a *Agent) loadSessionSettings(id string) (sessionSettings, error) {
 }
 
 // created reports whether a session that has no journal yet was created here.
-func (a *Agent) created(id string) bool {
-	dir, err := session.ArtifactDir(a.sessionsDir, id)
-	if err != nil {
-		return false
-	}
-	_, err = os.Stat(filepath.Join(dir, sessionSettingsFile))
-	return err == nil
-}
+func (a *Agent) created(id string) bool { return a.store.HasArtifact(id, sessionSettingsFile) }
 
 // saveSessionSettingsLocked persists the session's selection. Callers hold
 // modelMu so concurrent changes are written in the order they were applied.
 func (a *Agent) saveSessionSettingsLocked(s *sessionState) error {
-	if s == nil || a.sessionsDir == "" {
+	if s == nil || a.SessionsDir() == "" {
 		return nil
 	}
 	return a.writeSessionSettings(s.id, sessionSettings{Model: s.modelID, Effort: s.effort})
@@ -67,15 +55,11 @@ func (a *Agent) copySessionSettings(fromID, toID string) error {
 }
 
 func (a *Agent) writeSessionSettings(id string, settings sessionSettings) error {
-	dir, err := session.ArtifactDir(a.sessionsDir, id)
-	if err != nil {
-		return err
-	}
 	data, err := json.Marshal(settings)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(dir, sessionSettingsFile, data)
+	return a.store.WriteArtifact(id, sessionSettingsFile, data)
 }
 
 // restoreSessionSettings applies saved settings, falling back to the model of
@@ -99,27 +83,4 @@ func lastTurnModel(events []harness.RuntimeEvent) string {
 		}
 	}
 	return ""
-}
-
-func writeFileAtomic(dir, name string, data []byte) error {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, name+".tmp-")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, name))
 }

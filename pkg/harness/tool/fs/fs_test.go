@@ -3,9 +3,11 @@ package fs_test
 import (
 	"os"
 	"testing"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func createTestRoot(t *testing.T) (*os.Root, string, func()) {
+func createTestRoot(t *testing.T) (*vfs.Root, string, func()) {
 	t.Helper()
 
 	tmpDir, err := os.MkdirTemp("", "fs_test_*")
@@ -14,7 +16,7 @@ func createTestRoot(t *testing.T) (*os.Root, string, func()) {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
 
-	root, err := os.OpenRoot(tmpDir)
+	root, err := vfs.OpenRoot(vfs.Host, tmpDir)
 
 	if err != nil {
 		os.RemoveAll(tmpDir)

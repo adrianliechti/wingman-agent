@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // errForceStop as a command context's cancel cause skips the SIGTERM grace period.
@@ -78,7 +81,7 @@ func usesHostCredentials(command string) bool {
 // sandboxDenial returns the first output line suggesting the sandbox blocked a failed command, or "".
 func sandboxDenial(output string, err error, network bool) string {
 	// Like Codex, skip usage errors (2) and commands that cannot run or were not found (126, 127).
-	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	exitErr, ok := errors.AsType[exitCoder](err)
 	if !ok || exitErr.ExitCode() <= 0 || slices.Contains([]int{2, 126, 127}, exitErr.ExitCode()) {
 		return ""
 	}
@@ -115,18 +118,13 @@ func resolveWorkdir(workDir string, args map[string]any, opts *Options) (string,
 		return workDir, nil
 	}
 
-	if value == "~" || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			value = filepath.Join(home, value[1:])
-		}
-	}
-
-	if !filepath.IsAbs(value) {
+	value = layout.ExpandHome(opts.files(), value)
+	if !vfs.IsAbs(value) {
 		value = filepath.Join(workDir, value)
 	}
 	value = filepath.Clean(value)
 
-	info, err := os.Stat(value)
+	info, err := opts.files().Stat(value)
 	if err != nil || !info.IsDir() {
 		return "", fmt.Errorf("workdir %q is not an accessible directory", value)
 	}
@@ -150,6 +148,21 @@ func Command(ctx context.Context, command, workingDir string) *exec.Cmd {
 	return cmd
 }
 
+// RunHook runs a user-approved hook with its declared environment. Only
+// native hooks inherit the process environment.
+func RunHook(ctx context.Context, in Interpreter, script Script, environment map[string]string) error {
+	policy := EnvironmentPolicy{Replace: environment}
+	if in != nil {
+		script.Env = policy.Filter(nil)
+		return in.Run(ctx, script)
+	}
+	cmd := Command(ctx, script.Command, script.Dir)
+	cmd.Env = policy.Filter(cmd.Env)
+	cmd.Stdin = bytes.NewReader(script.Input)
+	cmd.Stdout, cmd.Stderr = script.Stdout, script.Stderr
+	return cmd.Run()
+}
+
 // ToolCommand applies the environment policy and workspace sandbox for model-generated scripts.
 func ToolCommand(ctx context.Context, command, workspaceDir, workingDir string, opts *Options) (*exec.Cmd, error) {
 	return buildToolCommand(ctx, command, workspaceDir, workingDir, opts, false)
@@ -160,18 +173,22 @@ func ensurePrivateTemp(opts *Options) error {
 		return nil
 	}
 	// An earlier command may have removed private temp or replaced it with a link, whose target the sandbox would grant.
-	if info, err := os.Lstat(opts.TempDir); err == nil && info.Mode().Type() != os.ModeDir {
-		if err := os.Remove(opts.TempDir); err != nil {
+	files := opts.files()
+	if info, err := files.Lstat(opts.TempDir); err == nil && info.Mode().Type() != os.ModeDir {
+		if err := files.Remove(opts.TempDir); err != nil {
 			return fmt.Errorf("replace private temp: %w", err)
 		}
 	}
-	if err := os.MkdirAll(opts.TempDir, 0o700); err != nil {
+	if err := vfs.MkdirAll(files, opts.TempDir, 0o700); err != nil {
 		return fmt.Errorf("create private temp: %w", err)
 	}
 	return nil
 }
 
 func buildToolCommand(ctx context.Context, command, workspaceDir, workingDir string, opts *Options, escalated bool) (*exec.Cmd, error) {
+	if opts.interpreter() != nil {
+		return nil, errors.New("cannot start a native command for an interpreter")
+	}
 	if err := ensurePrivateTemp(opts); err != nil {
 		return nil, err
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestWorkspaceMCPServersReportStateScopeAndTools(t *testing.T) {
@@ -32,13 +33,13 @@ func TestWorkspaceMCPServersReportStateScopeAndTools(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeFile(globalMCPConfigPath(), `{"mcpServers": {
+	writeFile(globalMCPConfigPath(vfs.Host), `{"mcpServers": {
 		"broken": {"command": "`+filepath.ToSlash(missing)+`", "args": ["--stdio"], "env": {"TOKEN": "secret"}},
 		"remote": {"url": "http://user:secret@127.0.0.1:1/mcp?key=secret", "transport": "sse", "headers": {"Authorization": "Bearer secret"}}
 	}}`)
 	writeFile(filepath.Join(dir, "mcp.json"), `{"mcpServers": {"local": {"command": "`+filepath.ToSlash(missing)+`"}}}`)
 
-	manager := loadMCP(dir, nil)
+	manager := (&Workspace{RootPath: dir}).loadMCP()
 	if manager == nil {
 		t.Fatal("no MCP manager")
 	}
@@ -159,14 +160,14 @@ func TestHangingMCPServerLeavesTheToolsOfOthers(t *testing.T) {
 	defer hanging.Close()
 	defer close(release)
 
-	if err := os.MkdirAll(filepath.Dir(globalMCPConfigPath()), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(globalMCPConfigPath(vfs.Host)), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(globalMCPConfigPath(), []byte(`{"mcpServers": {"healthy": {"url": "`+healthy.URL+`"}, "hanging": {"url": "`+hanging.URL+`"}}}`), 0600); err != nil {
+	if err := os.WriteFile(globalMCPConfigPath(vfs.Host), []byte(`{"mcpServers": {"healthy": {"url": "`+healthy.URL+`"}, "hanging": {"url": "`+hanging.URL+`"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	w := &Workspace{RootPath: dir, MCP: loadMCP(dir, nil)}
+	w := &Workspace{RootPath: dir, MCP: (&Workspace{RootPath: dir}).loadMCP()}
 	defer w.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()

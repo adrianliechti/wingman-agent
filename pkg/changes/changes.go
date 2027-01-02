@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
+
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
@@ -74,6 +76,7 @@ type fingerprintIndexEntry struct {
 }
 
 type Manager struct {
+	fsys       vfs.System
 	workingDir string
 	prefix     string
 
@@ -89,11 +92,12 @@ type Manager struct {
 	divergenceCache aheadBehindCache
 }
 
-func New(workingDir string) *Manager {
-	if absolute, err := filepath.Abs(workingDir); err == nil {
+func New(fsys vfs.System, workingDir string) *Manager {
+	if absolute, err := vfs.Abs(fsys, workingDir); err == nil {
 		workingDir = absolute
 	}
 	m := &Manager{
+		fsys:       fsys,
 		workingDir: workingDir,
 		initDone:   make(chan struct{}),
 	}
@@ -104,9 +108,7 @@ func New(workingDir string) *Manager {
 func (m *Manager) init() {
 	defer close(m.initDone)
 
-	repo, err := git.PlainOpenWithOptions(m.workingDir, &git.PlainOpenOptions{
-		DetectDotGit: true,
-	})
+	repo, err := OpenRepository(m.fsys, m.workingDir)
 	if err != nil {
 		m.initErr = fmt.Errorf("open Git repository: %w", err)
 		return
@@ -117,7 +119,7 @@ func (m *Manager) init() {
 		m.initErr = fmt.Errorf("open Git worktree: %w", err)
 		return
 	}
-	root, err := repositoryRoot(m.workingDir)
+	root, err := repositoryRoot(m.fsys, m.workingDir)
 	if err != nil {
 		m.initErr = err
 		return
@@ -314,7 +316,7 @@ func (m *Manager) fingerprintLocked(entries []statusEntry) uint64 {
 		if indexed, exists := indexedFiles[m.objectPath(entry.path)]; exists {
 			_, _ = fmt.Fprintf(h, "index\x00%s\x00%o\n", indexed.hash, indexed.mode)
 		}
-		if info, err := os.Lstat(filepath.Join(m.workingDir, filepath.FromSlash(entry.path))); err == nil {
+		if info, err := m.fsys.Lstat(filepath.Join(m.workingDir, filepath.FromSlash(entry.path))); err == nil {
 			_, _ = fmt.Fprintf(h, "worktree\x00%d\x00%d\x00%o\n", info.Size(), info.ModTime().UnixNano(), info.Mode())
 		}
 	}
@@ -422,7 +424,12 @@ func (m *Manager) restoreWorktreeFromIndex(path string) error {
 	if mode == filemode.Executable {
 		perm = 0o755
 	}
-	if err := root.WriteFile(clean, data, perm); err != nil {
+	file, err := root.OpenFile(clean, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err == nil {
+		_, err = file.Write(data)
+		err = errors.Join(err, file.Close())
+	}
+	if err != nil {
 		return fmt.Errorf("restore changed file: %w", err)
 	}
 	return nil
@@ -430,17 +437,17 @@ func (m *Manager) restoreWorktreeFromIndex(path string) error {
 
 // openWorktreePath confines a change path to the worktree. Like Git, it never
 // writes beyond a symlink in a leading path component.
-func (m *Manager) openWorktreePath(path string) (*os.Root, string, error) {
+func (m *Manager) openWorktreePath(path string) (*vfs.Root, string, error) {
 	clean := filepath.Clean(filepath.FromSlash(path))
 	if clean == "." || !filepath.IsLocal(clean) {
 		return nil, "", errors.New("invalid change path")
 	}
-	root, err := os.OpenRoot(m.workingDir)
+	root, err := vfs.OpenRoot(m.fsys, m.workingDir)
 	if err != nil {
 		return nil, "", err
 	}
 	for parent := filepath.Dir(clean); parent != "."; parent = filepath.Dir(parent) {
-		if info, err := root.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if info, err := root.Lstat(filepath.ToSlash(parent)); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			root.Close()
 			return nil, "", fmt.Errorf("%s is beyond the symbolic link %s", filepath.ToSlash(clean), filepath.ToSlash(parent))
 		}
@@ -594,8 +601,8 @@ func blobContents(repo *git.Repository, hash plumbing.Hash, mode filemode.FileMo
 	return io.ReadAll(reader)
 }
 
-func workingFile(path string) ([]byte, filemode.FileMode, bool, error) {
-	info, err := os.Lstat(path)
+func workingFile(fsys vfs.System, path string) ([]byte, filemode.FileMode, bool, error) {
+	info, err := fsys.Lstat(path)
 	if isMissingPathError(err) {
 		return nil, filemode.Empty, false, nil
 	}
@@ -610,22 +617,22 @@ func workingFile(path string) ([]byte, filemode.FileMode, bool, error) {
 		return nil, filemode.Empty, false, err
 	}
 	if mode == filemode.Symlink {
-		target, err := os.Readlink(path)
+		target, err := fsys.Readlink(path)
 		return []byte(target), mode, true, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := vfs.ReadFile(fsys, path)
 	return data, mode, true, err
 }
 
 func (m *Manager) worktreeFile(path string) ([]byte, filemode.FileMode, bool, error) {
-	blocked, err := worktreePathBlockedByFile(m.workingDir, path)
+	blocked, err := worktreePathBlockedByFile(m.fsys, m.workingDir, path)
 	if err != nil {
 		return nil, filemode.Empty, false, err
 	}
 	if blocked {
 		return nil, filemode.Empty, false, nil
 	}
-	data, mode, exists, err := workingFile(filepath.Join(m.workingDir, filepath.FromSlash(path)))
+	data, mode, exists, err := workingFile(m.fsys, filepath.Join(m.workingDir, filepath.FromSlash(path)))
 	if err != nil || !exists || mode != filemode.Submodule {
 		return data, mode, exists, err
 	}
@@ -639,12 +646,12 @@ func (m *Manager) worktreeFile(path string) ([]byte, filemode.FileMode, bool, er
 	return nil, filemode.Empty, false, nil
 }
 
-func worktreePathBlockedByFile(root, path string) (bool, error) {
+func worktreePathBlockedByFile(fsys vfs.System, root, path string) (bool, error) {
 	parts := strings.Split(filepath.FromSlash(path), string(filepath.Separator))
 	current := root
 	for _, part := range parts[:len(parts)-1] {
 		current = filepath.Join(current, part)
-		info, err := os.Lstat(current)
+		info, err := fsys.Lstat(current)
 		if isMissingPathError(err) {
 			return true, nil
 		}
@@ -679,16 +686,12 @@ func cleanStatusPath(path string) string {
 	return strings.TrimPrefix(filepath.ToSlash(path), "./")
 }
 
-func repositoryRoot(start string) (string, error) {
-	dir, err := filepath.Abs(start)
-	if err != nil {
-		return "", err
-	}
-	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
+func repositoryRoot(fsys vfs.System, dir string) (string, error) {
+	if info, err := fsys.Stat(dir); err == nil && !info.IsDir() {
 		dir = filepath.Dir(dir)
 	}
 	for {
-		if _, err := os.Stat(filepath.Join(dir, git.GitDirName)); err == nil {
+		if _, err := fsys.Stat(filepath.Join(dir, git.GitDirName)); err == nil {
 			return dir, nil
 		} else if !os.IsNotExist(err) {
 			return "", err

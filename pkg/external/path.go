@@ -2,6 +2,7 @@ package external
 
 import (
 	"os"
+	"os/exec"
 	"strings"
 )
 
@@ -13,4 +14,10 @@ func LookupPath(tool, fallback string) string {
 	}
 
 	return fallback
+}
+
+// Find resolves a configured command or CLI name for native agent discovery.
+func Find(command string) (string, bool) {
+	path, err := exec.LookPath(command)
+	return path, err == nil
 }

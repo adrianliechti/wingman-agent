@@ -2,9 +2,10 @@ package skill
 
 import (
 	"fmt"
-	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type Invocation struct {
@@ -102,7 +103,7 @@ func (inv Invocation) Instructions(workDir string) (string, error) {
 
 	projectDir := workDir
 	if projectDir != "" {
-		if absolute, err := filepath.Abs(projectDir); err == nil {
+		if absolute, err := vfs.Abs(s.system(), projectDir); err == nil {
 			projectDir = absolute
 		}
 	}

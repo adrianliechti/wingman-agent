@@ -13,9 +13,9 @@ import (
 
 // Options controls the host capabilities exposed to model-generated commands.
 type Options struct {
-	// ScratchDir receives complete shell transcripts when inline capture is
-	// exceeded. Empty disables transcript persistence while retaining head/tail.
-	ScratchDir string
+	// Interpreter runs commands without starting programs. The sandbox options
+	// below do not apply to it.
+	Interpreter Interpreter
 	// TempDir is private to the session. Shared host temp directories are never
 	// granted to commands merely because they are temporary storage.
 	TempDir string

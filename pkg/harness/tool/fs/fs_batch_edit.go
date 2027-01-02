@@ -3,22 +3,24 @@ package fs
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // batchEditTool exposes one provider-neutral mutation tool. Its JSON schema is
 // intentionally small: exact replacements and file creation are enough for
 // normal coding flows, while an array gives structured tool calling the same
 // multi-file transaction boundary as a proprietary patch dialect.
-func batchEditTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
+func batchEditTool(root *vfs.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
 	return tool.Tool{
 		Name:        "edit",
 		Effect:      tool.StaticEffect(tool.EffectMutates),
@@ -48,7 +50,7 @@ func batchEditTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...str
 			"additionalProperties": false,
 		},
 		Execute: func(ctx context.Context, args map[string]any) (tool.Result, error) {
-			guard := sandboxpolicy.NewCredentialGuard(root.Name())
+			guard := sandboxpolicy.NewCredentialGuardIn(root.System(), root.Name())
 			entries, err := parseBatchEdits(ctx, root, args, allowedWriteRoots, guard)
 			if err != nil {
 				return tool.Result{}, fmt.Errorf("%w (no files changed)", err)
@@ -59,7 +61,7 @@ func batchEditTool(root *os.Root, freshness *Freshness, allowedWriteRoots ...str
 }
 
 // Both mutation tools use the same staging, rollback, freshness, and review metadata.
-func applyFileEdits(ctx context.Context, root *os.Root, freshness *Freshness, guard sandboxpolicy.CredentialGuard, entries []parsedBatchEntry, deleting bool) (tool.Result, error) {
+func applyFileEdits(ctx context.Context, root *vfs.Root, freshness *Freshness, guard sandboxpolicy.CredentialGuard, entries []parsedBatchEntry, deleting bool) (tool.Result, error) {
 	fileEditMu.Lock()
 	defer fileEditMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -71,7 +73,7 @@ func applyFileEdits(ctx context.Context, root *os.Root, freshness *Freshness, gu
 	var batchErrs []string
 
 	loadState := func(target fileTarget, displayPath string, pureMove, requireVacant bool) (*stagedFileState, string) {
-		key := normalizePathForComparison(resolveForCompare(target.AbsPath))
+		key := normalizePathForComparison(resolveForCompare(root.System(), target.AbsPath))
 		if st, ok := states[key]; ok {
 			return st, ""
 		}
@@ -84,7 +86,7 @@ func applyFileEdits(ctx context.Context, root *os.Root, freshness *Freshness, gu
 			return nil, fmt.Sprintf("%s is a directory", displayPath)
 		case exists && !info.Mode().IsRegular():
 			return nil, fmt.Sprintf("%s is not a regular file", displayPath)
-		case statErr != nil && !os.IsNotExist(statErr):
+		case statErr != nil && !errors.Is(statErr, fs.ErrNotExist):
 			return nil, fmt.Sprintf("stat %s: %v", displayPath, statErr)
 		}
 		if exists && freshness.stale(ctx, target, info) {
@@ -99,7 +101,7 @@ func applyFileEdits(ctx context.Context, root *os.Root, freshness *Freshness, gu
 				return nil, fmt.Sprintf("read %s: %v", displayPath, err)
 			}
 		}
-		mode := os.FileMode(0o644)
+		mode := fs.FileMode(0o644)
 		if exists {
 			mode = info.Mode().Perm()
 		}
@@ -344,7 +346,7 @@ func applyFileEdits(ctx context.Context, root *os.Root, freshness *Freshness, gu
 	return tool.Result{Content: tool.TextContent(summary), Metadata: map[string]any{tool.FileChangesMetadata: changes}}, nil
 }
 
-func readEditContent(ctx context.Context, root *os.Root, target fileTarget, expected os.FileInfo, guard sandboxpolicy.CredentialGuard, pureMove bool) ([]byte, *tool.FileContentRef, error) {
+func readEditContent(ctx context.Context, root *vfs.Root, target fileTarget, expected fs.FileInfo, guard sandboxpolicy.CredentialGuard, pureMove bool) ([]byte, *tool.FileContentRef, error) {
 	file, err := openFileTarget(root, target)
 	if err != nil {
 		return nil, nil, err
@@ -357,7 +359,7 @@ func readEditContent(ctx context.Context, root *os.Root, target fileTarget, expe
 	if !info.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("path is not a regular file")
 	}
-	if !os.SameFile(expected, info) {
+	if !vfs.SameFile(expected, info) {
 		return nil, nil, fmt.Errorf("file changed while opening %s", target.displayPath())
 	}
 	if err := guard.CheckOpened(file, info); err != nil {
@@ -394,9 +396,9 @@ type stagedFileState struct {
 	before         []byte
 	raw            []byte // Preserve the original bytes, including mixed line endings, through pure moves.
 	beforePresent  bool
-	beforeMode     os.FileMode
+	beforeMode     fs.FileMode
 	present        bool
-	mode           os.FileMode
+	mode           fs.FileMode
 	bom            string
 	ending         string
 	content        string
@@ -418,7 +420,7 @@ type parsedBatchEntry struct {
 // parseBatchEdits also accepts the previous single-file call shapes. They are
 // deliberately absent from the schema so providers and models see one clear,
 // efficient interface while integrations get a non-breaking migration path.
-func parseBatchEdits(ctx context.Context, root *os.Root, args map[string]any, allowedWriteRoots []string, guard sandboxpolicy.CredentialGuard) ([]parsedBatchEntry, error) {
+func parseBatchEdits(ctx context.Context, root *vfs.Root, args map[string]any, allowedWriteRoots []string, guard sandboxpolicy.CredentialGuard) ([]parsedBatchEntry, error) {
 	rawEntries, err := compatibleBatchEntries(args)
 	if err != nil {
 		return nil, err
@@ -437,7 +439,7 @@ func parseBatchEdits(ctx context.Context, root *os.Root, args map[string]any, al
 		if err != nil {
 			return nil, fmt.Errorf("edits[%d]: %w", index, err)
 		}
-		target, err := mutationSource(pathArg, root.Name(), allowedWriteRoots, guard, op)
+		target, err := mutationSource(root, pathArg, allowedWriteRoots, guard, op)
 		if err != nil {
 			return nil, fmt.Errorf("edits[%d].file_path: %w", index, err)
 		}
@@ -448,11 +450,11 @@ func parseBatchEdits(ctx context.Context, root *os.Root, args map[string]any, al
 			op:          op,
 		}
 		if op.moveTo != "" {
-			dstTarget, err := resolveGuardedTarget(op.moveTo, root.Name(), allowedWriteRoots, "move file", guard)
+			dstTarget, err := resolveGuardedTarget(root.System(), op.moveTo, root.Name(), allowedWriteRoots, "move file", guard)
 			if err != nil {
 				return nil, fmt.Errorf("edits[%d].move_to: %w", index, err)
 			}
-			if err := rejectFileSymlink(op.moveTo, root.Name(), "move to"); err != nil {
+			if err := rejectFileSymlink(root, op.moveTo, "move to"); err != nil {
 				return nil, fmt.Errorf("edits[%d].move_to: %w", index, err)
 			}
 			parsed.moveTarget = &dstTarget
@@ -465,28 +467,28 @@ func parseBatchEdits(ctx context.Context, root *os.Root, args map[string]any, al
 
 // Review and undo track regular files. A move or deletion of a
 // link must never be rewritten to a removal of the file it points to.
-func mutationSource(path, workspace string, roots []string, guard sandboxpolicy.CredentialGuard, op editOp) (fileTarget, error) {
+func mutationSource(root *vfs.Root, path string, roots []string, guard sandboxpolicy.CredentialGuard, op editOp) (fileTarget, error) {
 	action := "edit file"
 	if op.deleteFile {
 		action = "delete file"
 	} else if op.moveTo != "" {
 		action = "move file"
 	}
-	target, err := resolveGuardedTarget(path, workspace, roots, action, guard)
+	target, err := resolveGuardedTarget(root.System(), path, root.Name(), roots, action, guard)
 	if err != nil || (!op.deleteFile && op.moveTo == "") {
 		return target, err
 	}
-	return target, rejectFileSymlink(path, workspace, action)
+	return target, rejectFileSymlink(root, path, action)
 }
 
-func rejectFileSymlink(path, workspace, action string) error {
-	name := cleanPathArg(path, workspace)
-	if !filepath.IsAbs(name) {
-		name = filepath.Join(workspace, name)
+func rejectFileSymlink(root *vfs.Root, path, action string) error {
+	name := cleanPathArg(root.System(), path, root.Name())
+	if !vfs.IsAbs(name) {
+		name = filepath.Join(root.Name(), name)
 	}
-	if info, err := os.Lstat(name); err == nil && info.Mode()&os.ModeSymlink != 0 {
+	if info, err := root.System().Lstat(name); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 		return fmt.Errorf("cannot %s %q: path is a symbolic link", action, path)
-	} else if err != nil && !os.IsNotExist(err) {
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil

@@ -2,15 +2,16 @@ package subagent
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
+	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Definition is a user-provided agent type: a markdown file whose frontmatter
@@ -33,54 +34,39 @@ var definitionName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 // directory; the first definition of a name wins, so project files override
 // personal ones.
 func Discover(workDir string) []Definition {
-	var defs []Definition
-	seen := map[string]string{}
-
-	for _, dir := range layout.Roots(workDir, "agents") {
-		defs = appendDefinitions(defs, seen, dir)
-	}
-
-	return defs
+	return DiscoverIn(vfs.Host, workDir)
 }
 
-func appendDefinitions(defs []Definition, seen map[string]string, dir string) []Definition {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return defs
+// DiscoverIn reads project and personal agent definitions on fsys.
+func DiscoverIn(fsys vfs.System, workDir string) []Definition {
+	var defs []Definition
+	seen := map[string]string{}
+	credentials := sandboxpolicy.NewCredentialGuardIn(fsys, workDir)
+	roots := append(layout.ProjectRoots(workDir, "agents"), layout.PersonalRootsIn(fsys, "agents")...)
+	for _, dir := range roots {
+		entries, _ := vfs.ReadDir(fsys, dir)
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			data, err := credentials.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			def, err := ParseDefinition(string(data))
+			if err != nil {
+				fmt.Fprintf(hostenv.Diagnostics(fsys), "agent: skipped %s: %v\n", path, err)
+				continue
+			}
+			if winner, ok := seen[def.Name]; ok {
+				fmt.Fprintf(hostenv.Diagnostics(fsys), "agent: %s in %s is shadowed by %s\n", def.Name, path, winner)
+				continue
+			}
+			seen[def.Name] = path
+			defs = append(defs, def)
+		}
 	}
-
-	var files []string
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
-			continue
-		}
-		files = append(files, e.Name())
-	}
-	slices.Sort(files)
-
-	for _, name := range files {
-		path := filepath.Join(dir, name)
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-
-		def, err := ParseDefinition(string(data))
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "agent: skipped %s: %v\n", path, err)
-			continue
-		}
-
-		if winner, ok := seen[def.Name]; ok {
-			fmt.Fprintf(os.Stderr, "agent: %s in %s is shadowed by %s\n", def.Name, path, winner)
-			continue
-		}
-		seen[def.Name] = path
-
-		defs = append(defs, def)
-	}
-
 	return defs
 }
 

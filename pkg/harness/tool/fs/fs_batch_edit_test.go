@@ -3,14 +3,54 @@ package fs
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
+type wrappedStatSystem struct{ vfs.System }
+
+func (r wrappedStatSystem) Stat(name string) (fs.FileInfo, error) {
+	info, err := r.System.Stat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("stat in virtual project: %w", fs.ErrNotExist)
+	}
+	return info, err
+}
+
+func TestEditAndFreshnessAcceptWrappedMissingFile(t *testing.T) {
+	files := vfs.NewMemory()
+	dir := filepath.FromSlash("/work")
+	if err := files.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	root, err := vfs.OpenRoot(wrappedStatSystem{files}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	fresh := NewFreshness(root)
+	_, err = batchEditTool(root, fresh).Execute(t.Context(), map[string]any{
+		"edits": []any{map[string]any{"file_path": "new.txt", "old_string": "", "new_string": "content"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Remove("new.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if changes := fresh.Changed(); len(changes) != 1 || changes[0] != filepath.Join(dir, "new.txt")+" (deleted)" {
+		t.Fatalf("expected deletion, got %v", changes)
+	}
+}
+
 func TestCancelledBatchEditDoesNotWriteAfterWaitingForTransaction(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +77,7 @@ func TestCancelledBatchEditDoesNotWriteAfterWaitingForTransaction(t *testing.T) 
 
 func TestBatchEditToolSchemaIsProviderNeutral(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenRoot(vfs.Host, directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +95,7 @@ func TestBatchEditToolSchemaIsProviderNeutral(t *testing.T) {
 
 func TestBatchEditToolAppliesCrossFileTransaction(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenRoot(vfs.Host, directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +134,7 @@ func TestBatchEditToolAppliesCrossFileTransaction(t *testing.T) {
 
 func TestBatchEditToolDoesNotPartiallyCommit(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenRoot(vfs.Host, directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +161,7 @@ func TestBatchEditToolDoesNotPartiallyCommit(t *testing.T) {
 
 func TestBatchEditToolCreatesEmptyFile(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenRoot(vfs.Host, directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +182,7 @@ func TestBatchEditToolCreatesEmptyFile(t *testing.T) {
 func TestBatchEditToolCanCommitAcrossAllowedRoot(t *testing.T) {
 	workspace := t.TempDir()
 	allowed := t.TempDir()
-	root, err := os.OpenRoot(workspace)
+	root, err := vfs.OpenRoot(vfs.Host, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +212,7 @@ func TestBatchEditToolCanCommitAcrossAllowedRoot(t *testing.T) {
 func TestBatchEditToolRejectsOutsidePathBeforeWriting(t *testing.T) {
 	workspace := t.TempDir()
 	outside := t.TempDir()
-	root, err := os.OpenRoot(workspace)
+	root, err := vfs.OpenRoot(vfs.Host, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +233,7 @@ func TestBatchEditToolRejectsOutsidePathBeforeWriting(t *testing.T) {
 
 func TestBatchEditToolReportsAllFailedEntriesInOneTurn(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenRoot(vfs.Host, directory)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -103,7 +103,7 @@ func TestLoadCannotResurrectSessionDuringDeletion(t *testing.T) {
 	}}, nil)
 	defer a.Close()
 	defer releaseCleanup()
-	if err := session.Save(a.sessionsDir, id, harness.State{Messages: []harness.Message{{Role: harness.RoleUser, Content: []harness.Content{{Text: "saved"}}}}}); err != nil {
+	if err := session.Save(a.SessionsDir(), id, harness.State{Messages: []harness.Message{{Role: harness.RoleUser, Content: []harness.Content{{Text: "saved"}}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.LoadSession(t.Context(), id); err != nil {

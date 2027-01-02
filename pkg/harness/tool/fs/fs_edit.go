@@ -2,14 +2,14 @@ package fs
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func EditTool(root *os.Root, allowedWriteRoots ...string) tool.Tool {
+func EditTool(root *vfs.Root, allowedWriteRoots ...string) tool.Tool {
 	return batchEditTool(root, nil, allowedWriteRoots...)
 }
 

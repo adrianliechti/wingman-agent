@@ -1,3 +1,5 @@
+//go:build !js
+
 // Package browser shares one live Scout session between a web tab and its agent.
 package browser
 

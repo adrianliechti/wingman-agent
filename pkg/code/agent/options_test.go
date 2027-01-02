@@ -9,6 +9,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestOptionsFromEnvironment(t *testing.T) {
@@ -280,7 +281,7 @@ func newOptionsTestWorkspace(t *testing.T) *code.Workspace {
 	if noSandbox {
 		t.Setenv("WINGMAN_SANDBOX", "off")
 	}
-	workspace, err := code.NewWorkspace(t.TempDir())
+	workspace, err := code.NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,25 +18,86 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/client"
 	"github.com/go-git/go-git/v6/plumbing/transport"
 	githttp "github.com/go-git/go-git/v6/plumbing/transport/http"
+	"github.com/go-git/go-git/v6/x/plugin"
 
 	"github.com/adrianliechti/wingman-agent/internal/process"
 )
 
-// authForRemote bridges go-git with the credential helpers already configured
-// for the user's Git installation. Repository traffic still goes through
-// go-git; only credential lookup is delegated to the configured helper.
-func (m *Manager) authForRemote(ctx context.Context, remoteName string) ([]client.Option, error) {
-	cfg, err := m.repo.ConfigScoped(config.SystemScope)
+// withLogin runs an operation on a remote of the repository.
+func (m *Manager) withLogin(ctx context.Context, remoteName string, operation func([]client.Option) error) error {
+	cfg, err := m.repo.Config()
 	if err != nil {
-		return nil, fmt.Errorf("read Git configuration: %w", err)
+		return fmt.Errorf("read Git configuration: %w", err)
 	}
 	remote := cfg.Remotes[remoteName]
 	if remote == nil || len(remote.URLs) == 0 {
-		return nil, fmt.Errorf("remote %q has no URL", remoteName)
+		return fmt.Errorf("remote %q has no URL", remoteName)
 	}
-	endpoint, err := transport.ParseURL(remote.URLs[0])
+	if !plain(m.fsys) {
+		// The file transport can open host repositories. SSH can use host
+		// keys and an agent. HTTP(S) is usable without either capability.
+		for _, address := range remote.URLs {
+			endpoint, err := transport.ParseURL(address)
+			if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+				return fmt.Errorf("remote %q requires a native Git transport: %w", remoteName, errors.ErrUnsupported)
+			}
+		}
+		// Never consult the user's credential helpers for a virtual repository.
+		return operation(nil)
+	}
+	return withLogin(ctx, cfg, remote.URLs[0], operation)
+}
+
+// withLogin runs an operation on the repository at address. Like Git, it looks
+// for a saved login only once the server wants one: some helpers open a sign-in
+// window, and one that fails must not keep a public repository away.
+//
+// It bridges go-git with the credential helpers already configured for the
+// user's Git installation. Repository traffic still goes through go-git; only
+// the lookup is delegated to the helper. local is the configuration of the
+// repository, if there is one.
+func withLogin(ctx context.Context, local *config.Config, address string, operation func([]client.Option) error) error {
+	err := operation(nil)
+	if !errors.Is(err, transport.ErrAuthenticationRequired) {
+		return err
+	}
+	auth, authErr := savedLogin(ctx, local, address)
+	if authErr != nil || len(auth) == 0 {
+		return errors.Join(err, authErr)
+	}
+	return operation(auth)
+}
+
+// credentialSettings returns the Git configurations that apply, the most
+// specific last. Merged, as go-git offers them, they lack the sections it does
+// not use itself, such as credential.
+func credentialSettings(local *config.Config) ([]*config.Config, error) {
+	source, err := plugin.Get(plugin.ConfigLoader())
 	if err != nil {
-		return nil, fmt.Errorf("parse %s remote URL: %w", remoteName, err)
+		return nil, err
+	}
+	var settings []*config.Config
+	for _, scope := range []config.Scope{config.SystemScope, config.GlobalScope} {
+		storer, err := source.Load(scope)
+		if err != nil {
+			return nil, fmt.Errorf("read Git configuration: %w", err)
+		}
+		cfg, err := storer.Config()
+		if err != nil {
+			return nil, fmt.Errorf("read Git configuration: %w", err)
+		}
+		settings = append(settings, cfg)
+	}
+	if local != nil {
+		settings = append(settings, local)
+	}
+	return settings, nil
+}
+
+func savedLogin(ctx context.Context, local *config.Config, address string) ([]client.Option, error) {
+	endpoint, err := transport.ParseURL(address)
+	if err != nil {
+		return nil, fmt.Errorf("parse remote URL: %w", err)
 	}
 	if endpoint.Scheme != "http" && endpoint.Scheme != "https" {
 		// SSH transport uses go-git's default SSH-agent authentication and
@@ -51,7 +112,11 @@ func (m *Manager) authForRemote(ctx context.Context, remoteName string) ([]clien
 		return []client.Option{client.WithHTTPAuth(&githttp.BasicAuth{Username: username, Password: password})}, nil
 	}
 
-	helperCfg := credentialConfigForEndpoint(cfg, endpoint)
+	settings, err := credentialSettings(local)
+	if err != nil {
+		return nil, err
+	}
+	helperCfg := credentialConfigForEndpoint(settings, endpoint)
 	if len(helperCfg.helpers) == 0 {
 		helperCfg.helpers = installedSystemCredentialHelpers()
 	}
@@ -86,16 +151,18 @@ type gitCredential struct {
 	password string
 }
 
-func credentialConfigForEndpoint(cfg *config.Config, endpoint *url.URL) gitCredentialConfig {
+func credentialConfigForEndpoint(settings []*config.Config, endpoint *url.URL) gitCredentialConfig {
 	result := gitCredentialConfig{}
-	if cfg.Raw == nil {
-		return result
-	}
-	section := cfg.Raw.Section("credential")
-	applyCredentialOptions(&result, section.Options.GetAll("helper"), section.Options.Get("username"), section.Options.Get("useHttpPath"))
-	for _, subsection := range section.Subsections {
-		if credentialScopeMatches(subsection.Name, endpoint) {
-			applyCredentialOptions(&result, subsection.Options.GetAll("helper"), subsection.Options.Get("username"), subsection.Options.Get("useHttpPath"))
+	for _, cfg := range settings {
+		if cfg.Raw == nil {
+			continue
+		}
+		section := cfg.Raw.Section("credential")
+		applyCredentialOptions(&result, section.Options.GetAll("helper"), section.Options.Get("username"), section.Options.Get("useHttpPath"))
+		for _, subsection := range section.Subsections {
+			if credentialScopeMatches(subsection.Name, endpoint) {
+				applyCredentialOptions(&result, subsection.Options.GetAll("helper"), subsection.Options.Get("username"), subsection.Options.Get("useHttpPath"))
+			}
 		}
 	}
 	return result

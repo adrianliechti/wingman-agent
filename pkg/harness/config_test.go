@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/adrianliechti/wingman-agent/internal/provider"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
@@ -196,7 +197,7 @@ func TestCreateClientUsesOpenAIBeforeOllama(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "openai-secret")
 	t.Setenv("OPENAI_BASE_URL", server.URL+"/v1")
 
-	client := createClient()
+	client := newTestConfig(t).client
 	if _, err := client.Models.List(context.Background()); err != nil {
 		t.Fatalf("list OpenAI models: %v", err)
 	}
@@ -222,14 +223,14 @@ func TestCreateClientUsesOllamaWithoutOpenAIKey(t *testing.T) {
 	t.Setenv("OLLAMA_HOST", server.URL)
 	t.Setenv("OLLAMA_API_KEY", "ollama-secret")
 
-	client := createClient()
+	client := newTestConfig(t).client
 	if _, err := client.Models.List(context.Background()); err != nil {
 		t.Fatalf("list Ollama models: %v", err)
 	}
 
 	t.Setenv("OLLAMA_API_KEY", "")
 	expectedAuth = "Bearer -"
-	client = createClient()
+	client = newTestConfig(t).client
 	if _, err := client.Models.List(context.Background()); err != nil {
 		t.Fatalf("list Ollama models with fallback key: %v", err)
 	}
@@ -272,12 +273,12 @@ func TestClientConfigIgnoresBlankProviders(t *testing.T) {
 		t.Setenv(name, " \t")
 	}
 	assertClientConfig(t, "http://localhost:4242/v1", "-")
-	if got := defaultTelemetryOptions().ProviderName; got != "wingman" {
+	if got := telemetryOptions(testProvider(t)).ProviderName; got != "wingman" {
 		t.Fatalf("provider = %s", got)
 	}
 	t.Setenv("OPENAI_API_KEY", " openai-token ")
 	assertClientConfig(t, "https://api.openai.com/v1", "openai-token")
-	if got := defaultTelemetryOptions().ProviderName; got != "openai" {
+	if got := telemetryOptions(testProvider(t)).ProviderName; got != "openai" {
 		t.Fatalf("provider = %s", got)
 	}
 	t.Setenv("WINGMAN_URL", " https://gateway.test/prefix/ ")
@@ -295,7 +296,7 @@ func TestDefaultTelemetryOptionsFollowBackend(t *testing.T) {
 	}
 
 	t.Run("fallback", func(t *testing.T) {
-		opts := defaultTelemetryOptions()
+		opts := telemetryOptions(testProvider(t))
 		if opts.ServiceName != "" || opts.ProviderName != "wingman" || opts.ServerAddress != "localhost" || opts.ServerPort != 4242 {
 			t.Fatalf("telemetry options = %+v", opts)
 		}
@@ -304,7 +305,7 @@ func TestDefaultTelemetryOptionsFollowBackend(t *testing.T) {
 	t.Run("OpenAI", func(t *testing.T) {
 		t.Setenv("OPENAI_API_KEY", "test")
 		t.Setenv("OPENAI_BASE_URL", "https://openai.test/v1")
-		opts := defaultTelemetryOptions()
+		opts := telemetryOptions(testProvider(t))
 		if opts.ProviderName != "openai" || opts.ServerAddress != "openai.test" || opts.ServerPort != 443 {
 			t.Fatalf("telemetry options = %+v", opts)
 		}
@@ -312,41 +313,63 @@ func TestDefaultTelemetryOptionsFollowBackend(t *testing.T) {
 
 	t.Run("Ollama", func(t *testing.T) {
 		t.Setenv("OLLAMA_HOST", "ollama.test")
-		opts := defaultTelemetryOptions()
+		opts := telemetryOptions(testProvider(t))
 		if opts.ProviderName != "ollama" || opts.ServerAddress != "ollama.test" || opts.ServerPort != 80 {
 			t.Fatalf("telemetry options = %+v", opts)
 		}
 	})
 }
 
+func newTestConfig(t *testing.T) *Config {
+	t.Helper()
+	cfg, err := ConfigFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cfg.Telemetry.Shutdown(context.Background()) })
+	return cfg
+}
+func testProvider(t *testing.T) provider.Endpoint {
+	t.Helper()
+	endpoint, err := configuredProvider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return endpoint
+}
+
 func assertClientConfig(t *testing.T, wantBaseURL, wantToken string) {
 	t.Helper()
-	baseURL, token := clientConfig()
+	endpoint := testProvider(t)
+	baseURL, token := endpoint.BaseURL, endpoint.Token
 	if baseURL != wantBaseURL || token != wantToken {
-		t.Fatalf("clientConfig() = (%q, %q), want (%q, %q)", baseURL, token, wantBaseURL, wantToken)
+		t.Fatalf("provider endpoint = (%q, %q), want (%q, %q)", baseURL, token, wantBaseURL, wantToken)
 	}
 }
 
 func TestOllamaAPIKeyDefaultsToCloudHost(t *testing.T) {
-	t.Setenv("OLLAMA_HOST", "")
+	for _, name := range []string{"WINGMAN_URL", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "OLLAMA_HOST"} {
+		unsetEnv(t, name)
+	}
 	t.Setenv("OLLAMA_API_KEY", "ollama-secret")
-
-	baseURL, token, ok := ollamaConfig()
-	if !ok || baseURL != "https://ollama.com/v1" || token != "ollama-secret" {
-		t.Fatalf("ollamaConfig() = (%q, %q, %v)", baseURL, token, ok)
+	assertClientConfig(t, "https://ollama.com/v1", "ollama-secret")
+	if name, _, ok := ProviderFromEnvironment(); !ok || name != "OLLAMA_API_KEY" {
+		t.Fatalf("provider variable: %q, %t", name, ok)
 	}
 }
 
-func TestOpenRouterConfig(t *testing.T) {
-	unsetEnv(t, "OPENROUTER_API_KEY")
-	if _, _, ok := openRouterConfig(); ok {
-		t.Fatal("openRouterConfig() succeeded without OPENROUTER_API_KEY")
+func TestRunningAgentKeepsConfiguredContextWindow(t *testing.T) {
+	t.Setenv("WINGMAN_URL", "https://fixture.invalid")
+	t.Setenv("WINGMAN_CONTEXT_WINDOW", "131072")
+	fromEnvironment := newTestConfig(t)
+	t.Setenv("WINGMAN_CONTEXT_WINDOW", "8192")
+	for _, cfg := range []*Config{fromEnvironment, fromEnvironment.Derive()} {
+		if got := (&Agent{Config: cfg}).ContextStats().Window; got != 131072 {
+			t.Fatalf("startup override changed to %d", got)
+		}
 	}
-
-	t.Setenv("OPENROUTER_API_KEY", "openrouter-secret")
-	baseURL, token, ok := openRouterConfig()
-	if !ok || baseURL != "https://openrouter.ai/api/v1" || token != "openrouter-secret" {
-		t.Fatalf("openRouterConfig() = (%q, %q, %v)", baseURL, token, ok)
+	if got := (&Agent{Config: &Config{}}).ContextStats().Window; got != DefaultContextWindow {
+		t.Fatalf("explicit configuration inherited %d", got)
 	}
 }
 
@@ -377,7 +400,7 @@ func TestStoredProviderYieldsToTheEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertClientConfig(t, "https://stored.test/v1", "stored")
-	if opts := defaultTelemetryOptions(); opts.ProviderName != "openai" || opts.ServerAddress != "stored.test" {
+	if opts := telemetryOptions(testProvider(t)); opts.ProviderName != "openai" || opts.ServerAddress != "stored.test" {
 		t.Errorf("telemetry options = %+v", opts)
 	}
 	if _, _, ok := ProviderFromEnvironment(); ok {
@@ -396,5 +419,35 @@ func TestStoredProviderYieldsToTheEnvironment(t *testing.T) {
 	}
 	if _, err := ConfigFromEnvironment(); err != nil {
 		t.Errorf("a provider of the environment needs no file: %v", err)
+	}
+}
+
+func TestRunningAgentKeepsFullContextMode(t *testing.T) {
+	t.Setenv("WINGMAN_URL", "https://fixture.invalid")
+	t.Setenv("WINGMAN_CONTEXT_WINDOW", "")
+	t.Setenv("WINGMAN_CONTEXT_WINDOW_MODE", "full")
+	cfg := newTestConfig(t)
+	t.Setenv("WINGMAN_CONTEXT_WINDOW_MODE", "threshold")
+	for _, current := range []*Config{cfg, cfg.Derive()} {
+		if got := current.contextWindowFor("gpt-5.6-sol"); got != 1_050_000 {
+			t.Fatalf("configured full window changed to %d", got)
+		}
+	}
+	t.Setenv("WINGMAN_CONTEXT_WINDOW_MODE", "full")
+	if got := (&Config{}).contextWindowFor("gpt-5.6-sol"); got != 272_000 {
+		t.Fatalf("explicit configuration inherited host window: %d", got)
+	}
+}
+
+func TestConfigWithoutClientRejectsModelCalls(t *testing.T) {
+	cfg := &Config{}
+	if _, err := cfg.Models(t.Context()); err != errMissingClient {
+		t.Fatalf("model discovery: %v", err)
+	}
+	if _, err := cfg.Generate(t.Context(), GenerateOptions{}); err != errMissingClient {
+		t.Fatalf("generation: %v", err)
+	}
+	if cfg.Transcriber("voice") != nil || cfg.Realtime("voice") != nil {
+		t.Fatal("audio enabled without a model client")
 	}
 }

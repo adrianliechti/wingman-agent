@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"math"
-	"os"
 	pathpkg "path"
 	"path/filepath"
 	"regexp"
@@ -17,6 +16,7 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const (
@@ -181,7 +181,7 @@ func parseGrepArgs(args map[string]any) (*grepArgs, error) {
 }
 
 // GrepTool searches any path. Read roots confine it to the workspace and those roots.
-func GrepTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
+func GrepTool(root *vfs.Root, allowedReadRoots ...string) tool.Tool {
 	return tool.Tool{
 		Name:   "grep",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),

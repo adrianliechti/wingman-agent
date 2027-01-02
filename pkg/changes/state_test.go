@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func commitFile(t *testing.T, dir, name, content, message string) string {
@@ -26,7 +27,7 @@ func commitFile(t *testing.T, dir, name, content, message string) string {
 
 func readState(t *testing.T, dir string) State {
 	t.Helper()
-	state, err := ReadState(dir)
+	state, err := ReadState(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestReadStateFollowsHead(t *testing.T) {
 	if state := readState(t, dir); state.Branch != "" || state.Head != first {
 		t.Fatalf("detached = %+v", state)
 	}
-	if _, err := ReadState(t.TempDir()); !errors.Is(err, ErrNotGitRepository) {
+	if _, err := ReadState(vfs.Host, t.TempDir()); !errors.Is(err, ErrNotGitRepository) {
 		t.Fatalf("outside a repository: %v", err)
 	}
 }
@@ -115,7 +116,7 @@ func TestDescribeMove(t *testing.T) {
 	commitFile(t, dir, "b.txt", "b", "add b\n\nwith a body")
 	head := commitFile(t, dir, "c/d.txt", "d", "add d")
 
-	move, err := DescribeMove(t.Context(), dir, base, head)
+	move, err := DescribeMove(t.Context(), vfs.Host, dir, base, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestDescribeMove(t *testing.T) {
 	if len(move.Commits) != 2 || !strings.HasSuffix(move.Commits[0], " add d") || !strings.HasSuffix(move.Commits[1], " add b") {
 		t.Fatalf("commits = %q", move.Commits)
 	}
-	move, err = DescribeMove(t.Context(), dir, head, base)
+	move, err = DescribeMove(t.Context(), vfs.Host, dir, head, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func TestDescribeMove(t *testing.T) {
 
 	linked := filepath.Join(t.TempDir(), "linked")
 	testenv.Git(t, dir, "worktree", "add", "-q", "--detach", linked, base)
-	if move, err = DescribeMove(t.Context(), linked, base, head); err != nil || !move.Forward {
+	if move, err = DescribeMove(t.Context(), vfs.Host, linked, base, head); err != nil || !move.Forward {
 		t.Fatalf("from a linked worktree = %+v, %v", move, err)
 	}
 }
@@ -143,20 +144,20 @@ func TestDescribeMove(t *testing.T) {
 func TestStampFollowsMetadataOnly(t *testing.T) {
 	dir := testenv.GitRepo(t)
 	commitFile(t, dir, "a.txt", "a", "first")
-	stamp := Stamp(dir)
-	if stamp == "" || stamp != Stamp(dir) {
+	stamp := Stamp(vfs.Host, dir)
+	if stamp == "" || stamp != Stamp(vfs.Host, dir) {
 		t.Fatal("the stamp is not stable")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if Stamp(dir) != stamp {
+	if Stamp(vfs.Host, dir) != stamp {
 		t.Fatal("a file edit is not a metadata change")
 	}
 	step := func(name string, args ...string) {
 		t.Helper()
 		testenv.Git(t, dir, args...)
-		next := Stamp(dir)
+		next := Stamp(vfs.Host, dir)
 		if next == stamp {
 			t.Errorf("%s did not change the stamp", name)
 		}
@@ -169,7 +170,7 @@ func TestStampFollowsMetadataOnly(t *testing.T) {
 	testenv.Git(t, remote, "init", "-q", "--bare")
 	step("a remote", "remote", "add", "origin", remote)
 	step("a push", "push", "-q", "-u", "origin", "side")
-	if Stamp(t.TempDir()) != "" {
+	if Stamp(vfs.Host, t.TempDir()) != "" {
 		t.Error("a stamp outside a repository")
 	}
 }

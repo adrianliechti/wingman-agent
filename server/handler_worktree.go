@@ -14,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 )
@@ -46,7 +47,7 @@ func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
 		writeGitResult(w, nil, err)
 		return
 	}
-	state, err := changes.ReadState(p.dir)
+	state, err := changes.ReadState(vfs.Host, p.dir)
 	if err != nil {
 		writeGitResult(w, nil, err)
 		return
@@ -159,7 +160,7 @@ func (s *Server) startWorktreeProject(ctx context.Context, name string, create *
 			return nil, err
 		}
 		if create != nil {
-			state, err := changes.ReadState(c.Dir)
+			state, err := changes.ReadState(vfs.Host, c.Dir)
 			if err != nil {
 				return nil, err
 			}
@@ -215,14 +216,14 @@ type worktreeReview struct {
 func (s *Server) previewWorktree(ctx context.Context, request worktreeReview) (any, error) {
 	p := s.Project
 	if !request.Agent {
-		return worktree.PreviewSession(ctx, p.workspace.Root, request.Name)
+		return worktree.PreviewSession(ctx, p.hostRoot(), request.Name)
 	}
 	c, err := worktree.OpenAgent(ctx, p.dir, request.Name)
 	if err != nil {
 		return nil, err
 	}
 	defer c.Close()
-	return c.Preview(ctx, p.workspace.Root)
+	return c.Preview(ctx, p.hostRoot())
 }
 
 type worktreeApply struct {
@@ -246,9 +247,9 @@ func (s *Server) applyWorktree(ctx context.Context, request worktreeApply) (any,
 			return nil, openErr
 		}
 		defer c.Close()
-		result, err = c.Apply(ctx, p.workspace.Root, request.Paths, request.Revision)
+		result, err = c.Apply(ctx, p.hostRoot(), request.Paths, request.Revision)
 	} else {
-		result, err = worktree.ApplySession(ctx, p.workspace.Root, request.Name, request.Paths, request.Revision)
+		result, err = worktree.ApplySession(ctx, p.hostRoot(), request.Name, request.Paths, request.Revision)
 	}
 	if err != nil {
 		return nil, err

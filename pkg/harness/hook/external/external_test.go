@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/truncation"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 )
 
@@ -93,13 +94,13 @@ func TestCappedBufferDrainsAndMarksTruncation(t *testing.T) {
 
 func TestBoundAdditionalContextUsesDefaultAndConfiguredLimits(t *testing.T) {
 	short := strings.Repeat("x", defaultAdditionalContextTokens*4)
-	if got := boundAdditionalContext(short, nil, ""); got != short {
+	if got := boundAdditionalContext(short, nil, truncation.Scratch{}); got != short {
 		t.Fatal("default limit changed an in-budget context")
 	}
 
 	limit := 100
 	input := "HEAD" + strings.Repeat("☃", 1_000) + "TAIL"
-	got := boundAdditionalContext(input, &limit, "")
+	got := boundAdditionalContext(input, &limit, truncation.Scratch{})
 	if !strings.Contains(got, "additionalContext truncated") {
 		t.Fatal("configured limit did not report truncation")
 	}
@@ -111,7 +112,7 @@ func TestBoundAdditionalContextUsesDefaultAndConfiguredLimits(t *testing.T) {
 	}
 
 	unlimited := 0
-	if got := boundAdditionalContext(input, &unlimited, ""); got != input {
+	if got := boundAdditionalContext(input, &unlimited, truncation.Scratch{}); got != input {
 		t.Fatal("zero limit did not preserve unlimited context")
 	}
 }

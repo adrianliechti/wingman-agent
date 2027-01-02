@@ -106,7 +106,7 @@ func (w *Workspace) ReloadMCP() error {
 	if manager == nil {
 		return errors.New("MCP is not available in this workspace")
 	}
-	servers, trustRequired, err := loadMCPServers(w.RootPath, w.Plugins)
+	servers, trustRequired, err := w.loadMCPServers()
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,7 @@ func (w *Workspace) ForgetMCPDenials(ctx context.Context) error {
 func (w *Workspace) MCPConfigPath(scope string) (string, error) {
 	switch scope {
 	case "global":
-		if path := globalMCPConfigPath(); path != "" {
+		if path := globalMCPConfigPath(w.System()); path != "" {
 			return path, nil
 		}
 		return "", errors.New("cannot resolve the global mcp.json path")

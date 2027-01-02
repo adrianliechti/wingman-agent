@@ -12,12 +12,11 @@ import (
 
 func pluginRepository(t *testing.T) string {
 	t.Helper()
-	repo := testenv.GitRepo(t)
+	repo := t.TempDir()
 	if err := os.CopyFS(repo, os.DirFS("../../../examples/plugins/release-tools")); err != nil {
 		t.Fatal(err)
 	}
-	testenv.Git(t, repo, "add", ".")
-	testenv.Git(t, repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "one")
+	testenv.InitRepository(t, repo)
 	return repo
 }
 
@@ -43,8 +42,8 @@ func TestFetchPlugin(t *testing.T) {
 	if _, err := fetchPlugin(t.Context(), repo, root, yes); err == nil {
 		t.Error("replaced a plugin")
 	}
-	empty := testenv.GitRepo(t)
-	testenv.Git(t, empty, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one")
+	empty := t.TempDir()
+	testenv.InitRepository(t, empty)
 	if _, err := fetchPlugin(t.Context(), empty, root, yes); err == nil || left() != 1 {
 		t.Error("installed a repository without a plugin")
 	}

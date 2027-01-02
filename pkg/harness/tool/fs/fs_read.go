@@ -7,21 +7,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/internal/parquet"
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // ReadTool reads any path. Read roots confine it to the workspace and those roots.
-func ReadTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
+func ReadTool(root *vfs.Root, allowedReadRoots ...string) tool.Tool {
 	return readTool(root, nil, 0, allowedReadRoots, nil)
 }
 
-func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedReadRoots, allowedWriteRoots []string) tool.Tool {
+func readTool(root *vfs.Root, freshness *Freshness, maxFileBytes int64, allowedReadRoots, allowedWriteRoots []string) tool.Tool {
 	if maxFileBytes == 0 {
 		maxFileBytes = MaxReadFileBytes
 	}
@@ -70,8 +70,8 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 				startLine = v
 			}
 
-			guard := sandboxpolicy.NewCredentialGuard(workingDir)
-			target, err := resolveReadTarget(pathArg, workingDir, allowedReadRoots, allowedWriteRoots, "read file", guard)
+			guard := sandboxpolicy.NewCredentialGuardIn(root.System(), workingDir)
+			target, err := resolveReadTarget(root.System(), pathArg, workingDir, allowedReadRoots, allowedWriteRoots, "read file", guard)
 			if err != nil {
 				return tool.Result{}, err
 			}
@@ -95,7 +95,7 @@ func readTool(root *os.Root, freshness *Freshness, maxFileBytes int64, allowedRe
 			if err != nil {
 				return tool.Result{}, err
 			}
-			if !opened.Mode().IsRegular() || !os.SameFile(info, opened) {
+			if !opened.Mode().IsRegular() || !vfs.SameFile(info, opened) {
 				return tool.Result{}, fmt.Errorf("file changed while opening %q", pathArg)
 			}
 			if err := guard.CheckOpened(f, opened); err != nil {

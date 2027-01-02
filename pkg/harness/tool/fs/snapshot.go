@@ -5,7 +5,6 @@ import (
 	"context"
 	"io/fs"
 	"maps"
-	"os"
 	pathpkg "path"
 	"path/filepath"
 	"slices"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const (
@@ -22,7 +22,7 @@ const (
 )
 
 type snapshotEntry struct {
-	mode    os.FileMode
+	mode    fs.FileMode
 	content []byte
 }
 
@@ -39,14 +39,13 @@ type WorkspaceSnapshot struct {
 // CaptureWorkspaceSnapshot walks workspaceRoot respecting .gitignore and hidden
 // credential filters. If the workspace exceeds file/byte caps, Complete() is
 // false so callers know untracked changes may still exist.
-func CaptureWorkspaceSnapshot(ctx context.Context, root *os.Root) (*WorkspaceSnapshot, error) {
+func CaptureWorkspaceSnapshot(ctx context.Context, root *vfs.Root) (*WorkspaceSnapshot, error) {
 	if root == nil {
 		return &WorkspaceSnapshot{complete: false}, nil
 	}
-	fsys := root.FS()
-	credentials := sandboxpolicy.NewCredentialGuard(root.Name())
-	resolvedRoot := sandboxpolicy.Canonical(root.Name())
-	hidden := func(dir, name string, info func() (os.FileInfo, error)) bool {
+	credentials := sandboxpolicy.NewCredentialGuardIn(root.System(), root.Name())
+	resolvedRoot := sandboxpolicy.CanonicalIn(root.System(), root.Name())
+	hidden := func(dir, name string, info func() (fs.FileInfo, error)) bool {
 		return credentials.Named(name) && credentials.Hides(filepath.Join(resolvedRoot, filepath.FromSlash(dir), name), info)
 	}
 	files := make(map[string]snapshotEntry, 256)
@@ -56,7 +55,7 @@ func CaptureWorkspaceSnapshot(ctx context.Context, root *os.Root) (*WorkspaceSna
 	visited := 0
 	skipped := make(map[string]bool)
 
-	err := walkGrepFilesWithSkipped(ctx, fsys, ".", hidden, func(path, _ string, d fs.DirEntry) error {
+	err := walkGrepFilesWithSkipped(ctx, root, ".", hidden, func(path, _ string, d fs.DirEntry) error {
 		visited++
 		if visited > maxSnapshotFiles {
 			complete, enumerated = false, false
@@ -77,7 +76,7 @@ func CaptureWorkspaceSnapshot(ctx context.Context, root *os.Root) (*WorkspaceSna
 			complete, enumerated = false, false
 			return fs.SkipAll
 		}
-		f, err := fsys.Open(path)
+		f, err := root.Open(path)
 		if err != nil {
 			skipped[path] = true
 			complete = false
@@ -194,7 +193,7 @@ func (s *WorkspaceSnapshot) Diff(after *WorkspaceSnapshot) ([]tool.FileChange, b
 // WrapWithWorkspaceSnapshot wraps shell execution tools so workspace text-file
 // mutations (formatters, codegen, file moves/removals) are recorded as
 // durable tool.FileChange entries for turn reviews and undo.
-func WrapWithWorkspaceSnapshot(root *os.Root, tools []tool.Tool) []tool.Tool {
+func WrapWithWorkspaceSnapshot(root *vfs.Root, tools []tool.Tool) []tool.Tool {
 	if root == nil {
 		return tools
 	}

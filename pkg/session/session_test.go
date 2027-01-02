@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func userMsg(text string) harness.Message {
@@ -331,7 +332,7 @@ func TestOpenJournalRepairsIncompleteFinalRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	journalCoordinators.Delete(filepath.Clean(path)) // simulate a new process
+	journalCoordinators.Delete(journalKey{vfs.Host, filepath.Clean(path)}) // simulate a new process
 	j, err := OpenJournal(dir, "repair")
 	if err != nil {
 		t.Fatal(err)

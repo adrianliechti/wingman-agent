@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/subagent"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 )
 
@@ -24,8 +24,8 @@ const maxListedChanges = 40
 // linkedGitRoots lists what commands must be able to write so that Git works
 // in a linked worktree, whose metadata lies outside it. The configuration and
 // hooks all worktrees share stay read-only.
-func linkedGitRoots(dir string) []string {
-	state, err := changes.ReadState(dir)
+func linkedGitRoots(fsys vfs.System, dir string) []string {
+	state, err := changes.ReadState(fsys, dir)
 	if err != nil || !state.Linked() {
 		return nil
 	}
@@ -63,7 +63,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 		checkout.Close()
 		return nil, err
 	}
-	root, err := os.OpenRoot(checkout.Dir)
+	root, err := vfs.OpenRoot(ws.System(), checkout.Dir)
 	if err != nil {
 		defer checkout.Close()
 		_, collectErr := checkout.Collect(context.WithoutCancel(ctx))
@@ -71,7 +71,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 	}
 
 	shellOpts := *s.scriptOptions.Shell
-	shellOpts.ExtraWritableRoots = append(slices.Clone(shellOpts.ExtraWritableRoots), linkedGitRoots(checkout.Dir)...)
+	shellOpts.ExtraWritableRoots = append(slices.Clone(shellOpts.ExtraWritableRoots), linkedGitRoots(ws.System(), checkout.Dir)...)
 	manager := shell.NewExecManager(nil)
 	own := fs.Tools(root, &fs.Options{
 		AllowedReadRoots:  s.fileReadRoots,
@@ -219,7 +219,7 @@ func (s *sessionState) applyChanges(ctx context.Context, args map[string]any) (t
 			return tool.Text(fmt.Sprintf("Discarded the changes of agent %s to %s.", id, plural(count, "file"))), nil
 		}
 	} else {
-		applied, err = checkout.Apply(ctx, ws.Root, paths, "")
+		applied, err = checkout.ApplyTo(ctx, ws.Root, paths, "")
 	}
 	if errors.Is(err, worktree.ErrInUse) {
 		return tool.Result{}, fmt.Errorf("agent %s is still running. Wait for its report", id)

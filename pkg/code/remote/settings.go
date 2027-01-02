@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
@@ -59,6 +60,19 @@ func (a *Agent) catalogue() []types.SessionModelInfo {
 	return nil
 }
 
+// Provider discovery changes the choices shown in every open session.
+func (a *Agent) catalogueChanged() {
+	a.mu.Lock()
+	update := a.onUpdate
+	ids := slices.Collect(maps.Keys(a.sessions))
+	a.mu.Unlock()
+	if update != nil {
+		for _, id := range ids {
+			update(id)
+		}
+	}
+}
+
 func (a *Agent) Models(id string) (available []model.Model, current string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -67,45 +81,47 @@ func (a *Agent) Models(id string) (available []model.Model, current string) {
 		return nil, ""
 	}
 	catalogue := a.catalogue()
-	describe := func(id, name string) model.Model {
-		m := model.Model{ID: id, Name: name}
-		i := slices.IndexFunc(catalogue, func(info types.SessionModelInfo) bool { return info.Id == id })
-		if i >= 0 {
-			info := catalogue[i]
-			m.Name = cmp.Or(m.Name, info.Name)
-			if info.Vendor != nil {
-				m.Namespace = *info.Vendor
-			}
-			if info.MaxContextWindow != nil {
-				m.Context = int(*info.MaxContextWindow)
-			}
-			if info.MaxPromptTokens != nil {
-				m.Input = int(*info.MaxPromptTokens)
-			}
-			if info.MaxOutputTokens != nil {
-				m.Output = int(*info.MaxOutputTokens)
-			}
-			if info.ConfigSchema != nil {
-				m.Efforts = texts(info.ConfigSchema.Properties["effort"].Enum)
-			}
-		}
-		m.Name = cmp.Or(m.Name, id)
-		return m
-	}
 	property, value, _ := s.property("model")
-	for i, id := range texts(property.Enum) {
-		name := ""
-		if i < len(property.EnumLabels) {
-			name = property.EnumLabels[i]
-		}
-		available = append(available, describe(id, name))
-	}
-	if len(available) == 0 {
+	// The built-in agent discovers its models asynchronously. A session's
+	// schema is an opening snapshot, but the host advertises live updates.
+	// Other providers can restrict model choices to a particular session.
+	if len(catalogue) > 0 && (a.config.Provider == code.BuiltinAgentName || len(property.Enum) == 0) {
 		for _, info := range catalogue {
-			available = append(available, describe(info.Id, info.Name))
+			available = append(available, describeModel(info))
 		}
+		return available, text(value)
+	}
+	for i, id := range texts(property.Enum) {
+		m := model.Model{ID: id, Name: id}
+		if index := slices.IndexFunc(catalogue, func(info types.SessionModelInfo) bool { return info.Id == id }); index >= 0 {
+			m = describeModel(catalogue[index])
+		}
+		if i < len(property.EnumLabels) {
+			m.Name = cmp.Or(property.EnumLabels[i], m.Name)
+		}
+		available = append(available, m)
 	}
 	return available, text(value)
+}
+
+func describeModel(info types.SessionModelInfo) model.Model {
+	m := model.Model{ID: info.Id, Name: cmp.Or(info.Name, info.Id)}
+	if info.Vendor != nil {
+		m.Namespace = *info.Vendor
+	}
+	if info.MaxContextWindow != nil {
+		m.Context = int(*info.MaxContextWindow)
+	}
+	if info.MaxPromptTokens != nil {
+		m.Input = int(*info.MaxPromptTokens)
+	}
+	if info.MaxOutputTokens != nil {
+		m.Output = int(*info.MaxOutputTokens)
+	}
+	if info.ConfigSchema != nil {
+		m.Efforts = texts(info.ConfigSchema.Properties["effort"].Enum)
+	}
+	return m
 }
 
 func (a *Agent) Effort(id string) (current string, options []string) {

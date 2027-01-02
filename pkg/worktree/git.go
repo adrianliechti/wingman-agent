@@ -11,7 +11,9 @@ import (
 	"sort"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/gitobject"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
@@ -27,7 +29,7 @@ type repository struct {
 
 // Available reports whether dir is in a Git checkout.
 func Available(dir string) bool {
-	_, err := changes.ReadState(dir)
+	_, err := changes.ReadState(vfs.Host, dir)
 	return err == nil
 }
 
@@ -35,11 +37,11 @@ func openRepository(ctx context.Context, dir string) (*repository, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	state, err := changes.ReadState(dir)
+	state, err := changes.ReadState(vfs.Host, dir)
 	if err != nil {
 		return nil, err
 	}
-	repo, err := git.PlainOpen(state.Root)
+	repo, err := changes.OpenRepository(vfs.Host, state.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -62,23 +64,12 @@ func (r *repository) owns(root string, state changes.State) bool {
 	return err == nil && target == root
 }
 
-func (r *repository) store(o object.Object) (plumbing.Hash, error) {
-	encoded := r.repo.Storer.NewEncodedObject()
-	if err := o.Encode(encoded); err != nil {
-		return plumbing.ZeroHash, err
-	}
-	if r.repo.Storer.HasEncodedObject(encoded.Hash()) == nil {
-		return encoded.Hash(), nil
-	}
-	return r.repo.Storer.SetEncodedObject(encoded)
-}
-
 func (r *repository) commitTree(ctx context.Context, tree, parent, message string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	author := object.Signature{Name: "Wingman", Email: changes.SnapshotEmail, When: time.Now()}
-	hash, err := r.store(&object.Commit{
+	hash, err := gitobject.Store(r.repo.Storer, &object.Commit{
 		Author: author, Committer: author, Message: message + "\n",
 		TreeHash: plumbing.NewHash(tree), ParentHashes: []plumbing.Hash{plumbing.NewHash(parent)},
 	})

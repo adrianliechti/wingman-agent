@@ -3,9 +3,10 @@
 package model
 
 import (
-	"os"
 	"slices"
 	"strings"
+
+	"github.com/adrianliechti/wingman-agent/internal/feature"
 )
 
 // Class buckets models by capability for explicit delegation: large for complex
@@ -58,30 +59,21 @@ func (m Model) OutputTokens() int {
 }
 
 func (m Model) ContextTokens() int {
+	return m.ContextLimit(feature.FullContextWindow())
+}
+
+// ContextLimit uses the model's recommended threshold unless full is set.
+func (m Model) ContextLimit(full bool) int {
 	context := m.Context
 	if context == 0 {
 		context = m.Input + m.Output
 	}
 
-	if !fullContextWindowEnabled() && m.ContextThreshold > 0 && m.ContextThreshold < context {
+	if !full && m.ContextThreshold > 0 && m.ContextThreshold < context {
 		return m.ContextThreshold
 	}
 
 	return context
-}
-
-func fullContextWindowEnabled() bool {
-	if mode := strings.ToLower(strings.TrimSpace(os.Getenv("WINGMAN_CONTEXT_WINDOW_MODE"))); mode != "" {
-		return mode == "full"
-	}
-
-	// Deprecated compatibility alias for WINGMAN_CONTEXT_WINDOW_MODE=full.
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("WINGMAN_LARGE_CONTEXT"))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
-		return false
-	}
 }
 
 // Models is the picker order. Each provider lists the newest numbered

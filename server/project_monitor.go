@@ -38,7 +38,7 @@ func (s *Project) checkWorkspace() {
 // They need not change a file, and reading the metadata is cheap enough to do
 // it more often than a workspace check.
 func (s *Project) checkGit() {
-	stamp := changes.Stamp(s.workspace.RootPath)
+	stamp := changes.Stamp(s.workspace.System(), s.workspace.RootPath)
 	if stamp == s.gitStamp {
 		return
 	}

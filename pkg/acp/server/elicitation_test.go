@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
@@ -136,4 +137,21 @@ func testElicitationSchema(t *testing.T, req tool.ElicitRequest) acp.Elicitation
 		t.Fatal(err)
 	}
 	return schema
+}
+
+func TestElicitationSchemaOffersSuggestionsOfOpenQuestion(t *testing.T) {
+	schema := testElicitationSchema(t, tool.ElicitRequest{Fields: []tool.ElicitField{{
+		Name: "colour", Type: "string", Description: "Which colour?",
+		Enum: []string{"Red", "Blue"}, EnumDescriptions: []string{"Warm", "Cold"},
+	}}})
+
+	property := jsonObject(schema.Properties["colour"])
+	if property["enum"] != nil || property["oneOf"] != nil || !strings.Contains(property["description"].(string), "Suggested answers: Red (Warm), Blue (Cold).") {
+		t.Errorf("property = %v", property)
+	}
+	suggestions := property["_meta"].(map[string]any)[acp.MetaKey("suggestions")].(map[string]any)
+	options := suggestions["options"].([]any)
+	if suggestions["description"] != "Which colour?" || len(options) != 2 || options[1].(map[string]any)["description"] != "Cold" {
+		t.Errorf("suggestions = %v", suggestions)
+	}
 }

@@ -1,9 +1,8 @@
 package code
 
 import (
-	"os"
-
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // RemoveLegacyTools deletes the language servers and debuggers earlier versions installed.
@@ -12,5 +11,5 @@ func RemoveLegacyTools() error {
 	if err != nil {
 		return err
 	}
-	return os.RemoveAll(root)
+	return vfs.RemoveAll(vfs.Host, root)
 }

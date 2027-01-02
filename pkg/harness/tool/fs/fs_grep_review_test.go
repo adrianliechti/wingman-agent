@@ -13,11 +13,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func grepReviewRoot(t *testing.T, files map[string]string) *os.Root {
+func grepReviewRoot(t *testing.T, files map[string]string) *vfs.Root {
 	t.Helper()
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

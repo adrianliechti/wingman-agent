@@ -47,10 +47,7 @@ func (a *Agent) ContextStats() ContextStats {
 			req.effort = a.Effort()
 		}
 
-		stats.Window = a.ContextWindow
-		if stats.Window <= 0 {
-			stats.Window = ContextWindowFor(stats.Model)
-		}
+		stats.Window = a.contextWindowFor(stats.Model)
 
 		if a.Instructions != nil {
 			req.instructions = a.Instructions()

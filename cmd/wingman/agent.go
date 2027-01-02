@@ -11,6 +11,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code/agents"
 	"github.com/adrianliechti/wingman-agent/pkg/device"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // agentHost owns the CLI workspace and telemetry; telemetry flushes after the agent and workspace close.
@@ -30,7 +31,7 @@ func newAgentHost(ctx context.Context, workDir, name, sessionID string, tui bool
 	if name, ok := parseRemoteName(name); ok {
 		return newRemoteHost(ctx, workDir, name, sessionID != "" && sessionID != "latest", tui)
 	}
-	ws, err := code.NewWorkspace(workDir)
+	ws, err := code.NewWorkspace(vfs.Host, workDir)
 	if err != nil {
 		return nil, err
 	}

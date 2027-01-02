@@ -10,6 +10,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestHandleSkillsRefreshesGeneratedAgentSkills(t *testing.T) {
@@ -17,7 +18,7 @@ func TestHandleSkillsRefreshesGeneratedAgentSkills(t *testing.T) {
 	testenv.WingmanHome(t)
 
 	workDir := t.TempDir()
-	workspace, err := code.NewWorkspace(workDir)
+	workspace, err := code.NewWorkspace(vfs.Host, workDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestBuildInputRefreshesBeforeDirectInvocation(t *testing.T) {
 	testenv.WingmanHome(t)
 
 	workDir := t.TempDir()
-	workspace, err := code.NewWorkspace(workDir)
+	workspace, err := code.NewWorkspace(vfs.Host, workDir)
 	if err != nil {
 		t.Fatal(err)
 	}

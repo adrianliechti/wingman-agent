@@ -1,7 +1,9 @@
 package agents
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func fakeExecutable(t *testing.T, name string) string {
@@ -36,6 +39,36 @@ func registrationIDs(registrations []Registration) []string {
 func isolateHomes(t *testing.T) (string, string) {
 	t.Helper()
 	return testenv.UserHome(t), testenv.WingmanHome(t)
+}
+
+func TestNativeAdapterRequiresHostWorkspace(t *testing.T) {
+	t.Setenv("WINGMAN_ADAPTER_TEST", "value")
+	dir := t.TempDir()
+	started := errors.New("adapter started")
+	r := inProcess("test", "test", func(_ context.Context, cwd string, env []string) (inProcessAgent, error) {
+		if cwd != dir || !slices.Contains(env, "WINGMAN_ADAPTER_TEST=value") {
+			t.Error("adapter did not receive the workspace directory and host environment")
+		}
+		return nil, started
+	})
+	files := vfs.NewMemory()
+	if err := vfs.MkdirAll(files, dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		files vfs.System
+		want  error
+	}{{files, errors.ErrUnsupported}, {vfs.Host, started}} {
+		root, err := vfs.OpenRoot(tc.files, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.Constructor(t.Context(), &code.Workspace{Root: root, RootPath: dir})
+		root.Close()
+		if !errors.Is(err, tc.want) {
+			t.Fatalf("start on %T: got %v, want %v", tc.files, err, tc.want)
+		}
+	}
 }
 
 func TestNativeOptionsPreserveEnvironmentWithoutProviderOverrides(t *testing.T) {
@@ -91,21 +124,6 @@ func TestNativeOptionsPreserveEnvironmentWithoutProviderOverrides(t *testing.T) 
 	}
 	if pi.Stderr != io.Discard {
 		t.Fatalf("nativePiOptions().Stderr = %T, want io.Discard", pi.Stderr)
-	}
-}
-
-func TestNativeOpenCodePreservesPermissionOrder(t *testing.T) {
-	for _, test := range []struct{ input, want string }{
-		{"", `{"browser":"deny"}`},
-		{`{"browser":"allow","*":"ask","webfetch":"allow","bash":{"*":"deny","git *":"ask"}}`,
-			`{"*":"ask","webfetch":"allow","bash":{"*":"deny","git *":"ask"},"browser":"deny"}`},
-		{`{"foo*":"deny","foo":"ask","browser":{"*":"allow"}}`, `{"foo*":"deny","foo":"ask","browser":"deny"}`},
-		{`{"broken"`, ""},
-		{`"ask"`, ""},
-	} {
-		if got := nativeOpenCodeEnv(test.input)["OPENCODE_PERMISSION"]; got != test.want {
-			t.Errorf("permission for %q = %q, want %q", test.input, got, test.want)
-		}
 	}
 }
 

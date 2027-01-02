@@ -4,13 +4,12 @@ package sandboxpolicy
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/internal/pathutil"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Git metadata stays writable so commands can stage and commit. The sandbox
@@ -20,8 +19,11 @@ var ProtectedDirs = []string{".vscode", ".idea", ".codex", ".wingman", ".agents"
 var ProtectedFiles = []string{".envrc"}
 var ProtectedRootFiles = []string{"mcp.json", ".mcp.json", ".gitmodules", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile"}
 
-func Canonical(path string) string {
-	if resolved, err := pathutil.ResolveExistingPrefix(path); err == nil {
+func Canonical(path string) string { return CanonicalIn(vfs.Host, path) }
+
+// CanonicalIn is Canonical for a path of fsys.
+func CanonicalIn(fsys vfs.System, path string) string {
+	if resolved, err := vfs.ResolveExistingPrefix(fsys, path); err == nil {
 		return filepath.Clean(resolved)
 	}
 	return filepath.Clean(path)
@@ -45,11 +47,14 @@ func ProtectedRelative(path string) bool {
 
 // CheckWrite checks both the requested spelling and its resolved destination.
 // It also covers new descendants of an existing symlinked directory.
-func CheckWrite(root, path string) error {
-	if !filepath.IsAbs(path) {
+func CheckWrite(root, path string) error { return CheckWriteIn(vfs.Host, root, path) }
+
+// CheckWriteIn is CheckWrite for paths of fsys.
+func CheckWriteIn(fsys vfs.System, root, path string) error {
+	if !vfs.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
-	for _, pair := range [][2]string{{filepath.Clean(root), filepath.Clean(path)}, {Canonical(root), Canonical(path)}} {
+	for _, pair := range [][2]string{{filepath.Clean(root), filepath.Clean(path)}, {CanonicalIn(fsys, root), CanonicalIn(fsys, path)}} {
 		rel, err := filepath.Rel(pair[0], pair[1])
 		if err != nil {
 			// A path on another volume (Windows drive or share) is outside root.
@@ -69,10 +74,10 @@ func CheckWrite(root, path string) error {
 	for _, names := range [][]string{ProtectedDirs, ProtectedFiles, ProtectedRootFiles} {
 		for _, name := range names {
 			protected := filepath.Join(root, name)
-			if _, err := os.Lstat(protected); err != nil {
+			if _, err := fsys.Lstat(protected); err != nil {
 				continue
 			}
-			rel, err := filepath.Rel(Canonical(protected), Canonical(path))
+			rel, err := filepath.Rel(CanonicalIn(fsys, protected), CanonicalIn(fsys, path))
 			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				return fmt.Errorf("cannot modify protected configuration %q through alias %q", protected, path)
 			}

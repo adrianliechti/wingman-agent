@@ -5,10 +5,12 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
+	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestTurnQueueFileRoundTripOwnsContent(t *testing.T) {
-	a := &Agent{sessionsDir: t.TempDir()}
+	a := &Agent{store: session.NewStore(vfs.Host, t.TempDir())}
 	state := code.TurnQueueState{Paused: true, Inputs: []code.TurnInput{{
 		ID: "queued", Intent: code.TurnInputFollowUp, Content: []harness.Content{{Text: "persist me"}},
 	}}}

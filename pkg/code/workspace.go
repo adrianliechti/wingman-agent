@@ -2,14 +2,10 @@ package code
 
 import (
 	"context"
-	"crypto/sha256"
-	"embed"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -19,25 +15,21 @@ import (
 	"unicode"
 
 	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/google/uuid"
 	"go.yaml.in/yaml/v4"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	lsptool "github.com/adrianliechti/wingman-agent/pkg/harness/tool/lsp"
 	mcptool "github.com/adrianliechti/wingman-agent/pkg/harness/tool/mcp"
 	"github.com/adrianliechti/wingman-agent/pkg/language"
-	"github.com/adrianliechti/wingman-agent/pkg/layout"
 	"github.com/adrianliechti/wingman-agent/pkg/lsp"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 	"github.com/adrianliechti/wingman-agent/pkg/plugin"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
-
-//go:embed all:skills
-var bundledFS embed.FS
 
 const memoryMaxBytes = 25 * 1024
 
@@ -75,7 +67,10 @@ func SessionIDFromContext(ctx context.Context) string {
 }
 
 type Workspace struct {
-	Root        *os.Root
+	// Root confines tool operations to the workspace directory. Its System
+	// also holds the user's configuration, temporary files and project state.
+	Root        *vfs.Root
+	stateDir    string
 	RootPath    string
 	MemoryPath  string
 	ScratchPath string
@@ -121,62 +116,57 @@ type Workspace struct {
 	skillsPrompt  string
 }
 
-func NewWorkspace(workDir string) (*Workspace, error) {
-	workDir, err := filepath.Abs(workDir)
+// NewWorkspace opens a project and its associated state on one filesystem.
+func NewWorkspace(fsys vfs.System, workDir string) (_ *Workspace, err error) {
+	workDir, err = vfs.Abs(fsys, workDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace root: %w", err)
 	}
-
-	root, err := os.OpenRoot(workDir)
+	root, err := vfs.OpenRoot(fsys, workDir)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace root: %w", err)
 	}
+	w := &Workspace{Root: root, RootPath: workDir, stateDir: projectStateDir(fsys, workDir)}
+	defer func() {
+		if err != nil {
+			w.Close()
+		}
+	}()
 
-	scratchDir := filepath.Join(os.TempDir(), "wingman-"+uuid.New().String())
-	if err := os.MkdirAll(scratchDir, 0700); err != nil {
-		root.Close()
+	w.ScratchPath, err = vfs.MkdirTemp(fsys, "", "wingman-")
+	if err != nil {
 		return nil, fmt.Errorf("create scratch directory: %w", err)
 	}
-	bundled, _, err := loadBundledSkills()
+	bundled, _, err := loadBundledSkills(fsys)
 	if err != nil {
-		os.RemoveAll(scratchDir)
-		root.Close()
 		return nil, fmt.Errorf("load bundled skills: %w", err)
 	}
 
-	memoryDir := projectMemoryDir(workDir)
-	if err := os.MkdirAll(memoryDir, 0700); err != nil {
-		os.RemoveAll(scratchDir)
-		root.Close()
+	w.MemoryPath = filepath.Join(w.stateDir, "memory")
+	if err := vfs.MkdirAll(fsys, w.MemoryPath, 0700); err != nil {
 		return nil, fmt.Errorf("create memory directory: %w", err)
 	}
-	// Sessions hold prompts, file contents and command output. Earlier versions
-	// let other users of the computer read them; this closes those too.
-	if err := os.Chmod(filepath.Dir(ProjectStateDir(workDir)), 0700); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: keep sessions private: %v\n", err)
+	// Sessions hold prompts, file contents and command output. Protect older
+	// installations that created the projects directory with broader access.
+	out := hostenv.Diagnostics(fsys)
+	if err := fsys.Chmod(filepath.Dir(w.stateDir), 0700); err != nil {
+		fmt.Fprintf(out, "warning: keep sessions private: %v\n", err)
 	}
 
-	plugins, diagnostics := plugin.Discover(workDir, projectPluginDataDir(workDir), personalPluginDataDir())
+	plugins, diagnostics := plugin.DiscoverIn(fsys, workDir, filepath.Join(w.stateDir, "plugin-data"), personalPluginDataDir(fsys))
 	for _, diagnostic := range diagnostics {
-		fmt.Fprintf(os.Stderr, "plugin: %s\n", diagnostic)
+		fmt.Fprintf(out, "plugin: %s\n", diagnostic)
 	}
-
-	mcpManager := loadMCP(workDir, plugins)
-
-	w := &Workspace{
-		Root:        root,
-		RootPath:    workDir,
-		MemoryPath:  memoryDir,
-		ScratchPath: scratchDir,
-		Plugins:     plugins,
-		MCP:         mcpManager,
-		baseSkills:  skill.Merge(bundled, plugin.Skills(plugins)),
+	w.Plugins = plugins
+	w.MCP = w.loadMCP()
+	if err := w.applyMCPEnablement(w.MCP); err != nil {
+		fmt.Fprintf(out, "mcp: %v\n", err)
 	}
-	if err := w.applyMCPEnablement(mcpManager); err != nil {
-		fmt.Fprintf(os.Stderr, "mcp: %v\n", err)
-	}
-	w.setSkills(skill.MustDiscoverPersonal(), skill.MustDiscover(workDir))
-	reportShadowedPluginSkills(w.skills)
+	w.baseSkills = skill.Merge(bundled, plugin.Skills(plugins))
+	loader := skill.Loader{System: fsys, Diagnostics: out}
+	personal, _ := loader.Personal()
+	w.setSkills(personal, loader.Project(workDir))
+	w.reportShadowedPluginSkills()
 	return w, nil
 }
 
@@ -216,15 +206,12 @@ func (w *Workspace) RefreshSkills() bool {
 	w.skillsRefresh.Lock()
 	defer w.skillsRefresh.Unlock()
 
-	personal, err := skill.RediscoverPersonal()
+	loader := skill.Loader{System: w.System()}
+	personal, err := loader.Personal()
 	if err != nil {
 		return false
 	}
-	project, err := skill.Rediscover(w.RootPath)
-	if err != nil {
-		return false
-	}
-	return w.setSkills(personal, project)
+	return w.setSkills(personal, loader.Project(w.RootPath))
 }
 
 // The catalog and its prompt are published together. Readers can continue
@@ -234,7 +221,7 @@ func (w *Workspace) setSkills(personal, project []skill.Skill) bool {
 	if reflect.DeepEqual(w.skillSnapshot(), next) {
 		return false
 	}
-	prompt := skill.FormatForPrompt(next)
+	prompt := skill.Loader{System: w.System()}.FormatForPrompt(next)
 	w.skillsMu.Lock()
 	w.skills, w.skillsPrompt = next, prompt
 	w.skillsMu.Unlock()
@@ -244,36 +231,36 @@ func (w *Workspace) setSkills(personal, project []skill.Skill) bool {
 // loadMCP layers the project and global configs over the servers plugins
 // contribute, then drops entries that duplicate an endpoint already configured
 // so its tools are not offered twice.
-func loadMCP(workDir string, plugins []plugin.Plugin) *mcp.Manager {
-	servers, trustRequired, err := loadMCPServers(workDir, plugins)
+func (w *Workspace) loadMCP() *mcp.Manager {
+	servers, trustRequired, err := w.loadMCPServers()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "mcp: %v\n", err)
+		fmt.Fprintf(hostenv.Diagnostics(w.System()), "mcp: %v\n", err)
 	}
-	manager := mcp.NewManager(&mcp.Config{Servers: servers})
+	manager := mcp.NewManagerIn(w.System(), &mcp.Config{Servers: servers})
 	manager.TrustRequired = trustRequired
-	manager.Dir = workDir
+	manager.Dir = w.RootPath
 	return manager
 }
 
 // loadMCPServers returns every server it could read along with the errors of
 // the files it could not.
-func loadMCPServers(workDir string, plugins []plugin.Plugin) (map[string]mcp.ServerConfig, map[string]string, error) {
-	servers, diagnostics := plugin.Servers(plugins)
+func (w *Workspace) loadMCPServers() (map[string]mcp.ServerConfig, map[string]string, error) {
+	servers, diagnostics := plugin.Servers(w.Plugins)
 	for _, diagnostic := range diagnostics {
-		fmt.Fprintf(os.Stderr, "plugin: %s\n", diagnostic)
+		fmt.Fprintf(hostenv.Diagnostics(w.System()), "plugin: %s\n", diagnostic)
 	}
 
 	// Load each file on its own so one broken config does not hide the other.
-	projectConfig := projectMCPConfigPath(workDir)
+	projectConfig := projectMCPConfigPath(w.RootPath)
 	configs := map[string]mcp.ServerConfig{}
 	trustRequired := map[string]string{}
 	var errs []error
-	for _, path := range []string{globalMCPConfigPath(), projectConfig} {
+	for _, path := range []string{globalMCPConfigPath(w.System()), projectConfig} {
 		if path == "" {
 			continue
 		}
-		cfg, err := mcp.LoadConfig(path)
-		if errors.Is(err, os.ErrNotExist) {
+		cfg, err := mcp.LoadConfigIn(w.System(), path)
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
@@ -292,7 +279,7 @@ func loadMCPServers(workDir string, plugins []plugin.Plugin) (map[string]mcp.Ser
 
 	for _, name := range slices.Sorted(maps.Keys(servers)) {
 		if _, ok := configs[name]; ok {
-			fmt.Fprintf(os.Stderr, "plugin: MCP server %q is shadowed by your own configuration\n", name)
+			fmt.Fprintf(hostenv.Diagnostics(w.System()), "plugin: MCP server %q is shadowed by your own configuration\n", name)
 			continue
 		}
 
@@ -301,20 +288,21 @@ func loadMCPServers(workDir string, plugins []plugin.Plugin) (map[string]mcp.Ser
 	}
 
 	for _, note := range mcp.Dedup(configs, configured) {
-		fmt.Fprintf(os.Stderr, "mcp: %s\n", note)
+		fmt.Fprintf(hostenv.Diagnostics(w.System()), "mcp: %s\n", note)
 	}
 
 	return configs, trustRequired, errors.Join(errs...)
 }
 
-func reportShadowedPluginSkills(skills []skill.Skill) {
+func (w *Workspace) reportShadowedPluginSkills() {
+	skills := w.skills
 	for i := range skills {
 		if skills[i].Plugin == "" {
 			continue
 		}
 
 		if winner := skill.FindSkill(skills[i].Name, skills); winner != &skills[i] {
-			fmt.Fprintf(os.Stderr, "plugin: skill %q is shadowed; invoke it as /%s\n", skills[i].Name, skills[i].Qualified())
+			fmt.Fprintf(hostenv.Diagnostics(w.System()), "plugin: skill %q is shadowed; invoke it as /%s\n", skills[i].Name, skills[i].Qualified())
 		}
 	}
 }
@@ -323,23 +311,29 @@ func reportShadowedPluginSkills(skills []skill.Skill) {
 func (w *Workspace) WarmUp() {
 	w.warmupOnce.Do(func() {
 		var changesManager *changes.Manager
-		if isGitRepo(w.RootPath) {
-			changesManager = changes.New(w.RootPath)
+		if w.IsGitRepo() {
+			changesManager = changes.New(w.System(), w.RootPath)
 		}
 
-		servers, diagnostics := plugin.LanguageServers(w.Plugins, w.RootPath)
-		for _, diagnostic := range diagnostics {
-			fmt.Fprintf(os.Stderr, "plugin: %s\n", diagnostic)
+		var languageService *language.Service
+		var lspTools []tool.Tool
+		if hostenv.CanExecute(w.System()) {
+			servers, diagnostics := plugin.LanguageServers(w.Plugins, w.RootPath)
+			for _, diagnostic := range diagnostics {
+				fmt.Fprintf(hostenv.Diagnostics(w.System()), "plugin: %s\n", diagnostic)
+			}
+			languageService = language.New(w.RootPath, servers...)
+			lspTools = w.protectLSPTools(lsptool.NewTools(languageService))
 		}
-		languageService := language.New(w.RootPath, servers...)
-		lspTools := w.protectLSPTools(lsptool.NewTools(languageService))
 
 		w.lspLifeMu.Lock()
 		w.mu.Lock()
 		if w.closed {
 			w.mu.Unlock()
 			w.lspLifeMu.Unlock()
-			languageService.Close()
+			if languageService != nil {
+				languageService.Close()
+			}
 			if changesManager != nil {
 				changesManager.Close()
 			}
@@ -487,7 +481,7 @@ func (w *Workspace) refreshMCPServerTools(ctx context.Context, manager *mcp.Mana
 	tools, err := mcptool.ToolsForServer(ctx, manager, serverName, approval)
 	if err != nil {
 		if ctx.Err() == nil {
-			fmt.Fprintf(os.Stderr, "warning: failed to refresh tools from MCP server %s: %v\n", serverName, err)
+			fmt.Fprintf(hostenv.Diagnostics(w.System()), "warning: failed to refresh tools from MCP server %s: %v\n", serverName, err)
 		}
 		return
 	}
@@ -555,14 +549,22 @@ func (w *Workspace) Close() {
 		changesManager.Close()
 	}
 	if scratchPath != "" {
-		os.RemoveAll(scratchPath)
+		vfs.RemoveAll(w.System(), scratchPath)
 	}
 	if root != nil {
 		root.Close()
 	}
 }
 
-func (w *Workspace) IsGitRepo() bool { return isGitRepo(w.RootPath) }
+// System is the filesystem that holds the workspace.
+func (w *Workspace) System() vfs.System {
+	if w.Root == nil {
+		return vfs.Host
+	}
+	return w.Root.System()
+}
+
+func (w *Workspace) IsGitRepo() bool { return isGitRepo(w.System(), w.RootPath) }
 
 func (w *Workspace) SyncProjectMode() {
 	w.mu.RLock()
@@ -573,8 +575,8 @@ func (w *Workspace) SyncProjectMode() {
 	}
 
 	var nextChanges *changes.Manager
-	if isGitRepo(w.RootPath) {
-		nextChanges = changes.New(w.RootPath)
+	if w.IsGitRepo() {
+		nextChanges = changes.New(w.System(), w.RootPath)
 	}
 
 	w.mu.Lock()
@@ -784,13 +786,13 @@ func (w *Workspace) RevertChange(ctx context.Context, path string) error {
 }
 
 func (w *Workspace) GitInit() error {
-	if isGitRepo(w.RootPath) {
+	if w.IsGitRepo() {
 		return errors.New("workspace is already a Git repository")
 	}
-	if err := removeDanglingGitPointer(w.RootPath); err != nil {
+	if err := removeDanglingGitPointer(w.System(), w.RootPath); err != nil {
 		return err
 	}
-	repo, err := git.PlainInit(w.RootPath, false, git.WithDefaultBranch(plumbing.Main))
+	repo, err := changes.CreateRepository(w.System(), w.RootPath)
 	if err != nil {
 		return fmt.Errorf("initialize Git repository: %w", err)
 	}
@@ -799,10 +801,10 @@ func (w *Workspace) GitInit() error {
 	return nil
 }
 
-func removeDanglingGitPointer(dir string) error {
+func removeDanglingGitPointer(fsys vfs.System, dir string) error {
 	path := filepath.Join(dir, git.GitDirName)
-	info, err := os.Lstat(path)
-	if os.IsNotExist(err) {
+	info, err := fsys.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
@@ -811,7 +813,7 @@ func removeDanglingGitPointer(dir string) error {
 	if info.IsDir() {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := vfs.ReadFile(fsys, path)
 	if err != nil {
 		return fmt.Errorf("workspace contains an unusable .git file: %w", err)
 	}
@@ -820,13 +822,15 @@ func removeDanglingGitPointer(dir string) error {
 		return errors.New("workspace contains a .git file that is not a Git repository; remove it and try again")
 	}
 	target = strings.TrimSpace(target)
-	if !filepath.IsAbs(target) {
+	if !vfs.IsAbs(target) {
 		target = filepath.Join(dir, target)
 	}
-	if _, err := os.Stat(target); err == nil {
+	if _, err := fsys.Stat(target); err == nil {
 		return errors.New("workspace .git file points to an existing external Git directory; remove it manually to reinitialize")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("inspect external Git directory: %w", err)
 	}
-	if err := os.Remove(path); err != nil {
+	if err := fsys.Remove(path); err != nil {
 		return fmt.Errorf("remove stale .git file: %w", err)
 	}
 	return nil
@@ -944,7 +948,7 @@ func (w *Workspace) MemoryContent() string {
 	w.memoryMu.Lock()
 	defer w.memoryMu.Unlock()
 
-	files := listMemoryFiles(w.MemoryPath)
+	files := listMemoryFiles(w.System(), w.MemoryPath)
 
 	var fp strings.Builder
 	for _, f := range files {
@@ -958,7 +962,7 @@ func (w *Workspace) MemoryContent() string {
 	const warning = "\n\n> WARNING: memory index truncated. Use glob to list all memory files."
 	for _, f := range files {
 		line := fmt.Sprintf("- [%s](%s)", memoryTitle(f.name), f.name)
-		if hook := extractMemoryHook(filepath.Join(w.MemoryPath, f.name)); hook != "" {
+		if hook := extractMemoryHook(w.System(), filepath.Join(w.MemoryPath, f.name)); hook != "" {
 			line += " — " + hook
 		}
 		if index.Len()+len(line)+1 > memoryMaxBytes-len(warning) {
@@ -981,8 +985,8 @@ type memoryFile struct {
 	mtime time.Time
 }
 
-func listMemoryFiles(dir string) []memoryFile {
-	entries, err := os.ReadDir(dir)
+func listMemoryFiles(fsys vfs.System, dir string) []memoryFile {
+	entries, err := vfs.ReadDir(fsys, dir)
 	if err != nil {
 		return nil
 	}
@@ -993,7 +997,7 @@ func listMemoryFiles(dir string) []memoryFile {
 			continue
 		}
 		info, err := e.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		files = append(files, memoryFile{name: e.Name(), mtime: info.ModTime()})
@@ -1020,8 +1024,8 @@ func memoryTitle(name string) string {
 	return string(runes)
 }
 
-func extractMemoryHook(path string) string {
-	data, err := os.ReadFile(path)
+func extractMemoryHook(fsys vfs.System, path string) string {
+	data, err := vfs.ReadFile(fsys, path)
 	if err != nil {
 		return ""
 	}
@@ -1091,268 +1095,14 @@ func (w *Workspace) ChangesFingerprint(ctx context.Context) uint64 {
 	return w.Changes.Fingerprint(ctx)
 }
 
-func isGitRepo(dir string) bool {
-	repo, err := git.PlainOpenWithOptions(dir, &git.PlainOpenOptions{
-		DetectDotGit: true,
-	})
+func isGitRepo(fsys vfs.System, dir string) bool {
+	repo, err := changes.OpenRepository(fsys, dir)
 	if err != nil {
 		return false
 	}
 	defer repo.Close()
 	_, err = repo.Worktree()
 	return err == nil
-}
-
-// SessionStorageRoot is the directory used to locate builtin session journals.
-// Linked worktrees and subdirectories share their repository's journals.
-func SessionStorageRoot(workingDir string) string {
-	if root := findCanonicalGitRoot(workingDir); root != "" {
-		return root
-	}
-	return workingDir
-}
-
-func projectKey(workingDir string) string {
-	root := SessionStorageRoot(workingDir)
-	if absolute, err := filepath.Abs(root); err == nil {
-		root = absolute
-	}
-
-	sanitized := filepath.Clean(root)
-
-	if vol := filepath.VolumeName(sanitized); vol != "" {
-		sanitized = strings.TrimPrefix(sanitized, vol)
-		// A drive root has no remaining directory name. An empty key would
-		// put every drive's sessions, memory and trust in projects/ itself.
-		if len(vol) == 2 && sanitized == string(filepath.Separator) {
-			return "drive-" + strings.ToLower(vol[:1])
-		}
-	}
-
-	sanitized = strings.TrimPrefix(sanitized, string(filepath.Separator))
-	sanitized = strings.ReplaceAll(sanitized, string(filepath.Separator), "_")
-	sanitized = strings.ToLower(sanitized)
-
-	return sanitized
-}
-
-func globalMCPConfigPath() string {
-	return mcp.GlobalConfigPath()
-}
-
-// ProjectStateDir holds what Wingman keeps of a folder: its memory, sessions,
-// trust decisions and plugin data.
-func ProjectStateDir(workingDir string) string {
-	path, err := layout.WingmanPath("projects", projectKey(workingDir))
-	if err == nil {
-		return path
-	}
-
-	return filepath.Join(os.TempDir(), ".wingman", "projects", projectKey(workingDir))
-}
-
-func projectMemoryDir(workingDir string) string {
-	return filepath.Join(ProjectStateDir(workingDir), "memory")
-}
-
-// projectPluginDataDir holds PLUGIN_DATA for plugins installed in the project,
-// alongside that project's other state so it survives plugin updates.
-func projectPluginDataDir(workingDir string) string {
-	return filepath.Join(ProjectStateDir(workingDir), "plugin-data")
-}
-
-func personalPluginDataDir() string {
-	path, _ := layout.WingmanPath("plugin-data")
-	return path
-}
-
-func SessionsDir(workingDir string) string {
-	return filepath.Join(ProjectStateDir(workingDir), "sessions")
-}
-
-// SessionStores lists the sessions directory of every project that has state.
-func SessionStores() ([]string, error) {
-	projects, err := layout.WingmanPath("projects")
-	if err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(projects)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	var stores []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			stores = append(stores, filepath.Join(projects, entry.Name(), "sessions"))
-		}
-	}
-	return stores, nil
-}
-
-func findCanonicalGitRoot(dir string) string {
-	cur := filepath.Clean(dir)
-	for {
-		gitPath := filepath.Join(cur, ".git")
-		info, err := os.Lstat(gitPath)
-		if err == nil {
-			if info.IsDir() {
-				return cur
-			}
-			if root := resolveWorktreeRoot(cur, gitPath); root != "" {
-				return root
-			}
-			return cur
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return ""
-		}
-		cur = parent
-	}
-}
-
-func resolveWorktreeRoot(worktreeDir, gitFile string) string {
-	data, err := os.ReadFile(gitFile)
-	if err != nil {
-		return ""
-	}
-
-	const prefix = "gitdir:"
-	line := strings.TrimSpace(string(data))
-	if !strings.HasPrefix(line, prefix) {
-		return ""
-	}
-
-	gitdir := strings.TrimSpace(strings.TrimPrefix(line, prefix))
-	if !filepath.IsAbs(gitdir) {
-		gitdir = filepath.Join(worktreeDir, gitdir)
-	}
-	gitdir = filepath.Clean(gitdir)
-
-	if data, err := os.ReadFile(filepath.Join(gitdir, "commondir")); err == nil {
-		common := strings.TrimSpace(string(data))
-		if !filepath.IsAbs(common) {
-			common = filepath.Join(gitdir, common)
-		}
-		return filepath.Dir(filepath.Clean(common))
-	}
-
-	// Submodules also live under .git (in modules/), but they are their own project.
-	parent := filepath.Dir(filepath.Dir(gitdir))
-	if filepath.Base(filepath.Dir(gitdir)) == "worktrees" && filepath.Base(parent) == ".git" {
-		return filepath.Dir(parent)
-	}
-	return ""
-}
-
-var bundledSkillsInstallMu sync.Mutex
-
-const bundledSkillsMarkerFile = ".wingman"
-
-func loadBundledSkills() ([]skill.Skill, string, error) {
-	source, err := fs.Sub(bundledFS, "skills")
-	if err != nil {
-		return nil, "", err
-	}
-
-	destination, err := skill.SystemSkillsRoot()
-	if err != nil {
-		return nil, "", err
-	}
-	fingerprint, err := bundledSkillsFingerprint(source)
-	if err != nil {
-		return nil, "", fmt.Errorf("fingerprint system skills: %w", err)
-	}
-
-	// .system is a reserved Wingman-owned snapshot. Refresh it wholesale so
-	// changed files are replaced and skills removed from the embedded bundle do
-	// not survive as stale personal-looking entries. Serialize workspace starts
-	// within this process so two projects cannot interleave the refresh.
-	bundledSkillsInstallMu.Lock()
-	defer bundledSkillsInstallMu.Unlock()
-	if !bundledSkillsInstalled(destination, fingerprint) {
-		if err := installBundledSkills(source, destination, fingerprint); err != nil {
-			return nil, "", err
-		}
-	}
-
-	skills, err := skill.LoadBundledAt(source, ".", destination)
-	return skills, destination, err
-}
-
-func bundledSkillsInstalled(destination, fingerprint string) bool {
-	marker, err := os.ReadFile(filepath.Join(destination, bundledSkillsMarkerFile))
-	return err == nil && strings.TrimSpace(string(marker)) == fingerprint
-}
-
-// Staging outside skill roots and swapping by rename keeps other processes from seeing a partial tree.
-func installBundledSkills(source fs.FS, destination, fingerprint string) error {
-	stagingRoot := filepath.Dir(filepath.Dir(destination))
-	if err := os.MkdirAll(filepath.Dir(destination), 0755); err != nil {
-		return fmt.Errorf("create system skills: %w", err)
-	}
-	staging, err := os.MkdirTemp(stagingRoot, ".skills-system-*")
-	if err != nil {
-		return fmt.Errorf("create system skills: %w", err)
-	}
-	defer os.RemoveAll(staging)
-	if err := os.CopyFS(staging, source); err != nil {
-		return fmt.Errorf("copy system skills: %w", err)
-	}
-	if err := os.WriteFile(filepath.Join(staging, bundledSkillsMarkerFile), []byte(fingerprint+"\n"), 0644); err != nil {
-		return fmt.Errorf("mark system skills: %w", err)
-	}
-
-	previous := staging + "-previous"
-	defer os.RemoveAll(previous)
-	var swapErr error
-	for range 5 {
-		if swapErr = os.Rename(staging, destination); swapErr == nil {
-			return nil
-		}
-		if bundledSkillsInstalled(destination, fingerprint) {
-			return nil
-		}
-		os.RemoveAll(previous)
-		if err := os.Rename(destination, previous); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			swapErr = err
-		}
-	}
-	return fmt.Errorf("install system skills: %w", swapErr)
-}
-
-func bundledSkillsFingerprint(source fs.FS) (string, error) {
-	digest := sha256.New()
-	writeField := func(value []byte) {
-		var size [8]byte
-		binary.BigEndian.PutUint64(size[:], uint64(len(value)))
-		_, _ = digest.Write(size[:])
-		_, _ = digest.Write(value)
-	}
-
-	err := fs.WalkDir(source, ".", func(name string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			writeField([]byte("directory"))
-			writeField([]byte(name))
-			return nil
-		}
-
-		data, err := fs.ReadFile(source, name)
-		if err != nil {
-			return err
-		}
-		writeField([]byte("file"))
-		writeField([]byte(name))
-		writeField(data)
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%x", digest.Sum(nil)), nil
 }
 
 // CallMCPTool runs a tool on an already-connected MCP server for mcp_tool hooks.

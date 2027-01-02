@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func reviewWorkspaceChangesetSymlinkedVendor(t *testing.T) (dir, outside string) {
@@ -43,7 +45,7 @@ func reviewWorkspaceChangesetRequireDeleted(t *testing.T, m *Manager, path strin
 // Bug: Revert restores an index entry through a symlinked parent directory, so discarding a deleted file overwrites a file outside the workspace; it must never follow a symlink in the restored path.
 func TestReviewWorkspaceChangesetRevertDoesNotWriteThroughSymlinkedParent(t *testing.T) {
 	dir, outside := reviewWorkspaceChangesetSymlinkedVendor(t)
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	reviewWorkspaceChangesetRequireDeleted(t, m, "vendor/lib.txt")
 	_ = m.Revert(context.Background(), "vendor/lib.txt")
@@ -54,7 +56,7 @@ func TestReviewWorkspaceChangesetRevertDoesNotWriteThroughSymlinkedParent(t *tes
 
 func TestReviewWorkspaceChangesetStageDoesNotReadThroughSymlinkedParent(t *testing.T) {
 	dir, _ := reviewWorkspaceChangesetSymlinkedVendor(t)
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	reviewWorkspaceChangesetRequireDeleted(t, m, "vendor/lib.txt")
 	_ = m.Stage(context.Background(), []string{"vendor/lib.txt"})
@@ -73,7 +75,7 @@ func TestReviewWorkspaceChangesetBinaryPatchIdentifiesContent(t *testing.T) {
 	writeFile(t, dir, "image.bin", "\x00base")
 	stage(t, repo, "image.bin")
 	commit(t, repo, "initial")
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	patches := map[string]bool{}
 	for _, content := range []string{"\x00first", "\x00second"} {
@@ -110,7 +112,7 @@ func TestReviewWorkspaceChangesetCompareReportsRenameAndBinary(t *testing.T) {
 	stage(t, repo, "new.txt")
 	stage(t, repo, "blob.bin")
 	commit(t, repo, "rename")
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	result, err := m.Compare(context.Background(), "HEAD~1", "HEAD", false)
 	if err != nil {

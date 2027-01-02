@@ -20,6 +20,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fetch"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestReadAndFetchImageOutputPipeline(t *testing.T) {
@@ -39,7 +40,7 @@ func TestReadAndFetchImageOutputPipeline(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "image.png"), buf.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenRoot(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	toolfs "github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
@@ -20,6 +19,9 @@ import (
 	"github.com/go-git/go-git/v6/plumbing/format/gitignore"
 	"github.com/go-git/go-git/v6/plumbing/object"
 	"github.com/go-git/go-git/v6/utils/convert"
+
+	"github.com/adrianliechti/wingman-agent/internal/gitobject"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const maxUntracked = 256 << 20
@@ -93,47 +95,17 @@ func (r *repository) treeFiles(ctx context.Context, revision string) (fileSet, e
 // writeTree builds trees from the leaves up. Neither a snapshot nor a partial
 // application writes the index or advances a branch.
 func (r *repository) writeTree(ctx context.Context, files fileSet) (string, error) {
-	dirs := map[string][]object.TreeEntry{".": nil}
+	tree := gitobject.NewTree()
 	for name, e := range files {
-		if name == "." || !fs.ValidPath(name) {
-			return "", fmt.Errorf("invalid tree path %q", name)
-		}
-		dir := path.Dir(name)
-		dirs[dir] = append(dirs[dir], object.TreeEntry{Name: path.Base(name), Mode: e.mode, Hash: e.hash})
-		for parent := path.Dir(dir); parent != "."; parent = path.Dir(parent) {
-			if _, ok := dirs[parent]; ok {
-				break
-			}
-			dirs[parent] = nil
-		}
-	}
-	var order []string
-	for dir := range dirs {
-		if dir != "." {
-			order = append(order, dir)
-		}
-	}
-	sort.Sort(sort.Reverse(sort.StringSlice(order)))
-	for _, dir := range append(order, ".") {
-		if err := ctx.Err(); err != nil {
+		if err := tree.Add(name, e.mode, e.hash); err != nil {
 			return "", err
 		}
-		if _, ok := files[dir]; ok {
-			return "", fmt.Errorf("cannot store %s as a file and directory", dir)
-		}
-		entries := dirs[dir]
-		sort.Sort(object.TreeEntrySorter(entries))
-		hash, err := r.store(&object.Tree{Entries: entries})
-		if err != nil {
-			return "", err
-		}
-		if dir == "." {
-			return hash.String(), nil
-		}
-		parent := path.Dir(dir)
-		dirs[parent] = append(dirs[parent], object.TreeEntry{Name: path.Base(dir), Mode: filemode.Dir, Hash: hash})
 	}
-	return "", errors.New("missing root tree")
+	hash, err := tree.Write(ctx, r.repo.Storer)
+	if err != nil {
+		return "", err
+	}
+	return hash.String(), nil
 }
 
 // Repository excludes have lower priority than per-directory .gitignore
@@ -301,7 +273,7 @@ func (r *repository) snapshotTree(ctx context.Context) (string, error) {
 				}
 			}
 		}
-		e, err := r.fileEntry(dir, path.Base(name), tracked[name].entry, hasher, buf, nil)
+		e, err := r.fileEntry(vfs.FromRoot(dir), path.Base(name), tracked[name].entry, hasher, buf, nil)
 		if err != nil {
 			return "", fmt.Errorf("snapshot %s: %w", name, err)
 		}
@@ -313,7 +285,7 @@ func (r *repository) snapshotTree(ctx context.Context) (string, error) {
 // fileEntry hashes the normalized bytes for Git. Snapshots also store new
 // blobs. A read-only review supplies a writer for the raw bytes instead, so
 // even changes to line endings invalidate a stale preview.
-func (r *repository) fileEntry(dir *os.Root, name string, staged entry, hasher plumbing.Hasher, buf []byte, review io.Writer) (entry, error) {
+func (r *repository) fileEntry(dir *vfs.Root, name string, staged entry, hasher plumbing.Hasher, buf []byte, review io.Writer) (entry, error) {
 	info, err := dir.Lstat(name)
 	if err != nil {
 		return entry{}, err
@@ -327,13 +299,13 @@ func (r *repository) fileEntry(dir *os.Root, name string, staged entry, hasher p
 	normalize := false
 	switch mode {
 	case filemode.Symlink:
-		target, err := dir.Readlink(name)
+		target, err := dir.ReadLink(name)
 		if err != nil {
 			return entry{}, err
 		}
 		size, src = int64(len(target)), strings.NewReader(target)
 	case filemode.Regular, filemode.Executable, filemode.Deprecated:
-		file, err := dir.Open(name)
+		file, err := dir.OpenFile(name, vfs.ReadFlags, 0)
 		if err != nil {
 			return entry{}, err
 		}

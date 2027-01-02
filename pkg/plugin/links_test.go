@@ -7,6 +7,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestDiscoverDirectoryLinks(t *testing.T) {
@@ -87,7 +88,7 @@ func TestPluginDirectoryLinkBoundaries(t *testing.T) {
 				} else if len(p.Skills) != 1 || len(p.Servers) != 1 || len(notes) != 0 {
 					t.Fatalf("contained components rejected: %#v, notes %v", p, notes)
 				}
-				_, err = resolveContained("./resources/missing/output", p.Root, p.Root)
+				_, err = loader{vfs.Host}.resolveContained("./resources/missing/output", p.Root, p.Root)
 				if (err != nil) != outside {
 					t.Fatalf("future output containment: outside = %v, err = %v", outside, err)
 				}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -42,14 +43,7 @@ func runGate(ctx context.Context, dir, script string, opts *Options) (bool, stri
 		workspace = cmp.Or(opts.WorkDir, dir)
 	}
 	var out gateOutput
-	cmd, err := shell.ToolCommand(ctx, script, workspace, dir, shellOpts)
-	if err != nil {
-		return true, fmt.Sprintf("pre-check script failed (%v); fix the script or remove it from the task.", err), err
-	}
-	// os/exec serializes writes when stdout and stderr share a writer.
-	cmd.Stdout, cmd.Stderr = &out, &out
-	err = cmd.Run()
-
+	err := shell.RunTool(ctx, script, workspace, dir, &out, shellOpts)
 	output := out.String()
 
 	if err != nil {
@@ -70,11 +64,14 @@ func runGate(ctx context.Context, dir, script string, opts *Options) (bool, stri
 
 // Retain the tail so the final JSON wake decision survives verbose scripts.
 type gateOutput struct {
+	mu        sync.Mutex
 	data      []byte
 	truncated bool
 }
 
 func (b *gateOutput) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	n := len(p)
 	if n >= gateMaxOutput {
 		b.data = append(b.data[:0], p[n-gateMaxOutput:]...)
@@ -88,7 +85,10 @@ func (b *gateOutput) Write(p []byte) (int, error) {
 	}
 	return n, nil
 }
+
 func (b *gateOutput) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	data := b.data
 	if b.truncated {
 		for len(data) > 0 && !utf8.RuneStart(data[0]) {

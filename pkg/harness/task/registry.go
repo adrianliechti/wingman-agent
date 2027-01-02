@@ -14,6 +14,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/session"
 )
 
 type Status string
@@ -435,16 +436,13 @@ type Registry struct {
 	inbox   []Event
 
 	path          string
+	ledger        *session.Store
 	persistMu     sync.Mutex
 	persistGate   sync.RWMutex
 	agentJournals sync.Map
 }
 
 func NewRegistry() *Registry {
-	return newRegistry("")
-}
-
-func newRegistry(path string) *Registry {
 	// Background tasks deliberately do not inherit the foreground turn's
 	// progress or stream lifecycle callbacks: their output is represented by
 	// Task activity/results, and sub-agent retries install their own local reset
@@ -457,7 +455,6 @@ func newRegistry(path string) *Registry {
 		stateCh:  make(chan struct{}),
 		waiting:  map[*Task]int{},
 		deferred: map[*Task]Event{},
-		path:     path,
 	}
 }
 

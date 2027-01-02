@@ -1,15 +1,9 @@
 package harness
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"fmt"
-	"net/url"
-	"os"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/openai/openai-go/v4"
@@ -19,7 +13,6 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
-	"github.com/adrianliechti/wingman-agent/pkg/settings"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 )
 
@@ -38,15 +31,13 @@ const (
 	DefaultUtilityOutputTokenBudget = 64_000
 )
 
-func ContextWindowFor(id string) int {
-	if value := strings.TrimSpace(os.Getenv("WINGMAN_CONTEXT_WINDOW")); value != "" {
-		if window, err := strconv.Atoi(value); err == nil && window > 0 {
-			return window
-		}
+// A running agent uses its own startup settings, including for utility calls.
+func (c *Config) contextWindowFor(id string) int {
+	if c.ContextWindow > 0 {
+		return c.ContextWindow
 	}
-
 	if candidate, ok := model.Find(id); ok {
-		window := candidate.ContextTokens()
+		window := candidate.ContextLimit(c.FullContextWindow)
 		if window > 0 {
 			return window
 		}
@@ -75,6 +66,14 @@ func (c *Config) outputTokenBudgetFor(id string) int {
 type ModelOption struct {
 	ID      string
 	Efforts []string
+}
+
+var errMissingClient = errors.New("no model client configured: use harness.NewConfig or harness.ConfigFromEnvironment")
+
+// NewConfig uses a caller-supplied model client without loading provider,
+// telemetry, or model settings from the launcher environment.
+func NewConfig(client openai.Client) *Config {
+	return &Config{client: &client}
 }
 
 type Config struct {
@@ -161,7 +160,10 @@ type Config struct {
 	// extend the default via tool.Tool.Timeout; negative disables deadlines.
 	ToolTimeout time.Duration
 
-	ContextWindow int
+	// ContextWindow overrides model limits. Otherwise FullContextWindow
+	// allows use of the full window beyond the recommended threshold.
+	ContextWindow     int
+	FullContextWindow bool
 
 	ReserveTokens int
 }
@@ -249,6 +251,9 @@ func reportUsage(ctx context.Context, usage Usage) {
 }
 
 func (c *Config) Models(ctx context.Context) ([]ModelInfo, error) {
+	if c.client == nil {
+		return nil, errMissingClient
+	}
 	ids, err := provider.ModelIDs(ctx, *c.client)
 	if err != nil {
 		return nil, err
@@ -265,241 +270,16 @@ func (c *Config) Models(ctx context.Context) ([]ModelInfo, error) {
 
 // Transcriber returns a speech-to-text client for model on the configured endpoint.
 func (c *Config) Transcriber(model string) *audio.Transcriber {
+	if c.client == nil {
+		return nil
+	}
 	return &audio.Transcriber{Client: *c.client, Model: model}
 }
 
 // Realtime uses the same provider and credentials as the coding agent.
 func (c *Config) Realtime(model string) *audio.Realtime {
+	if c.client == nil {
+		return nil
+	}
 	return &audio.Realtime{Client: *c.client, Model: model}
-}
-
-// ConfigFromEnvironment builds a config from the environment, and the provider
-// of the settings if the environment names none. The caller owns its Telemetry.
-func ConfigFromEnvironment() (*Config, error) {
-	if _, _, ok := ProviderFromEnvironment(); !ok {
-		if _, err := settings.LoadProvider(); err != nil {
-			return nil, err
-		}
-	}
-	client := createClient()
-	cfg := &Config{client: &client, DecisionModel: strings.TrimSpace(os.Getenv("WINGMAN_MODEL_DECISION"))}
-	if value := strings.TrimSpace(os.Getenv("WINGMAN_OUTPUT_TOKEN_BUDGET")); value != "" {
-		budget, err := strconv.Atoi(value)
-		if err != nil || budget < 0 {
-			return nil, errors.New("WINGMAN_OUTPUT_TOKEN_BUDGET must be a nonnegative integer")
-		}
-		cfg.OutputTokenBudget = budget
-	}
-	if err := cfg.loadTaskLimits(); err != nil {
-		return nil, err
-	}
-	tel, err := telemetry.NewFromEnvironment(context.Background(), defaultTelemetryOptions())
-	if err != nil {
-		return nil, fmt.Errorf("configure OpenTelemetry: %w", err)
-	}
-
-	cfg.Telemetry = tel
-
-	if model := DefaultModel(); model != "" {
-		cfg.Model = func() string { return model }
-	}
-	if effort := DefaultEffort(); effort != "" {
-		cfg.Effort = func() string { return effort }
-	}
-
-	return cfg, nil
-}
-
-func defaultTelemetryOptions() telemetry.Options {
-	baseURL, _ := clientConfig()
-	provider := "wingman"
-	switch {
-	case envPresent("WINGMAN_URL"):
-		provider = "wingman"
-	case envPresent("OPENAI_API_KEY"):
-		provider = "openai"
-	case envPresent("OPENROUTER_API_KEY"):
-		provider = "openrouter"
-	case envPresent("OLLAMA_HOST") || envPresent("OLLAMA_API_KEY"):
-		provider = "ollama"
-	default:
-		if stored, _ := settings.LoadProvider(); stored != nil && stored.Type != "" {
-			provider = stored.Type
-		}
-	}
-
-	opts := telemetry.Options{
-		AgentName:    "wingman",
-		ProviderName: provider,
-	}
-	if parsed, err := url.Parse(baseURL); err == nil {
-		opts.ServerAddress = parsed.Hostname()
-		if port := parsed.Port(); port != "" {
-			opts.ServerPort, _ = strconv.Atoi(port)
-		} else {
-			switch strings.ToLower(parsed.Scheme) {
-			case "http":
-				opts.ServerPort = 80
-			case "https":
-				opts.ServerPort = 443
-			}
-		}
-	}
-	return opts
-}
-
-func envPresent(name string) bool {
-	return strings.TrimSpace(os.Getenv(name)) != ""
-}
-
-// DefaultModel returns the model requested via environment; WINGMAN_MODEL
-// takes priority over the OpenAI-standard OPENAI_DEFAULT_MODEL.
-func DefaultModel() string {
-	if v := os.Getenv("WINGMAN_MODEL"); v != "" {
-		return v
-	}
-
-	return os.Getenv("OPENAI_DEFAULT_MODEL")
-}
-
-// DefaultComplexModel selects the model for explicit complex subagent tasks.
-// WINGMAN_MODEL_PLAN remains a legacy alias; neither setting changes Plan mode.
-func DefaultComplexModel() string {
-	if v := os.Getenv("WINGMAN_MODEL_COMPLEX"); v != "" {
-		return v
-	}
-	return os.Getenv("WINGMAN_MODEL_PLAN")
-}
-
-// DefaultUtilityModel returns the model for internal utility calls (recaps,
-// compaction summaries); empty selects the smallest available automatically.
-func DefaultUtilityModel() string {
-	return os.Getenv("WINGMAN_MODEL_UTILITY")
-}
-
-// DefaultTranscribeModel returns the speech-to-text model pinned via
-// WINGMAN_MODEL_TRANSCRIBE; empty selects one from the available models.
-func DefaultTranscribeModel() string {
-	return os.Getenv("WINGMAN_MODEL_TRANSCRIBE")
-}
-
-// DefaultRealtimeModel pins voice conversation to a deployment when discovery
-// is unavailable or a particular speech model is preferred.
-func DefaultRealtimeModel() string {
-	return os.Getenv("WINGMAN_MODEL_REALTIME")
-}
-
-// DefaultEffort returns the reasoning effort requested via WINGMAN_EFFORT.
-// Empty (or "auto") leaves the model's default in place. Unrecognized
-// values are ignored so a typo cannot silently pin an unexpected effort.
-func DefaultEffort() string {
-	return effortFromEnv("WINGMAN_EFFORT")
-}
-
-func effortFromEnv(name string) string {
-	switch v := strings.ToLower(strings.TrimSpace(os.Getenv(name))); v {
-	case "none", "low", "medium", "high", "xhigh", "max":
-		return v
-	default:
-		return ""
-	}
-}
-
-func createClient() openai.Client {
-	baseURL, token := clientConfig()
-	return provider.NewOpenAIClient(baseURL, token)
-}
-
-var environmentProviders = []struct {
-	variables []string
-	config    func() (baseURL, token string, ok bool)
-}{
-	{[]string{"WINGMAN_URL"}, wingmanConfig},
-	{[]string{"OPENAI_API_KEY"}, openAIConfig},
-	{[]string{"OPENROUTER_API_KEY"}, openRouterConfig},
-	{[]string{"OLLAMA_HOST", "OLLAMA_API_KEY"}, ollamaConfig},
-}
-
-// ProviderFromEnvironment returns the variable that chooses the provider,
-// whatever the settings say.
-func ProviderFromEnvironment() (variable, baseURL string, ok bool) {
-	for _, provider := range environmentProviders {
-		if baseURL, _, ok := provider.config(); ok {
-			i := slices.IndexFunc(provider.variables, envPresent)
-			return provider.variables[max(i, 0)], baseURL, true
-		}
-	}
-	return "", "", false
-}
-
-// CheckProvider reports why a provider cannot be used.
-func CheckProvider(ctx context.Context, value settings.Provider) error {
-	ids, err := provider.ModelIDs(ctx, provider.NewOpenAIClient(value.URL, cmp.Or(value.Token, "-")))
-	if err == nil && len(ids) == 0 {
-		err = errors.New("it offers no models")
-	}
-	return err
-}
-
-func clientConfig() (baseURL, token string) {
-	for _, provider := range environmentProviders {
-		if baseURL, token, ok := provider.config(); ok {
-			return baseURL, token
-		}
-	}
-	if stored, _ := settings.LoadProvider(); stored != nil {
-		return stored.URL, cmp.Or(stored.Token, "-")
-	}
-
-	baseURL, token = provider.Wingman("", "")
-	return baseURL + "/v1", token
-}
-
-func wingmanConfig() (baseURL, token string, ok bool) {
-	if !envPresent("WINGMAN_URL") {
-		return "", "", false
-	}
-	baseURL, token = provider.Wingman("", "")
-	return baseURL + "/v1", token, true
-}
-
-func openAIConfig() (baseURL, token string, ok bool) {
-	token = strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
-	if token == "" {
-		return "", "", false
-	}
-
-	baseURL = strings.TrimSpace(os.Getenv("OPENAI_BASE_URL"))
-	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
-	}
-
-	return baseURL, token, true
-}
-
-func openRouterConfig() (baseURL, token string, ok bool) {
-	token = strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
-	if token == "" {
-		return "", "", false
-	}
-
-	return "https://openrouter.ai/api/v1", token, true
-}
-
-func ollamaConfig() (baseURL, token string, ok bool) {
-	host := strings.TrimSpace(os.Getenv("OLLAMA_HOST"))
-	token = strings.TrimSpace(os.Getenv("OLLAMA_API_KEY"))
-	if host == "" && token == "" {
-		return "", "", false
-	}
-	if host == "" {
-		host = "https://ollama.com"
-	} else if !strings.Contains(host, "://") {
-		host = "http://" + host
-	}
-	if token == "" {
-		token = "-"
-	}
-
-	return strings.TrimRight(host, "/") + "/v1", token, true
 }

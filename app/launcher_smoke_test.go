@@ -24,6 +24,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/device"
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestMain(m *testing.M) {
@@ -866,7 +867,7 @@ func TestLauncherWorktrees(t *testing.T) {
 		}
 	}
 	for path, want := range map[string]string{linked.Path: "wingman/test-window", dir: "main"} {
-		state, err := changes.ReadState(path)
+		state, err := changes.ReadState(vfs.Host, path)
 		if err != nil || state.Branch != want {
 			t.Fatalf("branch = %q, want %q: %v", state.Branch, want, err)
 		}

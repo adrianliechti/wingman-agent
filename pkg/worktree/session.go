@@ -17,6 +17,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/filelock"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/format/index"
@@ -74,7 +75,7 @@ func SessionOrigin(dir string) (source, name string, ok bool) {
 	if err != nil || !filepath.IsLocal(rel) {
 		return "", "", false
 	}
-	state, err := changes.ReadState(dir)
+	state, err := changes.ReadState(vfs.Host, dir)
 	if err != nil || !state.Linked() || state.MainRoot() == "" || filepath.Dir(filepath.Dir(state.Root)) != base {
 		return "", "", false
 	}

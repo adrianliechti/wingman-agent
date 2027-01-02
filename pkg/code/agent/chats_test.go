@@ -12,7 +12,7 @@ import (
 
 func saveChat(t *testing.T, a *Agent, id string, messages ...harness.Message) {
 	t.Helper()
-	if err := session.Save(a.sessionsDir, id, harness.State{Messages: messages}); err != nil {
+	if err := session.Save(a.SessionsDir(), id, harness.State{Messages: messages}); err != nil {
 		t.Fatal(err)
 	}
 }

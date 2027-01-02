@@ -21,7 +21,7 @@ func seedForkSource(t *testing.T, a *Agent, id string) {
 		{Role: harness.RoleUser, Content: []harness.Content{{Text: "hi"}}},
 		{Role: harness.RoleAssistant, Content: []harness.Content{{Text: "hello"}}},
 	}}
-	if err := session.Save(a.sessionsDir, id, state); err != nil {
+	if err := session.Save(a.SessionsDir(), id, state); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -142,7 +142,7 @@ func TestForkSessionFromUnloadedSession(t *testing.T) {
 	if len(a.Messages(forkID)) != 2 {
 		t.Fatalf("fork messages = %d", len(a.Messages(forkID)))
 	}
-	if s, err := session.Load(a.sessionsDir, forkID); err != nil || s.Title != "Second try" {
+	if s, err := session.Load(a.SessionsDir(), forkID); err != nil || s.Title != "Second try" {
 		t.Fatalf("fork title = %q, %v", s.Title, err)
 	}
 }
@@ -174,7 +174,7 @@ func TestForkSessionRefusesRunningTurn(t *testing.T) {
 	if _, err := a.ForkSession(t.Context(), id, ""); !errors.Is(err, code.ErrTurnInProgress) {
 		t.Fatalf("fork while busy = %v, want ErrTurnInProgress", err)
 	}
-	entries, err := os.ReadDir(a.sessionsDir)
+	entries, err := os.ReadDir(a.SessionsDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestTruncateSessionRewindsALoadedSession(t *testing.T) {
 		add(harness.RuntimeEvent{Type: harness.EventMessage, Message: &harness.Message{Role: harness.RoleAssistant, Content: []harness.Content{{Text: "answer " + input}}}})
 		add(harness.RuntimeEvent{Type: harness.EventTurnTerminal, TurnID: "turn-" + input, Terminal: &harness.RuntimeTerminal{Status: harness.RuntimeCompleted}})
 	}
-	if err := session.Save(a.sessionsDir, id, harness.State{Events: events}); err != nil {
+	if err := session.Save(a.SessionsDir(), id, harness.State{Events: events}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.LoadSession(t.Context(), id); err != nil {
@@ -226,7 +226,7 @@ func TestTruncateSessionRewindsALoadedSession(t *testing.T) {
 	if _, mode := a.Modes(id); a.HistoryVersion(id).Revision == version.Revision || mode != code.PlanModeID {
 		t.Fatalf("revision %d, mode %q", a.HistoryVersion(id).Revision, mode)
 	}
-	if saved, err := session.Load(a.sessionsDir, id); err != nil || len(saved.State.Messages) != 2 {
+	if saved, err := session.Load(a.SessionsDir(), id); err != nil || len(saved.State.Messages) != 2 {
 		t.Fatalf("saved after the cut = %+v, %v", saved.State.Messages, err)
 	}
 	if err := a.TruncateSession(t.Context(), id, ""); err != nil || len(a.Messages(id)) != 0 {

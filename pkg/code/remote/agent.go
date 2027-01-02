@@ -313,6 +313,8 @@ func (a *Agent) follow(ctx context.Context, client *ahp.Client, id, channel stri
 					}
 					if s != nil {
 						a.changed(s)
+					} else if _, ok := envelope.Action.Value.(*types.RootAgentsChangedAction); ok {
+						a.catalogueChanged()
 					}
 				}
 				if origin := envelope.Origin; origin != nil && origin.ClientId == id {

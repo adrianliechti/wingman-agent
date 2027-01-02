@@ -16,6 +16,7 @@ import (
 	"testing/iotest"
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestWorkspaceContentSearchStreamsFilteredReplaceableMatches(t *testing.T) {
@@ -50,7 +51,7 @@ func TestWorkspaceContentSearchStreamsFilteredReplaceableMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	app := &Server{Project: &Project{workspace: &code.Workspace{Root: root, RootPath: workDir}}}
+	app := &Server{Project: &Project{workspace: &code.Workspace{Root: vfs.FromRoot(root), RootPath: workDir}}}
 
 	var events []workspaceSearchEvent
 	err = app.Project.searchWorkspace(t.Context(), workspaceSearchRequest{

@@ -18,6 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type trustUI struct {
@@ -174,7 +175,7 @@ func TestProjectMCPIsBlockedBeforeStartingItsProcess(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "mcp.json"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	manager := loadMCP(dir, nil)
+	manager := (&Workspace{RootPath: dir}).loadMCP()
 	if manager == nil || manager.TrustRequired["local"] == "" {
 		t.Fatal("project provenance lost")
 	}
@@ -232,17 +233,17 @@ func TestMCPInitializationRacingCloseLeavesNoSessions(t *testing.T) {
 
 func TestLoadMCPKeepsProjectConfigWhenGlobalIsInvalid(t *testing.T) {
 	testenv.WingmanHome(t)
-	if err := os.MkdirAll(filepath.Dir(globalMCPConfigPath()), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(globalMCPConfigPath(vfs.Host)), 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(globalMCPConfigPath(), []byte("{not json"), 0600); err != nil {
+	if err := os.WriteFile(globalMCPConfigPath(vfs.Host), []byte("{not json"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(`{"mcpServers":{"local":{"command":"example"}}}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	manager := loadMCP(dir, nil)
+	manager := (&Workspace{RootPath: dir}).loadMCP()
 	if manager == nil || manager.Servers["local"].Command != "example" || manager.TrustRequired["local"] == "" {
 		t.Fatalf("project MCP config was dropped: %+v", manager)
 	}

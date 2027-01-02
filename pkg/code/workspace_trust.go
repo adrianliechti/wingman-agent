@@ -4,9 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/external"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // approveMCP runs under the MCP catalog gate. Approval is bound to the exact loaded
@@ -35,7 +37,7 @@ func (w *Workspace) approveMCP(ctx context.Context, manager *mcp.Manager, ui UI,
 		}
 		return fmt.Errorf("MCP server %s was not approved; reload the MCP servers or restart to reconsider", name)
 	}
-	trusted, err := readTrustFile(w.mcpTrustPath())
+	trusted, err := readTrustFile(w.System(), w.mcpTrustPath())
 	if err != nil {
 		return fmt.Errorf("read MCP approvals: %w", err)
 	}
@@ -73,7 +75,7 @@ func (w *Workspace) approveMCP(ctx context.Context, manager *mcp.Manager, ui UI,
 }
 
 func (w *Workspace) mcpTrustPath() string {
-	return filepath.Join(ProjectStateDir(w.RootPath), "mcp-trust.json")
+	return filepath.Join(w.StateDir(), "mcp-trust.json")
 }
 
 func (w *Workspace) mcpFingerprint(name, source string, server mcp.ServerConfig) (string, error) {
@@ -92,12 +94,12 @@ func (w *Workspace) mcpFingerprint(name, source string, server mcp.ServerConfig)
 
 // trustMCP remembers an approval. Caller holds the MCP catalog gate.
 func (w *Workspace) trustMCP(fingerprint string) error {
-	trusted, err := readTrustFile(w.mcpTrustPath())
+	trusted, err := readTrustFile(w.System(), w.mcpTrustPath())
 	if err != nil {
 		return err
 	}
 	trusted[fingerprint] = true
-	if err := writeTrustFile(w.mcpTrustPath(), trusted); err != nil {
+	if err := writeTrustFile(w.System(), w.mcpTrustPath(), trusted); err != nil {
 		return err
 	}
 	if w.mcpTrustDecisions == nil {
@@ -112,12 +114,13 @@ func (w *Workspace) HookTrust() external.TrustStore {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.hookTrust == nil {
-		w.hookTrust = &trustFile{path: filepath.Join(ProjectStateDir(w.RootPath), "hook-trust.json")}
+		w.hookTrust = &trustFile{fsys: w.System(), path: filepath.Join(w.StateDir(), "hook-trust.json")}
 	}
 	return w.hookTrust
 }
 
 type trustFile struct {
+	fsys vfs.System
 	mu   sync.Mutex
 	path string
 }
@@ -125,25 +128,25 @@ type trustFile struct {
 func (t *trustFile) Trusted(fingerprint string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	trusted, err := readTrustFile(t.path)
+	trusted, err := readTrustFile(t.fsys, t.path)
 	return err == nil && trusted[fingerprint]
 }
 
 func (t *trustFile) Trust(fingerprint string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	trusted, err := readTrustFile(t.path)
+	trusted, err := readTrustFile(t.fsys, t.path)
 	if err != nil {
 		return err
 	}
 	trusted[fingerprint] = true
-	return writeTrustFile(t.path, trusted)
+	return writeTrustFile(t.fsys, t.path, trusted)
 }
 
-func readTrustFile(path string) (map[string]bool, error) {
+func readTrustFile(fsys vfs.System, path string) (map[string]bool, error) {
 	trusted := map[string]bool{}
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
+	data, err := vfs.ReadFile(fsys, path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return trusted, nil
 	}
 	if err != nil {
@@ -158,13 +161,10 @@ func readTrustFile(path string) (map[string]bool, error) {
 	return trusted, nil
 }
 
-func writeTrustFile(path string, trusted map[string]bool) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
+func writeTrustFile(fsys vfs.System, path string, trusted map[string]bool) error {
 	data, err := json.Marshal(trusted)
 	if err != nil {
 		return err
 	}
-	return statefile.Write(path, data)
+	return statefile.Save(fsys, path, data)
 }

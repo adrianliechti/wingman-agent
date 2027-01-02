@@ -3,6 +3,8 @@ package fs
 import (
 	"strings"
 	"testing"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestAllowedRootCanBeOnDifferentWindowsVolume(t *testing.T) {
@@ -10,10 +12,10 @@ func TestAllowedRootCanBeOnDifferentWindowsVolume(t *testing.T) {
 	systemRoot := `D:\Wingman\skills\.system`
 	skillFile := `D:\Wingman\skills\.system\feature-dev\SKILL.md`
 
-	if _, ok := relPathWithinWorkspace(skillFile, workspace); ok {
+	if _, ok := relPathWithinWorkspace(vfs.Host, skillFile, workspace); ok {
 		t.Fatalf("%q was treated as inside workspace %q", skillFile, workspace)
 	}
-	root, sub, ok := matchAllowedRoot(skillFile, []string{systemRoot})
+	root, sub, ok := matchAllowedRoot(vfs.Host, skillFile, []string{systemRoot})
 	if !ok {
 		t.Fatalf("%q did not match allowed root %q", skillFile, systemRoot)
 	}
@@ -36,7 +38,7 @@ func TestUnconfinedReadsStayOnLocalDrives(t *testing.T) {
 	}
 	// A device path fails fast; a UNC path would wait for the name to resolve.
 	workspace := t.TempDir()
-	if _, err := matchReadTarget(`\\.\pipe\wingman-missing`, workspace, nil, "read file"); err == nil || !strings.Contains(err.Error(), "outside workspace and allowed roots") {
+	if _, err := matchReadTarget(vfs.Host, `\\.\pipe\wingman-missing`, workspace, nil, "read file"); err == nil || !strings.Contains(err.Error(), "outside workspace and allowed roots") {
 		t.Fatalf("unconfined device path = %v, want the outside-roots error", err)
 	}
 }

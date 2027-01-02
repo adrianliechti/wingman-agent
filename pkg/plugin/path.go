@@ -6,15 +6,15 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/adrianliechti/wingman-agent/internal/pathutil"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // resolvePath canonicalises the longest existing prefix of path and re-appends
 // the components that do not exist yet, so a target that a plugin has not
 // created can still be checked for containment. A dangling symlink is an error
 // rather than a resolvable path.
-func resolvePath(path string) (string, error) {
-	resolved, err := pathutil.ResolveExistingPrefix(path)
+func (l loader) resolvePath(path string) (string, error) {
+	resolved, err := vfs.ResolveExistingPrefix(l.fsys, path)
 	if err != nil {
 		return "", fmt.Errorf("resolve %s: %w", path, err)
 	}
@@ -40,14 +40,14 @@ func contains(root, path string) bool {
 // resolveContained joins a plugin-relative value onto base, resolves it, and
 // rejects anything that escapes root. base and root differ only for
 // ${PLUGIN_DATA} paths, which resolve under the data directory.
-func resolveContained(value, base, root string) (string, error) {
+func (l loader) resolveContained(value, base, root string) (string, error) {
 	path := value
 
-	if !filepath.IsAbs(path) {
+	if !vfs.IsAbs(path) {
 		path = filepath.Join(base, path)
 	}
 
-	resolved, err := resolvePath(path)
+	resolved, err := l.resolvePath(path)
 	if err != nil {
 		return "", err
 	}

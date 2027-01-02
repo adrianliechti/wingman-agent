@@ -9,11 +9,12 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func newEditorTestServer(t *testing.T, root string) *Server {
 	t.Helper()
-	workspace, err := code.NewWorkspace(root)
+	workspace, err := code.NewWorkspace(vfs.Host, root)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,17 +8,17 @@ import (
 	"io"
 	"iter"
 	"log/slog"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/internal/hostmcp"
 	"github.com/adrianliechti/wingman-agent/internal/process"
 	"github.com/adrianliechti/wingman-agent/pkg/acp"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/external"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
 )
@@ -36,13 +36,12 @@ type Agent struct {
 	authStatus bool // the agent can tell whether the user is signed in
 	title      string
 
-	cmd           *exec.Cmd
+	process       *process.Stdio
 	stdin         *acp.ConnectionWriter
 	stdout        io.Closer
 	conn          *acp.ClientSideConnection
 	closeOnce     sync.Once
 	transportOnce sync.Once
-	processDone   chan struct{}
 
 	serverDone <-chan struct{}
 	serverW    io.Closer
@@ -267,51 +266,26 @@ func New(ctx context.Context, ws *code.Workspace, def code.AgentDef) (*Agent, er
 		return nil, fmt.Errorf("agent %q: empty command", def.Name)
 	}
 
-	cwd := ws.RootPath
-	cmd := exec.Command(def.Command, def.Args...)
-	cmd.WaitDelay = 2 * time.Second
-	process.Hide(cmd)
-	cmd.Dir = cwd
-	cmd.Env = os.Environ()
-	for k, v := range def.Env {
-		cmd.Env = append(cmd.Env, k+"="+v)
+	if !hostenv.CanExecute(ws.System()) {
+		return nil, fmt.Errorf("agent %q requires a native workspace: %w", def.Name, errors.ErrUnsupported)
 	}
-	cmd.Stderr = io.Discard
-
-	stdin, err := cmd.StdinPipe()
+	child, err := process.StartStdio(ws.RootPath, def.Command, def.Args, external.MergeEnv(nil, def.Env))
 	if err != nil {
-		return nil, fmt.Errorf("agent %q: stdin pipe: %w", def.Name, err)
+		return nil, fmt.Errorf("agent %q: %w", def.Name, err)
 	}
-	// Own stdout so Wait can observe process death while the reader drains
-	// final frames, even when a subprocess inherited the output pipe.
-	stdout, stdoutWriter, err := os.Pipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, fmt.Errorf("agent %q: stdout pipe: %w", def.Name, err)
-	}
-	cmd.Stdout = stdoutWriter
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = stdoutWriter.Close()
-		return nil, fmt.Errorf("agent %q: start: %w", def.Name, err)
-	}
-	_ = stdoutWriter.Close()
 
 	a := &Agent{
-		workspace:   ws,
-		def:         def,
-		cmd:         cmd,
-		stdin:       acp.NewConnectionWriter(stdin, 0),
-		stdout:      stdout,
-		processDone: make(chan struct{}),
-		sessions:    map[string]*sessionState{},
-		pending:     map[string][]acp.SessionUpdate{},
+		workspace: ws,
+		def:       def,
+		process:   child,
+		stdin:     acp.NewConnectionWriter(child.Stdin, 0),
+		stdout:    child.Stdout,
+		sessions:  map[string]*sessionState{},
+		pending:   map[string][]acp.SessionUpdate{},
 	}
-	a.attach(stdout)
+	a.attach(child.Stdout)
 	go func() {
-		_ = cmd.Wait()
-		close(a.processDone)
+		<-child.Done
 		// The reader may still be draining the last frames the process wrote.
 		timer := time.NewTimer(100 * time.Millisecond)
 		defer timer.Stop()
@@ -1476,15 +1450,7 @@ func (a *Agent) shutdown() {
 			_ = a.cleanup()
 		}
 
-		if a.cmd == nil || a.cmd.Process == nil {
-			return
-		}
-		select {
-		case <-a.processDone:
-		case <-time.After(2 * time.Second):
-			_ = a.cmd.Process.Kill()
-			<-a.processDone
-		}
+		a.process.Stop(2 * time.Second)
 	})
 }
 

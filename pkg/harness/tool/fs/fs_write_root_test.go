@@ -8,9 +8,11 @@ import (
 	"testing"
 
 	. "github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func createWriteRootSetup(t *testing.T) (*os.Root, string, string, func()) {
+func createWriteRootSetup(t *testing.T) (*vfs.Root, string, string, func()) {
 	t.Helper()
 
 	parent, err := os.MkdirTemp("", "fs_write_root_*")
@@ -27,7 +29,7 @@ func createWriteRootSetup(t *testing.T) (*os.Root, string, string, func()) {
 		}
 	}
 
-	root, err := os.OpenRoot(workspaceDir)
+	root, err := vfs.OpenRoot(vfs.Host, workspaceDir)
 	if err != nil {
 		os.RemoveAll(parent)
 		t.Fatalf("open root: %v", err)
@@ -152,7 +154,7 @@ func TestExpandHomeAcrossTools(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(workspaceDir) })
 
-	root, err := os.OpenRoot(workspaceDir)
+	root, err := vfs.OpenRoot(vfs.Host, workspaceDir)
 	if err != nil {
 		t.Fatalf("open root: %v", err)
 	}

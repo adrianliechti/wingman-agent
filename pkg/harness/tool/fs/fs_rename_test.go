@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestNativeMoveAndUndo(t *testing.T) {
@@ -22,7 +23,7 @@ func TestNativeMoveAndUndo(t *testing.T) {
 		{"small binary", []byte{0xff, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, err := os.OpenRoot(t.TempDir())
+			root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +71,7 @@ func TestNativeMoveAndUndo(t *testing.T) {
 			if err := root.WriteFile("nested/new", altered, 0750); err != nil {
 				t.Fatal(err)
 			}
-			if err := root.Chtimes("nested/new", moved.ModTime(), moved.ModTime()); err != nil {
+			if err := os.Chtimes(filepath.Join(root.Name(), "nested/new"), moved.ModTime(), moved.ModTime()); err != nil {
 				t.Fatal(err)
 			}
 			if err := UndoFileChanges(t.Context(), root, durable); err == nil {
@@ -97,7 +98,7 @@ func TestNativeMoveAndUndo(t *testing.T) {
 }
 
 func TestMoveAcrossWriteRootsAndThroughIntermediatePath(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func TestMoveAcrossWriteRootsAndThroughIntermediatePath(t *testing.T) {
 }
 
 func TestPureTextMovePreservesMixedLineEndings(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +165,7 @@ func TestPureTextMovePreservesMixedLineEndings(t *testing.T) {
 }
 
 func TestBinaryMoveValidationIsAtomic(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +195,7 @@ func TestBinaryMoveValidationIsAtomic(t *testing.T) {
 }
 
 func TestBinarySwapRetainsBothInodesOnUndo(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +246,7 @@ func TestBinarySwapRetainsBothInodesOnUndo(t *testing.T) {
 }
 
 func TestUndoLeavesRoundTripRenameAlone(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

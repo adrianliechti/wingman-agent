@@ -9,6 +9,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 )
@@ -16,7 +17,7 @@ import (
 // BenchmarkAgentWorktree uses a disposable clone of the current commit. No
 // objects, refs, checkouts or synthetic edits are written to the source repo.
 func BenchmarkAgentWorktree(b *testing.B) {
-	state, err := changes.ReadState(".")
+	state, err := changes.ReadState(vfs.Host, ".")
 	if err != nil || state.Branch == "" {
 		b.Skip("benchmark requires a local branch")
 	}

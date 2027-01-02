@@ -2,11 +2,13 @@ package code
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const BuiltinAgentName = "wingman"
@@ -36,9 +38,9 @@ func LoadAgents() ([]AgentDef, error) {
 		return nil, fmt.Errorf("resolve agents config path: %w", err)
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := vfs.ReadFile(vfs.Host, path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("read agents config %s: %w", path, err)

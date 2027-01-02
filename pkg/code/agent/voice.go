@@ -14,7 +14,8 @@ func (a *Agent) Transcriber(sessionID string) (*audio.Transcriber, bool) {
 	if !ok {
 		return nil, false
 	}
-	return a.cfg.Transcriber(id), true
+	client := a.cfg.Transcriber(id)
+	return client, client != nil
 }
 
 // Realtime resolves the voice model independently of the session's coding model.
@@ -38,7 +39,8 @@ func (a *Agent) Realtime(sessionID string) (*audio.Realtime, bool) {
 		}
 		id = candidates[0]
 	}
-	return a.cfg.Realtime(id), true
+	client := a.cfg.Realtime(id)
+	return client, client != nil
 }
 
 // transcriptionModel prefers the session model's family, then sorted order,

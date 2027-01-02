@@ -11,6 +11,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const MaxWorkspaces = 3
@@ -62,9 +63,14 @@ func path() (string, error) {
 }
 
 func Load() (Settings, error) {
+	return LoadIn(vfs.Host)
+}
+
+// LoadIn reads user preferences from the same filesystem as the workspace.
+func LoadIn(fsys vfs.System) (Settings, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
-	return load()
+	return load(fsys)
 }
 
 // Update serializes configuration read-modify-write operations within the process.
@@ -72,7 +78,7 @@ func Update(update func(*Settings)) (Settings, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 
-	value, err := load()
+	value, err := load(vfs.Host)
 	if err != nil {
 		return Settings{}, err
 	}
@@ -83,13 +89,13 @@ func Update(update func(*Settings)) (Settings, error) {
 	return value, nil
 }
 
-func load() (Settings, error) {
+func load(fsys vfs.System) (Settings, error) {
 	var value Settings
-	path, err := path()
+	path, err := layout.WingmanPathIn(fsys, "config.json")
 	if err != nil {
 		return Settings{}, err
 	}
-	data, err := os.ReadFile(path)
+	data, err := vfs.ReadFile(fsys, path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return value, nil
 	}

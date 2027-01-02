@@ -12,6 +12,7 @@ Replace placeholder package names and remote endpoints before enabling them.
 | [Release plugin](plugins/release-tools/) | `.wingman/plugins/release-tools/` or `~/.wingman/plugins/release-tools/` | Add skills, MCP servers, and a hook together |
 | [Structured output](non-interactive/README.md) | Run from a repository | Extract project metadata as JSON |
 | [C project](c/README.md) | Open as a workspace | Try navigation and diagnostics |
+| [Browser agent](web/README.md) | Run from its directory | Run the agent as WebAssembly in a page |
 
 For project instructions, add an `AGENTS.md` with build commands,
 conventions, and other guidance to the project root.

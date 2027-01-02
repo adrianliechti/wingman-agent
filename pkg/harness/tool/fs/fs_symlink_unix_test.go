@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func createArgs(path, content string) map[string]any {
@@ -32,7 +33,7 @@ func TestReadThroughAbsoluteInRootSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(ws)
+	root, err := vfs.OpenRoot(vfs.Host, ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestWriteAndEditThroughAbsoluteInRootSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(ws)
+	root, err := vfs.OpenRoot(vfs.Host, ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +121,7 @@ func TestEscapingSymlinkIsFollowedOnlyByUnconfinedReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(ws)
+	root, err := vfs.OpenRoot(vfs.Host, ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestAllowedRootFileToolsRejectEscapingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(ws)
+	root, err := vfs.OpenRoot(vfs.Host, ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +208,7 @@ func TestAllowedRootFileToolsAcceptAbsoluteInRootSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(ws)
+	root, err := vfs.OpenRoot(vfs.Host, ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +254,7 @@ func TestReadAcceptsAliasSpellingOfWorkspacePath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(real)
+	root, err := vfs.OpenRoot(vfs.Host, real)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +287,7 @@ func TestGrepThroughAbsoluteInRootSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(ws)
+	root, err := vfs.OpenRoot(vfs.Host, ws)
 	if err != nil {
 		t.Fatal(err)
 	}

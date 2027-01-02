@@ -10,6 +10,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	. "github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestSkillDirectoryLinks(t *testing.T) {
@@ -41,7 +42,7 @@ func TestSkillDirectoryLinks(t *testing.T) {
 					if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
 						t.Fatal(err)
 					}
-					root, err := os.OpenRoot(workspace)
+					root, err := vfs.OpenRoot(vfs.Host, workspace)
 					if err != nil {
 						t.Fatal(err)
 					}

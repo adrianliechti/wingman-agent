@@ -21,6 +21,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/httpclient"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -251,7 +252,7 @@ func TestACPHostRejectsDuplicateSession(t *testing.T) {
 func TestStandaloneACPTerminalSkills(t *testing.T) {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
-	ws, err := code.NewWorkspace(t.TempDir())
+	ws, err := code.NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

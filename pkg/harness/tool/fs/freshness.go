@@ -2,13 +2,15 @@ package fs
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"maps"
-	"os"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type fileState struct {
@@ -22,7 +24,7 @@ type fileState struct {
 // touched, so external modifications (user edits, linters, shell commands)
 // can be detected and announced to the model. A nil Freshness disables it.
 type Freshness struct {
-	root *os.Root
+	root *vfs.Root
 
 	mu         sync.Mutex
 	states     map[string]fileState
@@ -30,7 +32,7 @@ type Freshness struct {
 	background map[string]map[string]fileState
 }
 
-func NewFreshness(root *os.Root) *Freshness {
+func NewFreshness(root *vfs.Root) *Freshness {
 	return &Freshness{root: root, states: map[string]fileState{}, announced: map[string]fileState{}, background: map[string]map[string]fileState{}}
 }
 
@@ -45,7 +47,7 @@ func (f *Freshness) record(ctx context.Context, target fileTarget) {
 	}
 }
 
-func (f *Freshness) recordInfo(ctx context.Context, target fileTarget, info os.FileInfo) {
+func (f *Freshness) recordInfo(ctx context.Context, target fileTarget, info fs.FileInfo) {
 	if f == nil || info == nil || info.IsDir() {
 		return
 	}
@@ -84,7 +86,7 @@ func (f *Freshness) forget(ctx context.Context, target fileTarget) {
 	delete(f.announced, target.AbsPath)
 }
 
-func (f *Freshness) stale(ctx context.Context, target fileTarget, info os.FileInfo) bool {
+func (f *Freshness) stale(ctx context.Context, target fileTarget, info fs.FileInfo) bool {
 	if f == nil {
 		return false
 	}
@@ -124,7 +126,7 @@ func (f *Freshness) Changed() []string {
 			continue
 		}
 		switch {
-		case os.IsNotExist(err):
+		case errors.Is(err, fs.ErrNotExist):
 			if !st.missing {
 				st.missing = true
 				f.announced[key] = st

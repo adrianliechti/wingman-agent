@@ -36,7 +36,7 @@ func (a *App) collectFiles() []fileMatch {
 	if a.agent.Workspace().Root == nil {
 		return nil // they are on another computer
 	}
-	fsys := a.agent.Workspace().Root.FS()
+	fsys := a.agent.Workspace().Root
 
 	gitignore := toolfs.NewGitignore(context.Background(), fsys)
 	ignored := func(path string, isDir bool) bool {

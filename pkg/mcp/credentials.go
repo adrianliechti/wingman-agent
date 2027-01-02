@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"sync"
 
 	"golang.org/x/oauth2"
 
 	"github.com/adrianliechti/wingman-agent/internal/statefile"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Credential is the OAuth state kept for one remote server: the client the
@@ -39,18 +39,23 @@ func (c *Credential) config() *oauth2.Config {
 
 // CredentialStore persists credentials keyed by server URL in a JSON file.
 type CredentialStore struct {
+	fsys vfs.System
 	path string
 	mu   sync.Mutex
 }
 
 func NewCredentialStore(path string) *CredentialStore {
-	return &CredentialStore{path: path}
+	return &CredentialStore{fsys: vfs.Host, path: path}
 }
 
 // DefaultCredentialStore uses the Wingman user directory.
 func DefaultCredentialStore() *CredentialStore {
-	path, _ := layout.WingmanPath("mcp-credentials.json")
-	return NewCredentialStore(path)
+	return defaultCredentialStore(vfs.Host)
+}
+
+func defaultCredentialStore(fsys vfs.System) *CredentialStore {
+	path, _ := layout.WingmanPathIn(fsys, "mcp-credentials.json")
+	return &CredentialStore{fsys: fsys, path: path}
 }
 
 func (s *CredentialStore) Path() string {
@@ -113,9 +118,9 @@ func (s *CredentialStore) read() (map[string]*Credential, error) {
 		return entries, nil
 	}
 
-	data, err := os.ReadFile(s.path)
+	data, err := vfs.ReadFile(s.fsys, s.path)
 
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) {
 		return entries, nil
 	}
 
@@ -125,6 +130,9 @@ func (s *CredentialStore) read() (map[string]*Credential, error) {
 
 	if err := json.Unmarshal(data, &entries); err != nil {
 		return nil, fmt.Errorf("parse mcp credentials: %w", err)
+	}
+	if entries == nil {
+		entries = map[string]*Credential{}
 	}
 
 	return entries, nil
@@ -141,9 +149,5 @@ func (s *CredentialStore) write(entries map[string]*Credential) error {
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return err
-	}
-
-	return statefile.Write(s.path, data)
+	return statefile.Save(s.fsys, s.path, data)
 }

@@ -5,8 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	iofs "io/fs"
 	"iter"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/prompt"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
@@ -31,6 +32,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/model"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type Agent struct {
@@ -40,7 +42,7 @@ type Agent struct {
 	ui      code.UI
 	prompts *tool.Elicitation
 
-	sessionsDir string
+	store *session.Store
 
 	modelMu        sync.Mutex
 	modelID        string
@@ -137,13 +139,16 @@ func (s *sessionState) permissionMode() string {
 // New creates a code agent; the caller keeps ownership of the workspace and telemetry.
 func New(ws *code.Workspace, cfg Config, ui code.UI) *Agent {
 	cfg.Config = *cfg.Config.Clone()
+	if cfg.Interpreter == nil && !hostenv.CanExecute(ws.System()) {
+		cfg.DisableShell = true
+	}
 	a := &Agent{
 		workspace:    ws,
 		cfg:          cfg,
 		ui:           ui,
 		complexModel: cfg.ComplexModel,
 		utilityModel: cfg.UtilityModel,
-		sessionsDir:  filepath.Join(filepath.Dir(ws.MemoryPath), "sessions"),
+		store:        session.NewStore(ws.System(), filepath.Join(ws.StateDir(), "sessions")),
 		sessions:     map[string]*sessionState{},
 	}
 	if cfg.Model != nil {
@@ -182,7 +187,7 @@ func (a *Agent) currentUI() code.UI {
 }
 
 func (a *Agent) ListSessions(_ context.Context) ([]code.SessionInfo, error) {
-	saved, err := session.List(a.sessionsDir)
+	saved, err := a.store.List()
 	if err != nil {
 		return nil, err
 	}
@@ -248,8 +253,8 @@ func (a *Agent) loadSession(ctx context.Context, id string) error {
 	}
 	a.mu.Unlock()
 
-	saved, err := session.Load(a.sessionsDir, id)
-	if errors.Is(err, os.ErrNotExist) && a.created(id) {
+	saved, err := a.store.Load(id)
+	if errors.Is(err, iofs.ErrNotExist) && a.created(id) {
 		saved, err = session.Session{ID: id}, nil // created, but never used
 	}
 	if err != nil {
@@ -304,7 +309,7 @@ func (a *Agent) ForkSession(ctx context.Context, id, title string) (string, erro
 // committed history is copied, so the source may keep running.
 func (a *Agent) ForkSessionThrough(ctx context.Context, id, inputID, title string) (string, error) {
 	return a.fork(ctx, id, func(_ *sessionState, newID string) (bool, error) {
-		return false, session.ForkThrough(a.sessionsDir, id, newID, title, inputID)
+		return false, a.store.ForkThrough(id, newID, title, inputID)
 	})
 }
 
@@ -321,7 +326,7 @@ func (a *Agent) TruncateSession(ctx context.Context, id, inputID string) error {
 		return fmt.Errorf("session %s not found", id)
 	}
 	return s.harness.RunExclusive(ctx, func(context.Context) error {
-		state, err := session.Truncate(a.sessionsDir, id, inputID)
+		state, err := a.store.Truncate(id, inputID)
 		if err != nil {
 			return err
 		}
@@ -356,7 +361,7 @@ func (a *Agent) fork(ctx context.Context, id string, journal func(source *sessio
 		}
 	}
 	if err != nil {
-		_ = session.Delete(a.sessionsDir, newID)
+		_ = a.store.Delete(newID)
 		return "", err
 	}
 	if fork := a.session(newID); fork != nil && source != nil {
@@ -368,7 +373,7 @@ func (a *Agent) fork(ctx context.Context, id string, journal func(source *sessio
 
 func (a *Agent) forkJournal(ctx context.Context, source *sessionState, id, newID, title string) (bool, error) {
 	if source == nil {
-		return false, session.Fork(a.sessionsDir, id, newID, title)
+		return false, a.store.Fork(id, newID, title)
 	}
 	var empty bool
 	err := source.harness.RunExclusive(ctx, func(context.Context) error {
@@ -378,7 +383,7 @@ func (a *Agent) forkJournal(ctx context.Context, source *sessionState, id, newID
 		if empty {
 			return nil
 		}
-		return session.Fork(a.sessionsDir, id, newID, title)
+		return a.store.Fork(id, newID, title)
 	})
 	return empty, err
 }
@@ -400,8 +405,8 @@ func (a *Agent) DeleteSession(ctx context.Context, id string) error {
 	if inMem {
 		closeErr = s.close()
 	}
-	deleteErr := session.Delete(a.sessionsDir, id)
-	if os.IsNotExist(deleteErr) {
+	deleteErr := a.store.Delete(id)
+	if errors.Is(deleteErr, iofs.ErrNotExist) {
 		deleteErr = nil
 	}
 	return errors.Join(closeErr, deleteErr)
@@ -424,10 +429,10 @@ func (a *Agent) Save(id string) error {
 	if !ok {
 		return nil
 	}
-	return session.Save(a.sessionsDir, id, s.harness.StateSnapshot())
+	return a.store.Save(id, s.harness.StateSnapshot())
 }
 
-func (a *Agent) SessionsDir() string { return a.sessionsDir }
+func (a *Agent) SessionsDir() string { return a.store.Dir() }
 
 func (a *Agent) Messages(id string) []harness.Message {
 	s := a.session(id)
@@ -1192,33 +1197,42 @@ func (s *sessionState) instructionsData() prompt.SectionData {
 // shell access without edit access or a separate worktree with extra Git roots.
 func (s *sessionState) workspaceInstructions(dir string, tools []tool.Tool, opts *shell.Options) prompt.SectionData {
 	ws := s.parent.workspace
-	now := time.Now()
+	fsys := ws.System()
+	now := time.Now().UTC()
+	zone, shellName := "UTC", ""
+	if vfs.IsHost(fsys) {
+		now = now.Local()
+		zone = hostenv.Timezone(now)
+		if s.parent.cfg.Interpreter == nil {
+			shellName = hostenv.Shell()
+		}
+	}
 	data := prompt.SectionData{
 		ToolNames:      promptToolNames(tools),
 		EditCheck:      editChecks(tools),
 		PlanMode:       s.currentMode() == modePlan,
 		UnattendedMode: s.unattended.Load(),
 		Date:           now.Format("2006-01-02"),
-		Timezone:       localTimezone(now),
+		Timezone:       zone,
 		OS:             runtime.GOOS,
 		Arch:           runtime.GOARCH,
 		WorkingDir:     dir,
-		Shell:          localShell(),
+		Shell:          shellName,
 		MemoryDir:      ws.MemoryPath,
 		MemoryContent:  ws.MemoryContent(),
 		Skills:         ws.SkillsPrompt(),
 		Instructions:   s.instructions(),
 	}
 	if dir == ws.RootPath {
-		data.Git = promptGitState(dir)
+		data.Git = promptGitState(ws.System(), dir)
 	} else {
 		data.WorktreeOf = ws.RootPath
 	}
 	if len(s.fileReadRoots) > 0 {
-		data.FileReadRoots = promptRoots(append([]string{dir}, s.fileReadRoots...))
+		data.FileReadRoots = promptRoots(fsys, append([]string{dir}, s.fileReadRoots...))
 	}
 	if data.HasTools("edit") || data.HasTools("delete") {
-		data.FileWriteRoots = promptRoots(append([]string{dir}, s.fileWriteRoots...))
+		data.FileWriteRoots = promptRoots(fsys, append([]string{dir}, s.fileWriteRoots...))
 	}
 	if opts == nil && s.scriptOptions != nil {
 		opts = s.scriptOptions.Shell
@@ -1230,13 +1244,13 @@ func (s *sessionState) workspaceInstructions(dir string, tools []tool.Tool, opts
 }
 
 // promptRoots keeps existing roots once, omitting those inside an earlier listed root.
-func promptRoots(roots []string) []string {
+func promptRoots(fsys vfs.System, roots []string) []string {
 	var listed []string
 	for _, root := range roots {
-		if !filepath.IsAbs(root) {
+		if !vfs.IsAbs(root) {
 			continue
 		}
-		if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		if info, err := fsys.Stat(root); err != nil || !info.IsDir() {
 			continue
 		}
 		if slices.ContainsFunc(listed, func(parent string) bool {
@@ -1248,37 +1262,4 @@ func promptRoots(roots []string) []string {
 		listed = append(listed, root)
 	}
 	return listed
-}
-
-func localShell() string {
-	for _, name := range []string{"SHELL", "COMSPEC"} {
-		if shell := strings.TrimSpace(os.Getenv(name)); shell != "" {
-			return filepath.Base(shell)
-		}
-	}
-	return ""
-}
-
-func localTimezone(now time.Time) string {
-	if timezone := strings.TrimPrefix(strings.TrimSpace(os.Getenv("TZ")), ":"); timezone != "" && !filepath.IsAbs(timezone) {
-		return timezone
-	}
-	if timezone := now.Location().String(); timezone != "" && timezone != "Local" {
-		return timezone
-	}
-	if target, err := filepath.EvalSymlinks("/etc/localtime"); err == nil {
-		const marker = "/zoneinfo/"
-		normalized := filepath.ToSlash(target)
-		if index := strings.LastIndex(normalized, marker); index >= 0 {
-			return normalized[index+len(marker):]
-		}
-	}
-
-	name, offset := now.Zone()
-	sign := "+"
-	if offset < 0 {
-		sign = "-"
-		offset = -offset
-	}
-	return fmt.Sprintf("%s (UTC%s%02d:%02d)", name, sign, offset/3600, offset%3600/60)
 }

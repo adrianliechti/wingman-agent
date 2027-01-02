@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -18,11 +19,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/pkg/httpclient"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type Manager struct {
+	fsys vfs.System
 	*Config
 
 	Dir string
@@ -62,10 +66,20 @@ type ToolListChangedFunc func(serverName string)
 var errClosed = errors.New("MCP manager is closed")
 
 func NewManager(cfg *Config) *Manager {
+	return NewManagerIn(vfs.Host, cfg)
+}
+
+// Diagnostics is the destination for non-fatal MCP tool warnings.
+func (m *Manager) Diagnostics() io.Writer { return hostenv.Diagnostics(m.fsys) }
+
+// NewManagerIn shares credentials with the workspace and starts stdio servers
+// only when the working directory is usable by a native process.
+func NewManagerIn(fsys vfs.System, cfg *Config) *Manager {
 	return &Manager{
+		fsys:   fsys,
 		Config: cfg,
 
-		Credentials: DefaultCredentialStore(),
+		Credentials: defaultCredentialStore(fsys),
 
 		status:              make(map[string]Status),
 		sessions:            make(map[string]*mcp.ClientSession),
@@ -413,6 +427,9 @@ func (m *Manager) connect(ctx context.Context, name string, server ServerConfig)
 }
 
 func (m *Manager) dial(ctx context.Context, name string, server ServerConfig) (*mcp.ClientSession, error) {
+	if server.Command != "" && !hostenv.CanExecute(m.fsys) {
+		return nil, fmt.Errorf("stdio MCP servers require native process support: %w", errors.ErrUnsupported)
+	}
 	client := m.newClient(name, server)
 
 	handler, err := m.oauthHandler(name, server)
@@ -502,7 +519,7 @@ func (m *Manager) oauthHandler(name string, server ServerConfig) (auth.OAuthHand
 	store := m.Credentials
 
 	if store == nil {
-		store = DefaultCredentialStore()
+		store = defaultCredentialStore(m.fsys)
 	}
 
 	m.mu.RLock()

@@ -14,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
 	"github.com/adrianliechti/wingman-agent/pkg/terminal"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/adrianliechti/wingman-agent/pkg/watch"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
@@ -67,6 +68,10 @@ type Project struct {
 	sessionFolder    *sessionFolder // held only for desktop sessions without a user-selected folder
 }
 
+// hostRoot is for server features that require a native handle, such as file
+// previews. Projects opened by the desktop server always use vfs.Host.
+func (p *Project) hostRoot() *os.Root { return vfs.NativeRoot(p.workspace.Root) }
+
 // newProject starts a project's resources under the host's lifetime.
 func (h *Host) newProject(workDir string) (_ *Project, err error) {
 	cfg, err := agent.DefaultConfig()
@@ -94,7 +99,7 @@ func (h *Host) newProject(workDir string) (_ *Project, err error) {
 			workDir = s.sessionFolder.dir
 		}
 	}
-	ws, err := code.NewWorkspace(workDir)
+	ws, err := code.NewWorkspace(vfs.Host, workDir)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +134,7 @@ func (h *Host) newProject(workDir string) (_ *Project, err error) {
 		s.skillFiles.Run(serverCtx)
 	})
 
-	s.gitStamp = changes.Stamp(ws.RootPath)
+	s.gitStamp = changes.Stamp(ws.System(), ws.RootPath)
 	s.gitFiles = watch.New(watch.Options{
 		Fallback: 2 * time.Second,
 		Active:   s.hasClients,

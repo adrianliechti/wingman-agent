@@ -13,6 +13,8 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestDiffsIfChangedTracksWorktreeIndexAndHead(t *testing.T) {
@@ -21,7 +23,7 @@ func TestDiffsIfChangedTracksWorktreeIndexAndHead(t *testing.T) {
 	writeFile(t, dir, "file.txt", "one\n")
 	stage(t, repo, "file.txt")
 	commit(t, repo, "initial")
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	ctx := context.Background()
 	var previous uint64
@@ -91,7 +93,7 @@ func TestNativeRepositoryFingerprintIncludesIndexAndHead(t *testing.T) {
 	stage(t, repo, "file.txt")
 	commit(t, repo, "initial")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	clean := m.Fingerprint(context.Background())
 
@@ -123,7 +125,7 @@ func TestNativeRepositoryShowsStagedOnlyContent(t *testing.T) {
 	stage(t, repo, "file.txt")
 	writeFile(t, dir, "file.txt", "one\n")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	diffs, err := m.Diffs(context.Background())
 	if err != nil {
@@ -144,7 +146,7 @@ func TestNativeRepositoryDiffLayersAndRevertPreservesIndex(t *testing.T) {
 	stage(t, repo, "file.txt")
 	writeFile(t, dir, "file.txt", "three\n")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	staged, err := m.Diff(context.Background(), "file.txt", DiffStaged)
 	if err != nil || staged.Original != "one\n" || staged.Modified != "two\n" {
@@ -184,7 +186,7 @@ func TestNativeRepositoryDiffsLayerReturnsConsistentIndexAndWorktreeSnapshots(t 
 	writeFile(t, dir, "both.txt", "worktree\n")
 	writeFile(t, dir, "worktree.txt", "worktree\n")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	staged, err := m.DiffsLayer(context.Background(), DiffStaged)
 	if err != nil {
@@ -221,7 +223,7 @@ func TestRevertPreservesFilesInReplacementDirectory(t *testing.T) {
 	}
 	writeFile(t, dir, "entry/notes.txt", "keep\n")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	if err := m.Revert(t.Context(), "entry"); err == nil {
 		t.Error("discarding the tracked file succeeded over a nonempty directory")
@@ -237,7 +239,7 @@ func TestNativeRepositoryRevertRejectsStagedOnlyChange(t *testing.T) {
 	writeFile(t, dir, "file.txt", "content\n")
 	stage(t, repo, "file.txt")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	if err := m.Revert(context.Background(), "file.txt"); err == nil {
 		t.Fatal("staged-only revert succeeded")
@@ -260,7 +262,7 @@ func TestNativeSubdirectoryCommitRejectsStagedChangesOutsideScope(t *testing.T) 
 	stage(t, repo, "sub/inside.txt")
 	stage(t, repo, "outside.txt")
 
-	m := New(filepath.Join(dir, "sub"))
+	m := New(vfs.Host, filepath.Join(dir, "sub"))
 	defer m.Close()
 	_, err := m.Commit(context.Background(), "scoped commit")
 	if err == nil || !strings.Contains(err.Error(), "outside.txt") {
@@ -290,7 +292,7 @@ func TestNativeStageAllIsScopedToWorkspace(t *testing.T) {
 	writeFile(t, dir, "sub/added.txt", "two\n")
 	writeFile(t, dir, "outside.txt", "two\n")
 
-	m := New(filepath.Join(dir, "sub"))
+	m := New(vfs.Host, filepath.Join(dir, "sub"))
 	defer m.Close()
 	if err := m.Stage(context.Background(), nil); err != nil {
 		t.Fatal(err)
@@ -324,7 +326,7 @@ func TestNativeRepositoryFromSubdirectory(t *testing.T) {
 	commit(t, repo, "initial")
 
 	subdir := filepath.Join(dir, "sub")
-	m := New(subdir)
+	m := New(vfs.Host, subdir)
 	defer m.Close()
 	writeFile(t, dir, "sub/file.txt", "two\n")
 
@@ -367,7 +369,7 @@ func TestNativeRepositoryCompareAndHistory(t *testing.T) {
 	stage(t, repo, "main.txt")
 	commit(t, repo, "main commit")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	root, err := m.Compare(context.Background(), EmptyTreeRevision, head.Hash().String(), false)
 	if err != nil {
@@ -461,7 +463,7 @@ func TestNativeRepositoryCompareWorktreeWithFileInNewDirectory(t *testing.T) {
 	stage(t, repo, "examples/coding-router.yaml")
 	commit(t, repo, "add coding router")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	comparison, err := m.Compare(context.Background(), base.Hash().String(), WorktreeRevision, false)
 	if err != nil {
@@ -550,7 +552,7 @@ func TestNativeRepositoryComparePathTypeChanges(t *testing.T) {
 
 func assertComparePaths(t *testing.T, dir, base string, want map[string]FileStatus) {
 	t.Helper()
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	for name, head := range map[string]string{"commit": "HEAD", "worktree": WorktreeRevision} {
 		comparison, err := m.Compare(context.Background(), base, head, false)

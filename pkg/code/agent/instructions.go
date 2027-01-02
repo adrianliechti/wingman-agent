@@ -3,25 +3,28 @@ package agent
 import (
 	"errors"
 	"fmt"
-	"os"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/adrianliechti/wingman-agent/internal/hostenv"
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 var instructionFileNames = []string{"AGENTS.md", "CLAUDE.md"}
 
 type instructionEntry struct {
-	path, rel string
-	info      os.FileInfo
-	err       error
+	path, rel   string
+	credentials sandboxpolicy.CredentialGuard
+	info        fs.FileInfo
+	err         error
 }
 
 type instructionFile struct {
-	info    os.FileInfo // Last successful read; nil if the source has never loaded.
+	info    fs.FileInfo // Last successful read; nil if the source has never loaded.
 	content string
 	warning string
 }
@@ -34,22 +37,22 @@ type instructionCache struct {
 
 // load returns the instructions and the warnings that are new since the last
 // load. A warning repeats only once its text changes or its cause has cleared.
-func (c *instructionCache) load(wd string) (string, []string) {
-	result, files, warnings := renderInstructions(findInstructions(wd), c.files)
+func (c *instructionCache) load(fsys vfs.System, wd string) (string, []string) {
+	result, files, warnings := renderInstructions(findInstructions(fsys, wd), c.files)
 	c.files = files
 	return result, warnings
 }
 
-func findInstructions(wd string) []instructionEntry {
+func findInstructions(fsys vfs.System, wd string) []instructionEntry {
 	wd = filepath.Clean(wd)
-	credentials := sandboxpolicy.NewCredentialGuard(wd)
+	credentials := sandboxpolicy.NewCredentialGuardIn(fsys, wd)
 	var found []instructionEntry
 	// Broader guidance first, most-specific last.
-	for _, dir := range slices.Backward(layout.RepositoryDirs(wd)) {
+	for _, dir := range slices.Backward(layout.RepositoryDirsIn(fsys, wd)) {
 		for _, name := range instructionFileNames {
 			p := filepath.Join(dir, name)
-			info, err := os.Stat(p)
-			if os.IsNotExist(err) {
+			info, err := fsys.Stat(p)
+			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
 			// The repository controls these files and their content reaches the
@@ -58,7 +61,7 @@ func findInstructions(wd string) []instructionEntry {
 				err = credentials.Check(p)
 			}
 			rel, _ := filepath.Rel(wd, p)
-			found = append(found, instructionEntry{path: p, rel: rel, info: info, err: err})
+			found = append(found, instructionEntry{credentials: credentials, path: p, rel: rel, info: info, err: err})
 		}
 	}
 	return found
@@ -72,6 +75,13 @@ func renderInstructions(entries []instructionEntry, previous map[string]instruct
 	for _, e := range entries {
 		cached := previous[e.path]
 		err := e.err
+		if err == nil && (cached.info == nil || cached.warning != "" || !cached.info.ModTime().Equal(e.info.ModTime()) || cached.info.Size() != e.info.Size()) {
+			var data []byte
+			data, err = e.credentials.ReadFile(e.path)
+			if err == nil {
+				cached = instructionFile{info: e.info, content: strings.TrimSpace(string(data))}
+			}
+		}
 		if denied, ok := errors.AsType[*sandboxpolicy.CredentialError](err); ok {
 			warning := fmt.Sprintf("skipped instructions from %s: it resolves into protected credential location %s", e.path, denied.Store)
 			if warning != cached.warning {
@@ -81,14 +91,7 @@ func renderInstructions(entries []instructionEntry, previous map[string]instruct
 			files[e.path] = instructionFile{warning: warning}
 			continue
 		}
-		if err == nil && (cached.info == nil || cached.warning != "" || !cached.info.ModTime().Equal(e.info.ModTime()) || cached.info.Size() != e.info.Size()) {
-			var data []byte
-			data, err = os.ReadFile(e.path)
-			if err == nil {
-				cached = instructionFile{info: e.info, content: strings.TrimSpace(string(data))}
-			}
-		}
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			// The source disappeared between discovery and reading.
 			continue
 		}
@@ -117,7 +120,8 @@ func renderInstructions(entries []instructionEntry, previous map[string]instruct
 
 func (s *sessionState) instructions() string {
 	s.instructionsMu.Lock()
-	result, warnings := s.instructionCache.load(s.parent.workspace.RootPath)
+	ws := s.parent.workspace
+	result, warnings := s.instructionCache.load(ws.System(), ws.RootPath)
 	s.instructionsMu.Unlock()
 	for _, warning := range warnings {
 		s.parent.warn(s.id, warning)
@@ -138,5 +142,5 @@ func (a *Agent) warn(sessionID, message string) {
 		ui.Warn(sessionID, message)
 		return
 	}
-	fmt.Fprintln(os.Stderr, "warning: "+message)
+	fmt.Fprintln(hostenv.Diagnostics(a.workspace.System()), "warning: "+message)
 }

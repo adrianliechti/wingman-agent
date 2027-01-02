@@ -9,6 +9,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestConcurrentLoadSessionReconcilesOnce(t *testing.T) {
@@ -19,7 +20,7 @@ func TestConcurrentLoadSessionReconcilesOnce(t *testing.T) {
 	}}, nil)
 	defer a.Close()
 	const id = "concurrent-resume"
-	if err := session.Save(a.sessionsDir, id, harness.State{Events: []harness.RuntimeEvent{
+	if err := session.Save(a.SessionsDir(), id, harness.State{Events: []harness.RuntimeEvent{
 		{ID: "start-event", Sequence: 1, Type: harness.EventTurnStarted, TurnID: "interrupted-turn"},
 	}}); err != nil {
 		t.Fatal(err)
@@ -57,7 +58,7 @@ func TestLoadSessionRestoresSelectedModelAfterRestart(t *testing.T) {
 
 	a := New(ws, cfg, nil)
 	const id = "persisted-settings"
-	if err := session.Save(a.sessionsDir, id, harness.State{Messages: []harness.Message{{Role: harness.RoleUser, Content: []harness.Content{{Text: "hi"}}}}}); err != nil {
+	if err := session.Save(a.SessionsDir(), id, harness.State{Messages: []harness.Message{{Role: harness.RoleUser, Content: []harness.Content{{Text: "hi"}}}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.LoadSession(t.Context(), id); err != nil {
@@ -93,7 +94,7 @@ func TestLoadSessionRestoresSelectedModelAfterRestart(t *testing.T) {
 }
 
 func TestRestoreSessionSettingsFallsBackToLastTurnModel(t *testing.T) {
-	a := &Agent{sessionsDir: t.TempDir()}
+	a := &Agent{store: session.NewStore(vfs.Host, t.TempDir())}
 	s := &sessionState{id: "legacy"}
 	a.restoreSessionSettings(s, harness.State{Events: []harness.RuntimeEvent{
 		{Type: harness.EventTurnStarted, Model: "gpt-6-astra"},
