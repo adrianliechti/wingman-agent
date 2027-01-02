@@ -189,7 +189,7 @@ func (s *sessionState) configureTools() error {
 	if err := s.resources.open(fsys, artifactDir); err != nil {
 		return err
 	}
-	s.freshness = fs.NewFreshness(ws.Files)
+	s.freshness = fs.NewFreshness(ws.Root)
 	s.git.start(fsys, ws.RootPath)
 	s.schedules = schedule.NewFileStoreIn(fsys, filepath.Join(artifactDir, "schedules"))
 
@@ -202,7 +202,7 @@ func (s *sessionState) configureTools() error {
 	s.fileWriteRoots = append(s.fileWriteRoots, privateTemp)
 	s.scriptOptions = &schedule.Options{WorkDir: ws.RootPath, Disabled: a.cfg.DisableShell, Elicitation: elicit, Shell: shellOpts}
 
-	tools := fs.Tools(ws.Files, &fs.Options{
+	tools := fs.Tools(ws.Root, &fs.Options{
 		AllowedReadRoots:  s.fileReadRoots,
 		AllowedWriteRoots: s.fileWriteRoots,
 		Freshness:         s.freshness,
@@ -210,7 +210,7 @@ func (s *sessionState) configureTools() error {
 	if !a.cfg.DisableShell {
 		execTools := func(opts *shell.Options) []tool.Tool {
 			tools := shell.ExecTools(s.resources.execManager, ws.RootPath, elicit, opts)
-			return s.git.wrap(fs.WrapWithWorkspaceSnapshot(ws.Files, tools))
+			return s.git.wrap(fs.WrapWithWorkspaceSnapshot(ws.Root, tools))
 		}
 		tools = append(tools, execTools(shellOpts)...)
 		// Notifications go to the session's agent, not to one it launched.

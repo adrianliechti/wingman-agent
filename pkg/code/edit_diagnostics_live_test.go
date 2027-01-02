@@ -34,7 +34,7 @@ func TestEditReportsDiagnosticsFromInstalledGopls(t *testing.T) {
 	w.WarmUp()
 
 	var edit tool.Tool
-	for _, candidate := range w.WithLanguageSync(fs.Tools(w.Files, nil)) {
+	for _, candidate := range w.WithLanguageSync(fs.Tools(w.Root, nil)) {
 		if candidate.Name == "edit" {
 			edit = candidate
 		}

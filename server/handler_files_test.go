@@ -51,7 +51,7 @@ func TestWorkspaceContentSearchStreamsFilteredReplaceableMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	app := &Server{Project: &Project{workspace: &code.Workspace{Files: vfs.FromRoot(root), RootPath: workDir}}}
+	app := &Server{Project: &Project{workspace: &code.Workspace{Root: vfs.FromRoot(root), RootPath: workDir}}}
 
 	var events []workspaceSearchEvent
 	err = app.Project.searchWorkspace(t.Context(), workspaceSearchRequest{

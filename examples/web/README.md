@@ -72,7 +72,7 @@ limits and telemetry settings. Use `harness.NewConfig` to supply a client
 directly. For ACP, `server.RunWithConfig` opens workspaces from the config.
 
 The interpreter's `FS()` must return the same filesystem for its lifetime.
-`ws.Files` replaces `ws.Root` for operations confined to the project.
+Use `ws.Root` (a `vfs.Root`) for operations confined to the project.
 `ws.System()` also holds user settings, skills, journals and temporary files.
 On `vfs.NewMemory()` the home directory is `/home/user` and the temporary
 directory is `/tmp`.

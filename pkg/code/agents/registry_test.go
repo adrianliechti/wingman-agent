@@ -63,7 +63,7 @@ func TestNativeAdapterRequiresHostWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = r.Constructor(t.Context(), &code.Workspace{Files: root, RootPath: dir})
+		_, err = r.Constructor(t.Context(), &code.Workspace{Root: root, RootPath: dir})
 		root.Close()
 		if !errors.Is(err, tc.want) {
 			t.Fatalf("start on %T: got %v, want %v", tc.files, err, tc.want)

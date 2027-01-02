@@ -58,14 +58,14 @@ func (p *Project) createResourceWatch(raw json.RawMessage) (any, error) {
 		return nil, err
 	}
 	w := &resourceWatch{state: types.ResourceWatchState{Root: params.Uri, Recursive: params.Recursive != nil && *params.Recursive, Includes: params.Includes, Excludes: params.Excludes}, touched: time.Now()}
-	w.scanner = filewatch.NewScanner(p.workspace.Files.FS(), filepath.ToSlash(rel), filewatch.Options{
+	w.scanner = filewatch.NewScanner(p.workspace.Root.FS(), filepath.ToSlash(rel), filewatch.Options{
 		Recursive: w.state.Recursive,
 		Skip:      func(rel string, _ fs.DirEntry) bool { return matchesWatch(excludes, rel) },
 		Track:     func(rel string, _ fs.DirEntry) bool { return len(includes) == 0 || matchesWatch(includes, rel) },
 		Limit:     100000,
 	})
 	// A watch of something that does not exist would never report it.
-	if _, err := p.workspace.Files.Stat(rel); err != nil {
+	if _, err := p.workspace.Root.Stat(rel); err != nil {
 		return nil, err
 	}
 	p.host.mu.Lock()

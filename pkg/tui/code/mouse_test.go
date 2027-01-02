@@ -256,7 +256,7 @@ func TestMouseFooterFilesAndExpandPaste(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { root.Close() })
-	a.agent.(*uiTestAgent).workspace.Files = vfs.FromRoot(root)
+	a.agent.(*uiTestAgent).workspace.Root = vfs.FromRoot(root)
 	clickFooterLabel(t, a, "files")
 	select {
 	case fn := <-a.queue:

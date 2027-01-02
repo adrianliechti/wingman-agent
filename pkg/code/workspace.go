@@ -67,9 +67,9 @@ func SessionIDFromContext(ctx context.Context) string {
 }
 
 type Workspace struct {
-	// Files confines tool operations to the workspace directory. Its System
+	// Root confines tool operations to the workspace directory. Its System
 	// also holds the user's configuration, temporary files and project state.
-	Files       vfs.Root
+	Root        vfs.Root
 	stateDir    string
 	RootPath    string
 	MemoryPath  string
@@ -126,7 +126,7 @@ func NewWorkspace(fsys vfs.FS, workDir string) (_ *Workspace, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("open workspace root: %w", err)
 	}
-	w := &Workspace{Files: root, RootPath: workDir, stateDir: projectStateDir(fsys, workDir)}
+	w := &Workspace{Root: root, RootPath: workDir, stateDir: projectStateDir(fsys, workDir)}
 	defer func() {
 		if err != nil {
 			w.Close()
@@ -519,7 +519,7 @@ func (w *Workspace) Close() {
 	mcpManager := w.MCP
 	languageService := w.language
 	changesManager := w.Changes
-	root := w.Files
+	root := w.Root
 	scratchPath := w.ScratchPath
 	mcpRefreshCancel := w.mcpRefreshCancel
 	w.MCP = nil
@@ -558,10 +558,10 @@ func (w *Workspace) Close() {
 
 // System is the filesystem that holds the workspace.
 func (w *Workspace) System() vfs.FS {
-	if w.Files == nil {
+	if w.Root == nil {
 		return vfs.Host
 	}
-	return w.Files.System()
+	return w.Root.System()
 }
 
 func (w *Workspace) IsGitRepo() bool { return isGitRepo(w.System(), w.RootPath) }

@@ -219,7 +219,7 @@ func (s *sessionState) applyChanges(ctx context.Context, args map[string]any) (t
 			return tool.Text(fmt.Sprintf("Discarded the changes of agent %s to %s.", id, plural(count, "file"))), nil
 		}
 	} else {
-		applied, err = checkout.ApplyTo(ctx, ws.Files, paths, "")
+		applied, err = checkout.ApplyTo(ctx, ws.Root, paths, "")
 	}
 	if errors.Is(err, worktree.ErrInUse) {
 		return tool.Result{}, fmt.Errorf("agent %s is still running. Wait for its report", id)
