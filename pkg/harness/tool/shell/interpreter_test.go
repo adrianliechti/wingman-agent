@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -66,7 +67,7 @@ func TestExecRunsCommandsWithInterpreter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text := result.Content.Text(); !strings.Contains(text, "ran build in /workspace/sub") || result.IsError {
+	if text := result.Content.Text(); !strings.Contains(text, "ran build in "+filepath.FromSlash("/workspace/sub")) || result.IsError {
 		t.Errorf("result = %q, error %v", text, result.IsError)
 	}
 	if slices.ContainsFunc(in.last.Env, func(v string) bool { return strings.HasPrefix(v, "SECRET_OF_THE_HOST=") }) {

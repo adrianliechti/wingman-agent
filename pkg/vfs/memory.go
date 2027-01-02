@@ -105,7 +105,7 @@ func (m *Memory) find(name string, follow bool) (parent *node, base string, n *n
 			if links++; links > maxLinks {
 				return nil, "", nil, syscall.ELOOP
 			}
-			if pathpkg.IsAbs(next.target) {
+			if IsAbs(next.target) {
 				stack = stack[:1]
 			}
 			pending = append(strings.Split(next.target, "/"), pending...)

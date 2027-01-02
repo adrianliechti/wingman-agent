@@ -53,7 +53,7 @@ func (r *root) path(op, name string, follow bool) (string, error) {
 	if name == "" {
 		return "", &fs.PathError{Op: op, Path: name, Err: syscall.ENOENT}
 	}
-	if pathpkg.IsAbs(filepath.ToSlash(name)) {
+	if filepath.VolumeName(name) != "" || IsAbs(name) {
 		return "", &fs.PathError{Op: op, Path: name, Err: errEscapes}
 	}
 	path, err := resolve(r.fsys, r.dir, name, follow, true)
@@ -131,6 +131,10 @@ func (r *root) Lstat(name string) (fs.FileInfo, error) {
 }
 
 func (r *root) MkdirAll(name string, perm fs.FileMode) error {
+	// The parts no longer show that name was absolute.
+	if _, err := r.path("mkdirat", name, true); errors.Is(err, errEscapes) {
+		return err
+	}
 	current := "."
 	for part := range strings.SplitSeq(pathpkg.Clean(filepath.ToSlash(name)), "/") {
 		current = pathpkg.Join(current, part)
@@ -234,7 +238,8 @@ var (
 )
 
 func (f rootFS) check(op, name string) error {
-	if !fs.ValidPath(name) {
+	// On Windows a backslash is valid in io/fs, but not in the name of a file.
+	if _, err := filepath.Localize(name); err != nil {
 		return &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
 	}
 	return nil

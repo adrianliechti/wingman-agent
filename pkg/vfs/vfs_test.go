@@ -218,6 +218,9 @@ func TestRootConfinesLinks(t *testing.T) {
 		if err := root.MkdirAll("up/escaped", 0o755); err == nil {
 			t.Error("made a directory outside")
 		}
+		if err := root.MkdirAll(at("in/made"), 0o755); err == nil {
+			t.Error("made a directory by its absolute path")
+		}
 		if err := root.RemoveDir("dir"); err == nil {
 			t.Error("removed a link as a directory")
 		}

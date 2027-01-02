@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	pathpkg "path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -111,7 +110,7 @@ func ReadFile(fsys FS, name string) ([]byte, error) {
 
 // WriteFile creates or replaces a file and the directories above it.
 func WriteFile(fsys FS, name string, data []byte, perm fs.FileMode) error {
-	if err := MkdirAll(fsys, pathpkg.Dir(filepath.ToSlash(name)), 0o755); err != nil {
+	if err := MkdirAll(fsys, filepath.Dir(name), 0o755); err != nil {
 		return err
 	}
 	file, err := fsys.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
@@ -182,6 +181,17 @@ func RemoveAll(fsys FS, name string) error {
 	return fsys.Remove(name)
 }
 
+// IsAbs reports whether name starts at the top of a filesystem. Unlike
+// filepath.IsAbs it accepts a name without a drive on Windows, because only the
+// filesystem of the computer has drives.
+func IsAbs(name string) bool {
+	rest := name[len(filepath.VolumeName(name)):]
+	return rest != "" && os.IsPathSeparator(rest[0])
+}
+
+// top returns the directory above all others on the drive of name, if it has one.
+func top(name string) string { return filepath.VolumeName(name) + string(filepath.Separator) }
+
 const maxLinks = 40
 
 // EvalSymlinks returns the path of an existing file with every link resolved.
@@ -189,7 +199,7 @@ func EvalSymlinks(fsys FS, name string) (string, error) {
 	if IsHost(fsys) {
 		return pathutil.Resolve(name)
 	}
-	return resolve(fsys, "/", strings.TrimPrefix(filepath.ToSlash(name), "/"), true, false)
+	return resolve(fsys, top(name), name[len(filepath.VolumeName(name)):], true, false)
 }
 
 // ResolveExistingPrefix resolves the links of the part of name that exists and
@@ -198,13 +208,13 @@ func ResolveExistingPrefix(fsys FS, name string) (string, error) {
 	if IsHost(fsys) {
 		return pathutil.ResolveExistingPrefix(name)
 	}
-	existing := pathpkg.Clean("/" + filepath.ToSlash(name))
+	existing := filepath.Join(top(name), name[len(filepath.VolumeName(name)):])
 	var missing []string
 	for {
 		resolved, err := EvalSymlinks(fsys, existing)
 		if err == nil {
 			for _, part := range slices.Backward(missing) {
-				resolved = pathpkg.Join(resolved, part)
+				resolved = filepath.Join(resolved, part)
 			}
 			return resolved, nil
 		}
@@ -214,8 +224,8 @@ func ResolveExistingPrefix(fsys FS, name string) (string, error) {
 		if _, err := fsys.Lstat(existing); err == nil {
 			return "", &fs.PathError{Op: "resolve", Path: existing, Err: errors.New("link points nowhere")}
 		}
-		missing = append(missing, pathpkg.Base(existing))
-		existing = pathpkg.Dir(existing)
+		missing = append(missing, filepath.Base(existing))
+		existing = filepath.Dir(existing)
 	}
 }
 
@@ -241,10 +251,14 @@ func resolve(fsys FS, base, name string, followLast, confined bool) (string, err
 			if current == base && confined {
 				return fail(errEscapes)
 			}
-			current = pathpkg.Dir(current)
+			current = filepath.Dir(current)
 			continue
 		}
-		next := pathpkg.Join(current, part)
+		// Windows gives some names a meaning of their own, such as NUL.
+		if confined && !filepath.IsLocal(part) {
+			return fail(errEscapes)
+		}
+		next := filepath.Join(current, part)
 		last := !slices.ContainsFunc(pending, func(part string) bool { return part != "" && part != "." })
 		info, err := fsys.Lstat(next)
 		if err != nil {
@@ -270,13 +284,16 @@ func resolve(fsys FS, base, name string, followLast, confined bool) (string, err
 		if err != nil {
 			return "", err
 		}
-		if pathpkg.IsAbs(target) {
-			if confined {
-				return fail(errEscapes)
-			}
-			current = "/"
+		volume := filepath.VolumeName(target)
+		if confined && (volume != "" || IsAbs(target)) {
+			return fail(errEscapes)
 		}
-		pending = append(strings.Split(target, "/"), pending...)
+		if volume != "" {
+			current = top(target)
+		} else if IsAbs(target) {
+			current = top(current)
+		}
+		pending = append(strings.Split(filepath.ToSlash(target[len(volume):]), "/"), pending...)
 	}
 	return current, nil
 }

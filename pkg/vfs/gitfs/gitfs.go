@@ -42,7 +42,7 @@ func (f *file) Name() string { return f.name }
 // stops at the root.
 func (f *filesystem) relative(name string) string {
 	name = filepath.FromSlash(name)
-	if filepath.IsAbs(name) {
+	if vfs.IsAbs(name) {
 		if rel, err := filepath.Rel(f.root.Name(), name); err == nil && filepath.IsLocal(rel) {
 			return rel
 		}

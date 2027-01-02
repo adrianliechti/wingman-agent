@@ -157,7 +157,7 @@ func findCheckout(fsys vfs.FS, dir string) (State, error) {
 
 func absoluteFrom(base, path string) string {
 	path = strings.TrimSpace(path)
-	if !filepath.IsAbs(path) {
+	if !vfs.IsAbs(path) {
 		path = filepath.Join(base, path)
 	}
 	return filepath.Clean(path)
