@@ -10,6 +10,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	. "github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestEditAndReadNormalizeAbsoluteWorkspacePaths(t *testing.T) {
@@ -80,7 +81,7 @@ func TestOutsidePathsAreReadableUnlessConfinedAndNeverWritable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, check := range []struct {
-		makeTool func(*os.Root, ...string) tool.Tool
+		makeTool func(vfs.Root, ...string) tool.Tool
 		args     map[string]any
 		want     string
 	}{

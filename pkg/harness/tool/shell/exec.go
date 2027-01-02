@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -277,6 +278,7 @@ func (m *ExecManager) notifyExit(s *execSession) {
 type execSession struct {
 	id          int
 	sandboxed   bool
+	interpreted bool // Runs in an Interpreter, not as a process.
 	network     bool
 	validation  bool
 	command     string
@@ -520,9 +522,9 @@ func (s *execSession) exited() bool {
 	}
 }
 
-func (s *execSession) recordExit(ctx context.Context, cmd *exec.Cmd, err error) {
+func (s *execSession) recordExit(ctx context.Context, state *os.ProcessState, err error) {
 	// Neither a stop that raced a clean exit nor a background child holding the pipes is the command's failure.
-	if err != nil && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+	if err != nil && state != nil && state.Success() {
 		err = nil
 	}
 	s.exitErr = err
@@ -537,12 +539,14 @@ func (s *execSession) exitNotice() string {
 	if s.timedOut {
 		notice = fmt.Sprintf("Command killed after exceeding its %ds timeout", s.timeout)
 	} else if s.exitErr != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](s.exitErr); ok {
+		if exitErr, ok := errors.AsType[exitCoder](s.exitErr); ok {
 			if code := exitErr.ExitCode(); code >= 0 {
 				notice = fmt.Sprintf("Command exited with code %d", code)
 			} else {
-				notice = fmt.Sprintf("Command terminated (%s)", exitErr.ProcessState.String())
+				notice = fmt.Sprintf("Command terminated (%s)", exitErr.Error())
 			}
+		} else if s.interpreted && s.interrupted.Load() {
+			notice = "Command terminated"
 		} else {
 			notice = fmt.Sprintf("Command failed to run: %v", s.exitErr)
 		}
@@ -559,7 +563,9 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 		"Fresh shell. Prefer file tools for file contents. Retains latest 1 MiB of combined output.",
 		fmt.Sprintf("session_id means still running after wait or %.0fs quiet after output. Verify readiness. Cancelling wait leaves it running.", execIdleGrace.Seconds()),
 	}
-	if runtime.GOOS != "windows" {
+	if in := opts.interpreter(); in != nil {
+		commandLines = append(commandLines, in.Describe())
+	} else if runtime.GOOS != "windows" {
 		commandLines = append(commandLines, "Run servers separately. Shell exit stops & jobs.")
 	}
 	if manager.onExit != nil {
@@ -574,6 +580,9 @@ func ExecTools(manager *ExecManager, workDir string, elicit *tool.Elicitation, o
 		"workdir":     map[string]any{"type": "string", "description": "Existing literal directory (default workspace)."},
 		"wait":        map[string]any{"type": "integer", "minimum": 0, "description": fmt.Sprintf("Seconds to background (default %d, cap %d). Omit for checks.", defaultExecWait, maxExecWait)},
 		"timeout":     map[string]any{"type": "integer", "minimum": 0, "maximum": maxExecTimeout, "description": "Seconds to kill. Omit for servers."},
+	}
+	if opts.interpreter() != nil {
+		delete(properties, "tty")
 	}
 	if workspaceSandboxEnabled(opts) {
 		if !ttyInSandbox {
@@ -708,6 +717,9 @@ func executeExecCommand(ctx context.Context, m *ExecManager, workDir string, eli
 	}
 
 	tty, _ := args["tty"].(bool)
+	if tty && opts.Interpreter != nil {
+		return tool.Result{}, errors.New("there is no terminal here; run without tty")
+	}
 	if tty && !ttyInSandbox && !escalated && workspaceSandboxEnabled(opts) {
 		return tool.Result{}, errors.New("tty does not work in the sandbox on this platform; run without tty, or with sandbox_permissions: \"require_escalated\" if the command needs a terminal")
 	}
@@ -717,7 +729,7 @@ func executeExecCommand(ctx context.Context, m *ExecManager, workDir string, eli
 	// A command that is reviewed up front and then blocked by the sandbox would
 	// be reviewed again for its re-run. Validation runs are never re-run.
 	scope := approveThisRun
-	if permissionMode == "use_default" && !validation {
+	if permissionMode == "use_default" && !validation && opts.Interpreter == nil {
 		scope = approveWithRerun
 	}
 	reviewed, err := confirmExecution(ctx, elicit, command, workDir, dir, permissionMode, justification, "", opts, scope)
@@ -874,18 +886,24 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 	// The process can outlive the call, whose span still is its parent.
 	sctx, cancel := context.WithCancelCause(trace.ContextWithSpan(context.Background(), trace.SpanFromContext(ctx)))
 
-	cmd, err := buildToolCommand(sctx, run.command, workDir, run.dir, opts, escalated)
-	if err != nil {
-		cancel(nil)
-		return tool.Result{}, "", err
-	}
-	cmd.Env = setEnvironment(cmd.Env, "NO_COLOR", "1")
-	for _, key := range []string{"PAGER", "GIT_PAGER", "GH_PAGER"} {
-		cmd.Env = setEnvironment(cmd.Env, key, "cat")
+	in := opts.interpreter()
+	var cmd *exec.Cmd
+	if in == nil {
+		var err error
+		cmd, err = buildToolCommand(sctx, run.command, workDir, run.dir, opts, escalated)
+		if err != nil {
+			cancel(nil)
+			return tool.Result{}, "", err
+		}
+		cmd.Env = setEnvironment(cmd.Env, "NO_COLOR", "1")
+		for _, key := range []string{"PAGER", "GIT_PAGER", "GH_PAGER"} {
+			cmd.Env = setEnvironment(cmd.Env, key, "cat")
+		}
 	}
 
 	s := &execSession{
-		sandboxed:   workspaceSandboxEnabled(opts) && !escalated,
+		sandboxed:   confined(opts) && !escalated,
+		interpreted: in != nil,
 		network:     opts != nil && opts.Network,
 		validation:  run.validation,
 		command:     run.command,
@@ -895,19 +913,23 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 		tty:         run.tty,
 		timeout:     run.timeout,
 		cancel:      cancel,
-		interrupt:   func() error { return interruptProcessGroup(cmd) },
 		done:        make(chan struct{}),
 	}
 	if run.notifyOn != nil {
 		s.watch = newOutputWatch(run.notifyOn)
 	}
-	stop := cmd.Cancel
-	cmd.Cancel = func() error {
-		err := stop()
-		if err == nil {
-			s.interrupted.Store(true)
+	if in != nil {
+		s.interrupt = func() error { cancel(nil); return nil }
+	} else {
+		s.interrupt = func() error { return interruptProcessGroup(cmd) }
+		stop := cmd.Cancel
+		cmd.Cancel = func() error {
+			err := stop()
+			if err == nil {
+				s.interrupted.Store(true)
+			}
+			return err
 		}
-		return err
 	}
 	// Reserve capacity before starting the process. Rejected calls must never
 	// execute a command, and Close must be able to cancel a concurrent launch.
@@ -923,7 +945,16 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 		}
 	}()
 
-	if run.tty {
+	if in != nil {
+		s.stdin = noInput{}
+		go func() {
+			defer cancel(nil)
+			s.recordExit(sctx, nil, s.interpret(sctx, in, run))
+			_ = ensurePrivateTemp(opts)
+			close(s.done)
+			m.notifyExit(s)
+		}()
+	} else if run.tty {
 		cmd.Env = setEnvironment(cmd.Env, "TERM", "dumb")
 		master, wait, err := startTTY(sctx, cmd)
 		if err != nil {
@@ -938,7 +969,8 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 		}()
 		go func() {
 			defer cancel(nil)
-			s.recordExit(sctx, cmd, wait())
+			waitErr := wait()
+			s.recordExit(sctx, cmd.ProcessState, waitErr)
 			s.leftovers = stopLeftovers(cmd)
 			_ = ensurePrivateTemp(opts)
 			select {
@@ -964,7 +996,8 @@ func startExec(ctx context.Context, m *ExecManager, workDir string, run execRun)
 
 		go func() {
 			defer cancel(nil)
-			s.recordExit(sctx, cmd, cmd.Wait())
+			waitErr := cmd.Wait()
+			s.recordExit(sctx, cmd.ProcessState, waitErr)
 			s.leftovers = stopLeftovers(cmd)
 			_ = ensurePrivateTemp(opts)
 			close(s.done)
@@ -1362,13 +1395,13 @@ func completedRun(s *execSession) (tool.Result, string) {
 	}
 	output := s.drain()
 	denial := ""
-	if s.sandboxed {
+	if s.sandboxed && !s.interpreted {
 		denial = sandboxDenial(output, s.exitErr, s.network)
 	}
 	result := s.result(sessionResult(output, s.exitNotice()))
 	result.IsError = s.failed()
 	result.Metadata["duration_ms"] = duration.Milliseconds()
-	if exitErr, ok := errors.AsType[*exec.ExitError](s.exitErr); ok {
+	if exitErr, ok := errors.AsType[exitCoder](s.exitErr); ok {
 		result.Metadata["exit_code"] = exitErr.ExitCode()
 	} else if s.exitErr == nil {
 		result.Metadata["exit_code"] = 0

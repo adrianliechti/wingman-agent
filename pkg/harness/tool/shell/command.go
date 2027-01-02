@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // errForceStop as a command context's cancel cause skips the SIGTERM grace period.
@@ -78,7 +79,7 @@ func usesHostCredentials(command string) bool {
 // sandboxDenial returns the first output line suggesting the sandbox blocked a failed command, or "".
 func sandboxDenial(output string, err error, network bool) string {
 	// Like Codex, skip usage errors (2) and commands that cannot run or were not found (126, 127).
-	exitErr, ok := errors.AsType[*exec.ExitError](err)
+	exitErr, ok := errors.AsType[exitCoder](err)
 	if !ok || exitErr.ExitCode() <= 0 || slices.Contains([]int{2, 126, 127}, exitErr.ExitCode()) {
 		return ""
 	}
@@ -126,7 +127,7 @@ func resolveWorkdir(workDir string, args map[string]any, opts *Options) (string,
 	}
 	value = filepath.Clean(value)
 
-	info, err := os.Stat(value)
+	info, err := opts.files().Stat(value)
 	if err != nil || !info.IsDir() {
 		return "", fmt.Errorf("workdir %q is not an accessible directory", value)
 	}
@@ -160,12 +161,13 @@ func ensurePrivateTemp(opts *Options) error {
 		return nil
 	}
 	// An earlier command may have removed private temp or replaced it with a link, whose target the sandbox would grant.
-	if info, err := os.Lstat(opts.TempDir); err == nil && info.Mode().Type() != os.ModeDir {
-		if err := os.Remove(opts.TempDir); err != nil {
+	files := opts.files()
+	if info, err := files.Lstat(opts.TempDir); err == nil && info.Mode().Type() != os.ModeDir {
+		if err := files.Remove(opts.TempDir); err != nil {
 			return fmt.Errorf("replace private temp: %w", err)
 		}
 	}
-	if err := os.MkdirAll(opts.TempDir, 0o700); err != nil {
+	if err := vfs.MkdirAll(files, opts.TempDir, 0o700); err != nil {
 		return fmt.Errorf("create private temp: %w", err)
 	}
 	return nil

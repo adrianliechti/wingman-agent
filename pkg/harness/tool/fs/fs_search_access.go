@@ -3,16 +3,16 @@ package fs
 import (
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // All search content and directory listings pass through Open, including
 // .gitignore. Stat stays metadata-only so special files need never be opened.
 type guardedSearchFS struct {
-	root  *os.Root
+	root  vfs.Root
 	guard sandboxpolicy.CredentialGuard
 }
 
@@ -25,7 +25,7 @@ func (g guardedSearchFS) Open(name string) (fs.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := g.root.OpenFile(path, readFlags, 0)
+	f, err := g.root.OpenFile(path, vfs.ReadFlags, 0)
 	if err != nil {
 		return nil, err
 	}

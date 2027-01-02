@@ -7,13 +7,14 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestUndoPreservesPreexistingUserEditsAndRejectsLaterChanges(t *testing.T) {
 	for _, later := range []bool{false, true} {
 		t.Run(map[bool]string{false: "preserve dirty baseline", true: "refuse newer edits"}[later], func(t *testing.T) {
 			dir := t.TempDir()
-			root, err := os.OpenRoot(dir)
+			root, err := vfs.OpenHostRoot(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -52,7 +53,7 @@ func TestUndoPreservesPreexistingUserEditsAndRejectsLaterChanges(t *testing.T) {
 }
 func TestUndoRejectsDiscontinuousEditsAndEscapingPaths(t *testing.T) {
 	dir := t.TempDir()
-	root, _ := os.OpenRoot(dir)
+	root, _ := vfs.OpenHostRoot(dir)
 	defer root.Close()
 	os.WriteFile(filepath.Join(dir, "file"), []byte("third"), 0644)
 	changes := []tool.FileChange{{Path: "file", Before: "first", After: "second", BeforeExists: true, AfterExists: true, Mode: 0644}, {Path: "file", Before: "external", After: "third", BeforeExists: true, AfterExists: true, Mode: 0644}}

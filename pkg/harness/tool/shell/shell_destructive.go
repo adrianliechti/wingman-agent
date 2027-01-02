@@ -26,7 +26,7 @@ const (
 // reviewed first. Inside the OS sandbox only destructive commands are; without
 // it the full classifier decides. dirs are passed to IsDestructiveCommand.
 func RequiresApproval(command string, opts *Options, dirs ...string) bool {
-	return requiresApproval(command, workspaceSandboxEnabled(opts), dirs...)
+	return requiresApproval(command, confined(opts), dirs...)
 }
 
 // protectedNamesEnforced reports whether the OS sandbox refuses protected

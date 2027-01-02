@@ -16,10 +16,11 @@ import (
 	"github.com/bmatcuk/doublestar/v4"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // GlobTool searches any path. Read roots confine it to the workspace and those roots.
-func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
+func GlobTool(root vfs.Root, allowedReadRoots ...string) tool.Tool {
 	return tool.Tool{
 		Name:   "glob",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
@@ -158,12 +159,12 @@ func GlobTool(root *os.Root, allowedReadRoots ...string) tool.Tool {
 	}
 }
 
-func resolveGlobSearch(searchDir, pattern, workingDir string, workspaceRoot *os.Root, allowedReadRoots []string) (*searchTarget, string, bool, error) {
+func resolveGlobSearch(searchDir, pattern, workingDir string, workspaceRoot vfs.Root, allowedReadRoots []string) (*searchTarget, string, bool, error) {
 	rawPattern := anchorRootedPath(expandHome(normalizePathArg(pattern)), workingDir)
 	pattern = filepath.ToSlash(rawPattern)
 
 	if filepath.IsAbs(rawPattern) {
-		dir, rest := splitAbsoluteGlobPattern(rawPattern, pattern, workingDir, allowedReadRoots)
+		dir, rest := splitAbsoluteGlobPattern(workspaceRoot.System(), rawPattern, pattern, workingDir, allowedReadRoots)
 		target, err := resolveSearchTarget(dir, workingDir, workspaceRoot, allowedReadRoots, "search")
 		if err != nil {
 			return nil, "", true, err
@@ -178,12 +179,12 @@ func resolveGlobSearch(searchDir, pattern, workingDir string, workspaceRoot *os.
 	return target, normalizeGlobPattern(pattern), false, nil
 }
 
-func splitAbsoluteGlobPattern(rawPattern, slashPattern, workingDir string, allowedReadRoots []string) (string, string) {
-	if rel, ok := relPathWithinWorkspace(rawPattern, workingDir); ok && rel != "." {
+func splitAbsoluteGlobPattern(fsys vfs.FS, rawPattern, slashPattern, workingDir string, allowedReadRoots []string) (string, string) {
+	if rel, ok := relPathWithinWorkspace(fsys, rawPattern, workingDir); ok && rel != "." {
 		subDir, rest := doublestar.SplitPattern(filepath.ToSlash(rel))
 		return filepath.Join(workingDir, filepath.FromSlash(subDir)), rest
 	}
-	if rootClean, sub, ok := matchExplicitRoot(rawPattern, workingDir, allowedReadRoots); ok && sub != "" {
+	if rootClean, sub, ok := matchExplicitRoot(fsys, rawPattern, workingDir, allowedReadRoots); ok && sub != "" {
 		subDir, rest := doublestar.SplitPattern(filepath.ToSlash(sub))
 		return filepath.Join(rootClean, filepath.FromSlash(subDir)), rest
 	}
@@ -345,7 +346,7 @@ func (f globSearchFS) walkChild(dir string, e fs.DirEntry, pattern string, visit
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(listed, opened) {
+	if !vfs.SameFile(listed, opened) {
 		return nil
 	}
 	f.root = child

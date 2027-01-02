@@ -158,7 +158,7 @@ func workspaceSandboxEnabled(opts *Options) bool {
 	if os.Getenv(workspaceSandboxActiveEnv) == "1" {
 		return false
 	}
-	return opts == nil || !opts.DisableSandbox
+	return opts == nil || !opts.DisableSandbox && opts.Interpreter == nil
 }
 
 func pathWithin(root, candidate string) bool {

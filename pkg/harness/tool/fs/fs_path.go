@@ -11,8 +11,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func expandHome(path string) string {
@@ -51,13 +51,13 @@ func anchorRootedPath(path, workingDir string) string {
 	return path
 }
 
-func matchAllowedRoot(absPath string, allowedRoots []string) (rootClean, sub string, ok bool) {
+func matchAllowedRoot(fsys vfs.FS, absPath string, allowedRoots []string) (rootClean, sub string, ok bool) {
 	absPath = filepath.Clean(absPath)
 	if rootClean, sub, ok = matchAllowedRootLiteral(absPath, allowedRoots); ok {
 		return rootClean, sub, true
 	}
 
-	resolved := resolveForCompare(absPath)
+	resolved := resolveForCompare(fsys, absPath)
 	resolvedRoots := make([]string, len(allowedRoots))
 	changed := resolved != absPath
 	for i, allowed := range allowedRoots {
@@ -65,7 +65,7 @@ func matchAllowedRoot(absPath string, allowedRoots []string) (rootClean, sub str
 			continue
 		}
 		allowed = filepath.Clean(allowed)
-		resolvedRoots[i] = resolveForCompare(allowed)
+		resolvedRoots[i] = resolveForCompare(fsys, allowed)
 		if resolvedRoots[i] != allowed {
 			changed = true
 		}
@@ -101,7 +101,7 @@ func matchAllowedRootLiteral(cleaned string, allowedRoots []string) (rootClean, 
 
 // Explicit roots take precedence over the workspace: an approved root can be
 // a link located inside the workspace whose target is outside it.
-func matchExplicitRoot(pathArg, workingDir string, allowedRoots []string) (string, string, bool) {
+func matchExplicitRoot(fsys vfs.FS, pathArg, workingDir string, allowedRoots []string) (string, string, bool) {
 	if len(allowedRoots) == 0 {
 		return "", "", false
 	}
@@ -111,12 +111,12 @@ func matchExplicitRoot(pathArg, workingDir string, allowedRoots []string) (strin
 	// Keep ordinary workspace files on the workspace handle, including their
 	// original spelling in freshness notifications. Only an external target
 	// needs to be opened through a separate access grant.
-	if _, inside := relPathWithinWorkspace(pathArg, workingDir); inside {
-		if _, inside := relPathLiteral(resolveForCompare(pathArg), resolveForCompare(workingDir)); inside {
+	if _, inside := relPathWithinWorkspace(fsys, pathArg, workingDir); inside {
+		if _, inside := relPathLiteral(resolveForCompare(fsys, pathArg), resolveForCompare(fsys, workingDir)); inside {
 			return "", "", false
 		}
 	}
-	return matchAllowedRoot(pathArg, allowedRoots)
+	return matchAllowedRoot(fsys, pathArg, allowedRoots)
 }
 
 // pathPrefixLen reports how many bytes of path are consumed by prefix when
@@ -153,8 +153,8 @@ func equalPathRune(a, b rune) bool {
 // resolveForCompare also handles paths whose parent directories do not exist
 // yet. Resolution errors leave matching to the original path spelling; actual
 // access still goes through os.Root.
-func resolveForCompare(path string) string {
-	if resolved, err := pathutil.ResolveExistingPrefix(path); err == nil {
+func resolveForCompare(fsys vfs.FS, path string) string {
+	if resolved, err := vfs.ResolveExistingPrefix(fsys, path); err == nil {
 		return resolved
 	}
 	return path
@@ -164,14 +164,14 @@ func resolveForCompare(path string) string {
 // relative path that can be retried through the existing root handle. The
 // root's name must still refer to that handle's directory; retargeting a
 // workspace link must not switch an already opened workspace to another tree.
-func resolveRootPath(root *os.Root, rel string) (string, bool) {
+func resolveRootPath(root vfs.Root, rel string) (string, bool) {
 	workingDir := root.Name()
 	abs := filepath.Join(workingDir, rel)
-	resolved, err := pathutil.ResolveExistingPrefix(abs)
+	resolved, err := vfs.ResolveExistingPrefix(root.System(), abs)
 	if err != nil {
 		return "", false
 	}
-	resolvedRoot, err := pathutil.Resolve(workingDir)
+	resolvedRoot, err := vfs.EvalSymlinks(root.System(), workingDir)
 	if err != nil {
 		return "", false
 	}
@@ -190,8 +190,8 @@ func resolveRootPath(root *os.Root, rel string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	namedInfo, err := os.Stat(resolvedRoot)
-	if err != nil || !os.SameFile(openedInfo, namedInfo) {
+	namedInfo, err := root.System().Stat(resolvedRoot)
+	if err != nil || !vfs.SameFile(openedInfo, namedInfo) {
 		return "", false
 	}
 
@@ -215,19 +215,19 @@ func (target fileTarget) displayPath() string {
 	return target.AbsPath
 }
 
-func fileTargetRoot(workspaceRoot *os.Root, target fileTarget) (*os.Root, string, func(), error) {
+func fileTargetRoot(workspaceRoot vfs.Root, target fileTarget) (vfs.Root, string, func(), error) {
 	if target.InWorkspace {
 		return workspaceRoot, target.RelPath, nil, nil
 	}
 	if target.RootPath == "" {
 		return nil, target.AbsPath, nil, nil
 	}
-	r, err := os.OpenRoot(target.RootPath)
+	r, err := vfs.OpenRoot(workspaceRoot.System(), target.RootPath)
 	if err != nil {
 		return nil, "", nil, err
 	}
 	info, err := r.Stat(".")
-	if err == nil && !os.SameFile(target.rootInfo, info) {
+	if err == nil && !vfs.SameFile(target.rootInfo, info) {
 		err = fmt.Errorf("allowed root %q changed after path validation", target.RootPath)
 	}
 	if err != nil {
@@ -240,7 +240,7 @@ func fileTargetRoot(workspaceRoot *os.Root, target fileTarget) (*os.Root, string
 // accessFileTarget shares root ownership and link retries across file operations.
 // An unrestricted operation is selected only for an unconfined read;
 // a failed rooted operation must never fall back to unrestricted filesystem I/O.
-func accessFileTarget[T any](root *os.Root, target fileTarget, within func(*os.Root, string) (T, error), unrestricted func(string) (T, error)) (T, error) {
+func accessFileTarget[T any](root vfs.Root, target fileTarget, within func(vfs.Root, string) (T, error), unrestricted func(string) (T, error)) (T, error) {
 	targetRoot, path, closeRoot, err := fileTargetRoot(root, target)
 	if err != nil {
 		var zero T
@@ -261,18 +261,20 @@ func accessFileTarget[T any](root *os.Root, target fileTarget, within func(*os.R
 	return value, err
 }
 
-func statFileTarget(root *os.Root, target fileTarget) (os.FileInfo, error) {
-	return accessFileTarget(root, target, (*os.Root).Stat, os.Stat)
+func statFileTarget(root vfs.Root, target fileTarget) (os.FileInfo, error) {
+	return accessFileTarget(root, target, vfs.Root.Stat, root.System().Stat)
 }
 
-func readFileTarget(root *os.Root, target fileTarget) ([]byte, error) {
-	return accessFileTarget(root, target, (*os.Root).ReadFile, os.ReadFile)
+func readFileTarget(root vfs.Root, target fileTarget) ([]byte, error) {
+	return accessFileTarget(root, target, vfs.Root.ReadFile, func(name string) ([]byte, error) {
+		return vfs.ReadFile(root.System(), name)
+	})
 }
 
-func openFileTarget(root *os.Root, target fileTarget) (*os.File, error) {
-	return accessFileTarget(root, target, func(r *os.Root, name string) (*os.File, error) {
-		return r.OpenFile(name, readFlags, 0)
-	}, func(name string) (*os.File, error) { return os.OpenFile(name, readFlags, 0) })
+func openFileTarget(root vfs.Root, target fileTarget) (vfs.File, error) {
+	return accessFileTarget(root, target, func(r vfs.Root, name string) (vfs.File, error) {
+		return r.OpenFile(name, vfs.ReadFlags, 0)
+	}, func(name string) (vfs.File, error) { return root.System().OpenFile(name, vfs.ReadFlags, 0) })
 }
 
 func cleanPathArg(pathArg, workingDir string) string {
@@ -285,12 +287,12 @@ func cleanPathArg(pathArg, workingDir string) string {
 }
 
 // matchFileTarget selects the access grant that admits a path: an explicit root or the workspace.
-func matchFileTarget(pathArg, workingDir string, allowedRoots []string, action string) (fileTarget, error) {
+func matchFileTarget(fsys vfs.FS, pathArg, workingDir string, allowedRoots []string, action string) (fileTarget, error) {
 	pathArg = cleanPathArg(pathArg, workingDir)
 
-	rootClean, sub, allowed := matchExplicitRoot(pathArg, workingDir, allowedRoots)
+	rootClean, sub, allowed := matchExplicitRoot(fsys, pathArg, workingDir, allowedRoots)
 	if !allowed {
-		if rel, ok := relPathWithinWorkspace(pathArg, workingDir); ok {
+		if rel, ok := relPathWithinWorkspace(fsys, pathArg, workingDir); ok {
 			return fileTarget{InWorkspace: true, RelPath: rel, AbsPath: filepath.Join(workingDir, rel)}, nil
 		}
 		return fileTarget{}, fmt.Errorf("cannot %s: outside workspace and allowed roots: path %q (workspace %q)", action, pathArg, workingDir)
@@ -303,21 +305,21 @@ func matchFileTarget(pathArg, workingDir string, allowedRoots []string, action s
 }
 
 // matchReadTarget admits any path unless readRoots confine it, as the shell sandbox does; a workspace link that leaves the workspace then reads as the outside path it names.
-func matchReadTarget(pathArg, workingDir string, readRoots []string, action string) (fileTarget, error) {
+func matchReadTarget(fsys vfs.FS, pathArg, workingDir string, readRoots []string, action string) (fileTarget, error) {
 	cleaned := cleanPathArg(pathArg, workingDir)
 	absPath := cleaned
 	if !filepath.IsAbs(absPath) {
 		absPath = filepath.Join(workingDir, absPath)
 	}
 	if len(readRoots) > 0 || !onLocalVolume(absPath) {
-		return matchFileTarget(pathArg, workingDir, readRoots, action)
+		return matchFileTarget(fsys, pathArg, workingDir, readRoots, action)
 	}
-	resolved := resolveForCompare(absPath)
+	resolved := resolveForCompare(fsys, absPath)
 	if !onLocalVolume(resolved) {
-		return matchFileTarget(pathArg, workingDir, readRoots, action)
+		return matchFileTarget(fsys, pathArg, workingDir, readRoots, action)
 	}
-	if rel, ok := relPathWithinWorkspace(cleaned, workingDir); ok {
-		if _, ok := relPathLiteral(resolved, resolveForCompare(workingDir)); ok {
+	if rel, ok := relPathWithinWorkspace(fsys, cleaned, workingDir); ok {
+		if _, ok := relPathLiteral(resolved, resolveForCompare(fsys, workingDir)); ok {
 			return fileTarget{InWorkspace: true, RelPath: rel, AbsPath: filepath.Join(workingDir, rel)}, nil
 		}
 	}
@@ -344,40 +346,40 @@ func checkCredentialTarget(guard sandboxpolicy.CredentialGuard, target fileTarge
 }
 
 // resolveReadTarget gives an unconfined read inside a write root the target an edit gets, so both track one file.
-func resolveReadTarget(pathArg, workingDir string, readRoots, writeRoots []string, action string, guard sandboxpolicy.CredentialGuard) (fileTarget, error) {
-	target, err := matchReadTarget(pathArg, workingDir, readRoots, action)
+func resolveReadTarget(fsys vfs.FS, pathArg, workingDir string, readRoots, writeRoots []string, action string, guard sandboxpolicy.CredentialGuard) (fileTarget, error) {
+	target, err := matchReadTarget(fsys, pathArg, workingDir, readRoots, action)
 	if err != nil {
 		return fileTarget{}, err
 	}
 	// Record an unconfined read of a writable file under the same root as an
 	// edit, so freshness can distinguish an external change from our own edit.
 	if len(readRoots) == 0 && !target.InWorkspace && len(writeRoots) > 0 {
-		if grant, sub, ok := matchAllowedRoot(target.AbsPath, writeRoots); ok {
-			if _, inside := relPathLiteral(resolveForCompare(target.AbsPath), resolveForCompare(grant)); inside {
+		if grant, sub, ok := matchAllowedRoot(fsys, target.AbsPath, writeRoots); ok {
+			if _, inside := relPathLiteral(resolveForCompare(fsys, target.AbsPath), resolveForCompare(fsys, grant)); inside {
 				target.RootPath, target.RelPath = grant, filepath.Clean(sub)
 			}
 		}
 	}
-	return bindFileTarget(target, pathArg, action, guard)
+	return bindFileTarget(fsys, target, pathArg, action, guard)
 }
 
-func resolveFileTarget(pathArg, workingDir string, allowedRoots []string, action string) (fileTarget, error) {
-	return resolveGuardedTarget(pathArg, workingDir, allowedRoots, action, sandboxpolicy.NewCredentialGuard(workingDir))
+func resolveFileTarget(fsys vfs.FS, pathArg, workingDir string, allowedRoots []string, action string) (fileTarget, error) {
+	return resolveGuardedTarget(fsys, pathArg, workingDir, allowedRoots, action, sandboxpolicy.NewCredentialGuardIn(fsys, workingDir))
 }
 
-func resolveGuardedTarget(pathArg, workingDir string, allowedRoots []string, action string, guard sandboxpolicy.CredentialGuard) (fileTarget, error) {
-	target, err := matchFileTarget(pathArg, workingDir, allowedRoots, action)
+func resolveGuardedTarget(fsys vfs.FS, pathArg, workingDir string, allowedRoots []string, action string, guard sandboxpolicy.CredentialGuard) (fileTarget, error) {
+	target, err := matchFileTarget(fsys, pathArg, workingDir, allowedRoots, action)
 	if err != nil {
 		return target, err
 	}
-	return bindFileTarget(target, pathArg, action, guard)
+	return bindFileTarget(fsys, target, pathArg, action, guard)
 }
 
-func bindFileTarget(target fileTarget, pathArg, action string, guard sandboxpolicy.CredentialGuard) (fileTarget, error) {
+func bindFileTarget(fsys vfs.FS, target fileTarget, pathArg, action string, guard sandboxpolicy.CredentialGuard) (fileTarget, error) {
 	if target.RootPath != "" {
-		target.RootPath = resolveForCompare(target.RootPath)
+		target.RootPath = resolveForCompare(fsys, target.RootPath)
 		target.AbsPath = filepath.Join(target.RootPath, target.RelPath)
-		r, err := os.OpenRoot(target.RootPath)
+		r, err := vfs.OpenRoot(fsys, target.RootPath)
 		if err != nil {
 			return fileTarget{}, fmt.Errorf("cannot %s: open allowed root %q: %w", action, target.RootPath, err)
 		}
@@ -397,7 +399,7 @@ func bindFileTarget(target fileTarget, pathArg, action string, guard sandboxpoli
 }
 
 type searchTarget struct {
-	Root        *os.Root
+	Root        vfs.Root
 	SearchDirFS string
 	close       func()
 
@@ -414,7 +416,7 @@ type searchTarget struct {
 type credentialFilter func(dir, name string, info func() (os.FileInfo, error)) bool
 
 func (st *searchTarget) hiddenCredentials(base string) credentialFilter {
-	resolved := sandboxpolicy.Canonical(filepath.Join(st.Root.Name(), filepath.FromSlash(base)))
+	resolved := sandboxpolicy.CanonicalIn(st.Root.System(), filepath.Join(st.Root.Name(), filepath.FromSlash(base)))
 	return func(dir, name string, info func() (os.FileInfo, error)) bool {
 		return st.credentials.Named(name) && st.credentials.Hides(filepath.Join(resolved, filepath.FromSlash(dir), name), info)
 	}
@@ -436,12 +438,13 @@ func (st *searchTarget) ReportPath(fsPath string) string {
 	return filepath.Join(st.reportPrefix, filepath.FromSlash(fsPath))
 }
 
-func resolveSearchTarget(pathArg, workingDir string, workspaceRoot *os.Root, readRoots []string, action string) (*searchTarget, error) {
-	target, err := matchReadTarget(pathArg, workingDir, readRoots, action)
+func resolveSearchTarget(pathArg, workingDir string, workspaceRoot vfs.Root, readRoots []string, action string) (*searchTarget, error) {
+	fsys := workspaceRoot.System()
+	target, err := matchReadTarget(fsys, pathArg, workingDir, readRoots, action)
 	if err != nil {
 		return nil, err
 	}
-	credentials := sandboxpolicy.NewCredentialGuard(workingDir)
+	credentials := sandboxpolicy.NewCredentialGuardIn(fsys, workingDir)
 	if err := checkCredentialTarget(credentials, target, pathArg, action); err != nil {
 		return nil, err
 	}
@@ -456,9 +459,9 @@ func resolveSearchTarget(pathArg, workingDir string, workspaceRoot *os.Root, rea
 	if rootClean == "" {
 		// An unconfined search still needs a directory handle to walk. For a
 		// single file, anchor at its parent and search just that filename.
-		rootClean, sub = resolveForCompare(target.AbsPath), "."
+		rootClean, sub = resolveForCompare(fsys, target.AbsPath), "."
 		reportPrefix = target.AbsPath
-		info, err := os.Stat(rootClean)
+		info, err := fsys.Stat(rootClean)
 		if err != nil {
 			return nil, fmt.Errorf("cannot %s: stat path %q: %w", action, rootClean, err)
 		}
@@ -469,7 +472,7 @@ func resolveSearchTarget(pathArg, workingDir string, workspaceRoot *os.Root, rea
 		}
 	}
 
-	r, err := os.OpenRoot(rootClean)
+	r, err := vfs.OpenRoot(fsys, rootClean)
 	if err != nil {
 		return nil, fmt.Errorf("cannot %s: open search root %q: %w", action, rootClean, err)
 	}
@@ -535,7 +538,7 @@ func (st *searchTarget) resolveLinks() *searchTarget {
 	}
 }
 
-func relPathWithinWorkspace(absPath, workingDir string) (string, bool) {
+func relPathWithinWorkspace(fsys vfs.FS, absPath, workingDir string) (string, bool) {
 	if rel, ok := relPathLiteral(absPath, workingDir); ok {
 		return rel, true
 	}
@@ -544,8 +547,8 @@ func relPathWithinWorkspace(absPath, workingDir string) (string, bool) {
 	// macOS /tmp, a Windows junction like C:\dev); retry on resolved paths.
 	absPath = filepath.Clean(absPath)
 	workingDir = filepath.Clean(workingDir)
-	resolvedPath := resolveForCompare(absPath)
-	resolvedDir := resolveForCompare(workingDir)
+	resolvedPath := resolveForCompare(fsys, absPath)
+	resolvedDir := resolveForCompare(fsys, workingDir)
 	if resolvedPath == absPath && resolvedDir == workingDir {
 		return "", false
 	}

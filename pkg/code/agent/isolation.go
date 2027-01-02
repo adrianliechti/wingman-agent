@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/subagent"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 )
 
@@ -63,7 +63,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 		checkout.Close()
 		return nil, err
 	}
-	root, err := os.OpenRoot(checkout.Dir)
+	root, err := vfs.OpenHostRoot(checkout.Dir)
 	if err != nil {
 		defer checkout.Close()
 		_, collectErr := checkout.Collect(context.WithoutCancel(ctx))

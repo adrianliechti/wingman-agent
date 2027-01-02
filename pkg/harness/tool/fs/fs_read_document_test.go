@@ -11,13 +11,14 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestReadToolReadsDocumentAsMarkdown(t *testing.T) {
 	dir := t.TempDir()
 	writeTestDOCX(t, filepath.Join(dir, "report.docx"), []string{"Alpha", "Beta", "Gamma"})
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestReadToolReadsDocumentAsMarkdown(t *testing.T) {
 
 func TestReadToolKeepsEmbeddedPDFSignaturesAsText(t *testing.T) {
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,7 @@ func TestReadToolKeepsEmbeddedPDFSignaturesAsText(t *testing.T) {
 func TestReadToolReadsPDFAsMarkdown(t *testing.T) {
 	dir := t.TempDir()
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestReadToolReadsPDFAsMarkdown(t *testing.T) {
 
 func TestReadToolSniffsDocumentsBeforeTextSizeThreshold(t *testing.T) {
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +131,7 @@ func TestReadToolSniffsDocumentsBeforeTextSizeThreshold(t *testing.T) {
 
 func TestReadToolReportsMalformedDocuments(t *testing.T) {
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +159,7 @@ func TestReadToolReadsRTFAsMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +181,7 @@ func TestReadToolReadsOfficeTemplateAsMarkdown(t *testing.T) {
 	dir := t.TempDir()
 	writeTestDOCX(t, filepath.Join(dir, "report.dotx"), []string{"Template text"})
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestReadToolCapsDocumentOutput(t *testing.T) {
 	dir := t.TempDir()
 	writeTestDOCX(t, filepath.Join(dir, "large.docx"), []string{strings.Repeat("x", DefaultMaxBytes+1024)})
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,7 @@ func TestReadParquetWindow(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "departures.parquet"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

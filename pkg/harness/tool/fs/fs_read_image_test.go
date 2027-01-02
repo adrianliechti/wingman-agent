@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestReadToolViewsImageByContent(t *testing.T) {
@@ -21,7 +22,7 @@ func TestReadToolViewsImageByContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +51,7 @@ func TestReadToolTreatsImageExtensionWithTextAsText(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestReadToolResizesOversizedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestReadToolResizesOversizedImage(t *testing.T) {
 }
 
 func TestReadToolImageSourceLimitAndReadRoots(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenHostRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

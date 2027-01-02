@@ -14,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook/truncation"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestHookContextOverflowPersistsCompleteResult(t *testing.T) {
@@ -66,7 +67,7 @@ func TestReadPaginationSurvivesFullOutputPipeline(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Repeat(line+"\n", 2300)), 0600); err != nil {
 				t.Fatal(err)
 			}
-			root, err := os.OpenRoot(dir)
+			root, err := vfs.OpenHostRoot(dir)
 			if err != nil {
 				t.Fatal(err)
 			}

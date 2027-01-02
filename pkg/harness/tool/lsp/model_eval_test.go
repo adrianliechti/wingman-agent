@@ -18,6 +18,7 @@ import (
 	lsptool "github.com/adrianliechti/wingman-agent/pkg/harness/tool/lsp"
 	"github.com/adrianliechti/wingman-agent/pkg/language"
 	"github.com/adrianliechti/wingman-agent/pkg/lsp"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Run this same file in the baseline and changed checkout with an explicitly
@@ -84,7 +85,7 @@ func TestLiveLSPToolSelection(t *testing.T) {
 			}
 			service := language.New(root, servers...)
 			defer service.Close()
-			fsRoot, err := os.OpenRoot(root)
+			fsRoot, err := vfs.OpenHostRoot(root)
 			if err != nil {
 				t.Fatal(err)
 			}

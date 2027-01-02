@@ -102,7 +102,7 @@ const (
 // needed and given. denial, when set, quotes the failed sandboxed run of the
 // same command that this request retries.
 func confirmExecution(ctx context.Context, elicit *tool.Elicitation, command, workspace, workdir, mode, justification, denial string, opts *Options, scope approvalScope) (bool, error) {
-	sandboxed := workspaceSandboxEnabled(opts) && mode != "require_escalated"
+	sandboxed := confined(opts) && mode != "require_escalated"
 	// Permission requests are always reviewed. A default command is reviewed
 	// when destructive inside the sandbox, or by the full classifier without one.
 	if mode == "use_default" && !requiresApproval(command, sandboxed, workspace, workdir) {
@@ -138,6 +138,9 @@ func confirmExecution(ctx context.Context, elicit *tool.Elicitation, command, wo
 	if !sandboxed {
 		policy = map[string]any{"sandboxed": false, "network": true, "filesystem": "user privileges", "host_unix_sockets": true}
 	}
+	if opts.Interpreter != nil {
+		policy = map[string]any{"sandboxed": true, "network": false, "filesystem": "virtual, separate from the computer's", "host_unix_sockets": false}
+	}
 	rerun := scope == approveWithRerun && sandboxed && mode == "use_default"
 	if rerun {
 		policy["rerun_if_blocked"] = true
@@ -162,7 +165,7 @@ func confirmExecution(ctx context.Context, elicit *tool.Elicitation, command, wo
 	boundaries := map[string]string{}
 	for _, path := range append([]string{workspace, workdir, opts.TempDir}, opts.ExtraWritableRoots...) {
 		if path != "" {
-			boundaries[path] = canonicalPath(path)
+			boundaries[path] = sandboxpolicy.CanonicalIn(opts.files(), path)
 		}
 	}
 	action := map[string]any{"type": kind, "command": command, "workdir": workdir,
@@ -184,7 +187,7 @@ func confirmExecution(ctx context.Context, elicit *tool.Elicitation, command, wo
 		return false, err
 	}
 	for path, approved := range boundaries {
-		if canonicalPath(path) != approved {
+		if sandboxpolicy.CanonicalIn(opts.files(), path) != approved {
 			return false, fmt.Errorf("execution path %q changed during approval; request review again", path)
 		}
 	}

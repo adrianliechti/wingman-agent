@@ -9,6 +9,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // reviewOf runs one tool call in a turn and returns that turn's review, read
@@ -82,7 +83,7 @@ func TestNestedCallsCountInTheTurnReview(t *testing.T) {
 // An edit that runs its own check is reviewed as the edit followed by the check.
 func TestAnEditThatChecksItselfIsReviewedInOrder(t *testing.T) {
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

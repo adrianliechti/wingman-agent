@@ -13,6 +13,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 const (
@@ -39,13 +40,13 @@ type WorkspaceSnapshot struct {
 // CaptureWorkspaceSnapshot walks workspaceRoot respecting .gitignore and hidden
 // credential filters. If the workspace exceeds file/byte caps, Complete() is
 // false so callers know untracked changes may still exist.
-func CaptureWorkspaceSnapshot(ctx context.Context, root *os.Root) (*WorkspaceSnapshot, error) {
+func CaptureWorkspaceSnapshot(ctx context.Context, root vfs.Root) (*WorkspaceSnapshot, error) {
 	if root == nil {
 		return &WorkspaceSnapshot{complete: false}, nil
 	}
 	fsys := root.FS()
-	credentials := sandboxpolicy.NewCredentialGuard(root.Name())
-	resolvedRoot := sandboxpolicy.Canonical(root.Name())
+	credentials := sandboxpolicy.NewCredentialGuardIn(root.System(), root.Name())
+	resolvedRoot := sandboxpolicy.CanonicalIn(root.System(), root.Name())
 	hidden := func(dir, name string, info func() (os.FileInfo, error)) bool {
 		return credentials.Named(name) && credentials.Hides(filepath.Join(resolvedRoot, filepath.FromSlash(dir), name), info)
 	}
@@ -194,7 +195,7 @@ func (s *WorkspaceSnapshot) Diff(after *WorkspaceSnapshot) ([]tool.FileChange, b
 // WrapWithWorkspaceSnapshot wraps shell execution tools so workspace text-file
 // mutations (formatters, codegen, file moves/removals) are recorded as
 // durable tool.FileChange entries for turn reviews and undo.
-func WrapWithWorkspaceSnapshot(root *os.Root, tools []tool.Tool) []tool.Tool {
+func WrapWithWorkspaceSnapshot(root vfs.Root, tools []tool.Tool) []tool.Tool {
 	if root == nil {
 		return tools
 	}

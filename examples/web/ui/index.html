@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>Wingman</title>
+		<link rel="icon" href="data:," />
+		<link rel="stylesheet" href="style.css" />
+		<script type="module" src="page.js"></script>
+	</head>
+	<body>
+		<header>
+			<h1>Wingman</h1>
+			<div id="options"></div>
+			<button id="new-chat" type="button" disabled>New chat</button>
+		</header>
+		<main>
+			<div id="log" role="log" aria-live="polite"></div>
+			<div id="requests"></div>
+			<form id="composer">
+				<textarea id="prompt" rows="1" placeholder="Starting the agent…" aria-label="Message" disabled></textarea>
+				<button id="send" type="submit" disabled>Send</button>
+			</form>
+		</main>
+		<aside>
+			<div class="bar">
+				<h2>Files</h2>
+				<button id="add" type="button">Add…</button>
+				<input id="upload" type="file" multiple hidden />
+			</div>
+			<div id="files"></div>
+		</aside>
+		<dialog id="viewer">
+			<div class="bar">
+				<h2></h2>
+				<button type="button" value="download">Download</button>
+				<button type="button" value="close">Close</button>
+			</div>
+			<pre></pre>
+		</dialog>
+	</body>
+</html>

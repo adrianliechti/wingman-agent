@@ -10,12 +10,13 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 type cancelWhenInstalledContext struct {
 	context.Context
 	cancel context.CancelFunc
-	root   *os.Root
+	root   vfs.HostRoot
 }
 
 func (c cancelWhenInstalledContext) Err() error {
@@ -40,7 +41,7 @@ func (c cancelWhenBackedUpContext) Err() error {
 
 func TestTransactionRollsBackAndPreservesContextErrorDuringBackupCheck(t *testing.T) {
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func TestTransactionRollsBackAndPreservesContextErrorDuringBackupCheck(t *testin
 	if err := root.WriteFile("first", []byte("before"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	target, err := resolveFileTarget("first", dir, nil, "edit")
+	target, err := resolveFileTarget(vfs.Host, "first", dir, nil, "edit")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestTransactionRollsBackAndPreservesContextErrorDuringBackupCheck(t *testin
 
 func TestTransactionRollsBackAfterCancellationDuringCommit(t *testing.T) {
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestTransactionRollsBackAfterCancellationDuringCommit(t *testing.T) {
 	}
 	tx := &fileTransaction{}
 	for _, name := range []string{"first", "second"} {
-		target, err := resolveFileTarget(name, dir, nil, "edit")
+		target, err := resolveFileTarget(vfs.Host, name, dir, nil, "edit")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +119,7 @@ func TestTransactionRollsBackAfterCancellationDuringCommit(t *testing.T) {
 }
 
 func TestTransactionContentReadIsBounded(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenHostRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +143,7 @@ func TestTransactionRejectsChangedPreconditionsWithoutPartialWrites(t *testing.T
 	for _, scenario := range []string{"modified", "deleted", "created", "permissions"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
-			root, err := os.OpenRoot(dir)
+			root, err := vfs.OpenHostRoot(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,7 +155,7 @@ func TestTransactionRejectsChangedPreconditionsWithoutPartialWrites(t *testing.T
 			}
 			tx := &fileTransaction{}
 			for _, name := range []string{"first", "second"} {
-				target, err := resolveFileTarget(name, dir, nil, "edit")
+				target, err := resolveFileTarget(vfs.Host, name, dir, nil, "edit")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -194,7 +195,7 @@ func TestTransactionRejectsChangedPreconditionsWithoutPartialWrites(t *testing.T
 
 func TestConcurrentPreparedTransactionsCannotOverwriteEachOther(t *testing.T) {
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +203,7 @@ func TestConcurrentPreparedTransactionsCannotOverwriteEachOther(t *testing.T) {
 	if err := root.WriteFile("shared", []byte("before"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	target, err := resolveFileTarget("shared", dir, nil, "edit")
+	target, err := resolveFileTarget(vfs.Host, "shared", dir, nil, "edit")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,12 +7,13 @@ import (
 	"path/filepath"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // UndoFileChanges preserves the contents that preceded the agent's first
 // edit, including uncommitted user changes. It refuses discontinuous edit
 // chains and any file whose current contents or mode changed afterwards.
-func UndoFileChanges(ctx context.Context, root *os.Root, changes []tool.FileChange, allowedWriteRoots ...string) error {
+func UndoFileChanges(ctx context.Context, root vfs.Root, changes []tool.FileChange, allowedWriteRoots ...string) error {
 	fileEditMu.Lock()
 	defer fileEditMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -40,7 +41,7 @@ func UndoFileChanges(ctx context.Context, root *os.Root, changes []tool.FileChan
 		if file.Unchanged() {
 			continue
 		}
-		target, err := resolveFileTarget(file.Path, root.Name(), allowedWriteRoots, "undo edit")
+		target, err := resolveFileTarget(root.System(), file.Path, root.Name(), allowedWriteRoots, "undo edit")
 		if err != nil {
 			return err
 		}
@@ -66,7 +67,7 @@ func UndoFileChanges(ctx context.Context, root *os.Root, changes []tool.FileChan
 }
 
 // Undo never follows a substituted symlink, even within a writable root.
-func checkUndoPath(workspace *os.Root, target fileTarget) error {
+func checkUndoPath(workspace vfs.Root, target fileTarget) error {
 	root, path, closeRoot, err := fileTargetRoot(workspace, target)
 	if err != nil {
 		return err

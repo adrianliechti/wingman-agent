@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestEditDeleteMoveAndUndo(t *testing.T) {
@@ -21,7 +22,7 @@ func TestEditDeleteMoveAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +114,7 @@ func TestEditMoveRejectsExistingDestinationWithoutPartialChanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("beta\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestWrapWithWorkspaceSnapshotTracksExecMutationsAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +200,7 @@ func TestMoveOverDeletedDestinationPreservesModesAndUndo(t *testing.T) {
 		t.Skip("Windows has no executable bit")
 	}
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +261,7 @@ func TestEditOptionalFieldSpellings(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte(original), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			root, err := os.OpenRoot(dir)
+			root, err := vfs.OpenHostRoot(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +306,7 @@ func TestEditMoveAndDeletePruneEmptiedDirectories(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestEditMoveAndDeletePruneEmptiedDirectories(t *testing.T) {
 
 // Inkling and DeepSeek Flash dropped an optional new_string in live probes; providers keep required arguments.
 func TestEditSchemaRequiresBothStrings(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenHostRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +396,7 @@ func TestEditEmptyStringsOnExistingFilePointToDeleteTool(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -420,7 +421,7 @@ func TestDeleteToolRemovesListedFilesOrNone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,7 +476,7 @@ func TestDeleteToolRemovesListedFilesOrNone(t *testing.T) {
 
 func TestMoveAndDeletePreserveFileSymlinksAndTheirTargets(t *testing.T) {
 	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +511,7 @@ func TestMoveAndDeletePreserveFileSymlinksAndTheirTargets(t *testing.T) {
 }
 
 func TestPruningSkipsAParentReplacedWithAnOrdinaryFile(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenHostRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +534,7 @@ func TestEditStillAcceptsTheDeleteFlagButDoesNotAdvertiseIt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := vfs.OpenHostRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

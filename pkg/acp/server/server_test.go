@@ -145,6 +145,21 @@ func TestNotifyContentUsesCompactFilePresentation(t *testing.T) {
 	}
 }
 
+func TestNotifyContentSendsCommandAsHint(t *testing.T) {
+	var update acp.SessionUpdate
+	notifyContent(func(got acp.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{
+		ToolCall: &harness.ToolCall{ID: "exec-1", Name: "exec", Args: `{"command":"go test ./...","wait":30}`},
+	})
+
+	call := update.ToolCall
+	if call == nil || call.Meta[acp.MetaKey("hint")] != "go test ./..." {
+		t.Fatalf("tool call = %#v", call)
+	}
+	if args := jsonObject(call.RawInput); args["command"] != nil || args["wait"] != json.Number("30") {
+		t.Fatalf("display input = %#v", call.RawInput)
+	}
+}
+
 func TestNotifyContentDoesNotRepeatEditPayload(t *testing.T) {
 	var update acp.SessionUpdate
 	notifyContent(func(got acp.SessionUpdate) { update = got }, harness.RoleAssistant, harness.Content{

@@ -5,17 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	pathpkg "path"
 	"path/filepath"
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 var errGrepPageFull = errors.New("grep page complete")
 
-func executeGrep(ctx context.Context, root *os.Root, cfg *grepArgs, allowedReadRoots []string) (tool.Result, error) {
+func executeGrep(ctx context.Context, root vfs.Root, cfg *grepArgs, allowedReadRoots []string) (tool.Result, error) {
 	target, err := resolveSearchTarget(cfg.searchPath, root.Name(), root, allowedReadRoots, "search")
 	if err != nil {
 		return tool.Result{}, err

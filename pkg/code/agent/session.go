@@ -148,7 +148,7 @@ func (s *sessionState) configureHarness() {
 func (s *sessionState) configureTools() error {
 	a, sessionCfg := s.parent, s.harness.Config
 	ws, elicit := a.workspace, a.prompts
-	if !a.cfg.DisableShell && !a.cfg.DisableSandbox {
+	if !a.cfg.DisableShell && !a.cfg.DisableSandbox && a.cfg.Interpreter == nil {
 		if err := shell.CheckSandbox(ws.RootPath); err != nil {
 			return fmt.Errorf("sandbox unavailable (WINGMAN_SANDBOX=off explicitly disables isolation): %w", err)
 		}
@@ -175,11 +175,12 @@ func (s *sessionState) configureTools() error {
 	s.resources.execManager.OnOutput(func(e shell.ExecOutput) {
 		s.resources.tasks.Publish(execOutputEvent(e))
 	})
-	s.freshness = fs.NewFreshness(ws.Root)
+	s.freshness = fs.NewFreshness(ws.Files)
 	s.git.start(ws.RootPath)
 	s.schedules = schedule.NewFileStore(filepath.Join(artifactDir, "schedules"))
 
 	shellOpts := &shell.Options{
+		Interpreter:        a.cfg.Interpreter,
 		ScratchDir:         ws.ScratchPath,
 		TempDir:            privateTemp,
 		DisableSandbox:     a.cfg.DisableSandbox,
@@ -195,7 +196,7 @@ func (s *sessionState) configureTools() error {
 	s.fileWriteRoots = append(s.fileWriteRoots, privateTemp)
 	s.scriptOptions = &schedule.Options{WorkDir: ws.RootPath, Disabled: a.cfg.DisableShell, Elicitation: elicit, Shell: shellOpts}
 
-	tools := fs.Tools(ws.Root, &fs.Options{
+	tools := fs.Tools(ws.Files, &fs.Options{
 		AllowedReadRoots:  s.fileReadRoots,
 		AllowedWriteRoots: s.fileWriteRoots,
 		Freshness:         s.freshness,
@@ -203,7 +204,7 @@ func (s *sessionState) configureTools() error {
 	if !a.cfg.DisableShell {
 		execTools := func(opts *shell.Options) []tool.Tool {
 			tools := shell.ExecTools(s.resources.execManager, ws.RootPath, elicit, opts)
-			return s.git.wrap(fs.WrapWithWorkspaceSnapshot(ws.Root, tools))
+			return s.git.wrap(fs.WrapWithWorkspaceSnapshot(ws.Files, tools))
 		}
 		tools = append(tools, execTools(shellOpts)...)
 		// Notifications go to the session's agent, not to one it launched.

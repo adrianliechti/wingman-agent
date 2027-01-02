@@ -1,4 +1,4 @@
-package fs
+package vfs
 
 import (
 	"os"
@@ -7,7 +7,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const readFlags = os.O_RDONLY
+// ReadFlags open a file to read it.
+const ReadFlags = os.O_RDONLY
 
 func removeEmptyDir(parent *os.File, name string) error {
 	component, err := windows.NewNTUnicodeString(name)

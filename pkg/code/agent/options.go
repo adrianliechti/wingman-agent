@@ -6,6 +6,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/feature"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
+	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 )
 
 // Options toggles code agent features; the zero value enables all tools with sandboxing.
@@ -16,6 +17,9 @@ type Options struct {
 
 	DisableShell   bool
 	DisableSandbox bool
+	// Interpreter runs shell commands without starting programs, on the
+	// filesystem that the workspace was opened with.
+	Interpreter    shell.Interpreter
 	SandboxNetwork bool
 	// SandboxTemp lets sandboxed commands write /tmp and the per-user temporary
 	// directory as well as their private one; WINGMAN_SANDBOX_TEMP=off turns it off.

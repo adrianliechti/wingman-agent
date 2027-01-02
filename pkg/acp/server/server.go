@@ -36,6 +36,12 @@ func Run(ctx context.Context, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return RunWithConfig(ctx, cfg, in, out)
+}
+
+// RunWithConfig serves agents with the settings of cfg and shuts down its
+// telemetry at the end.
+func RunWithConfig(ctx context.Context, cfg agent.Config, in io.Reader, out io.Writer) error {
 	defer func() {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = cfg.Telemetry.Shutdown(shutdownCtx)
@@ -302,6 +308,10 @@ func elicitationSchema(req tool.ElicitRequest) (acp.ElicitationSchema, error) {
 		}
 		if field.CustomAnswerFor != "" {
 			property["_meta"] = map[string]any{acp.MetaKey("customAnswerFor"): field.CustomAnswerFor}
+		} else if choices := elicitationChoices(field); len(choices) > 0 && !field.Multiple && !field.Strict {
+			// A form has no open choice, so the description lists the answers.
+			// Clients that know this can offer them next to a text field.
+			property["_meta"] = map[string]any{acp.MetaKey("suggestions"): map[string]any{"description": field.Description, "options": choices}}
 		}
 		properties[field.Name] = property
 		if companion, ok := companions[field.Name]; ok {
@@ -386,23 +396,33 @@ func elicitationAnswers(req tool.ElicitRequest, content map[string]any) tool.Eli
 	return tool.ElicitResult{Action: tool.ElicitAccept, Content: content}
 }
 
+// elicitationChoices lists the answers of a field with their descriptions.
+func elicitationChoices(field tool.ElicitField) []map[string]any {
+	var choices []map[string]any
+	for i, value := range field.Enum {
+		choice := map[string]any{"const": value, "title": value}
+		if i < len(field.EnumDescriptions) && field.EnumDescriptions[i] != "" {
+			choice["description"] = field.EnumDescriptions[i]
+		}
+		choices = append(choices, choice)
+	}
+	return choices
+}
+
 func addElicitationEnum(schema map[string]any, describedKey string, field tool.ElicitField) {
 	if len(field.Enum) == 0 {
 		return
 	}
-	var choices []map[string]any
-	var suggestions []string
-	for i, value := range field.Enum {
-		choice := map[string]any{"const": value, "title": value}
-		suggestion := value
-		if i < len(field.EnumDescriptions) && field.EnumDescriptions[i] != "" {
-			choice["description"] = field.EnumDescriptions[i]
-			suggestion += " (" + field.EnumDescriptions[i] + ")"
-		}
-		choices = append(choices, choice)
-		suggestions = append(suggestions, suggestion)
-	}
+	choices := elicitationChoices(field)
 	if !field.Multiple && !field.Strict {
+		var suggestions []string
+		for _, choice := range choices {
+			suggestion := choice["const"].(string)
+			if description, ok := choice["description"].(string); ok {
+				suggestion += " (" + description + ")"
+			}
+			suggestions = append(suggestions, suggestion)
+		}
 		schema["description"] = strings.TrimSpace(field.Description + " Suggested answers: " + strings.Join(suggestions, ", ") + ".")
 	} else if len(field.EnumDescriptions) > 0 {
 		if field.Multiple {
@@ -1225,6 +1245,12 @@ func notifyContent(notify func(acp.SessionUpdate), role harness.MessageRole, c h
 		}
 		if rawInput := parseRawInput(presentation.Args); rawInput != nil {
 			opts = append(opts, acp.WithStartRawInput(rawInput))
+		}
+		// The display input leaves out what the hint says, such as a command.
+		if presentation.Hint != "" {
+			opts = append(opts, func(call *acp.ToolCall) {
+				call.Meta = acp.Meta{acp.MetaKey("hint"): presentation.Hint}
+			})
 		}
 		notify(acp.StartToolCall(
 			acp.ToolCallId(c.ToolCall.ID),

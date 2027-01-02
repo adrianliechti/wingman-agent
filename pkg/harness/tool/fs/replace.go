@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Replacement is a new version of one file, prepared from the version Before.
@@ -26,7 +27,7 @@ type Replacement struct {
 // ReplaceFiles writes all files or none. It refuses files that are no longer
 // what Before says. The changes are returned for turn reviews and undo;
 // complete is false when some cannot be recorded, such as binary files.
-func ReplaceFiles(ctx context.Context, root *os.Root, files []Replacement) (changes []tool.FileChange, complete bool, err error) {
+func ReplaceFiles(ctx context.Context, root vfs.Root, files []Replacement) (changes []tool.FileChange, complete bool, err error) {
 	fileEditMu.Lock()
 	defer fileEditMu.Unlock()
 	tx := &fileTransaction{}
@@ -35,7 +36,7 @@ func ReplaceFiles(ctx context.Context, root *os.Root, files []Replacement) (chan
 		if !filepath.IsLocal(filepath.FromSlash(file.Path)) {
 			return nil, false, fmt.Errorf("%s is outside the workspace", file.Path)
 		}
-		target, err := resolveFileTarget(file.Path, root.Name(), nil, "replace file")
+		target, err := resolveFileTarget(root.System(), file.Path, root.Name(), nil, "replace file")
 		if err != nil {
 			return nil, false, err
 		}

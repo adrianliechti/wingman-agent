@@ -14,6 +14,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/google/uuid"
 )
 
@@ -32,7 +33,7 @@ type fileChange struct {
 	afterPresent        bool
 	afterMode           *os.FileMode
 
-	root       *os.Root
+	root       vfs.Root
 	path       string
 	closeRoot  func()
 	tempPath   string
@@ -50,18 +51,18 @@ type fileTransaction struct {
 var fileEditMu sync.Mutex
 
 // commitFileTransactionLocked requires fileEditMu for preparation and commit.
-func commitFileTransactionLocked(ctx context.Context, workspaceRoot *os.Root, tx *fileTransaction) (err error) {
+func commitFileTransactionLocked(ctx context.Context, workspaceRoot vfs.Root, tx *fileTransaction) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	guard := sandboxpolicy.NewCredentialGuard(workspaceRoot.Name())
+	guard := sandboxpolicy.NewCredentialGuardIn(workspaceRoot.System(), workspaceRoot.Name())
 	byPath := make(map[string]*fileChange)
 	for i := range tx.changes {
 		change := &tx.changes[i]
 		if change.beforeRef != nil {
 			byPath[filepath.Clean(change.displayPath)] = change
 		}
-		if err := sandboxpolicy.CheckWrite(workspaceRoot.Name(), change.target.AbsPath); err != nil {
+		if err := sandboxpolicy.CheckWriteIn(workspaceRoot.System(), workspaceRoot.Name(), change.target.AbsPath); err != nil {
 			closeTransactionRoots(tx)
 			return err
 		}
@@ -70,7 +71,7 @@ func commitFileTransactionLocked(ctx context.Context, workspaceRoot *os.Root, tx
 			closeTransactionRoots(tx)
 			return fmt.Errorf("prepare %s: %w", change.displayPath, err)
 		}
-		if err := sandboxpolicy.CheckWrite(change.root.Name(), change.path); err != nil {
+		if err := sandboxpolicy.CheckWriteIn(workspaceRoot.System(), change.root.Name(), change.path); err != nil {
 			closeTransactionRoots(tx)
 			return err
 		}
@@ -243,15 +244,7 @@ func pruneEmptyParents(change *fileChange) []string {
 	var pruned []string
 	display := filepath.ToSlash(change.displayPath)
 	for dir := filepath.Dir(change.path); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
-		// os.Root.Remove can unlink an ordinary file if another process
-		// replaces the empty directory. Use a directory-only operation.
-		parent, err := change.root.OpenFile(filepath.Dir(dir), readFlags, 0)
-		if err != nil {
-			break
-		}
-		err = removeEmptyDir(parent, filepath.Base(dir))
-		parent.Close()
-		if err != nil {
+		if err := change.root.RemoveDir(dir); err != nil {
 			break
 		}
 		display = pathpkg.Dir(display)
@@ -273,7 +266,7 @@ func closeTransactionRoots(tx *fileTransaction) {
 // a relative path. The symlink fallback preserves the existing file-tool
 // behavior for absolute in-root links while keeping containment enforced by
 // os.Root during staging and renames.
-func transactionLocation(workspaceRoot *os.Root, target fileTarget, keepFinalName bool) (*os.Root, string, func(), error) {
+func transactionLocation(workspaceRoot vfs.Root, target fileTarget, keepFinalName bool) (vfs.Root, string, func(), error) {
 	root, path, closeRoot, err := fileTargetRoot(workspaceRoot, target)
 	if err != nil {
 		return nil, "", nil, err
@@ -333,8 +326,8 @@ func samePermissions(a, b os.FileMode) bool {
 // A file can grow after Stat, including during rollback. Read at most one byte
 // beyond the expected contents so the comparison detects growth without an
 // unbounded allocation. Even an expected empty file must have a bounded read.
-func checkTransactionContent(ctx context.Context, root *os.Root, path string, data []byte, ref *tool.FileContentRef, guard sandboxpolicy.CredentialGuard) error {
-	file, err := root.OpenFile(path, readFlags, 0)
+func checkTransactionContent(ctx context.Context, root vfs.Root, path string, data []byte, ref *tool.FileContentRef, guard sandboxpolicy.CredentialGuard) error {
+	file, err := root.OpenFile(path, vfs.ReadFlags, 0)
 	if err != nil {
 		return err
 	}

@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestCancelledBatchEditDoesNotWriteAfterWaitingForTransaction(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenHostRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,7 @@ func TestCancelledBatchEditDoesNotWriteAfterWaitingForTransaction(t *testing.T) 
 
 func TestBatchEditToolSchemaIsProviderNeutral(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenHostRoot(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,7 @@ func TestBatchEditToolSchemaIsProviderNeutral(t *testing.T) {
 
 func TestBatchEditToolAppliesCrossFileTransaction(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenHostRoot(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +96,7 @@ func TestBatchEditToolAppliesCrossFileTransaction(t *testing.T) {
 
 func TestBatchEditToolDoesNotPartiallyCommit(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenHostRoot(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +123,7 @@ func TestBatchEditToolDoesNotPartiallyCommit(t *testing.T) {
 
 func TestBatchEditToolCreatesEmptyFile(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenHostRoot(directory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +144,7 @@ func TestBatchEditToolCreatesEmptyFile(t *testing.T) {
 func TestBatchEditToolCanCommitAcrossAllowedRoot(t *testing.T) {
 	workspace := t.TempDir()
 	allowed := t.TempDir()
-	root, err := os.OpenRoot(workspace)
+	root, err := vfs.OpenHostRoot(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +174,7 @@ func TestBatchEditToolCanCommitAcrossAllowedRoot(t *testing.T) {
 func TestBatchEditToolRejectsOutsidePathBeforeWriting(t *testing.T) {
 	workspace := t.TempDir()
 	outside := t.TempDir()
-	root, err := os.OpenRoot(workspace)
+	root, err := vfs.OpenHostRoot(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +195,7 @@ func TestBatchEditToolRejectsOutsidePathBeforeWriting(t *testing.T) {
 
 func TestBatchEditToolReportsAllFailedEntriesInOneTurn(t *testing.T) {
 	directory := t.TempDir()
-	root, err := os.OpenRoot(directory)
+	root, err := vfs.OpenHostRoot(directory)
 	if err != nil {
 		t.Fatal(err)
 	}

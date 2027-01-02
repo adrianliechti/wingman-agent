@@ -8,6 +8,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/sandboxpolicy"
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
@@ -26,12 +27,12 @@ func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			root, err := os.OpenRoot(workspace)
+			root, err := vfs.OpenHostRoot(workspace)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer root.Close()
-			target, err := resolveFileTarget(filepath.Join(allowed, "note.txt"), workspace, []string{allowed}, "read file")
+			target, err := resolveFileTarget(vfs.Host, filepath.Join(allowed, "note.txt"), workspace, []string{allowed}, "read file")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,12 +88,12 @@ func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
 
 func TestEditTransactionRefusesTargetAdmittedOnlyForReading(t *testing.T) {
 	workspace, outside := t.TempDir(), t.TempDir()
-	root, err := os.OpenRoot(workspace)
+	root, err := vfs.OpenHostRoot(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	target, err := resolveReadTarget(filepath.Join(outside, "note.txt"), workspace, nil, nil, "read file", sandboxpolicy.NewCredentialGuard(workspace))
+	target, err := resolveReadTarget(vfs.Host, filepath.Join(outside, "note.txt"), workspace, nil, nil, "read file", sandboxpolicy.NewCredentialGuard(workspace))
 	if err != nil || target.InWorkspace || target.RootPath != "" {
 		t.Fatalf("unconfined read target = %+v, %v", target, err)
 	}

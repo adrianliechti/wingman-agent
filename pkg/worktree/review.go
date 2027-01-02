@@ -13,6 +13,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
 	"github.com/go-git/go-git/v6/plumbing/object"
 )
@@ -288,7 +289,7 @@ func (c *Checkout) apply(ctx context.Context, root *os.Root, p *Pending, paths [
 		files = append(files, fs.Replacement(u))
 		result.Updated = append(result.Updated, u.Path)
 	}
-	result.Written, result.Complete, err = fs.ReplaceFiles(ctx, root, files)
+	result.Written, result.Complete, err = fs.ReplaceFiles(ctx, vfs.HostRoot{Root: root}, files)
 	if err != nil {
 		return nil, fmt.Errorf("nothing was applied: %w", err)
 	}

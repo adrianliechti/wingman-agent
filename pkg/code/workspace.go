@@ -34,6 +34,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/plugin"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
 	"github.com/adrianliechti/wingman-agent/pkg/text"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 //go:embed all:skills
@@ -75,6 +76,10 @@ func SessionIDFromContext(ctx context.Context) string {
 }
 
 type Workspace struct {
+	// Files is what the agent's file tools work on.
+	Files vfs.Root
+	// Root is the same directory on this computer. It is nil when Files is a
+	// filesystem of its own.
 	Root        *os.Root
 	RootPath    string
 	MemoryPath  string
@@ -126,10 +131,20 @@ func NewWorkspace(workDir string) (*Workspace, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace root: %w", err)
 	}
+	return NewWorkspaceIn(vfs.Host, workDir)
+}
 
-	root, err := os.OpenRoot(workDir)
+// NewWorkspaceIn opens a workspace whose files are in fsys. Sessions, settings,
+// skills and memory are still reached through package os, which a browser build
+// points at the same filesystem.
+func NewWorkspaceIn(fsys vfs.FS, workDir string) (*Workspace, error) {
+	root, err := vfs.OpenRoot(fsys, workDir)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace root: %w", err)
+	}
+	var hostRoot *os.Root
+	if host, ok := root.(vfs.HostRoot); ok {
+		hostRoot = host.Root
 	}
 
 	scratchDir := filepath.Join(os.TempDir(), "wingman-"+uuid.New().String())
@@ -164,7 +179,8 @@ func NewWorkspace(workDir string) (*Workspace, error) {
 	mcpManager := loadMCP(workDir, plugins)
 
 	w := &Workspace{
-		Root:        root,
+		Files:       root,
+		Root:        hostRoot,
 		RootPath:    workDir,
 		MemoryPath:  memoryDir,
 		ScratchPath: scratchDir,
@@ -525,7 +541,7 @@ func (w *Workspace) Close() {
 	mcpManager := w.MCP
 	languageService := w.language
 	changesManager := w.Changes
-	root := w.Root
+	root := w.Files
 	scratchPath := w.ScratchPath
 	mcpRefreshCancel := w.mcpRefreshCancel
 	w.MCP = nil

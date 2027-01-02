@@ -10,6 +10,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // CredentialHomeFiles are standalone credential files also recognized by the
@@ -30,7 +31,7 @@ var SystemCredentialPaths = []string{"/etc/shadow", "/etc/gshadow", "/etc/securi
 // CredentialPaths returns the existing credential stores with links resolved.
 func CredentialPaths() []string {
 	var paths []string
-	for _, store := range credentialStores() {
+	for _, store := range credentialStores(vfs.Host) {
 		if _, err := os.Lstat(store.path); err == nil {
 			paths = append(paths, store.path)
 		}
@@ -44,7 +45,7 @@ type credentialStore struct {
 	info os.FileInfo
 }
 
-func credentialStores() []credentialStore {
+func credentialStores(fsys vfs.FS) []credentialStore {
 	var names []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		for _, rel := range CredentialHomePaths {
@@ -58,11 +59,11 @@ func credentialStores() []credentialStore {
 	}
 	var stores []credentialStore
 	for _, name := range names {
-		path := Canonical(name)
+		path := CanonicalIn(fsys, name)
 		if slices.ContainsFunc(stores, func(store credentialStore) bool { return store.path == path }) {
 			continue
 		}
-		info, _ := os.Stat(path)
+		info, _ := fsys.Stat(path)
 		stores = append(stores, credentialStore{name: name, path: path, info: info})
 	}
 	return stores
@@ -82,12 +83,13 @@ func (e *CredentialError) Error() string {
 // spellings that only the filesystem considers equal, and hard links to a
 // credential file.
 func (s credentialStore) matches(path string, info os.FileInfo) bool {
-	return SamePath(s.path, path) || (info != nil && s.info != nil && os.SameFile(s.info, info))
+	return SamePath(s.path, path) || (info != nil && s.info != nil && vfs.SameFile(s.info, info))
 }
 
 // CredentialGuard checks paths against one snapshot of the credential stores.
 // Take a new snapshot per operation: stores and links can appear at any time.
 type CredentialGuard struct {
+	fsys   vfs.FS
 	stores []credentialStore
 	// workspace is set only when the workspace lies inside a store. Its own
 	// files stay accessible; the rest of that store does not.
@@ -99,7 +101,12 @@ type CredentialGuard struct {
 // exemption follows the workspace's spelling, not its resolved location: a
 // link that redirects a workspace into a store earns nothing.
 func NewCredentialGuard(workspace string) CredentialGuard {
-	guard := CredentialGuard{stores: credentialStores()}
+	return NewCredentialGuardIn(vfs.Host, workspace)
+}
+
+// NewCredentialGuardIn is NewCredentialGuard for a workspace of fsys.
+func NewCredentialGuardIn(fsys vfs.FS, workspace string) CredentialGuard {
+	guard := CredentialGuard{fsys: fsys, stores: credentialStores(fsys)}
 	names := SystemCredentialPaths
 	if runtime.GOOS == "windows" {
 		names = nil
@@ -110,8 +117,8 @@ func NewCredentialGuard(workspace string) CredentialGuard {
 		}
 	}
 	for _, name := range names {
-		path := Canonical(name)
-		info, _ := os.Stat(path)
+		path := CanonicalIn(fsys, name)
+		info, _ := fsys.Stat(path)
 		guard.stores = append(guard.stores, credentialStore{name: name, path: path, info: info})
 	}
 	if workspace == "" {
@@ -125,8 +132,8 @@ func NewCredentialGuard(workspace string) CredentialGuard {
 		if !SpelledWithin(store.name, spelled) && !SpelledWithin(store.path, spelled) {
 			continue
 		}
-		own := credentialStore{path: Canonical(spelled)}
-		own.info, _ = os.Stat(own.path)
+		own := credentialStore{path: CanonicalIn(fsys, spelled)}
+		own.info, _ = fsys.Stat(own.path)
 		if store.matches(own.path, own.info) {
 			// A store that is the workspace itself hides nothing from it.
 			guard.stores = slices.Delete(guard.stores, i, i+1)
@@ -145,8 +152,8 @@ func (g CredentialGuard) Check(path string) error {
 	if len(g.stores) == 0 {
 		return nil
 	}
-	for current := Canonical(path); ; {
-		info, _ := os.Stat(current)
+	for current := CanonicalIn(g.fsys, path); ; {
+		info, _ := g.fsys.Stat(current)
 		if g.workspace != nil && g.workspace.matches(current, info) {
 			return nil
 		}
@@ -165,8 +172,14 @@ func (g CredentialGuard) Check(path string) error {
 
 // CheckOpened checks the object that will supply the bytes, even when the
 // caller's original pathname has been rebound since it was approved.
-func (g CredentialGuard) CheckOpened(file *os.File, info os.FileInfo) error {
-	path, err := pathutil.OpenedPath(file)
+func (g CredentialGuard) CheckOpened(file vfs.File, info os.FileInfo) error {
+	var path string
+	var err error
+	if opened, ok := file.(*os.File); ok {
+		path, err = pathutil.OpenedPath(opened)
+	} else {
+		path, err = vfs.EvalSymlinks(g.fsys, file.Name())
+	}
 	if err != nil {
 		return fmt.Errorf("check opened path: %w", err)
 	}
@@ -215,7 +228,7 @@ func (g CredentialGuard) Hides(path string, info func() (os.FileInfo, error)) bo
 		if info == nil || store.info == nil {
 			continue
 		}
-		if entry, err := info(); err == nil && os.SameFile(store.info, entry) {
+		if entry, err := info(); err == nil && vfs.SameFile(store.info, entry) {
 			return true
 		}
 	}

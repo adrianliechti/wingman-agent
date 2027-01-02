@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestEditRejectsOverlappingMatches(t *testing.T) {
@@ -73,7 +74,7 @@ func TestEditRejectsUnsafeTextWithoutPartialWrites(t *testing.T) {
 		{"whitespace is not empty", " \t\n", "", "replacement", "already has content"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, err := os.OpenRoot(t.TempDir())
+			root, err := vfs.OpenHostRoot(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -129,7 +130,7 @@ func TestEditCapsExpandedResults(t *testing.T) {
 }
 
 func TestEditCapsSerializedLineEndingsBeforeCommit(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenHostRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestEditRejectsNonBooleanReplaceAll(t *testing.T) {
 }
 
 func TestEditMetadataSurvivesPersistenceAndUndo(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenHostRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestEditMetadataUsesAbsolutePathsOutsideWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, err := os.OpenRoot(workspace)
+	root, err := vfs.OpenHostRoot(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +237,7 @@ func TestEditMetadataUsesAbsolutePathsOutsideWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes, err := tool.ResultFileChanges(result.Metadata)
-	if err != nil || len(changes) != 1 || !filepath.IsAbs(changes[0].Path) || resolveForCompare(changes[0].Path) != resolveForCompare(filepath.Join(allowed, "file")) {
+	if err != nil || len(changes) != 1 || !filepath.IsAbs(changes[0].Path) || resolveForCompare(vfs.Host, changes[0].Path) != resolveForCompare(vfs.Host, filepath.Join(allowed, "file")) {
 		t.Fatalf("external file changes = %v, %v", changes, err)
 	}
 }
@@ -249,7 +250,7 @@ func TestEditFuzzyReplaceAllAcrossWhitespaceOnlyLines(t *testing.T) {
 }
 
 func TestEditPreservesCarriageReturnLineEndings(t *testing.T) {
-	root, err := os.OpenRoot(t.TempDir())
+	root, err := vfs.OpenHostRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

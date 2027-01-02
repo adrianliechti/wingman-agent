@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/go-git/go-billy/v6/osfs"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/storage/filesystem"
 	linked "github.com/go-git/go-git/v6/x/plumbing/worktree"
@@ -24,7 +23,7 @@ func (r *repository) manager() (*linked.Worktree, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	fs, err := osfs.FromRoot(root)
+	fs, err := rootFilesystem(root)
 	if err != nil {
 		root.Close()
 		return nil, nil, err
@@ -98,7 +97,7 @@ func (r *repository) addWorktree(ctx context.Context, root, commit, branch, base
 		return err
 	}
 	defer dir.Close()
-	wt, err := osfs.FromRoot(dir)
+	wt, err := rootFilesystem(dir)
 	if err != nil {
 		return err
 	}
