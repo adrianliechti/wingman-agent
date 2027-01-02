@@ -490,7 +490,7 @@ type commandRoots struct {
 
 // broadRoots lists the directories whose removal by absolute path is broad:
 // dirs and the home directory, each as given and with symlinks resolved.
-func broadRoots(fsys vfs.FS, dirs []string) commandRoots {
+func broadRoots(fsys vfs.System, dirs []string) commandRoots {
 	home, _ := layout.UserHomeDir(fsys)
 	roots := commandRoots{home: home}
 	for _, dir := range append(slices.Clone(dirs), home) {

@@ -18,14 +18,14 @@ func SessionStorageRoot(workingDir string) string {
 	return sessionStorageRoot(vfs.Host, workingDir)
 }
 
-func sessionStorageRoot(fsys vfs.FS, workingDir string) string {
+func sessionStorageRoot(fsys vfs.System, workingDir string) string {
 	if root := findCanonicalGitRoot(fsys, workingDir); root != "" {
 		return root
 	}
 	return workingDir
 }
 
-func projectKey(fsys vfs.FS, workingDir string) string {
+func projectKey(fsys vfs.System, workingDir string) string {
 	root := sessionStorageRoot(fsys, workingDir)
 	if absolute, err := vfs.Abs(fsys, root); err == nil {
 		root = absolute
@@ -55,7 +55,7 @@ func projectKey(fsys vfs.FS, workingDir string) string {
 	return sanitized
 }
 
-func globalMCPConfigPath(fsys vfs.FS) string {
+func globalMCPConfigPath(fsys vfs.System) string {
 	path, _ := layout.WingmanPathIn(fsys, "mcp.json")
 	return path
 }
@@ -66,7 +66,7 @@ func ProjectStateDir(workingDir string) string {
 	return projectStateDir(vfs.Host, workingDir)
 }
 
-func projectStateDir(fsys vfs.FS, workingDir string) string {
+func projectStateDir(fsys vfs.System, workingDir string) string {
 	key := projectKey(fsys, workingDir)
 	path, err := layout.WingmanPathIn(fsys, "projects", key)
 	if err == nil {
@@ -83,7 +83,7 @@ func (w *Workspace) StateDir() string {
 	return projectStateDir(w.System(), w.RootPath)
 }
 
-func personalPluginDataDir(fsys vfs.FS) string {
+func personalPluginDataDir(fsys vfs.System) string {
 	path, _ := layout.WingmanPathIn(fsys, "plugin-data")
 	return path
 }
@@ -93,7 +93,7 @@ func SessionsDir(workingDir string) string {
 }
 
 // SessionsDirIn locates a project's journals without opening a workspace.
-func SessionsDirIn(fsys vfs.FS, workingDir string) string {
+func SessionsDirIn(fsys vfs.System, workingDir string) string {
 	return filepath.Join(projectStateDir(fsys, workingDir), "sessions")
 }
 
@@ -116,7 +116,7 @@ func SessionStores() ([]string, error) {
 	return stores, nil
 }
 
-func findCanonicalGitRoot(fsys vfs.FS, dir string) string {
+func findCanonicalGitRoot(fsys vfs.System, dir string) string {
 	cur := filepath.Clean(dir)
 	for {
 		gitPath := filepath.Join(cur, ".git")
@@ -138,7 +138,7 @@ func findCanonicalGitRoot(fsys vfs.FS, dir string) string {
 	}
 }
 
-func resolveWorktreeRoot(fsys vfs.FS, worktreeDir, gitFile string) string {
+func resolveWorktreeRoot(fsys vfs.System, worktreeDir, gitFile string) string {
 	data, err := vfs.ReadFile(fsys, gitFile)
 	if err != nil {
 		return ""

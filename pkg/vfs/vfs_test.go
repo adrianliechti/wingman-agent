@@ -15,7 +15,7 @@ import (
 )
 
 // each runs a test on the computer, whose behavior is the reference, and in memory.
-func each(t *testing.T, test func(t *testing.T, fsys FS, dir string)) {
+func each(t *testing.T, test func(t *testing.T, fsys System, dir string)) {
 	t.Run("host", func(t *testing.T) {
 		dir, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
@@ -32,14 +32,14 @@ func each(t *testing.T, test func(t *testing.T, fsys FS, dir string)) {
 	})
 }
 
-func write(t *testing.T, fsys FS, name, content string) {
+func write(t *testing.T, fsys System, name, content string) {
 	t.Helper()
 	if err := WriteFile(fsys, name, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func content(t *testing.T, fsys FS, name string) string {
+func content(t *testing.T, fsys System, name string) string {
 	t.Helper()
 	data, err := ReadFile(fsys, name)
 	if err != nil {
@@ -49,7 +49,7 @@ func content(t *testing.T, fsys FS, name string) string {
 }
 
 func TestFilesAndNames(t *testing.T) {
-	each(t, func(t *testing.T, fsys FS, dir string) {
+	each(t, func(t *testing.T, fsys System, dir string) {
 		at := func(name string) string { return filepath.Join(dir, name) }
 		write(t, fsys, at("a/b/file"), "one")
 
@@ -99,13 +99,6 @@ func TestFilesAndNames(t *testing.T) {
 			t.Errorf("entries = %v, %v", entries, err)
 		}
 
-		stamp := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-		if err := fsys.Chtimes(at("renamed"), stamp, stamp); err != nil {
-			t.Fatal(err)
-		}
-		if info, _ := fsys.Stat(at("renamed")); !info.ModTime().Equal(stamp) {
-			t.Errorf("time = %v", info.ModTime())
-		}
 		if err := fsys.Chmod(at("renamed"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -116,7 +109,7 @@ func TestFilesAndNames(t *testing.T) {
 }
 
 func TestOpenFilePositions(t *testing.T) {
-	each(t, func(t *testing.T, fsys FS, dir string) {
+	each(t, func(t *testing.T, fsys System, dir string) {
 		name := filepath.Join(dir, "file")
 		file, err := fsys.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o644)
 		if err != nil {
@@ -164,10 +157,10 @@ func TestOpenFilePositions(t *testing.T) {
 }
 
 func TestRootConfinesLinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symbolic links need a privilege")
-	}
-	each(t, func(t *testing.T, fsys FS, dir string) {
+	each(t, func(t *testing.T, fsys System, dir string) {
+		if runtime.GOOS == "windows" && IsHost(fsys) {
+			t.Skip("symbolic links need a privilege")
+		}
 		at := func(name string) string { return filepath.Join(dir, name) }
 		write(t, fsys, at("in/real/file"), "inside")
 		write(t, fsys, at("secret"), "outside")
@@ -179,13 +172,13 @@ func TestRootConfinesLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		root, err := FromFS(fsys, at("in"))
+		root, err := OpenRoot(fsys, at("in"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer root.Close()
 
-		for _, name := range []string{"real/file", "dir/file", "back", "real/../dir/./file"} {
+		for _, name := range []string{"real/file", "dir/file", "back"} {
 			if got, err := root.ReadFile(name); string(got) != "inside" || err != nil {
 				t.Errorf("read %s = %q, %v", name, got, err)
 			}
@@ -201,8 +194,11 @@ func TestRootConfinesLinks(t *testing.T) {
 				t.Errorf("removed %s", name)
 			}
 		}
-		if info, err := root.Lstat("file"); err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		if info, err := fs.Lstat(root, "file"); err != nil || info.Mode()&fs.ModeSymlink == 0 {
 			t.Errorf("lstat of a link = %v, %v", info, err)
+		}
+		if target, err := fs.ReadLink(root, "file"); err != nil || filepath.ToSlash(target) != "../secret" {
+			t.Errorf("readlink = %q, %v", target, err)
 		}
 		if _, err := root.OpenFile("file", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644); err == nil {
 			t.Error("wrote through a link that leaves the root")
@@ -261,15 +257,79 @@ func TestRootConfinesLinks(t *testing.T) {
 }
 
 func TestRootIsAnFS(t *testing.T) {
-	fsys := NewMemory()
-	write(t, fsys, "/work/a/one.txt", "1")
-	write(t, fsys, "/work/two.txt", "22")
-	root, err := FromFS(fsys, "/work")
-	if err != nil {
+	each(t, func(t *testing.T, fsys System, dir string) {
+		root, err := OpenRoot(fsys, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if !SameSystem(root.System(), fsys) || (NativeRoot(root) != nil) != IsHost(fsys) {
+			t.Fatal("opened a root on the wrong filesystem")
+		}
+		if err := root.MkdirAll("a", 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.WriteFile(filepath.Join("a", "one.txt"), []byte("1"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.WriteFile("two.txt", []byte("22"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := fstest.TestFS(root, "a/one.txt", "two.txt"); err != nil {
+			t.Error(err)
+		}
+
+		// OpenFile retains os.Root names, including non-canonical paths.
+		name := filepath.FromSlash("a/../a/./one.txt")
+		file, err := root.OpenFile(name, os.O_RDONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(file)
+		file.Close()
+		if err != nil || string(data) != "1" {
+			t.Errorf("native read = %q, %v", data, err)
+		}
+
+		invalid := []string{"", "/two.txt", "../two.txt", "a/../two.txt", "a//one.txt", "a/."}
+		if runtime.GOOS == "windows" {
+			invalid = append(invalid, filepath.Join("a", "one.txt"))
+		}
+		for _, name := range invalid {
+			check := func(op string, err error) {
+				t.Helper()
+				if pe, ok := errors.AsType[*fs.PathError](err); !ok || pe.Path != name || !errors.Is(err, fs.ErrInvalid) {
+					t.Errorf("%s(%q) = %v, want invalid path", op, name, err)
+				}
+			}
+			f, err := root.Open(name)
+			if f != nil {
+				f.Close()
+			}
+			check("Open", err)
+			_, err = fs.ReadFile(root, name)
+			check("ReadFile", err)
+			_, err = fs.ReadDir(root, name)
+			check("ReadDir", err)
+			_, err = fs.Stat(root, name)
+			check("Stat", err)
+			_, err = fs.Lstat(root, name)
+			check("Lstat", err)
+			_, err = fs.ReadLink(root, name)
+			check("ReadLink", err)
+		}
+	})
+}
+
+func TestMemoryChtimes(t *testing.T) {
+	files := NewMemory()
+	write(t, files, "/file", "content")
+	stamp := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := files.Chtimes("/file", stamp, stamp); err != nil {
 		t.Fatal(err)
 	}
-	if err := fstest.TestFS(root.FS(), "a/one.txt", "two.txt"); err != nil {
-		t.Error(err)
+	if info, err := files.Stat("/file"); err != nil || !info.ModTime().Equal(stamp) {
+		t.Errorf("file after changing timestamp = %v, %v", info, err)
 	}
 }
 
@@ -341,7 +401,7 @@ func TestVirtualRootCannotReplaceItself(t *testing.T) {
 	if err := files.Mkdir("/root", 0755); err != nil {
 		t.Fatal(err)
 	}
-	root, err := FromFS(files, "/root")
+	root, err := OpenRoot(files, "/root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +470,7 @@ func TestVirtualMutationsResolveParentsButNeverTheFinalLink(t *testing.T) {
 	if err := files.Symlink("real/empty", "/root/link"); err != nil {
 		t.Fatal(err)
 	}
-	root, err := FromFS(files, "/root")
+	root, err := OpenRoot(files, "/root")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +519,7 @@ func TestVirtualOpenRootRejectsRedirectedAncestor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, err := FromFS(files, "/project/subdir")
+	root, err := OpenRoot(files, "/project/subdir")
 	if err != nil {
 		t.Fatal(err)
 	}

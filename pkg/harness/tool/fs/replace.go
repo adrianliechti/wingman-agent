@@ -27,7 +27,7 @@ type Replacement struct {
 // ReplaceFiles writes all files or none. It refuses files that are no longer
 // what Before says. The changes are returned for turn reviews and undo;
 // complete is false when some cannot be recorded, such as binary files.
-func ReplaceFiles(ctx context.Context, root vfs.Root, files []Replacement) (changes []tool.FileChange, complete bool, err error) {
+func ReplaceFiles(ctx context.Context, root *vfs.Root, files []Replacement) (changes []tool.FileChange, complete bool, err error) {
 	fileEditMu.Lock()
 	defer fileEditMu.Unlock()
 	tx := &fileTransaction{}

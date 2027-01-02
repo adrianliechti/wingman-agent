@@ -10,7 +10,7 @@ import (
 )
 
 // TempDir returns the default location for temporary files on fsys.
-func TempDir(fsys FS) string {
+func TempDir(fsys System) string {
 	if IsHost(fsys) {
 		return os.TempDir()
 	}
@@ -19,7 +19,7 @@ func TempDir(fsys FS) string {
 
 // MkdirTemp creates a private directory with a unique name. An empty dir
 // selects the filesystem's temporary directory.
-func MkdirTemp(fsys FS, dir, pattern string) (string, error) {
+func MkdirTemp(fsys System, dir, pattern string) (string, error) {
 	if IsHost(fsys) {
 		return os.MkdirTemp(dir, pattern)
 	}
@@ -35,7 +35,7 @@ func MkdirTemp(fsys FS, dir, pattern string) (string, error) {
 
 // CreateTemp creates a private file in dir, replacing the last * in pattern
 // with a random string or appending it if the pattern has no *.
-func CreateTemp(fsys FS, dir, pattern string) (File, error) {
+func CreateTemp(fsys System, dir, pattern string) (File, error) {
 	if IsHost(fsys) {
 		return hostFile(os.CreateTemp(dir, pattern))
 	}
@@ -46,7 +46,7 @@ func CreateTemp(fsys FS, dir, pattern string) (File, error) {
 	return fsys.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 }
 
-func tempName(fsys FS, dir, pattern string) (string, error) {
+func tempName(fsys System, dir, pattern string) (string, error) {
 	for i := range len(pattern) {
 		if os.IsPathSeparator(pattern[i]) {
 			return "", &fs.PathError{Op: "temp", Path: pattern, Err: errors.New("pattern contains a path separator")}

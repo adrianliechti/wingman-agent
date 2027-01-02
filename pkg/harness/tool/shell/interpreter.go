@@ -11,9 +11,9 @@ import (
 // browser. A command reaches only what the interpreter offers, so the OS
 // sandbox does not apply, and there is no wider access to ask for.
 type Interpreter interface {
-	// FS returns the same non-nil filesystem for the interpreter's lifetime.
+	// System returns the same non-nil filesystem for the interpreter's lifetime.
 	// Use a pointer for stateful filesystems so callers can verify identity.
-	FS() vfs.FS
+	System() vfs.System
 	// Describe tells the model which shell and programs there are.
 	Describe() string
 	// Run waits for the command to end and stops it on context cancellation.
@@ -45,9 +45,9 @@ func (o *Options) interpreter() Interpreter {
 	return o.Interpreter
 }
 
-func (o *Options) files() vfs.FS {
+func (o *Options) files() vfs.System {
 	if in := o.interpreter(); in != nil {
-		return in.FS()
+		return in.System()
 	}
 	return vfs.Host
 }

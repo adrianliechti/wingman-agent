@@ -30,10 +30,10 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-type virtualShell struct{ files vfs.FS }
+type virtualShell struct{ files vfs.System }
 
-func (sh virtualShell) FS() vfs.FS    { return sh.files }
-func (virtualShell) Describe() string { return "test interpreter" }
+func (sh virtualShell) System() vfs.System { return sh.files }
+func (virtualShell) Describe() string      { return "test interpreter" }
 func (sh virtualShell) Run(_ context.Context, script shell.Script) error {
 	switch script.Command {
 	case "cat example.txt":
@@ -53,14 +53,14 @@ func (sh virtualShell) Run(_ context.Context, script shell.Script) error {
 	return fmt.Errorf("unexpected command %q", script.Command)
 }
 
-func putVirtual(t *testing.T, files vfs.FS, path, contents string) {
+func putVirtual(t *testing.T, files vfs.System, path, contents string) {
 	t.Helper()
 	if err := vfs.WriteFile(files, path, []byte(contents), 0644); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func virtualWorkspace(t *testing.T, files vfs.FS, dir string) *code.Workspace {
+func virtualWorkspace(t *testing.T, files vfs.System, dir string) *code.Workspace {
 	t.Helper()
 	w, err := code.NewWorkspace(files, dir)
 	if err != nil {
@@ -327,7 +327,7 @@ func TestVirtualTurnUsesSuppliedClientAndWorkspace(t *testing.T) {
 	cfg := Config{Config: *harness.NewConfig(client)}
 	cfg.Model = func() string { return "custom-model" }
 	cfg.Interpreter = virtualShell{files}
-	ws := virtualWorkspace(t, cfg.FileSystem(), dir)
+	ws := virtualWorkspace(t, cfg.System(), dir)
 	a := New(ws, cfg, nil)
 	defer a.Close()
 	if err := a.FetchModels(t.Context()); err != nil {

@@ -76,7 +76,7 @@ type fingerprintIndexEntry struct {
 }
 
 type Manager struct {
-	fsys       vfs.FS
+	fsys       vfs.System
 	workingDir string
 	prefix     string
 
@@ -92,7 +92,7 @@ type Manager struct {
 	divergenceCache aheadBehindCache
 }
 
-func New(fsys vfs.FS, workingDir string) *Manager {
+func New(fsys vfs.System, workingDir string) *Manager {
 	if absolute, err := vfs.Abs(fsys, workingDir); err == nil {
 		workingDir = absolute
 	}
@@ -437,17 +437,17 @@ func (m *Manager) restoreWorktreeFromIndex(path string) error {
 
 // openWorktreePath confines a change path to the worktree. Like Git, it never
 // writes beyond a symlink in a leading path component.
-func (m *Manager) openWorktreePath(path string) (vfs.Root, string, error) {
+func (m *Manager) openWorktreePath(path string) (*vfs.Root, string, error) {
 	clean := filepath.Clean(filepath.FromSlash(path))
 	if clean == "." || !filepath.IsLocal(clean) {
 		return nil, "", errors.New("invalid change path")
 	}
-	root, err := vfs.FromFS(m.fsys, m.workingDir)
+	root, err := vfs.OpenRoot(m.fsys, m.workingDir)
 	if err != nil {
 		return nil, "", err
 	}
 	for parent := filepath.Dir(clean); parent != "."; parent = filepath.Dir(parent) {
-		if info, err := root.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if info, err := root.Lstat(filepath.ToSlash(parent)); err == nil && info.Mode()&os.ModeSymlink != 0 {
 			root.Close()
 			return nil, "", fmt.Errorf("%s is beyond the symbolic link %s", filepath.ToSlash(clean), filepath.ToSlash(parent))
 		}
@@ -601,7 +601,7 @@ func blobContents(repo *git.Repository, hash plumbing.Hash, mode filemode.FileMo
 	return io.ReadAll(reader)
 }
 
-func workingFile(fsys vfs.FS, path string) ([]byte, filemode.FileMode, bool, error) {
+func workingFile(fsys vfs.System, path string) ([]byte, filemode.FileMode, bool, error) {
 	info, err := fsys.Lstat(path)
 	if isMissingPathError(err) {
 		return nil, filemode.Empty, false, nil
@@ -646,7 +646,7 @@ func (m *Manager) worktreeFile(path string) ([]byte, filemode.FileMode, bool, er
 	return nil, filemode.Empty, false, nil
 }
 
-func worktreePathBlockedByFile(fsys vfs.FS, root, path string) (bool, error) {
+func worktreePathBlockedByFile(fsys vfs.System, root, path string) (bool, error) {
 	parts := strings.Split(filepath.FromSlash(path), string(filepath.Separator))
 	current := root
 	for _, part := range parts[:len(parts)-1] {
@@ -686,7 +686,7 @@ func cleanStatusPath(path string) string {
 	return strings.TrimPrefix(filepath.ToSlash(path), "./")
 }
 
-func repositoryRoot(fsys vfs.FS, dir string) (string, error) {
+func repositoryRoot(fsys vfs.System, dir string) (string, error) {
 	if info, err := fsys.Stat(dir); err == nil && !info.IsDir() {
 		dir = filepath.Dir(dir)
 	}

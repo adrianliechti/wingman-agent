@@ -37,13 +37,13 @@ type instructionCache struct {
 
 // load returns the instructions and the warnings that are new since the last
 // load. A warning repeats only once its text changes or its cause has cleared.
-func (c *instructionCache) load(fsys vfs.FS, wd string) (string, []string) {
+func (c *instructionCache) load(fsys vfs.System, wd string) (string, []string) {
 	result, files, warnings := renderInstructions(findInstructions(fsys, wd), c.files)
 	c.files = files
 	return result, warnings
 }
 
-func findInstructions(fsys vfs.FS, wd string) []instructionEntry {
+func findInstructions(fsys vfs.System, wd string) []instructionEntry {
 	wd = filepath.Clean(wd)
 	credentials := sandboxpolicy.NewCredentialGuardIn(fsys, wd)
 	var found []instructionEntry

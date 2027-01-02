@@ -33,7 +33,7 @@ type fileChange struct {
 	afterPresent        bool
 	afterMode           *fs.FileMode
 
-	root       vfs.Root
+	root       *vfs.Root
 	path       string
 	closeRoot  func()
 	tempPath   string
@@ -51,7 +51,7 @@ type fileTransaction struct {
 var fileEditMu sync.Mutex
 
 // commitFileTransactionLocked requires fileEditMu for preparation and commit.
-func commitFileTransactionLocked(ctx context.Context, workspaceRoot vfs.Root, tx *fileTransaction) (err error) {
+func commitFileTransactionLocked(ctx context.Context, workspaceRoot *vfs.Root, tx *fileTransaction) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -192,7 +192,7 @@ func commitFileTransactionLocked(ctx context.Context, workspaceRoot vfs.Root, tx
 				change.backupPath = ""
 				return errors.Join(fmt.Errorf("prepare %s: %w", change.displayPath, err), rollback())
 			}
-			if info, statErr := change.root.Lstat(change.backupPath); statErr != nil || !info.Mode().IsRegular() || !samePermissions(info.Mode(), change.beforeMode) {
+			if info, statErr := change.root.Lstat(filepath.ToSlash(change.backupPath)); statErr != nil || !info.Mode().IsRegular() || !samePermissions(info.Mode(), change.beforeMode) {
 				return errors.Join(fmt.Errorf("%s changed type or permissions during edit", change.displayPath), rollback())
 			}
 			if err := checkTransactionContent(ctx, change.root, change.backupPath, change.before, change.beforeRef, guard); err != nil {
@@ -201,7 +201,7 @@ func commitFileTransactionLocked(ctx context.Context, workspaceRoot vfs.Root, tx
 		}
 		if change.afterPresent {
 			if change.afterRef != nil {
-				info, err := change.root.Lstat(change.tempPath)
+				info, err := change.root.Lstat(filepath.ToSlash(change.tempPath))
 				if err != nil || !info.Mode().IsRegular() || !samePermissions(info.Mode(), *change.afterMode) {
 					return errors.Join(fmt.Errorf("%s changed type or permissions during move", change.displayPath), rollback())
 				}
@@ -266,7 +266,7 @@ func closeTransactionRoots(tx *fileTransaction) {
 // a relative path. The symlink fallback preserves the existing file-tool
 // behavior for absolute in-root links while keeping containment enforced by
 // vfs.Root during staging and renames.
-func transactionLocation(workspaceRoot vfs.Root, target fileTarget, keepFinalName bool) (vfs.Root, string, func(), error) {
+func transactionLocation(workspaceRoot *vfs.Root, target fileTarget, keepFinalName bool) (*vfs.Root, string, func(), error) {
 	root, path, closeRoot, err := fileTargetRoot(workspaceRoot, target)
 	if err != nil {
 		return nil, "", nil, err
@@ -290,7 +290,7 @@ func transactionLocation(workspaceRoot vfs.Root, target fileTarget, keepFinalNam
 }
 
 func validateFileChange(ctx context.Context, change *fileChange, compareContent bool, guard sandboxpolicy.CredentialGuard) error {
-	info, err := change.root.Lstat(change.path)
+	info, err := change.root.Lstat(filepath.ToSlash(change.path))
 	if !change.beforePresent && errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -326,7 +326,7 @@ func samePermissions(a, b fs.FileMode) bool {
 // A file can grow after Stat, including during rollback. Read at most one byte
 // beyond the expected contents so the comparison detects growth without an
 // unbounded allocation. Even an expected empty file must have a bounded read.
-func checkTransactionContent(ctx context.Context, root vfs.Root, path string, data []byte, ref *tool.FileContentRef, guard sandboxpolicy.CredentialGuard) error {
+func checkTransactionContent(ctx context.Context, root *vfs.Root, path string, data []byte, ref *tool.FileContentRef, guard sandboxpolicy.CredentialGuard) error {
 	file, err := root.OpenFile(path, vfs.ReadFlags, 0)
 	if err != nil {
 		return err

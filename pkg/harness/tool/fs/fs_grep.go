@@ -181,7 +181,7 @@ func parseGrepArgs(args map[string]any) (*grepArgs, error) {
 }
 
 // GrepTool searches any path. Read roots confine it to the workspace and those roots.
-func GrepTool(root vfs.Root, allowedReadRoots ...string) tool.Tool {
+func GrepTool(root *vfs.Root, allowedReadRoots ...string) tool.Tool {
 	return tool.Tool{
 		Name:   "grep",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),

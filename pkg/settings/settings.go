@@ -67,7 +67,7 @@ func Load() (Settings, error) {
 }
 
 // LoadIn reads user preferences from the same filesystem as the workspace.
-func LoadIn(fsys vfs.FS) (Settings, error) {
+func LoadIn(fsys vfs.System) (Settings, error) {
 	fileMu.Lock()
 	defer fileMu.Unlock()
 	return load(fsys)
@@ -89,7 +89,7 @@ func Update(update func(*Settings)) (Settings, error) {
 	return value, nil
 }
 
-func load(fsys vfs.FS) (Settings, error) {
+func load(fsys vfs.System) (Settings, error) {
 	var value Settings
 	path, err := layout.WingmanPathIn(fsys, "config.json")
 	if err != nil {

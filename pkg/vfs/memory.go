@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Memory is an FS that keeps everything in memory. It records permissions
+// Memory is a System that keeps everything in memory. It records permissions
 // without enforcing them: whoever holds it may read and write all of it.
 type Memory struct {
 	mu      sync.RWMutex

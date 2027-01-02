@@ -37,7 +37,7 @@ func (s *Server) resolveExistingPath(w http.ResponseWriter, p string) (string, o
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return "", nil, false
 	}
-	info, err := s.Project.workspace.Root.Lstat(rel)
+	info, err := s.Project.workspace.Root.Lstat(filepath.ToSlash(rel))
 	if err != nil {
 		http.Error(w, "path not found", http.StatusNotFound)
 		return "", nil, false
@@ -144,7 +144,7 @@ func (s *Server) handleFileSearch(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	visited := 0
-	err := fs.WalkDir(s.Project.workspace.Root.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(s.Project.workspace.Root, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}

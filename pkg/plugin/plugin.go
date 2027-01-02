@@ -63,11 +63,11 @@ func Discover(workDir, projectData, personalData string) ([]Plugin, []Diagnostic
 }
 
 type loader struct {
-	fsys vfs.FS
+	fsys vfs.System
 }
 
 // DiscoverIn resolves plugin manifests, paths and contributions on fsys.
-func DiscoverIn(fsys vfs.FS, workDir, projectData, personalData string) ([]Plugin, []Diagnostic) {
+func DiscoverIn(fsys vfs.System, workDir, projectData, personalData string) ([]Plugin, []Diagnostic) {
 	l := loader{fsys}
 	var plugins []Plugin
 	var diagnostics []Diagnostic
@@ -255,7 +255,7 @@ func (l loader) loadSkills(root, name string) ([]skill.Skill, []string) {
 			continue
 		}
 
-		sk, loadErr := skill.Loader{FS: l.fsys}.LoadFile(skillFile)
+		sk, loadErr := skill.Loader{System: l.fsys}.LoadFile(skillFile)
 		if loadErr != nil {
 			notes = append(notes, fmt.Sprintf("skipping skill %q: %v", entry.Name(), loadErr))
 			continue

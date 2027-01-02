@@ -26,7 +26,7 @@ func WingmanPath(parts ...string) (string, error) {
 
 // UserHomeDir keeps virtual workspaces independent of process settings.
 // The default agrees with the browser shell.
-func UserHomeDir(fsys vfs.FS) (string, error) {
+func UserHomeDir(fsys vfs.System) (string, error) {
 	if vfs.IsHost(fsys) {
 		return os.UserHomeDir()
 	}
@@ -34,7 +34,7 @@ func UserHomeDir(fsys vfs.FS) (string, error) {
 }
 
 // ExpandHome expands a leading ~ using the home directory of fsys.
-func ExpandHome(fsys vfs.FS, path string) string {
+func ExpandHome(fsys vfs.System, path string) string {
 	if path == "~" || strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
 		if home, err := UserHomeDir(fsys); err == nil && home != "" {
 			if path == "~" {
@@ -47,7 +47,7 @@ func ExpandHome(fsys vfs.FS, path string) string {
 }
 
 // WingmanPathIn resolves application state on the specified filesystem.
-func WingmanPathIn(fsys vfs.FS, parts ...string) (string, error) {
+func WingmanPathIn(fsys vfs.System, parts ...string) (string, error) {
 	var root string
 	if vfs.IsHost(fsys) {
 		root = os.Getenv(wingmanHomeEnv)
@@ -85,7 +85,7 @@ func RepositoryDirs(workDir string) []string {
 }
 
 // RepositoryDirsIn finds the configuration directories on fsys.
-func RepositoryDirsIn(fsys vfs.FS, workDir string) []string {
+func RepositoryDirsIn(fsys vfs.System, workDir string) []string {
 	dirs := []string{filepath.Clean(workDir)}
 	for dir := dirs[0]; ; {
 		if _, err := fsys.Stat(filepath.Join(dir, ".git")); err == nil {
@@ -120,7 +120,7 @@ func PersonalRoots(name string) []string {
 }
 
 // PersonalRootsIn returns the user configuration directories on fsys.
-func PersonalRootsIn(fsys vfs.FS, name string) []string {
+func PersonalRootsIn(fsys vfs.System, name string) []string {
 	roots := make([]string, 0, 3)
 
 	if path, err := WingmanPathIn(fsys, name); err == nil {

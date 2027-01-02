@@ -23,8 +23,8 @@ type scriptedInterpreter struct {
 	last  Script
 }
 
-func (*scriptedInterpreter) Describe() string { return "A shell made for a test." }
-func (in *scriptedInterpreter) FS() vfs.FS    { return in.files }
+func (*scriptedInterpreter) Describe() string      { return "A shell made for a test." }
+func (in *scriptedInterpreter) System() vfs.System { return in.files }
 
 func (in *scriptedInterpreter) Run(ctx context.Context, script Script) error {
 	in.last = script

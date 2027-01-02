@@ -74,7 +74,7 @@ func LoadConfig(path string) (*Config, error) {
 }
 
 // LoadConfigIn reads the server definitions from fsys.
-func LoadConfigIn(fsys vfs.FS, path string) (*Config, error) {
+func LoadConfigIn(fsys vfs.System, path string) (*Config, error) {
 	data, err := vfs.ReadFile(fsys, path)
 
 	if err != nil {

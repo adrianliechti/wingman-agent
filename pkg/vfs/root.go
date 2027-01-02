@@ -11,17 +11,42 @@ import (
 	"syscall"
 )
 
-// root confines access to a directory of any FS. Like os.Root on a system
-// without openat, it resolves the links of a name before it uses the name, so
-// it does not protect from somebody who swaps a directory for a link meanwhile.
-type root struct {
-	fsys   FS
-	name   string // As opened.
-	dir    string // Without links.
+// Root confines filesystem operations to an open directory. It implements
+// io/fs.FS directly. Open, ReadFile, ReadDir, Stat, Lstat and ReadLink take
+// slash-separated fs.ValidPath names. OpenRoot, OpenFile and mutations accept
+// relative operating system paths, as os.Root does.
+//
+// Host operations use os.Root. On other systems paths are checked before use,
+// so a system that allows concurrent symlink swaps must provide its own
+// protection against those races.
+type Root struct {
+	fsys   System
+	name   string   // As opened.
+	native *os.Root // Host only.
+	dir    string   // Resolved directory on a virtual system.
 	closed atomic.Bool
 }
 
-func openRoot(fsys FS, name string) (Root, error) {
+var (
+	_ fs.ReadDirFS  = (*Root)(nil)
+	_ fs.ReadFileFS = (*Root)(nil)
+	_ fs.ReadLinkFS = (*Root)(nil)
+	_ fs.StatFS     = (*Root)(nil)
+	_ io.Closer     = (*Root)(nil)
+)
+
+// OpenRoot opens a directory of fsys. The caller must close the returned root.
+func OpenRoot(fsys System, name string) (*Root, error) {
+	if fsys == nil {
+		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
+	}
+	if IsHost(fsys) {
+		dir, err := os.OpenRoot(name)
+		if err != nil {
+			return nil, err
+		}
+		return FromRoot(dir), nil
+	}
 	dir, err := EvalSymlinks(fsys, name)
 	if err != nil {
 		return nil, err
@@ -33,19 +58,24 @@ func openRoot(fsys FS, name string) (Root, error) {
 	if !info.IsDir() {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.ENOTDIR}
 	}
-	return &root{fsys: fsys, name: name, dir: dir}, nil
+	return &Root{fsys: fsys, name: name, dir: dir}, nil
 }
 
-func (r *root) System() FS   { return r.fsys }
-func (r *root) Name() string { return r.name }
-func (r *root) FS() fs.FS    { return rootFS{r} }
+// System returns the filesystem containing the root, including paths outside it.
+func (r *Root) System() System { return r.fsys }
 
-func (r *root) Close() error {
+// Name returns the path used to open the directory.
+func (r *Root) Name() string { return r.name }
+
+func (r *Root) Close() error {
+	if r.native != nil {
+		return r.native.Close()
+	}
 	r.closed.Store(true)
 	return nil
 }
 
-func (r *root) path(op, name string, follow bool) (string, error) {
+func (r *Root) path(op, name string, follow bool) (string, error) {
 	if r.closed.Load() {
 		return "", &fs.PathError{Op: op, Path: name, Err: os.ErrClosed}
 	}
@@ -79,20 +109,32 @@ func rename(err error, op, name string) error {
 	return &fs.PathError{Op: op, Path: name, Err: err}
 }
 
-func (r *root) OpenRoot(name string) (Root, error) {
+// OpenRoot opens a directory within r and confines subsequent access to it.
+func (r *Root) OpenRoot(name string) (*Root, error) {
+	if r.native != nil {
+		dir, err := r.native.OpenRoot(name)
+		if err != nil {
+			return nil, err
+		}
+		return FromRoot(dir), nil
+	}
 	dir, err := r.path("openat", name, true)
 	if err != nil {
 		return nil, err
 	}
-	opened, err := openRoot(r.fsys, dir)
+	opened, err := OpenRoot(r.fsys, dir)
 	if err != nil {
 		return nil, rename(err, "openat", name)
 	}
-	opened.(*root).name = filepath.Join(r.name, name)
+	opened.name = filepath.Join(r.name, name)
 	return opened, nil
 }
 
-func (r *root) OpenFile(name string, flag int, perm fs.FileMode) (File, error) {
+// OpenFile opens or creates a file relative to r, as os.Root.OpenFile does.
+func (r *Root) OpenFile(name string, flag int, perm fs.FileMode) (File, error) {
+	if r.native != nil {
+		return hostFile(r.native.OpenFile(name, flag, perm))
+	}
 	// An exclusive create fails on a link rather than follow it.
 	path, err := r.path("openat", name, flag&(os.O_CREATE|os.O_EXCL) != os.O_CREATE|os.O_EXCL)
 	if err != nil {
@@ -105,16 +147,48 @@ func (r *root) OpenFile(name string, flag int, perm fs.FileMode) (File, error) {
 	return file, nil
 }
 
-func (r *root) ReadFile(name string) ([]byte, error) {
-	file, err := r.OpenFile(name, os.O_RDONLY, 0)
-	if err != nil {
-		return nil, err
+// Localize checks the io/fs namespace, including Windows names with backslashes.
+func validName(op, name string) error {
+	if _, err := filepath.Localize(name); err != nil {
+		return &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
 	}
-	defer file.Close()
-	return io.ReadAll(file)
+	return nil
 }
 
-func (r *root) Stat(name string) (fs.FileInfo, error) {
+func (r *Root) open(name string) (File, error) {
+	if err := validName("open", name); err != nil {
+		return nil, err
+	}
+	return r.OpenFile(name, os.O_RDONLY, 0)
+}
+
+func (r *Root) Open(name string) (fs.File, error) { return r.open(name) }
+
+func (r *Root) ReadFile(name string) ([]byte, error) {
+	return readFile(r.open(name))
+}
+
+func (r *Root) ReadDir(name string) ([]fs.DirEntry, error) {
+	return readDir(r.open(name))
+}
+
+// WriteFile creates or truncates a file in an existing directory.
+func (r *Root) WriteFile(name string, data []byte, perm fs.FileMode) error {
+	file, err := r.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	return errors.Join(err, file.Close())
+}
+
+func (r *Root) Stat(name string) (fs.FileInfo, error) {
+	if err := validName("stat", name); err != nil {
+		return nil, err
+	}
+	if r.native != nil {
+		return r.native.Stat(name)
+	}
 	path, err := r.path("statat", name, true)
 	if err != nil {
 		return nil, err
@@ -126,7 +200,17 @@ func (r *root) Stat(name string) (fs.FileInfo, error) {
 	return info, nil
 }
 
-func (r *root) Lstat(name string) (fs.FileInfo, error) {
+func (r *Root) Lstat(name string) (fs.FileInfo, error) {
+	if err := validName("lstat", name); err != nil {
+		return nil, err
+	}
+	if r.native != nil {
+		return r.native.Lstat(name)
+	}
+	return r.lstat(name)
+}
+
+func (r *Root) lstat(name string) (fs.FileInfo, error) {
 	path, err := r.path("lstatat", name, false)
 	if err != nil {
 		return nil, err
@@ -138,7 +222,10 @@ func (r *root) Lstat(name string) (fs.FileInfo, error) {
 	return info, nil
 }
 
-func (r *root) MkdirAll(name string, perm fs.FileMode) error {
+func (r *Root) MkdirAll(name string, perm fs.FileMode) error {
+	if r.native != nil {
+		return r.native.MkdirAll(name, perm)
+	}
 	// Validate the original spelling before splitting it into relative
 	// components. Resolve links before ".." instead of cleaning it away.
 	if _, err := r.path("mkdirat", name, true); err != nil && (!errors.Is(err, fs.ErrNotExist) || name == "") {
@@ -161,15 +248,18 @@ func (r *root) MkdirAll(name string, perm fs.FileMode) error {
 	return nil
 }
 
-func (r *root) entry(op, name string) (string, error) {
-	bare, err := entryName(name, r.Lstat)
+func (r *Root) entry(op, name string) (string, error) {
+	bare, err := entryName(name, r.lstat)
 	if err != nil {
 		return "", err
 	}
 	return r.path(op, bare, false)
 }
 
-func (r *root) Remove(name string) error {
+func (r *Root) Remove(name string) error {
+	if r.native != nil {
+		return r.native.Remove(name)
+	}
 	path, err := r.entry("unlinkat", name)
 	if err != nil {
 		return err
@@ -183,8 +273,12 @@ func (r *root) Remove(name string) error {
 	return nil
 }
 
-func (r *root) RemoveDir(name string) error {
-	info, err := r.Lstat(name)
+// RemoveDir removes an empty directory and never a file or symlink.
+func (r *Root) RemoveDir(name string) error {
+	if r.native != nil {
+		return removeHostDir(r.native, name)
+	}
+	info, err := r.lstat(name)
 	if err != nil {
 		return err
 	}
@@ -194,15 +288,21 @@ func (r *root) RemoveDir(name string) error {
 	return r.Remove(name)
 }
 
-func (r *root) Rename(oldname, newname string) error {
+func (r *Root) Rename(oldname, newname string) error {
+	if r.native != nil {
+		return r.native.Rename(oldname, newname)
+	}
 	return r.pair("renameat", oldname, newname, r.fsys.Rename)
 }
 
-func (r *root) Link(oldname, newname string) error {
+func (r *Root) Link(oldname, newname string) error {
+	if r.native != nil {
+		return r.native.Link(oldname, newname)
+	}
 	return r.pair("linkat", oldname, newname, r.fsys.Link)
 }
 
-func (r *root) pair(op, oldname, newname string, apply func(string, string) error) error {
+func (r *Root) pair(op, oldname, newname string, apply func(string, string) error) error {
 	oldpath, err := r.entry(op, oldname)
 	if err != nil {
 		return err
@@ -217,7 +317,11 @@ func (r *root) pair(op, oldname, newname string, apply func(string, string) erro
 	return apply(oldpath, newpath)
 }
 
-func (r *root) Symlink(oldname, newname string) error {
+// Symlink stores oldname verbatim. Following the link is still confined to r.
+func (r *Root) Symlink(oldname, newname string) error {
+	if r.native != nil {
+		return r.native.Symlink(oldname, newname)
+	}
 	path, err := r.path("symlinkat", newname, false)
 	if err != nil {
 		return err
@@ -228,7 +332,13 @@ func (r *root) Symlink(oldname, newname string) error {
 	return nil
 }
 
-func (r *root) Readlink(name string) (string, error) {
+func (r *Root) ReadLink(name string) (string, error) {
+	if err := validName("readlink", name); err != nil {
+		return "", err
+	}
+	if r.native != nil {
+		return r.native.Readlink(name)
+	}
 	path, err := r.path("readlinkat", name, false)
 	if err != nil {
 		return "", err
@@ -240,7 +350,10 @@ func (r *root) Readlink(name string) (string, error) {
 	return target, nil
 }
 
-func (r *root) Chmod(name string, mode fs.FileMode) error {
+func (r *Root) Chmod(name string, mode fs.FileMode) error {
+	if r.native != nil {
+		return r.native.Chmod(name, mode)
+	}
 	path, err := r.path("chmodat", name, true)
 	if err != nil {
 		return err
@@ -249,57 +362,4 @@ func (r *root) Chmod(name string, mode fs.FileMode) error {
 		return rename(err, "chmodat", name)
 	}
 	return nil
-}
-
-// rootFS is a root under the names of io/fs.
-type rootFS struct{ root *root }
-
-var (
-	_ fs.ReadDirFS  = rootFS{}
-	_ fs.ReadFileFS = rootFS{}
-	_ fs.StatFS     = rootFS{}
-)
-
-func (f rootFS) check(op, name string) error {
-	// On Windows a backslash is valid in io/fs, but not in the name of a file.
-	if _, err := filepath.Localize(name); err != nil {
-		return &fs.PathError{Op: op, Path: name, Err: fs.ErrInvalid}
-	}
-	return nil
-}
-
-func (f rootFS) Open(name string) (fs.File, error) {
-	if err := f.check("open", name); err != nil {
-		return nil, err
-	}
-	file, err := f.root.OpenFile(name, os.O_RDONLY, 0)
-	if err != nil {
-		return nil, err
-	}
-	return file, nil
-}
-
-func (f rootFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	if err := f.check("readdir", name); err != nil {
-		return nil, err
-	}
-	path, err := f.root.path("readdir", name, true)
-	if err != nil {
-		return nil, err
-	}
-	return ReadDir(f.root.fsys, path)
-}
-
-func (f rootFS) ReadFile(name string) ([]byte, error) {
-	if err := f.check("readfile", name); err != nil {
-		return nil, err
-	}
-	return f.root.ReadFile(name)
-}
-
-func (f rootFS) Stat(name string) (fs.FileInfo, error) {
-	if err := f.check("stat", name); err != nil {
-		return nil, err
-	}
-	return f.root.Stat(name)
 }

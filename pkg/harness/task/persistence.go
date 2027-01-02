@@ -46,7 +46,7 @@ func NewFileRegistry(path string) (*Registry, error) {
 }
 
 // NewFileRegistryIn keeps the registry and its child transcripts on fsys.
-func NewFileRegistryIn(fsys vfs.FS, path string) (*Registry, error) {
+func NewFileRegistryIn(fsys vfs.System, path string) (*Registry, error) {
 	r := NewRegistry()
 	r.path = path
 	r.ledger = session.NewStore(fsys, filepath.Join(filepath.Dir(path), "agents"))

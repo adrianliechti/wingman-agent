@@ -312,7 +312,7 @@ func (s *State) Save(path string) error {
 }
 
 // SaveTo writes a private, atomic snapshot on fsys.
-func (s *State) SaveTo(fsys vfs.FS, path string) error {
+func (s *State) SaveTo(fsys vfs.System, path string) error {
 	data, err := json.Marshal(s)
 	if err != nil {
 		return fmt.Errorf("failed to marshal state: %w", err)
@@ -329,7 +329,7 @@ func (s *State) Load(path string) error {
 }
 
 // LoadFrom restores a snapshot saved on fsys.
-func (s *State) LoadFrom(fsys vfs.FS, path string) error {
+func (s *State) LoadFrom(fsys vfs.System, path string) error {
 	data, err := vfs.ReadFile(fsys, path)
 	if err != nil {
 		return fmt.Errorf("failed to read state: %w", err)

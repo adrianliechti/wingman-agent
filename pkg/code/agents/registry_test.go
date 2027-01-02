@@ -56,10 +56,10 @@ func TestNativeAdapterRequiresHostWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		files vfs.FS
+		files vfs.System
 		want  error
 	}{{files, errors.ErrUnsupported}, {vfs.Host, started}} {
-		root, err := vfs.FromFS(tc.files, dir)
+		root, err := vfs.OpenRoot(tc.files, dir)
 		if err != nil {
 			t.Fatal(err)
 		}

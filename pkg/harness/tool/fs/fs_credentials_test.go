@@ -32,9 +32,9 @@ func credentialStore(t *testing.T) (home, store string) {
 	return home, store
 }
 
-func openRoot(t *testing.T, dir string) vfs.HostRoot {
+func openRoot(t *testing.T, dir string) *vfs.Root {
 	t.Helper()
-	root, err := vfs.FromDir(dir)
+	root, err := vfs.OpenRoot(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

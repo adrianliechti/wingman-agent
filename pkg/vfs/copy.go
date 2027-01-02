@@ -9,7 +9,7 @@ import (
 )
 
 // CopyFS installs a tree of regular files into dir without replacing existing files.
-func CopyFS(fsys FS, dir string, source fs.FS) error {
+func CopyFS(fsys System, dir string, source fs.FS) error {
 	if IsHost(fsys) {
 		return os.CopyFS(dir, source)
 	}

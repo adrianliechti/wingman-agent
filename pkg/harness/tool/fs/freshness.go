@@ -24,7 +24,7 @@ type fileState struct {
 // touched, so external modifications (user edits, linters, shell commands)
 // can be detected and announced to the model. A nil Freshness disables it.
 type Freshness struct {
-	root vfs.Root
+	root *vfs.Root
 
 	mu         sync.Mutex
 	states     map[string]fileState
@@ -32,7 +32,7 @@ type Freshness struct {
 	background map[string]map[string]fileState
 }
 
-func NewFreshness(root vfs.Root) *Freshness {
+func NewFreshness(root *vfs.Root) *Freshness {
 	return &Freshness{root: root, states: map[string]fileState{}, announced: map[string]fileState{}, background: map[string]map[string]fileState{}}
 }
 

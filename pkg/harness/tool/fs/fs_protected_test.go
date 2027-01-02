@@ -13,7 +13,7 @@ func TestEditRejectsProtectedPathsBeforeWritingBatch(t *testing.T) {
 	for _, protected := range []string{".vscode/settings.json", ".vscode", "sub/.vscode/settings.json", ".agents/new.md", "mcp.json", ".envrc"} {
 		t.Run(protected, func(t *testing.T) {
 			dir := t.TempDir()
-			root, err := vfs.FromDir(dir)
+			root, err := vfs.OpenRoot(vfs.Host, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -45,7 +45,7 @@ func TestEditRejectsProtectedPathThroughSymlink(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(dir, alias)); err != nil {
 			t.Skip(err)
 		}
-		root, err := vfs.FromDir(dir)
+		root, err := vfs.OpenRoot(vfs.Host, dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,7 +59,7 @@ func TestEditRejectsProtectedPathThroughSymlink(t *testing.T) {
 }
 
 func TestEditStillRejectsProtectedFileWhenShellSandboxDisabled(t *testing.T) {
-	root, err := vfs.FromDir(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,7 +33,7 @@ type taskFile struct {
 }
 
 type FileStore struct {
-	fsys    vfs.FS
+	fsys    vfs.System
 	dir     string
 	changed chan struct{}
 }
@@ -42,7 +42,7 @@ func NewFileStore(dir string) *FileStore {
 	return NewFileStoreIn(vfs.Host, dir)
 }
 
-func NewFileStoreIn(fsys vfs.FS, dir string) *FileStore {
+func NewFileStoreIn(fsys vfs.System, dir string) *FileStore {
 	return &FileStore{fsys: fsys, dir: dir, changed: make(chan struct{}, 1)}
 }
 

@@ -17,10 +17,10 @@ import (
 
 // plain reports whether go-git itself reaches the files. In a browser its
 // filesystem is not the one of package os.
-func plain(fsys vfs.FS) bool { return hostenv.CanExecute(fsys) }
+func plain(fsys vfs.System) bool { return hostenv.CanExecute(fsys) }
 
 // OpenRepository opens the repository of the checkout that contains dir.
-func OpenRepository(fsys vfs.FS, dir string) (*git.Repository, error) {
+func OpenRepository(fsys vfs.System, dir string) (*git.Repository, error) {
 	if plain(fsys) {
 		return git.PlainOpenWithOptions(dir, &git.PlainOpenOptions{DetectDotGit: true})
 	}
@@ -52,7 +52,7 @@ func OpenRepository(fsys vfs.FS, dir string) (*git.Repository, error) {
 }
 
 // CreateRepository makes dir an empty repository on the branch main.
-func CreateRepository(fsys vfs.FS, dir string) (*git.Repository, error) {
+func CreateRepository(fsys vfs.System, dir string) (*git.Repository, error) {
 	if plain(fsys) {
 		return git.PlainInit(dir, false, git.WithDefaultBranch(plumbing.Main))
 	}
@@ -84,8 +84,8 @@ func CreateRepository(fsys vfs.FS, dir string) (*git.Repository, error) {
 
 // directory needs no closing: a root holds no handle in a browser, nor does one
 // that is not of the computer.
-func directory(fsys vfs.FS, dir string) (billy.Filesystem, error) {
-	root, err := vfs.FromFS(fsys, filepath.Clean(dir))
+func directory(fsys vfs.System, dir string) (billy.Filesystem, error) {
+	root, err := vfs.OpenRoot(fsys, filepath.Clean(dir))
 	if err != nil {
 		return nil, err
 	}

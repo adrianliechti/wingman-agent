@@ -14,7 +14,7 @@ func TestUndoPreservesPreexistingUserEditsAndRejectsLaterChanges(t *testing.T) {
 	for _, later := range []bool{false, true} {
 		t.Run(map[bool]string{false: "preserve dirty baseline", true: "refuse newer edits"}[later], func(t *testing.T) {
 			dir := t.TempDir()
-			root, err := vfs.FromDir(dir)
+			root, err := vfs.OpenRoot(vfs.Host, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -53,7 +53,7 @@ func TestUndoPreservesPreexistingUserEditsAndRejectsLaterChanges(t *testing.T) {
 }
 func TestUndoRejectsDiscontinuousEditsAndEscapingPaths(t *testing.T) {
 	dir := t.TempDir()
-	root, _ := vfs.FromDir(dir)
+	root, _ := vfs.OpenRoot(vfs.Host, dir)
 	defer root.Close()
 	os.WriteFile(filepath.Join(dir, "file"), []byte("third"), 0644)
 	changes := []tool.FileChange{{Path: "file", Before: "first", After: "second", BeforeExists: true, AfterExists: true, Mode: 0644}, {Path: "file", Before: "external", After: "third", BeforeExists: true, AfterExists: true, Mode: 0644}}

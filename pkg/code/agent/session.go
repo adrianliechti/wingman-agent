@@ -74,7 +74,7 @@ type sessionResources struct {
 	hooks       *external.Async
 	tasks       *task.Registry
 	execManager *shell.ExecManager
-	fsys        vfs.FS
+	fsys        vfs.System
 	tempDir     string
 }
 
@@ -82,7 +82,7 @@ var _ io.Closer = (*sessionResources)(nil)
 
 // open allocates the resources shared by the foreground agent and its children.
 // Close also handles partial initialization.
-func (r *sessionResources) open(fsys vfs.FS, artifactDir string) error {
+func (r *sessionResources) open(fsys vfs.System, artifactDir string) error {
 	privateTemp, err := vfs.MkdirTemp(fsys, "", "wingman-session-")
 	if err != nil {
 		return fmt.Errorf("create private session temp: %w", err)
@@ -120,7 +120,7 @@ func (r *sessionResources) Close() error {
 }
 
 func (a *Agent) buildSession(id string) (*sessionState, error) {
-	if a.cfg.Interpreter != nil && !vfs.SameSystem(a.workspace.System(), a.cfg.FileSystem()) {
+	if a.cfg.Interpreter != nil && !vfs.SameSystem(a.workspace.System(), a.cfg.System()) {
 		return nil, errors.New("shell interpreter and workspace must use the same filesystem")
 	}
 	journal, err := a.store.OpenJournal(id)

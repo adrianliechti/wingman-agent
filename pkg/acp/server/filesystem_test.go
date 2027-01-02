@@ -19,13 +19,13 @@ import (
 
 type memoryShell struct{ *vfs.Memory }
 
-func (m memoryShell) FS() vfs.FS                            { return m.Memory }
+func (m memoryShell) System() vfs.System                    { return m.Memory }
 func (memoryShell) Describe() string                        { return "in-memory test shell" }
 func (memoryShell) Run(context.Context, shell.Script) error { return errors.New("unexpected command") }
 
 type missingFilesystem struct{ memoryShell }
 
-func (missingFilesystem) FS() vfs.FS { return nil }
+func (missingFilesystem) System() vfs.System { return nil }
 
 func TestACPRejectsMissingInterpreterFilesystem(t *testing.T) {
 	var cfg agent.Config

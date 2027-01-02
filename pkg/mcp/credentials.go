@@ -39,7 +39,7 @@ func (c *Credential) config() *oauth2.Config {
 
 // CredentialStore persists credentials keyed by server URL in a JSON file.
 type CredentialStore struct {
-	fsys vfs.FS
+	fsys vfs.System
 	path string
 	mu   sync.Mutex
 }
@@ -53,7 +53,7 @@ func DefaultCredentialStore() *CredentialStore {
 	return defaultCredentialStore(vfs.Host)
 }
 
-func defaultCredentialStore(fsys vfs.FS) *CredentialStore {
+func defaultCredentialStore(fsys vfs.System) *CredentialStore {
 	path, _ := layout.WingmanPathIn(fsys, "mcp-credentials.json")
 	return &CredentialStore{fsys: fsys, path: path}
 }

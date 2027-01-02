@@ -16,7 +16,7 @@ import (
 type cancelWhenInstalledContext struct {
 	context.Context
 	cancel context.CancelFunc
-	root   vfs.HostRoot
+	root   *vfs.Root
 }
 
 func (c cancelWhenInstalledContext) Err() error {
@@ -41,7 +41,7 @@ func (c cancelWhenBackedUpContext) Err() error {
 
 func TestTransactionRollsBackAndPreservesContextErrorDuringBackupCheck(t *testing.T) {
 	dir := t.TempDir()
-	root, err := vfs.FromDir(dir)
+	root, err := vfs.OpenRoot(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestTransactionRollsBackAndPreservesContextErrorDuringBackupCheck(t *testin
 
 func TestTransactionRollsBackAfterCancellationDuringCommit(t *testing.T) {
 	dir := t.TempDir()
-	root, err := vfs.FromDir(dir)
+	root, err := vfs.OpenRoot(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestTransactionRollsBackAfterCancellationDuringCommit(t *testing.T) {
 }
 
 func TestTransactionContentReadIsBounded(t *testing.T) {
-	root, err := vfs.FromDir(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestTransactionRejectsChangedPreconditionsWithoutPartialWrites(t *testing.T
 	for _, scenario := range []string{"modified", "deleted", "created", "permissions"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
-			root, err := vfs.FromDir(dir)
+			root, err := vfs.OpenRoot(vfs.Host, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -195,7 +195,7 @@ func TestTransactionRejectsChangedPreconditionsWithoutPartialWrites(t *testing.T
 
 func TestConcurrentPreparedTransactionsCannotOverwriteEachOther(t *testing.T) {
 	dir := t.TempDir()
-	root, err := vfs.FromDir(dir)
+	root, err := vfs.OpenRoot(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,13 +10,13 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func DeleteTool(root vfs.Root, allowedWriteRoots ...string) tool.Tool {
+func DeleteTool(root *vfs.Root, allowedWriteRoots ...string) tool.Tool {
 	return deleteTool(root, nil, allowedWriteRoots...)
 }
 
 // deleteTool runs deletions through the edit transaction, so validation, rollback, and change tracking are shared.
 // Deletion is its own tool because models that write arguments in schema order cannot reach a flag on an edit entry.
-func deleteTool(root vfs.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
+func deleteTool(root *vfs.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
 	return tool.Tool{
 		Name:        "delete",
 		Effect:      tool.StaticEffect(tool.EffectMutates),

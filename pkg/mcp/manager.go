@@ -26,7 +26,7 @@ import (
 )
 
 type Manager struct {
-	fsys vfs.FS
+	fsys vfs.System
 	*Config
 
 	Dir string
@@ -74,7 +74,7 @@ func (m *Manager) Diagnostics() io.Writer { return hostenv.Diagnostics(m.fsys) }
 
 // NewManagerIn shares credentials with the workspace and starts stdio servers
 // only when the working directory is usable by a native process.
-func NewManagerIn(fsys vfs.FS, cfg *Config) *Manager {
+func NewManagerIn(fsys vfs.System, cfg *Config) *Manager {
 	return &Manager{
 		fsys:   fsys,
 		Config: cfg,

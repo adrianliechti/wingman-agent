@@ -9,7 +9,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func EditTool(root vfs.Root, allowedWriteRoots ...string) tool.Tool {
+func EditTool(root *vfs.Root, allowedWriteRoots ...string) tool.Tool {
 	return batchEditTool(root, nil, allowedWriteRoots...)
 }
 

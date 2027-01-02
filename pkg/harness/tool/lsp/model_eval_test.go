@@ -85,7 +85,7 @@ func TestLiveLSPToolSelection(t *testing.T) {
 			}
 			service := language.New(root, servers...)
 			defer service.Close()
-			fsRoot, err := vfs.FromDir(root)
+			fsRoot, err := vfs.OpenRoot(vfs.Host, root)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -16,18 +16,18 @@ import (
 
 // each runs test in an empty directory "in" of every kind of root. The disk
 // behind a type of its own gets the one that vfs makes for any filesystem.
-func each(t *testing.T, test func(t *testing.T, fsys vfs.FS, dir string)) {
+func each(t *testing.T, test func(t *testing.T, fsys vfs.System, dir string)) {
 	t.Run("host", func(t *testing.T) { test(t, vfs.Host, t.TempDir()) })
-	t.Run("other", func(t *testing.T) { test(t, struct{ vfs.FS }{vfs.Host}, t.TempDir()) })
+	t.Run("other", func(t *testing.T) { test(t, struct{ vfs.System }{vfs.Host}, t.TempDir()) })
 	t.Run("memory", func(t *testing.T) { test(t, vfs.NewMemory(), filepath.FromSlash("/tmp/test")) })
 }
 
-func open(t *testing.T, fsys vfs.FS, dir string) billy.Filesystem {
+func open(t *testing.T, fsys vfs.System, dir string) billy.Filesystem {
 	t.Helper()
 	if err := vfs.MkdirAll(fsys, dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	root, err := vfs.FromFS(fsys, dir)
+	root, err := vfs.OpenRoot(fsys, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func read(t *testing.T, files billy.Filesystem, name string) string {
 }
 
 func TestNames(t *testing.T) {
-	each(t, func(t *testing.T, fsys vfs.FS, dir string) {
+	each(t, func(t *testing.T, fsys vfs.System, dir string) {
 		root := filepath.Join(dir, "in")
 		files := open(t, fsys, root)
 		if files.Root() != root {
@@ -92,7 +92,7 @@ func TestNames(t *testing.T) {
 }
 
 func TestTemporaryFile(t *testing.T) {
-	each(t, func(t *testing.T, fsys vfs.FS, dir string) {
+	each(t, func(t *testing.T, fsys vfs.System, dir string) {
 		files := open(t, fsys, dir)
 		file, err := files.TempFile("objects", "pack")
 		if err != nil {
@@ -121,7 +121,7 @@ func TestTemporaryFile(t *testing.T) {
 }
 
 func TestStaysInside(t *testing.T) {
-	each(t, func(t *testing.T, fsys vfs.FS, dir string) {
+	each(t, func(t *testing.T, fsys vfs.System, dir string) {
 		files := open(t, fsys, filepath.Join(dir, "in"))
 		if err := vfs.WriteFile(fsys, filepath.Join(dir, "secret"), []byte("secret"), 0o644); err != nil {
 			t.Fatal(err)

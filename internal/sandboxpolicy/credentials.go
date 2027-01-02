@@ -46,7 +46,7 @@ type credentialStore struct {
 	info os.FileInfo
 }
 
-func credentialStores(fsys vfs.FS) []credentialStore {
+func credentialStores(fsys vfs.System) []credentialStore {
 	var names []string
 	if home, err := layout.UserHomeDir(fsys); err == nil && home != "" {
 		for _, rel := range CredentialHomePaths {
@@ -90,7 +90,7 @@ func (s credentialStore) matches(path string, info os.FileInfo) bool {
 // CredentialGuard checks paths against one snapshot of the credential stores.
 // Take a new snapshot per operation: stores and links can appear at any time.
 type CredentialGuard struct {
-	fsys   vfs.FS
+	fsys   vfs.System
 	stores []credentialStore
 	// workspace is set only when the workspace lies inside a store. Its own
 	// files stay accessible; the rest of that store does not.
@@ -106,7 +106,7 @@ func NewCredentialGuard(workspace string) CredentialGuard {
 }
 
 // NewCredentialGuardIn is NewCredentialGuard for a workspace of fsys.
-func NewCredentialGuardIn(fsys vfs.FS, workspace string) CredentialGuard {
+func NewCredentialGuardIn(fsys vfs.System, workspace string) CredentialGuard {
 	guard := CredentialGuard{fsys: fsys, stores: credentialStores(fsys)}
 	names := SystemCredentialPaths
 	if runtime.GOOS == "windows" && vfs.IsHost(fsys) {

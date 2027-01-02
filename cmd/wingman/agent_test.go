@@ -26,7 +26,7 @@ func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
 			t.Setenv(name, "")
 		}
 	}
-	var root atomic.Pointer[os.Root]
+	var root atomic.Pointer[vfs.Root]
 	var exports atomic.Int32
 	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -52,7 +52,7 @@ func TestAgentHostOwnsWorkspaceAndTelemetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer host.Close()
-	root.Store(host.workspace.Root.(vfs.HostRoot).Root)
+	root.Store(host.workspace.Root)
 	if host.telemetry == nil {
 		t.Fatal("host did not initialize telemetry")
 	}

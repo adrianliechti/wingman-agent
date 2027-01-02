@@ -15,9 +15,9 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func globReviewRoot(t *testing.T, files ...string) vfs.HostRoot {
+func globReviewRoot(t *testing.T, files ...string) *vfs.Root {
 	t.Helper()
-	root, err := vfs.FromDir(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestGlobAbsoluteAndHomePatternsWithMetacharacterRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wsDir, "src", "file.txt"), []byte("content"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	root, err := vfs.FromDir(wsDir)
+	root, err := vfs.OpenRoot(vfs.Host, wsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestGlobSkipsReplacedDirectory(t *testing.T) {
 }
 
 func BenchmarkGlobRecursiveBasename(b *testing.B) {
-	root, err := vfs.FromDir(b.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, b.TempDir())
 	if err != nil {
 		b.Fatal(err)
 	}

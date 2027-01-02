@@ -32,7 +32,7 @@ func ContentHash(root string) (string, error) {
 }
 
 // ContentHashIn hashes only the bundle on fsys, without following links.
-func ContentHashIn(fsys vfs.FS, root string) (string, error) {
+func ContentHashIn(fsys vfs.System, root string) (string, error) {
 	info, err := fsys.Lstat(root)
 	if err != nil {
 		return "", err
@@ -40,14 +40,14 @@ func ContentHashIn(fsys vfs.FS, root string) (string, error) {
 	if !info.IsDir() {
 		return "", errors.New("plugin root is not a directory")
 	}
-	dir, err := vfs.FromFS(fsys, root)
+	dir, err := vfs.OpenRoot(fsys, root)
 	if err != nil {
 		return "", err
 	}
 	defer dir.Close()
 	hash := sha256.New()
 	writeHashPart(hash, "wingman-plugin-bundle-v1")
-	err = fs.WalkDir(dir.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+	err = fs.WalkDir(dir, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -63,7 +63,7 @@ func ContentHashIn(fsys vfs.FS, root string) (string, error) {
 		case entry.IsDir():
 			writeHashPart(hash, "directory")
 		case entry.Type()&fs.ModeSymlink != 0:
-			target, err := dir.Readlink(path)
+			target, err := dir.ReadLink(path)
 			if err != nil {
 				return err
 			}

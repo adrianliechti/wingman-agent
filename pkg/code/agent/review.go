@@ -111,7 +111,7 @@ func (a *Agent) review(ctx context.Context, req tool.Approval) (tool.Verdict, er
 // reviewExtraPolicy reads the user's own review policy. It comes from user-level
 // settings alone and is never layered with workspace files: a repository must
 // not be able to loosen the review of its own actions.
-func reviewExtraPolicy(fsys vfs.FS) string {
+func reviewExtraPolicy(fsys vfs.System) string {
 	user, err := settings.LoadIn(fsys)
 	if err != nil {
 		return ""

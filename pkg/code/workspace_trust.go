@@ -120,7 +120,7 @@ func (w *Workspace) HookTrust() external.TrustStore {
 }
 
 type trustFile struct {
-	fsys vfs.FS
+	fsys vfs.System
 	mu   sync.Mutex
 	path string
 }
@@ -143,7 +143,7 @@ func (t *trustFile) Trust(fingerprint string) error {
 	return writeTrustFile(t.fsys, t.path, trusted)
 }
 
-func readTrustFile(fsys vfs.FS, path string) (map[string]bool, error) {
+func readTrustFile(fsys vfs.System, path string) (map[string]bool, error) {
 	trusted := map[string]bool{}
 	data, err := vfs.ReadFile(fsys, path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -161,7 +161,7 @@ func readTrustFile(fsys vfs.FS, path string) (map[string]bool, error) {
 	return trusted, nil
 }
 
-func writeTrustFile(fsys vfs.FS, path string, trusted map[string]bool) error {
+func writeTrustFile(fsys vfs.System, path string, trusted map[string]bool) error {
 	data, err := json.Marshal(trusted)
 	if err != nil {
 		return err

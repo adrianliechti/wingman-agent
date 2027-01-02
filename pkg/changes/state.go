@@ -52,7 +52,7 @@ func (s State) Same(other State) bool {
 }
 
 // ReadState reads the state of the checkout that contains dir.
-func ReadState(fsys vfs.FS, dir string) (State, error) {
+func ReadState(fsys vfs.System, dir string) (State, error) {
 	s, err := findCheckout(fsys, dir)
 	if err != nil {
 		return State{}, err
@@ -83,7 +83,7 @@ func ReadState(fsys vfs.FS, dir string) (State, error) {
 
 // Stamp changes when HEAD, the current branch, the index or fetched references
 // do. It is empty outside a repository.
-func Stamp(fsys vfs.FS, dir string) string {
+func Stamp(fsys vfs.System, dir string) string {
 	s, err := ReadState(fsys, dir)
 	if err != nil {
 		return ""
@@ -111,7 +111,7 @@ func Stamp(fsys vfs.FS, dir string) string {
 	return strings.Join(parts, "\n")
 }
 
-func findCheckout(fsys vfs.FS, dir string) (State, error) {
+func findCheckout(fsys vfs.System, dir string) (State, error) {
 	dir, err := vfs.Abs(fsys, dir)
 	if err != nil {
 		return State{}, err
@@ -159,7 +159,7 @@ func absoluteFrom(base, path string) string {
 }
 
 // readReference returns the hash of name, or "" for a branch without commits.
-func readReference(fsys vfs.FS, s State, name string, depth int) (string, error) {
+func readReference(fsys vfs.System, s State, name string, depth int) (string, error) {
 	if depth > 5 || !filepath.IsLocal(filepath.FromSlash(name)) {
 		return "", fmt.Errorf("read Git reference %s", name)
 	}
@@ -194,7 +194,7 @@ func readReference(fsys vfs.FS, s State, name string, depth int) (string, error)
 	return "", scanner.Err()
 }
 
-func readOperation(fsys vfs.FS, gitDir string) (operation, branch string) {
+func readOperation(fsys vfs.System, gitDir string) (operation, branch string) {
 	exists := func(name string) bool {
 		_, err := fsys.Stat(filepath.Join(gitDir, name))
 		return err == nil
@@ -235,7 +235,7 @@ type Move struct {
 }
 
 // DescribeMove compares two commits of the checkout that contains dir.
-func DescribeMove(ctx context.Context, fsys vfs.FS, dir, from, to string) (Move, error) {
+func DescribeMove(ctx context.Context, fsys vfs.System, dir, from, to string) (Move, error) {
 	repo, err := OpenRepository(fsys, dir)
 	if err != nil {
 		return Move{}, err

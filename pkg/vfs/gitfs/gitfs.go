@@ -18,9 +18,9 @@ import (
 // New gives go-git access to root, which confines it. The caller closes root
 // once go-git is done. Files have no locks: each part of go-git that would take
 // one goes on without it.
-func New(root vfs.Root) billy.Filesystem { return &filesystem{root} }
+func New(root *vfs.Root) billy.Filesystem { return &filesystem{root} }
 
-type filesystem struct{ root vfs.Root }
+type filesystem struct{ root *vfs.Root }
 
 var (
 	_ billy.Filesystem = (*filesystem)(nil)
@@ -35,7 +35,7 @@ type file struct {
 	name string
 }
 
-func (f *file) Name() string { return f.name }
+func (f *file) Name() string { return filepath.FromSlash(f.name) }
 
 // relative returns name as the root takes it. Names of go-git are relative to
 // the root, with or without a leading slash, or absolute and below it. ".."
@@ -44,7 +44,7 @@ func (f *filesystem) relative(name string) string {
 	name = filepath.FromSlash(name)
 	if vfs.IsAbs(name) {
 		if rel, err := filepath.Rel(f.root.Name(), name); err == nil && filepath.IsLocal(rel) {
-			return rel
+			return filepath.ToSlash(rel)
 		}
 	}
 	separator := string(filepath.Separator)
@@ -52,7 +52,7 @@ func (f *filesystem) relative(name string) string {
 	if name == "" {
 		return "."
 	}
-	return name
+	return filepath.ToSlash(name)
 }
 
 // created is relative for a file that an operation makes. go-git expects that
@@ -103,12 +103,7 @@ func (f *filesystem) Lstat(name string) (fs.FileInfo, error) {
 }
 
 func (f *filesystem) ReadDir(name string) ([]fs.DirEntry, error) {
-	dir, err := f.root.OpenFile(f.relative(name), os.O_RDONLY, 0)
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	return dir.ReadDir(-1)
+	return f.root.ReadDir(f.relative(name))
 }
 
 func (f *filesystem) MkdirAll(name string, perm fs.FileMode) error {
@@ -148,7 +143,7 @@ func (f *filesystem) Symlink(target, link string) error {
 }
 
 func (f *filesystem) Readlink(name string) (string, error) {
-	target, err := f.root.Readlink(f.relative(name))
+	target, err := f.root.ReadLink(f.relative(name))
 	return filepath.ToSlash(target), err
 }
 

@@ -42,7 +42,7 @@ func run() error {
 		return err
 	}
 	cfg.Interpreter = workerShell{host.Get("shell")}
-	if err := startRepository(cfg.FileSystem()); err != nil {
+	if err := startRepository(cfg.System()); err != nil {
 		fmt.Fprintln(os.Stderr, "wingman: start a Git repository:", err)
 	}
 
@@ -58,7 +58,7 @@ func run() error {
 
 // startRepository makes the workspace a Git repository with an empty commit.
 // Helper agents can work in a checkout of their own only in one that has some.
-func startRepository(fsys vfs.FS) error {
+func startRepository(fsys vfs.System) error {
 	dir, err := vfs.Abs(fsys, ".")
 	if err != nil {
 		return err
@@ -138,7 +138,7 @@ func (b *outbox) Write(p []byte) (int, error) {
 // files as package os does here.
 type workerShell struct{ js.Value }
 
-func (workerShell) FS() vfs.FS { return vfs.Host }
+func (workerShell) System() vfs.System { return vfs.Host }
 
 func (s workerShell) Describe() string { return s.Get("description").String() }
 

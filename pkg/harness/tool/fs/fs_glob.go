@@ -19,7 +19,7 @@ import (
 )
 
 // GlobTool searches any path. Read roots confine it to the workspace and those roots.
-func GlobTool(root vfs.Root, allowedReadRoots ...string) tool.Tool {
+func GlobTool(root *vfs.Root, allowedReadRoots ...string) tool.Tool {
 	return tool.Tool{
 		Name:   "glob",
 		Effect: tool.StaticEffect(tool.EffectReadOnly),
@@ -158,7 +158,7 @@ func GlobTool(root vfs.Root, allowedReadRoots ...string) tool.Tool {
 	}
 }
 
-func resolveGlobSearch(searchDir, pattern, workingDir string, workspaceRoot vfs.Root, allowedReadRoots []string) (*searchTarget, string, bool, error) {
+func resolveGlobSearch(searchDir, pattern, workingDir string, workspaceRoot *vfs.Root, allowedReadRoots []string) (*searchTarget, string, bool, error) {
 	rawPattern := expandPathArg(workspaceRoot.System(), pattern, workingDir)
 	pattern = filepath.ToSlash(rawPattern)
 
@@ -178,7 +178,7 @@ func resolveGlobSearch(searchDir, pattern, workingDir string, workspaceRoot vfs.
 	return target, normalizeGlobPattern(pattern), false, nil
 }
 
-func splitAbsoluteGlobPattern(fsys vfs.FS, rawPattern, slashPattern, workingDir string, allowedReadRoots []string) (string, string) {
+func splitAbsoluteGlobPattern(fsys vfs.System, rawPattern, slashPattern, workingDir string, allowedReadRoots []string) (string, string) {
 	if rel, ok := relPathWithinWorkspace(fsys, rawPattern, workingDir); ok && rel != "." {
 		subDir, rest := doublestar.SplitPattern(filepath.ToSlash(rel))
 		return filepath.Join(workingDir, filepath.FromSlash(subDir)), rest

@@ -163,7 +163,7 @@ func Load(paths ...string) (*Config, error) {
 }
 
 // LoadIn reads the hook configuration from fsys.
-func LoadIn(fsys vfs.FS, paths ...string) (*Config, error) {
+func LoadIn(fsys vfs.System, paths ...string) (*Config, error) {
 	cfg := &Config{}
 	var errs []error
 	for _, path := range paths {
@@ -314,9 +314,9 @@ type BuildOptions struct {
 	Source      string
 	Gate        *Gate
 	Environment map[string]string
-	// FS holds working directories and hook output. The default is the
+	// System holds working directories and hook output. The default is the
 	// interpreter's filesystem, or the host for native hooks.
-	FS vfs.FS
+	System vfs.System
 	// Interpreter runs command handlers where no program can be started.
 	Interpreter shell.Interpreter
 	// Async runs handlers marked async; without it they are skipped.
@@ -338,10 +338,10 @@ func (c *Config) BuildWithOptions(workDir string, options BuildOptions) hook.Hoo
 	if c == nil {
 		return hook.Hooks{}
 	}
-	if options.FS == nil {
-		options.FS = vfs.Host
+	if options.System == nil {
+		options.System = vfs.Host
 		if options.Interpreter != nil {
-			options.FS = options.Interpreter.FS()
+			options.System = options.Interpreter.System()
 		}
 	}
 	// Freeze matching rules for the built hooks, including configs constructed
@@ -513,28 +513,28 @@ func (h Handler) run(ctx context.Context, workDir, event string, input []byte, o
 	var result runResult
 	switch h.Type {
 	case "http":
-		result = h.post(ctx, input, options.Interpreter == nil && vfs.IsHost(options.FS))
+		result = h.post(ctx, input, options.Interpreter == nil && vfs.IsHost(options.System))
 	case "mcp_tool":
 		result = h.callMCP(ctx, input, options.MCP)
 	default:
 		result = h.runCommand(ctx, workDir, input, options)
 	}
 	result.additionalContextLimit = h.AdditionalContextLimit
-	result.scratch = truncation.Scratch{FS: options.FS, Dir: options.SpillDir}
+	result.scratch = truncation.Scratch{System: options.System, Dir: options.SpillDir}
 	return result
 }
 
 func (h Handler) runCommand(ctx context.Context, workDir string, input []byte, options BuildOptions) runResult {
 	if options.Interpreter != nil {
-		if !vfs.SameSystem(options.FS, options.Interpreter.FS()) {
+		if !vfs.SameSystem(options.System, options.Interpreter.System()) {
 			return runResult{exitCode: -1, err: errors.New("command hook and interpreter must use the same filesystem")}
 		}
-	} else if !hostenv.CanExecute(options.FS) {
+	} else if !hostenv.CanExecute(options.System) {
 		return runResult{exitCode: -1, err: errors.New("command hook requires an interpreter on this filesystem")}
 	}
 	// An agent in a worktree of its own names files relative to that.
 	if dir := hook.RuntimeFromContext(ctx).CWD; dir != "" {
-		if info, err := options.FS.Stat(dir); err == nil && info.IsDir() {
+		if info, err := options.System.Stat(dir); err == nil && info.IsDir() {
 			workDir = dir
 		}
 	}

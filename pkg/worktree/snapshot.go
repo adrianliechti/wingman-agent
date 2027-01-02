@@ -285,7 +285,7 @@ func (r *repository) snapshotTree(ctx context.Context) (string, error) {
 // fileEntry hashes the normalized bytes for Git. Snapshots also store new
 // blobs. A read-only review supplies a writer for the raw bytes instead, so
 // even changes to line endings invalidate a stale preview.
-func (r *repository) fileEntry(dir vfs.Root, name string, staged entry, hasher plumbing.Hasher, buf []byte, review io.Writer) (entry, error) {
+func (r *repository) fileEntry(dir *vfs.Root, name string, staged entry, hasher plumbing.Hasher, buf []byte, review io.Writer) (entry, error) {
 	info, err := dir.Lstat(name)
 	if err != nil {
 		return entry{}, err
@@ -299,7 +299,7 @@ func (r *repository) fileEntry(dir vfs.Root, name string, staged entry, hasher p
 	normalize := false
 	switch mode {
 	case filemode.Symlink:
-		target, err := dir.Readlink(name)
+		target, err := dir.ReadLink(name)
 		if err != nil {
 			return entry{}, err
 		}

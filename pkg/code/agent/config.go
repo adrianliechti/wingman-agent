@@ -21,11 +21,11 @@ func DefaultConfig() (Config, error) {
 	return Config{Config: *cfg, Options: optionsFromEnvironment()}, nil
 }
 
-// FileSystem is the filesystem to use when opening a workspace for this
+// System is the filesystem to use when opening a workspace for this
 // configuration. An interpreter owns the filesystem its commands can see.
-func (cfg *Config) FileSystem() vfs.FS {
+func (cfg *Config) System() vfs.System {
 	if cfg.Interpreter != nil {
-		return cfg.Interpreter.FS()
+		return cfg.Interpreter.System()
 	}
 	return vfs.Host
 }

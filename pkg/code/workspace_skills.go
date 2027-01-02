@@ -22,13 +22,13 @@ var bundledSkillsInstallMu sync.Mutex
 
 const bundledSkillsMarkerFile = ".wingman"
 
-func loadBundledSkills(fsys vfs.FS) ([]skill.Skill, string, error) {
+func loadBundledSkills(fsys vfs.System) ([]skill.Skill, string, error) {
 	source, err := fs.Sub(bundledFS, "skills")
 	if err != nil {
 		return nil, "", err
 	}
 
-	destination, err := skill.Loader{FS: fsys}.SystemRoot()
+	destination, err := skill.Loader{System: fsys}.SystemRoot()
 	if err != nil {
 		return nil, "", err
 	}
@@ -49,17 +49,17 @@ func loadBundledSkills(fsys vfs.FS) ([]skill.Skill, string, error) {
 		}
 	}
 
-	skills, err := skill.Loader{FS: fsys}.LoadBundledAt(source, ".", destination)
+	skills, err := skill.Loader{System: fsys}.LoadBundledAt(source, ".", destination)
 	return skills, destination, err
 }
 
-func bundledSkillsInstalled(fsys vfs.FS, destination, fingerprint string) bool {
+func bundledSkillsInstalled(fsys vfs.System, destination, fingerprint string) bool {
 	marker, err := vfs.ReadFile(fsys, filepath.Join(destination, bundledSkillsMarkerFile))
 	return err == nil && strings.TrimSpace(string(marker)) == fingerprint
 }
 
 // Staging outside skill roots and swapping by rename keeps other processes from seeing a partial tree.
-func installBundledSkills(fsys vfs.FS, source fs.FS, destination, fingerprint string) error {
+func installBundledSkills(fsys vfs.System, source fs.FS, destination, fingerprint string) error {
 	stagingRoot := filepath.Dir(filepath.Dir(destination))
 	if err := vfs.MkdirAll(fsys, filepath.Dir(destination), 0755); err != nil {
 		return fmt.Errorf("create system skills: %w", err)

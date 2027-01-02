@@ -49,7 +49,7 @@ func RunWithConfig(ctx context.Context, cfg agent.Config, in io.Reader, out io.W
 		_ = cfg.Telemetry.Shutdown(shutdownCtx)
 		cancel()
 	}()
-	if cfg.FileSystem() == nil {
+	if cfg.System() == nil {
 		return errors.New("shell interpreter must provide a filesystem")
 	}
 	s := &Server{
@@ -248,7 +248,7 @@ func (s *Server) Elicit(ctx context.Context, req tool.ElicitRequest) (tool.Elici
 }
 
 func (s *Server) environmentElicitation(req tool.ElicitRequest) (tool.ElicitResult, bool) {
-	if !vfs.IsHost(s.config.FileSystem()) {
+	if !vfs.IsHost(s.config.System()) {
 		return tool.ElicitResult{}, false
 	}
 	switch feature.Value("ELICITATION") {
@@ -549,7 +549,7 @@ func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServ
 	if err != nil {
 		return nil, err
 	}
-	fsys := s.config.FileSystem()
+	fsys := s.config.System()
 	if !hostenv.CanExecute(fsys) {
 		for _, server := range requested {
 			if server.Command != "" {
@@ -755,7 +755,7 @@ func (s *Server) replaceLoadedSession(id acp.SessionId, w *workspaceEntry) error
 
 func (s *Server) normalizeCwd(cwd string) (string, error) {
 	// A virtual filesystem can be rooted at / without a drive on Windows.
-	if !vfs.IsHost(s.config.FileSystem()) && vfs.IsAbs(cwd) && !strings.ContainsRune(cwd, 0) {
+	if !vfs.IsHost(s.config.System()) && vfs.IsAbs(cwd) && !strings.ContainsRune(cwd, 0) {
 		return filepath.Clean(cwd), nil
 	}
 	cwd, _, err := acp.NormalizeSessionRoots(cwd, nil)
@@ -807,7 +807,7 @@ func (s *Server) DeleteSession(ctx context.Context, params acp.DeleteSessionRequ
 		// deferred Save from recreating the session after deletion.
 		err = sess.agent.DeleteSession(ctx, string(params.SessionId))
 	} else if dir != "" {
-		err = session.NewStore(s.config.FileSystem(), dir).Delete(string(params.SessionId))
+		err = session.NewStore(s.config.System(), dir).Delete(string(params.SessionId))
 	}
 	if cancel != nil {
 		cancel()
@@ -1090,7 +1090,7 @@ func (s *Server) ListSessions(_ context.Context, params acp.ListSessionsRequest)
 		return acp.ListSessionsResponse{}, err
 	}
 
-	fsys := s.config.FileSystem()
+	fsys := s.config.System()
 	dir := code.SessionsDirIn(fsys, cwd)
 	infos, err := session.NewStore(fsys, dir).List()
 	if err != nil {

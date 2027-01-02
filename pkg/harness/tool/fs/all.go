@@ -17,7 +17,7 @@ type Options struct {
 	MaxReadFileBytes int64
 }
 
-func Tools(root vfs.Root, opts *Options) []tool.Tool {
+func Tools(root *vfs.Root, opts *Options) []tool.Tool {
 	if opts == nil {
 		opts = &Options{}
 	}

@@ -16,7 +16,7 @@ func TestSnapshotDoesNotInventCreationOrDeletion(t *testing.T) {
 	for _, scenario := range []string{"binary_to_text", "text_to_binary", "unignore", "ignore"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
-			root, err := vfs.FromDir(dir)
+			root, err := vfs.OpenRoot(vfs.Host, dir)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +83,7 @@ func TestIncompleteSnapshotDoesNotInventMissingFiles(t *testing.T) {
 
 func TestSnapshotTracksNewTextAlongsideSkippedBinary(t *testing.T) {
 	dir := t.TempDir()
-	root, err := vfs.FromDir(dir)
+	root, err := vfs.OpenRoot(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestSnapshotTracksAndUndoesModeChanges(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows has no executable bit")
 	}
-	root, err := vfs.FromDir(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestExecSnapshotKeepsFilesStaleUntilReread(t *testing.T) {
 	if err := os.WriteFile(path, []byte("package a\n\nfunc A() int { return 1 }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	root, err := vfs.FromDir(dir)
+	root, err := vfs.OpenRoot(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

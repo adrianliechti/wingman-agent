@@ -43,7 +43,7 @@ func TestFileCopyRejectsOwnDescendants(test *testing.T) {
 			if err := copyResource(test, app, "source", tc.to); err == nil {
 				test.Error("copy into its own source was accepted")
 			}
-			if _, err := app.Project.workspace.Root.Lstat(tc.to); !os.IsNotExist(err) {
+			if _, err := app.Project.workspace.Root.Lstat(filepath.ToSlash(tc.to)); !os.IsNotExist(err) {
 				test.Errorf("rejected copy created its destination: %v", err)
 			}
 		})
@@ -92,7 +92,7 @@ func TestFileCopyPreservesSymlinks(test *testing.T) {
 				want = map[string]string{".": "file.txt"}
 			}
 			for name, target := range want {
-				got, err := app.Project.workspace.Root.Readlink(filepath.Join(to, name))
+				got, err := app.Project.workspace.Root.ReadLink(filepath.ToSlash(filepath.Join(to, name)))
 				if err != nil || got != target {
 					test.Errorf("copied link %s = %q, %v; want %q", name, got, err, target)
 				}
@@ -132,7 +132,7 @@ func TestFileCopyKeepsReadOnlyDirectories(test *testing.T) {
 		test.Fatalf("copy content = %q, error = %v", content, err)
 	}
 	for _, name := range dirs[2:] {
-		info, err := app.Project.workspace.Root.Stat(name)
+		info, err := app.Project.workspace.Root.Stat(filepath.ToSlash(name))
 		if err != nil || info.Mode().Perm() != 0555 {
 			test.Errorf("copied directory %s: %v, %v; want mode 0555", name, info, err)
 		}

@@ -4,14 +4,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"time"
 )
 
 // Host is the filesystem of the computer, through package os.
-var Host FS = hostFS{}
+var Host System = hostFS{}
 
 // IsHost reports whether fsys is the filesystem of the computer.
-func IsHost(fsys FS) bool {
+func IsHost(fsys System) bool {
 	_, ok := fsys.(hostFS)
 	return ok
 }
@@ -30,9 +29,6 @@ func (hostFS) Link(oldname, newname string) error        { return os.Link(oldnam
 func (hostFS) Symlink(oldname, newname string) error     { return os.Symlink(oldname, newname) }
 func (hostFS) Readlink(name string) (string, error)      { return os.Readlink(name) }
 func (hostFS) Chmod(name string, mode fs.FileMode) error { return os.Chmod(name, mode) }
-func (hostFS) Chtimes(name string, atime, mtime time.Time) error {
-	return os.Chtimes(name, atime, mtime)
-}
 
 // hostFile keeps a nil *os.File from becoming a File that is not nil.
 func hostFile(file *os.File, err error) (File, error) {
@@ -42,36 +38,19 @@ func hostFile(file *os.File, err error) (File, error) {
 	return file, nil
 }
 
-// HostRoot is a Root on a directory of the computer.
-type HostRoot struct{ *os.Root }
-
-// FromDir opens a directory of the computer.
-func FromDir(dir string) (HostRoot, error) {
-	root, err := os.OpenRoot(dir)
-	return HostRoot{root}, err
+// FromRoot wraps an open native directory. Closing either handle closes both.
+func FromRoot(root *os.Root) *Root {
+	return &Root{fsys: Host, name: root.Name(), native: root}
 }
 
-// FromRoot is a Root on a directory of the computer that is open already.
-func FromRoot(root *os.Root) HostRoot { return HostRoot{root} }
+// NativeRoot returns the underlying handle for host-only integrations, or nil
+// for a virtual filesystem. The caller borrows the handle from root.
+func NativeRoot(root *Root) *os.Root { return root.native }
 
-func (r HostRoot) System() FS { return Host }
-
-func (r HostRoot) OpenRoot(name string) (Root, error) {
-	root, err := r.Root.OpenRoot(name)
-	if err != nil {
-		return nil, err
-	}
-	return FromRoot(root), nil
-}
-
-func (r HostRoot) OpenFile(name string, flag int, perm fs.FileMode) (File, error) {
-	return hostFile(r.Root.OpenFile(name, flag, perm))
-}
-
-// RemoveDir avoids os.Root.Remove, which unlinks an ordinary file if another
-// process replaces the empty directory.
-func (r HostRoot) RemoveDir(name string) error {
-	parent, err := r.Root.OpenFile(filepath.Dir(name), ReadFlags, 0)
+// A separate unlink operation prevents a replacement file from being
+// removed if another process swaps it for the directory.
+func removeHostDir(root *os.Root, name string) error {
+	parent, err := root.OpenFile(filepath.Dir(name), ReadFlags, 0)
 	if err != nil {
 		return err
 	}

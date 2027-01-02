@@ -266,7 +266,7 @@ func (c *Checkout) Apply(ctx context.Context, root *os.Root, paths []string, rev
 }
 
 // ApplyTo writes the selected changes through the destination workspace root.
-func (c *Checkout) ApplyTo(ctx context.Context, root vfs.Root, paths []string, revision string) (*ApplyResult, error) {
+func (c *Checkout) ApplyTo(ctx context.Context, root *vfs.Root, paths []string, revision string) (*ApplyResult, error) {
 	p, err := c.begin(ctx)
 	if err != nil {
 		return nil, err
@@ -283,7 +283,7 @@ func (c *Checkout) ApplyTo(ctx context.Context, root vfs.Root, paths []string, r
 	return result, nil
 }
 
-func (c *Checkout) apply(ctx context.Context, root vfs.Root, p *Pending, paths []string, revision string) (*ApplyResult, error) {
+func (c *Checkout) apply(ctx context.Context, root *vfs.Root, p *Pending, paths []string, revision string) (*ApplyResult, error) {
 	plan, err := c.plan(ctx, root, p, paths, revision, nil)
 	if err != nil {
 		return nil, err

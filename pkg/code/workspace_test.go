@@ -810,7 +810,7 @@ func TestLoadBundledSkillsReusesMatchingSystemSnapshot(t *testing.T) {
 }
 
 type failingSkillsInstall struct {
-	vfs.FS
+	vfs.System
 	destination string
 }
 
@@ -818,7 +818,7 @@ func (f failingSkillsInstall) Rename(from, to string) error {
 	if to == f.destination && !strings.HasSuffix(from, "-previous") {
 		return fs.ErrPermission
 	}
-	return f.FS.Rename(from, to)
+	return f.System.Rename(from, to)
 }
 
 func TestInstallBundledSkillsRollsBackFailedSwap(t *testing.T) {

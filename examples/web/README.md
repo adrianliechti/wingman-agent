@@ -57,7 +57,7 @@ the interpreter exposes. The caller owns the workspace.
 cfg := agent.Config{Config: *harness.NewConfig(client)}
 cfg.Model = func() string { return modelID }
 cfg.Interpreter = interpreter
-ws, err := code.NewWorkspace(cfg.FileSystem(), workDir)
+ws, err := code.NewWorkspace(cfg.System(), workDir)
 if err != nil {
     return err
 }
@@ -71,11 +71,20 @@ Use `agent.DefaultConfig()` for the native launcher's provider, model, task
 limits and telemetry settings. Use `harness.NewConfig` to supply a client
 directly. For ACP, `server.RunWithConfig` opens workspaces from the config.
 
-The interpreter's `FS()` must return the same filesystem for its lifetime.
-Use `ws.Root` (a `vfs.Root`) for operations confined to the project.
-`ws.System()` also holds user settings, skills, journals and temporary files.
-On `vfs.NewMemory()` the home directory is `/home/user` and the temporary
-directory is `/tmp`.
+An interpreter supplies one `vfs.System` through `System()` for its lifetime.
+It handles absolute paths. The workspace uses that same system for user
+settings, skills, journals and temporary files. On `vfs.NewMemory()` the
+home directory is `/home/user` and the temporary directory is `/tmp`.
+
+`ws.Root` is a `*vfs.Root` confined to the project. Pass it directly to
+`io/fs` functions using slash-separated paths, even on Windows.
+
+```go
+data, err := fs.ReadFile(ws.Root, "src/main.go")
+```
+
+Use `ws.Root.OpenFile` for writes and `ws.Root.OpenRoot` to confine operations
+to a subdirectory. These methods accept relative operating system paths.
 
 Opening a virtual workspace without an interpreter disables shell commands.
 Native language servers, external coding CLIs and stdio MCP servers require

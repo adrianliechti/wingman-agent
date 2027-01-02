@@ -16,9 +16,9 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func grepReviewRoot(t *testing.T, files map[string]string) vfs.HostRoot {
+func grepReviewRoot(t *testing.T, files map[string]string) *vfs.Root {
 	t.Helper()
-	root, err := vfs.FromDir(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

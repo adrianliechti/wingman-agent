@@ -69,7 +69,7 @@ func SessionIDFromContext(ctx context.Context) string {
 type Workspace struct {
 	// Root confines tool operations to the workspace directory. Its System
 	// also holds the user's configuration, temporary files and project state.
-	Root        vfs.Root
+	Root        *vfs.Root
 	stateDir    string
 	RootPath    string
 	MemoryPath  string
@@ -117,12 +117,12 @@ type Workspace struct {
 }
 
 // NewWorkspace opens a project and its associated state on one filesystem.
-func NewWorkspace(fsys vfs.FS, workDir string) (_ *Workspace, err error) {
+func NewWorkspace(fsys vfs.System, workDir string) (_ *Workspace, err error) {
 	workDir, err = vfs.Abs(fsys, workDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve workspace root: %w", err)
 	}
-	root, err := vfs.FromFS(fsys, workDir)
+	root, err := vfs.OpenRoot(fsys, workDir)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace root: %w", err)
 	}
@@ -163,7 +163,7 @@ func NewWorkspace(fsys vfs.FS, workDir string) (_ *Workspace, err error) {
 		fmt.Fprintf(out, "mcp: %v\n", err)
 	}
 	w.baseSkills = skill.Merge(bundled, plugin.Skills(plugins))
-	loader := skill.Loader{FS: fsys, Diagnostics: out}
+	loader := skill.Loader{System: fsys, Diagnostics: out}
 	personal, _ := loader.Personal()
 	w.setSkills(personal, loader.Project(workDir))
 	w.reportShadowedPluginSkills()
@@ -206,7 +206,7 @@ func (w *Workspace) RefreshSkills() bool {
 	w.skillsRefresh.Lock()
 	defer w.skillsRefresh.Unlock()
 
-	loader := skill.Loader{FS: w.System()}
+	loader := skill.Loader{System: w.System()}
 	personal, err := loader.Personal()
 	if err != nil {
 		return false
@@ -221,7 +221,7 @@ func (w *Workspace) setSkills(personal, project []skill.Skill) bool {
 	if reflect.DeepEqual(w.skillSnapshot(), next) {
 		return false
 	}
-	prompt := skill.Loader{FS: w.System()}.FormatForPrompt(next)
+	prompt := skill.Loader{System: w.System()}.FormatForPrompt(next)
 	w.skillsMu.Lock()
 	w.skills, w.skillsPrompt = next, prompt
 	w.skillsMu.Unlock()
@@ -557,7 +557,7 @@ func (w *Workspace) Close() {
 }
 
 // System is the filesystem that holds the workspace.
-func (w *Workspace) System() vfs.FS {
+func (w *Workspace) System() vfs.System {
 	if w.Root == nil {
 		return vfs.Host
 	}
@@ -801,7 +801,7 @@ func (w *Workspace) GitInit() error {
 	return nil
 }
 
-func removeDanglingGitPointer(fsys vfs.FS, dir string) error {
+func removeDanglingGitPointer(fsys vfs.System, dir string) error {
 	path := filepath.Join(dir, git.GitDirName)
 	info, err := fsys.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -985,7 +985,7 @@ type memoryFile struct {
 	mtime time.Time
 }
 
-func listMemoryFiles(fsys vfs.FS, dir string) []memoryFile {
+func listMemoryFiles(fsys vfs.System, dir string) []memoryFile {
 	entries, err := vfs.ReadDir(fsys, dir)
 	if err != nil {
 		return nil
@@ -1024,7 +1024,7 @@ func memoryTitle(name string) string {
 	return string(runes)
 }
 
-func extractMemoryHook(fsys vfs.FS, path string) string {
+func extractMemoryHook(fsys vfs.System, path string) string {
 	data, err := vfs.ReadFile(fsys, path)
 	if err != nil {
 		return ""
@@ -1095,7 +1095,7 @@ func (w *Workspace) ChangesFingerprint(ctx context.Context) uint64 {
 	return w.Changes.Fingerprint(ctx)
 }
 
-func isGitRepo(fsys vfs.FS, dir string) bool {
+func isGitRepo(fsys vfs.System, dir string) bool {
 	repo, err := changes.OpenRepository(fsys, dir)
 	if err != nil {
 		return false

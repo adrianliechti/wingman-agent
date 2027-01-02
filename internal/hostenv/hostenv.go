@@ -16,11 +16,11 @@ import (
 
 // CanExecute reports whether a service can run an operating system process
 // in this filesystem. In a browser even the Go host filesystem is virtual.
-func CanExecute(fsys vfs.FS) bool {
+func CanExecute(fsys vfs.System) bool {
 	return vfs.IsHost(fsys) && runtime.GOOS != "js" && runtime.GOOS != "wasip1"
 }
 
-func Diagnostics(fsys vfs.FS) io.Writer {
+func Diagnostics(fsys vfs.System) io.Writer {
 	if vfs.IsHost(fsys) {
 		return os.Stderr
 	}

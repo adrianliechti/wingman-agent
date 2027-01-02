@@ -14,7 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
-func promptGitState(fsys vfs.FS, dir string) *prompt.GitState {
+func promptGitState(fsys vfs.System, dir string) *prompt.GitState {
 	state, err := changes.ReadState(fsys, dir)
 	if err != nil {
 		return nil
@@ -34,7 +34,7 @@ func promptGitState(fsys vfs.FS, dir string) *prompt.GitState {
 // Files the agent never read change with those, so file freshness alone would
 // leave it working from an outdated picture.
 type gitWatch struct {
-	fsys vfs.FS
+	fsys vfs.System
 	dir  string
 
 	mu      sync.Mutex
@@ -44,7 +44,7 @@ type gitWatch struct {
 	pending []string
 }
 
-func (w *gitWatch) start(fsys vfs.FS, dir string) {
+func (w *gitWatch) start(fsys vfs.System, dir string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.fsys, w.dir, w.known = fsys, dir, nil
@@ -144,7 +144,7 @@ func (w *gitWatch) end() {
 
 const maxGitNoticeFiles = 40
 
-func formatGitNotice(ctx context.Context, fsys vfs.FS, dir string, from, to changes.State) string {
+func formatGitNotice(ctx context.Context, fsys vfs.System, dir string, from, to changes.State) string {
 	var b strings.Builder
 	b.WriteString("<system-reminder>The Git repository moved outside your own Git commands: by the user, another agent or program, or a command of yours that still runs.")
 	if from.Branch != to.Branch {
@@ -181,7 +181,7 @@ func shortHash(hash string) string {
 	return hash[:min(len(hash), 10)]
 }
 
-func describeMove(ctx context.Context, fsys vfs.FS, dir, from, to string) string {
+func describeMove(ctx context.Context, fsys vfs.System, dir, from, to string) string {
 	line := fmt.Sprintf("\n- HEAD moved from %s to %s", shortHash(from), shortHash(to))
 	if from == "" || to == "" {
 		return line + "."

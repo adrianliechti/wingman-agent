@@ -25,7 +25,7 @@ import (
 
 // eachFS runs test in a directory of memory, and of the disk as a filesystem
 // that go-git does not know.
-func eachFS(t *testing.T, test func(t *testing.T, fsys vfs.FS, dir string)) {
+func eachFS(t *testing.T, test func(t *testing.T, fsys vfs.System, dir string)) {
 	t.Run("memory", func(t *testing.T) {
 		fsys, dir := vfs.NewMemory(), filepath.FromSlash("/work")
 		if err := fsys.Mkdir(dir, 0o755); err != nil {
@@ -38,11 +38,11 @@ func eachFS(t *testing.T, test func(t *testing.T, fsys vfs.FS, dir string)) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		test(t, struct{ vfs.FS }{vfs.Host}, dir)
+		test(t, struct{ vfs.System }{vfs.Host}, dir)
 	})
 }
 
-func put(t *testing.T, fsys vfs.FS, name, content string) {
+func put(t *testing.T, fsys vfs.System, name, content string) {
 	t.Helper()
 	if err := vfs.WriteFile(fsys, name, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func commitIn(t *testing.T, repo *git.Repository, message string) string {
 }
 
 func TestRepositoryInAnotherFilesystem(t *testing.T) {
-	eachFS(t, func(t *testing.T, fsys vfs.FS, dir string) {
+	eachFS(t, func(t *testing.T, fsys vfs.System, dir string) {
 		ctx := context.Background()
 		at := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }
 
@@ -144,7 +144,7 @@ func TestRepositoryInAnotherFilesystem(t *testing.T) {
 }
 
 func TestLinkedWorktreeInAnotherFilesystem(t *testing.T) {
-	eachFS(t, func(t *testing.T, fsys vfs.FS, dir string) {
+	eachFS(t, func(t *testing.T, fsys vfs.System, dir string) {
 		main, other := filepath.Join(dir, "main"), filepath.Join(dir, "other")
 		for _, name := range []string{main, other} {
 			if err := fsys.Mkdir(name, 0o755); err != nil {
@@ -159,7 +159,7 @@ func TestLinkedWorktreeInAnotherFilesystem(t *testing.T) {
 		put(t, fsys, filepath.Join(main, "file"), "first\n")
 		first := commitIn(t, repo, "first")
 
-		root, err := vfs.FromFS(fsys, other)
+		root, err := vfs.OpenRoot(fsys, other)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -200,7 +200,7 @@ func TestLinkedWorktreeInAnotherFilesystem(t *testing.T) {
 // What the adapter writes is a repository for go-git itself too.
 func TestRepositoryIsPortable(t *testing.T) {
 	dir := t.TempDir()
-	repo, err := CreateRepository(struct{ vfs.FS }{vfs.Host}, dir)
+	repo, err := CreateRepository(struct{ vfs.System }{vfs.Host}, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

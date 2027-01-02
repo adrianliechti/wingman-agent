@@ -48,7 +48,7 @@ func (s *sessionState) configureHooks() {
 		}
 	})
 	hookOptions := external.BuildOptions{
-		FS:          fsys,
+		System:      fsys,
 		Source:      globalHooksPath,
 		Interpreter: a.cfg.Interpreter,
 		Async:       s.resources.hooks,
@@ -102,7 +102,7 @@ func (s *sessionState) configureHooks() {
 		sessionCfg.Hooks.Append(p.Hooks.BuildWithOptions(ws.RootPath, pluginOptions))
 	}
 	sessionCfg.Hooks.TransformToolResult = append(sessionCfg.Hooks.TransformToolResult,
-		truncation.Scratch{FS: fsys, Dir: ws.ScratchPath}.Transform(),
+		truncation.Scratch{System: fsys, Dir: ws.ScratchPath}.Transform(),
 	)
 
 	sessionCfg.Hooks.UserPromptSubmit = append(sessionCfg.Hooks.UserPromptSubmit,
@@ -117,7 +117,7 @@ func (s *sessionState) configureHooks() {
 	)
 }
 
-func userHooksConfigPath(fsys vfs.FS) string {
+func userHooksConfigPath(fsys vfs.System) string {
 	home, err := layout.UserHomeDir(fsys)
 	if err != nil {
 		return ""

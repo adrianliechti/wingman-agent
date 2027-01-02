@@ -20,7 +20,7 @@ import (
 // intentionally small: exact replacements and file creation are enough for
 // normal coding flows, while an array gives structured tool calling the same
 // multi-file transaction boundary as a proprietary patch dialect.
-func batchEditTool(root vfs.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
+func batchEditTool(root *vfs.Root, freshness *Freshness, allowedWriteRoots ...string) tool.Tool {
 	return tool.Tool{
 		Name:        "edit",
 		Effect:      tool.StaticEffect(tool.EffectMutates),
@@ -61,7 +61,7 @@ func batchEditTool(root vfs.Root, freshness *Freshness, allowedWriteRoots ...str
 }
 
 // Both mutation tools use the same staging, rollback, freshness, and review metadata.
-func applyFileEdits(ctx context.Context, root vfs.Root, freshness *Freshness, guard sandboxpolicy.CredentialGuard, entries []parsedBatchEntry, deleting bool) (tool.Result, error) {
+func applyFileEdits(ctx context.Context, root *vfs.Root, freshness *Freshness, guard sandboxpolicy.CredentialGuard, entries []parsedBatchEntry, deleting bool) (tool.Result, error) {
 	fileEditMu.Lock()
 	defer fileEditMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -346,7 +346,7 @@ func applyFileEdits(ctx context.Context, root vfs.Root, freshness *Freshness, gu
 	return tool.Result{Content: tool.TextContent(summary), Metadata: map[string]any{tool.FileChangesMetadata: changes}}, nil
 }
 
-func readEditContent(ctx context.Context, root vfs.Root, target fileTarget, expected fs.FileInfo, guard sandboxpolicy.CredentialGuard, pureMove bool) ([]byte, *tool.FileContentRef, error) {
+func readEditContent(ctx context.Context, root *vfs.Root, target fileTarget, expected fs.FileInfo, guard sandboxpolicy.CredentialGuard, pureMove bool) ([]byte, *tool.FileContentRef, error) {
 	file, err := openFileTarget(root, target)
 	if err != nil {
 		return nil, nil, err
@@ -420,7 +420,7 @@ type parsedBatchEntry struct {
 // parseBatchEdits also accepts the previous single-file call shapes. They are
 // deliberately absent from the schema so providers and models see one clear,
 // efficient interface while integrations get a non-breaking migration path.
-func parseBatchEdits(ctx context.Context, root vfs.Root, args map[string]any, allowedWriteRoots []string, guard sandboxpolicy.CredentialGuard) ([]parsedBatchEntry, error) {
+func parseBatchEdits(ctx context.Context, root *vfs.Root, args map[string]any, allowedWriteRoots []string, guard sandboxpolicy.CredentialGuard) ([]parsedBatchEntry, error) {
 	rawEntries, err := compatibleBatchEntries(args)
 	if err != nil {
 		return nil, err
@@ -467,7 +467,7 @@ func parseBatchEdits(ctx context.Context, root vfs.Root, args map[string]any, al
 
 // Review and undo track regular files. A move or deletion of a
 // link must never be rewritten to a removal of the file it points to.
-func mutationSource(root vfs.Root, path string, roots []string, guard sandboxpolicy.CredentialGuard, op editOp) (fileTarget, error) {
+func mutationSource(root *vfs.Root, path string, roots []string, guard sandboxpolicy.CredentialGuard, op editOp) (fileTarget, error) {
 	action := "edit file"
 	if op.deleteFile {
 		action = "delete file"
@@ -481,7 +481,7 @@ func mutationSource(root vfs.Root, path string, roots []string, guard sandboxpol
 	return target, rejectFileSymlink(root, path, action)
 }
 
-func rejectFileSymlink(root vfs.Root, path, action string) error {
+func rejectFileSymlink(root *vfs.Root, path, action string) error {
 	name := cleanPathArg(root.System(), path, root.Name())
 	if !vfs.IsAbs(name) {
 		name = filepath.Join(root.Name(), name)

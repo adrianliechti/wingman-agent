@@ -81,7 +81,7 @@ func TestOutsidePathsAreReadableUnlessConfinedAndNeverWritable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, check := range []struct {
-		makeTool func(vfs.Root, ...string) tool.Tool
+		makeTool func(*vfs.Root, ...string) tool.Tool
 		args     map[string]any
 		want     string
 	}{

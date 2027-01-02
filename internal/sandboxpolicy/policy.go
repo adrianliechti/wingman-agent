@@ -22,7 +22,7 @@ var ProtectedRootFiles = []string{"mcp.json", ".mcp.json", ".gitmodules", ".bash
 func Canonical(path string) string { return CanonicalIn(vfs.Host, path) }
 
 // CanonicalIn is Canonical for a path of fsys.
-func CanonicalIn(fsys vfs.FS, path string) string {
+func CanonicalIn(fsys vfs.System, path string) string {
 	if resolved, err := vfs.ResolveExistingPrefix(fsys, path); err == nil {
 		return filepath.Clean(resolved)
 	}
@@ -50,7 +50,7 @@ func ProtectedRelative(path string) bool {
 func CheckWrite(root, path string) error { return CheckWriteIn(vfs.Host, root, path) }
 
 // CheckWriteIn is CheckWrite for paths of fsys.
-func CheckWriteIn(fsys vfs.FS, root, path string) error {
+func CheckWriteIn(fsys vfs.System, root, path string) error {
 	if !vfs.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}

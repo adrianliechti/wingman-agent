@@ -48,7 +48,7 @@ type record struct {
 // same path share a process-local lock, so a final Save and live Agent writes
 // cannot interleave JSON records.
 type Journal struct {
-	fsys  vfs.FS
+	fsys  vfs.System
 	path  string
 	id    string
 	coord *journalCoordinator
@@ -64,15 +64,15 @@ type journalCoordinator struct {
 
 // Store owns the journals and sidecar files of one sessions directory.
 type Store struct {
-	fsys vfs.FS
+	fsys vfs.System
 	dir  string
 }
 
-func NewStore(fsys vfs.FS, dir string) *Store {
+func NewStore(fsys vfs.System, dir string) *Store {
 	return &Store{fsys: fsys, dir: dir}
 }
 
-func (store *Store) System() vfs.FS { return store.fsys }
+func (store *Store) System() vfs.System { return store.fsys }
 func (store *Store) Dir() string {
 	if store == nil {
 		return ""

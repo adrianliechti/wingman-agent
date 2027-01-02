@@ -35,7 +35,7 @@ func TestFileToolsKeepOpenedWorkspaceBoundary(t *testing.T) {
 			}
 			alias := filepath.Join(t.TempDir(), "workspace")
 			testenv.DirLink(t, kind, original, alias)
-			root, err := vfs.FromDir(alias)
+			root, err := vfs.OpenRoot(vfs.Host, alias)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +96,7 @@ func TestFileToolsDirectoryLinkPaths(t *testing.T) {
 				}
 				link := filepath.Join(base, "link")
 				testenv.DirLink(t, kind, real, link)
-				root, err := vfs.FromDir(workspace)
+				root, err := vfs.OpenRoot(vfs.Host, workspace)
 				if err != nil {
 					t.Fatal(err)
 				}

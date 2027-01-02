@@ -67,7 +67,7 @@ func TestReadPaginationSurvivesFullOutputPipeline(t *testing.T) {
 			if err := os.WriteFile(path, []byte(strings.Repeat(line+"\n", 2300)), 0600); err != nil {
 				t.Fatal(err)
 			}
-			root, err := vfs.FromDir(dir)
+			root, err := vfs.OpenRoot(vfs.Host, dir)
 			if err != nil {
 				t.Fatal(err)
 			}

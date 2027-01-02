@@ -21,7 +21,7 @@ func Write(path string, data []byte) error {
 
 // Save creates the private state directory if needed and atomically replaces
 // the file on the supplied filesystem.
-func Save(fsys vfs.FS, path string, data []byte) error {
+func Save(fsys vfs.System, path string, data []byte) error {
 	if err := vfs.MkdirAll(fsys, filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -40,7 +40,7 @@ func Replace(path string, data []byte, perm os.FileMode) error {
 	return write(vfs.Host, path, data, perm)
 }
 
-func write(fsys vfs.FS, path string, data []byte, perm os.FileMode) error {
+func write(fsys vfs.System, path string, data []byte, perm os.FileMode) error {
 	file, err := vfs.CreateTemp(fsys, filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
@@ -63,7 +63,7 @@ func write(fsys vfs.FS, path string, data []byte, perm os.FileMode) error {
 
 // rename waits a moment on Windows, where path cannot be replaced while another
 // program reads or replaces it.
-func rename(fsys vfs.FS, from, to string) error {
+func rename(fsys vfs.System, from, to string) error {
 	deadline := time.Now().Add(500 * time.Millisecond)
 	for {
 		err := fsys.Rename(from, to)

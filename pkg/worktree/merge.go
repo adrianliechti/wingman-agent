@@ -68,7 +68,7 @@ type mergePlan struct {
 	applied   []string // Includes selected files that are already identical.
 }
 
-func (c *Checkout) plan(ctx context.Context, root vfs.Root, pending *Pending, paths []string, revision string, preview *Preview) (*mergePlan, error) {
+func (c *Checkout) plan(ctx context.Context, root *vfs.Root, pending *Pending, paths []string, revision string, preview *Preview) (*mergePlan, error) {
 	if revision != "" && !strings.HasPrefix(revision, pending.Base+":"+pending.Head+":") {
 		return nil, ErrStale
 	}
@@ -109,7 +109,7 @@ func (c *Checkout) plan(ctx context.Context, root vfs.Root, pending *Pending, pa
 		}
 		change := pending.entries[i]
 		update := Update{Path: file.Path}
-		name := filepath.FromSlash(file.Path)
+		name := file.Path
 		var ours entry
 		var current []byte
 		var conflict string
@@ -190,7 +190,7 @@ func (c *Checkout) plan(ctx context.Context, root vfs.Root, pending *Pending, pa
 			} else if err != nil {
 				return nil, err
 			}
-			if conflict == "" && sandboxpolicy.CheckWrite(c.Source, name) != nil {
+			if conflict == "" && sandboxpolicy.CheckWrite(c.Source, filepath.FromSlash(name)) != nil {
 				conflict = "protected configuration"
 			}
 		}

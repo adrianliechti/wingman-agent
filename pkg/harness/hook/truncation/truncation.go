@@ -21,14 +21,14 @@ const tailPreviewBytes = 8 * 1024
 // Scratch keeps oversized results on the filesystem the read tool uses.
 // The zero value produces previews without writing files.
 type Scratch struct {
-	FS  vfs.FS
-	Dir string
+	System vfs.System
+	Dir    string
 }
 
 // New provides a post-tool adapter. Install Transform in Hooks.TransformToolResult
 // when persistence must include context added by lifecycle hooks.
 func New(scratchDir string) hook.PostToolUse {
-	return Scratch{FS: vfs.Host, Dir: scratchDir}.postToolUse()
+	return Scratch{System: vfs.Host, Dir: scratchDir}.postToolUse()
 }
 
 func (s Scratch) postToolUse() hook.PostToolUse {
@@ -44,7 +44,7 @@ func (s Scratch) postToolUse() hook.PostToolUse {
 
 // Transform persists the assembled result after lifecycle hooks add context.
 func Transform(scratchDir string) hook.TransformToolResult {
-	return Scratch{FS: vfs.Host, Dir: scratchDir}.Transform()
+	return Scratch{System: vfs.Host, Dir: scratchDir}.Transform()
 }
 
 func (s Scratch) Transform() hook.TransformToolResult {
@@ -60,29 +60,29 @@ func (s Scratch) Transform() hook.TransformToolResult {
 
 // WriteScratch saves content under scratchDir and returns its path, or "" on failure.
 func WriteScratch(scratchDir, toolName, content string) string {
-	return Scratch{FS: vfs.Host, Dir: scratchDir}.Write(toolName, content)
+	return Scratch{System: vfs.Host, Dir: scratchDir}.Write(toolName, content)
 }
 
 func (s Scratch) Write(toolName, content string) string {
-	if s.Dir == "" || s.FS == nil {
+	if s.Dir == "" || s.System == nil {
 		return ""
 	}
-	if err := vfs.MkdirAll(s.FS, s.Dir, 0o700); err != nil {
+	if err := vfs.MkdirAll(s.System, s.Dir, 0o700); err != nil {
 		return ""
 	}
 
-	f, err := vfs.CreateTemp(s.FS, s.Dir, "result-"+sanitizeName(toolName)+"-*.txt")
+	f, err := vfs.CreateTemp(s.System, s.Dir, "result-"+sanitizeName(toolName)+"-*.txt")
 	if err != nil {
 		return ""
 	}
 	name := f.Name()
 	if _, err := io.WriteString(f, content); err != nil {
 		_ = f.Close()
-		_ = s.FS.Remove(name)
+		_ = s.System.Remove(name)
 		return ""
 	}
 	if err := f.Close(); err != nil {
-		_ = s.FS.Remove(name)
+		_ = s.System.Remove(name)
 		return ""
 	}
 	return name

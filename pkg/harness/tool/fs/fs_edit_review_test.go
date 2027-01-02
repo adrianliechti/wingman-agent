@@ -74,7 +74,7 @@ func TestEditRejectsUnsafeTextWithoutPartialWrites(t *testing.T) {
 		{"whitespace is not empty", " \t\n", "", "replacement", "already has content"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, err := vfs.FromDir(t.TempDir())
+			root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,7 +130,7 @@ func TestEditCapsExpandedResults(t *testing.T) {
 }
 
 func TestEditCapsSerializedLineEndingsBeforeCommit(t *testing.T) {
-	root, err := vfs.FromDir(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestEditRejectsNonBooleanReplaceAll(t *testing.T) {
 }
 
 func TestEditMetadataSurvivesPersistenceAndUndo(t *testing.T) {
-	root, err := vfs.FromDir(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestEditMetadataUsesAbsolutePathsOutsideWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	root, err := vfs.FromDir(workspace)
+	root, err := vfs.OpenRoot(vfs.Host, workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestEditFuzzyReplaceAllAcrossWhitespaceOnlyLines(t *testing.T) {
 }
 
 func TestEditPreservesCarriageReturnLineEndings(t *testing.T) {
-	root, err := vfs.FromDir(t.TempDir())
+	root, err := vfs.OpenRoot(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

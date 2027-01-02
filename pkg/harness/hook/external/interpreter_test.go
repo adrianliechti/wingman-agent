@@ -24,8 +24,8 @@ type recordingInterpreter struct {
 	err   error
 }
 
-func (*recordingInterpreter) Describe() string { return "" }
-func (in *recordingInterpreter) FS() vfs.FS    { return in.files }
+func (*recordingInterpreter) Describe() string      { return "" }
+func (in *recordingInterpreter) System() vfs.System { return in.files }
 
 func (in *recordingInterpreter) Run(_ context.Context, script shell.Script) error {
 	in.last = script
@@ -59,9 +59,9 @@ func TestCommandHookUsesInterpreter(t *testing.T) {
 func TestCommandHookRequiresMatchingFilesystem(t *testing.T) {
 	in := &recordingInterpreter{files: vfs.NewMemory()}
 	for _, options := range []BuildOptions{
-		{FS: vfs.NewMemory()},
-		{FS: vfs.NewMemory(), Interpreter: in},
-		{FS: vfs.Host, Interpreter: in},
+		{System: vfs.NewMemory()},
+		{System: vfs.NewMemory(), Interpreter: in},
+		{System: vfs.Host, Interpreter: in},
 	} {
 		result := Handler{Command: "exit 0"}.runCommand(t.Context(), "/workspace", nil, options)
 		if result.err == nil || result.exitCode != -1 || in.last.Command != "" {

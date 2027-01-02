@@ -38,7 +38,7 @@ func Discover(workDir string) []Definition {
 }
 
 // DiscoverIn reads project and personal agent definitions on fsys.
-func DiscoverIn(fsys vfs.FS, workDir string) []Definition {
+func DiscoverIn(fsys vfs.System, workDir string) []Definition {
 	var defs []Definition
 	seen := map[string]string{}
 	credentials := sandboxpolicy.NewCredentialGuardIn(fsys, workDir)

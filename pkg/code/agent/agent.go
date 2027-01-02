@@ -1244,7 +1244,7 @@ func (s *sessionState) workspaceInstructions(dir string, tools []tool.Tool, opts
 }
 
 // promptRoots keeps existing roots once, omitting those inside an earlier listed root.
-func promptRoots(fsys vfs.FS, roots []string) []string {
+func promptRoots(fsys vfs.System, roots []string) []string {
 	var listed []string
 	for _, root := range roots {
 		if !vfs.IsAbs(root) {

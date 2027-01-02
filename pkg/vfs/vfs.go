@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/adrianliechti/wingman-agent/internal/pathutil"
 )
@@ -21,10 +20,10 @@ import (
 // symlink already occupies the destination.
 const ExclusiveCreateFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
 
-// FS is a filesystem addressed by absolute path. Its methods follow the
+// System is a filesystem addressed by absolute path. Its methods follow the
 // functions of the same name in package os, including which of them follow a
 // symbolic link, and report errors that satisfy fs.ErrNotExist and fs.ErrExist.
-type FS interface {
+type System interface {
 	OpenFile(name string, flag int, perm fs.FileMode) (File, error)
 	Stat(name string) (fs.FileInfo, error)
 	Lstat(name string) (fs.FileInfo, error)
@@ -37,73 +36,28 @@ type FS interface {
 	Symlink(oldname, newname string) error
 	Readlink(name string) (string, error)
 	Chmod(name string, mode fs.FileMode) error
-	Chtimes(name string, atime, mtime time.Time) error
 }
 
 // File is an open file or directory. *os.File implements it.
 type File interface {
-	fs.File
+	fs.ReadDirFile
 	io.Writer
 	io.Seeker
 	io.ReaderAt
 	io.WriterAt
 	Name() string
-	ReadDir(n int) ([]fs.DirEntry, error)
 	Chmod(mode fs.FileMode) error
 	Truncate(size int64) error
 	Sync() error
 }
 
-// Root confines access to one directory of an FS, as os.Root does: a name that
-// leaves the directory, by itself or through a link, is an error.
-type Root interface {
-	// System is the filesystem that holds the directory.
-	System() FS
-	// Name is the path the root was opened with.
-	Name() string
-	Close() error
-	// FS gives read access with the slash-separated names of io/fs.
-	FS() fs.FS
-
-	OpenRoot(name string) (Root, error)
-	OpenFile(name string, flag int, perm fs.FileMode) (File, error)
-	ReadFile(name string) ([]byte, error)
-	Stat(name string) (fs.FileInfo, error)
-	Lstat(name string) (fs.FileInfo, error)
-	MkdirAll(name string, perm fs.FileMode) error
-	Remove(name string) error
-	// RemoveDir removes an empty directory and never a file or a link.
-	RemoveDir(name string) error
-	Rename(oldname, newname string) error
-	Link(oldname, newname string) error
-	// Symlink does not check where the link leads; nothing follows it outside.
-	Symlink(oldname, newname string) error
-	Readlink(name string) (string, error)
-	Chmod(name string, mode fs.FileMode) error
-}
-
-// FromFS opens a directory of fsys.
-func FromFS(fsys FS, dir string) (Root, error) {
-	if fsys == nil {
-		return nil, &fs.PathError{Op: "open", Path: dir, Err: fs.ErrInvalid}
-	}
-	if IsHost(fsys) {
-		root, err := FromDir(dir)
-		if err != nil {
-			return nil, err
-		}
-		return root, nil
-	}
-	return openRoot(fsys, dir)
-}
-
 // SameSystem checks that two consumers received the same filesystem. Use
 // a pointer for stateful implementations so this can be checked by identity.
-func SameSystem(a, b FS) bool {
+func SameSystem(a, b System) bool {
 	return a != nil && reflect.ValueOf(a).Comparable() && a == b
 }
 
-// SameFile reports whether two infos of one FS describe the same file.
+// SameFile reports whether two infos of one System describe the same file.
 func SameFile(a, b fs.FileInfo) bool {
 	if file, ok := a.(interface{ SameFile(fs.FileInfo) bool }); ok {
 		return file.SameFile(b)
@@ -112,8 +66,11 @@ func SameFile(a, b fs.FileInfo) bool {
 }
 
 // ReadFile reads a whole file.
-func ReadFile(fsys FS, name string) ([]byte, error) {
-	file, err := fsys.OpenFile(name, os.O_RDONLY, 0)
+func ReadFile(fsys System, name string) ([]byte, error) {
+	return readFile(fsys.OpenFile(name, os.O_RDONLY, 0))
+}
+
+func readFile(file File, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +79,7 @@ func ReadFile(fsys FS, name string) ([]byte, error) {
 }
 
 // WriteFile creates or replaces a file and the directories above it.
-func WriteFile(fsys FS, name string, data []byte, perm fs.FileMode) error {
+func WriteFile(fsys System, name string, data []byte, perm fs.FileMode) error {
 	if err := MkdirAll(fsys, filepath.Dir(name), 0o755); err != nil {
 		return err
 	}
@@ -135,8 +92,11 @@ func WriteFile(fsys FS, name string, data []byte, perm fs.FileMode) error {
 }
 
 // ReadDir lists a directory sorted by name.
-func ReadDir(fsys FS, name string) ([]fs.DirEntry, error) {
-	file, err := fsys.OpenFile(name, os.O_RDONLY, 0)
+func ReadDir(fsys System, name string) ([]fs.DirEntry, error) {
+	return readDir(fsys.OpenFile(name, os.O_RDONLY, 0))
+}
+
+func readDir(file File, err error) ([]fs.DirEntry, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +107,7 @@ func ReadDir(fsys FS, name string) ([]fs.DirEntry, error) {
 }
 
 // MkdirAll creates a directory and those above it.
-func MkdirAll(fsys FS, name string, perm fs.FileMode) error {
+func MkdirAll(fsys System, name string, perm fs.FileMode) error {
 	if IsHost(fsys) {
 		return os.MkdirAll(name, perm)
 	}
@@ -210,7 +170,7 @@ func entryName(name string, lstat func(string) (fs.FileInfo, error)) (string, er
 
 // RemoveAll removes a file, or a directory with everything in it. It is no
 // error if name does not exist.
-func RemoveAll(fsys FS, name string) error {
+func RemoveAll(fsys System, name string) error {
 	if IsHost(fsys) {
 		return os.RemoveAll(name)
 	}
@@ -247,7 +207,7 @@ func RemoveAll(fsys FS, name string) error {
 
 // Abs resolves host paths against the process directory. Other filesystems
 // have no implicit working directory.
-func Abs(fsys FS, name string) (string, error) {
+func Abs(fsys System, name string) (string, error) {
 	if IsHost(fsys) {
 		return filepath.Abs(name)
 	}
@@ -268,7 +228,7 @@ func top(name string) string { return filepath.VolumeName(name) + string(filepat
 const maxLinks = 40
 
 // EvalSymlinks returns the path of an existing file with every link resolved.
-func EvalSymlinks(fsys FS, name string) (string, error) {
+func EvalSymlinks(fsys System, name string) (string, error) {
 	if IsHost(fsys) {
 		return pathutil.Resolve(name)
 	}
@@ -280,7 +240,7 @@ func EvalSymlinks(fsys FS, name string) (string, error) {
 
 // ResolveExistingPrefix resolves the links of the part of name that exists and
 // appends the rest. A link that points nowhere is an error.
-func ResolveExistingPrefix(fsys FS, name string) (string, error) {
+func ResolveExistingPrefix(fsys System, name string) (string, error) {
 	if IsHost(fsys) {
 		return pathutil.ResolveExistingPrefix(name)
 	}
@@ -321,7 +281,7 @@ var errEscapes = errors.New("path escapes from parent")
 // resolve walks name from base and returns the path without links. With
 // confined set, a link or ".." that leaves base is an error. The last element
 // may be missing, and is left alone if it is a link and followLast is unset.
-func resolve(fsys FS, base, name string, followLast, confined bool) (string, error) {
+func resolve(fsys System, base, name string, followLast, confined bool) (string, error) {
 	pending := strings.Split(filepath.ToSlash(name), "/")
 	current := base
 	links := 0
