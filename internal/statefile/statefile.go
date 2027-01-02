@@ -70,6 +70,11 @@ func rename(fsys vfs.FS, from, to string) error {
 		if runtime.GOOS != "windows" || !errors.Is(err, fs.ErrPermission) || time.Now().After(deadline) {
 			return err
 		}
+		// Windows also reports access denied for a directory destination.
+		// A file can never replace a directory, even after its handles close.
+		if info, statErr := fsys.Lstat(to); statErr == nil && info.IsDir() {
+			return err
+		}
 		time.Sleep(5 * time.Millisecond)
 	}
 }

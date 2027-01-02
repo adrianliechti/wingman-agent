@@ -438,8 +438,14 @@ func TestVirtualMutationsResolveParentsButNeverTheFinalLink(t *testing.T) {
 	if _, err := root.Stat("project/child"); err != nil {
 		t.Fatalf("removed the wrong tree: %v", err)
 	}
-	if err := RemoveAll(files, "/root/link/"); err == nil {
-		t.Fatal("followed a trailing directory symlink")
+	if err := RemoveAll(files, "/root/missing/"); err != nil {
+		t.Fatalf("missing directory: %v", err)
+	}
+	if err := RemoveAll(files, "/root/link/"); !errors.Is(err, fs.ErrInvalid) {
+		t.Fatalf("trailing directory symlink: %v", err)
+	}
+	if target, err := files.Readlink("/root/link"); err != nil || filepath.ToSlash(target) != "real/empty" {
+		t.Fatalf("link changed: %q, %v", target, err)
 	}
 	if _, err := root.Stat("real/empty"); err != nil {
 		t.Fatal(err)

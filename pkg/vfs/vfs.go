@@ -200,7 +200,9 @@ func entryName(name string, lstat func(string) (fs.FileInfo, error)) (string, er
 			return "", err
 		}
 		if !info.IsDir() {
-			return "", &fs.PathError{Op: "entry", Path: name, Err: syscall.ENOTDIR}
+			// ENOTDIR matches fs.ErrNotExist on Windows. RemoveAll must
+			// distinguish an invalid trailing slash from a missing entry.
+			return "", &fs.PathError{Op: "entry", Path: name, Err: fs.ErrInvalid}
 		}
 	}
 	return bare, nil
