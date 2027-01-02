@@ -21,11 +21,13 @@ type Interpreter interface {
 	Run(ctx context.Context, script Script) error
 }
 
-// Script is one command for an Interpreter. It has no standard input.
+// Script is one command for an Interpreter.
 type Script struct {
 	Command string
 	Dir     string
 	Env     []string
+	// Input is all that the command reads from its standard input.
+	Input []byte
 	// Stdout and Stderr accept writes from several goroutines.
 	Stdout, Stderr io.Writer
 }

@@ -34,7 +34,7 @@ worker     agent/main.go   the agent: pkg/acp/server with an Interpreter
 
 - Go's js port sends every call of package `os` to a global `fs`.
   `ui/gofs.js` answers those from the tree in `ui/files.js`.
-- `exec` passes its command to [just-bash](https://github.com/vercel-labs/just-bash),
+- `exec` and command hooks run in [just-bash](https://github.com/vercel-labs/just-bash),
   which works on the same tree. Add programs of your own with the `commands`
   option of `createShell`.
 - `/workspace` is a Git repository, so helper agents can work in a worktree of
@@ -50,7 +50,8 @@ filesystem to `code.NewWorkspace`.
 
 - **Programs:** no git, compilers, package managers or language runtimes, only
   the commands of just-bash. Output appears when a command ends. `curl` reaches
-  only sites that allow cross-origin requests.
+  only sites that allow cross-origin requests. A hook that needs a missing
+  program fails, and as everywhere, a hook that fails does not block anything.
 - **Git:** there is no `git` command, so the agent cannot commit. The page does
   not show which files changed since the last commit.
 - **Tools:** no browser and computer use, local MCP servers or language servers.

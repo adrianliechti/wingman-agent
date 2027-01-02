@@ -215,8 +215,8 @@ export function createShell(files, { home, cwd, commands = [] }) {
 			"bash, simulated in the browser on a virtual filesystem. It starts no programs, so there are no git, compilers, " +
 			"language runtimes, package managers or background processes, and output arrives when a command ends. " +
 			`Besides shell builtins it has only: ${names.join(" ")}`,
-		async run(command, dir, env, signal) {
-			const result = await bash.exec(command, { cwd: dir, env: { ...env, PWD: dir }, signal, rawScript: true });
+		async run(command, { dir, env, input, signal }) {
+			const result = await bash.exec(command, { cwd: dir, env: { ...env, PWD: dir }, stdin: input, signal, rawScript: true });
 			const binary = result.stdoutKind === "bytes" || result.stdoutEncoding === "binary";
 			return { stdout: toBytes(result.stdout, binary ? "latin1" : "utf8"), stderr: utf8.encode(result.stderr), exitCode: result.exitCode };
 		},

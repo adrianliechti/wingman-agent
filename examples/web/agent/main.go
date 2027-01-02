@@ -152,7 +152,9 @@ func (s workerShell) Run(ctx context.Context, script shell.Script) error {
 	stop := context.AfterFunc(ctx, func() { controller.Call("abort") })
 	defer stop()
 
-	result, err := await(s.Call("run", script.Command, script.Dir, env, controller.Get("signal")))
+	result, err := await(s.Call("run", script.Command, map[string]any{
+		"dir": script.Dir, "env": env, "input": string(script.Input), "signal": controller.Get("signal"),
+	}))
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}

@@ -307,6 +307,8 @@ type BuildOptions struct {
 	Source      string
 	Gate        *Gate
 	Environment map[string]string
+	// Interpreter runs command handlers where no program can be started.
+	Interpreter shell.Interpreter
 	// Async runs handlers marked async; without it they are skipped.
 	Async *Async
 	// MCP calls a tool on an already-connected server for mcp_tool handlers.
@@ -505,16 +507,16 @@ func (h Handler) run(ctx context.Context, workDir, event string, input []byte, o
 				workDir = dir
 			}
 		}
-		result = h.runCommand(ctx, workDir, input, options.Environment)
+		result = h.runCommand(ctx, workDir, input, options)
 	}
 	result.additionalContextLimit = h.AdditionalContextLimit
 	result.spillDir = options.SpillDir
 	return result
 }
 
-func (h Handler) runCommand(ctx context.Context, workDir string, input []byte, environment map[string]string) runResult {
+func (h Handler) runCommand(ctx context.Context, workDir string, input []byte, options BuildOptions) runResult {
 	command := h.Command
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && options.Interpreter == nil {
 		if h.CommandWindows != "" {
 			command = h.CommandWindows
 		} else if h.CommandWindowsSnake != "" {
@@ -522,19 +524,34 @@ func (h Handler) runCommand(ctx context.Context, workDir string, input []byte, e
 		}
 	}
 	// Codex substitutes ${NAME} itself so plugin paths work in every shell.
-	cmd := shell.Command(ctx, Expand(command, environment), workDir)
-	if len(environment) > 0 {
-		cmd.Env = mergedEnvironment(os.Environ(), environment)
-	}
-	cmd.Stdin = bytes.NewReader(input)
+	command = Expand(command, options.Environment)
 	stdout := cappedBuffer{limit: maxHookOutput + 1}
 	stderr := cappedBuffer{limit: maxHookStderr + 1}
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
 	exitCode := -1
-	if cmd.ProcessState != nil {
-		exitCode = cmd.ProcessState.ExitCode()
+	var err error
+	if options.Interpreter != nil {
+		err = options.Interpreter.Run(ctx, shell.Script{
+			Command: command, Dir: workDir, Env: mergedEnvironment(nil, options.Environment), Input: input,
+			Stdout: &stdout, Stderr: &stderr,
+		})
+		var exit interface{ ExitCode() int }
+		if err == nil {
+			exitCode = 0
+		} else if errors.As(err, &exit) {
+			exitCode = exit.ExitCode()
+		}
+	} else {
+		cmd := shell.Command(ctx, command, workDir)
+		if len(options.Environment) > 0 {
+			cmd.Env = mergedEnvironment(os.Environ(), options.Environment)
+		}
+		cmd.Stdin = bytes.NewReader(input)
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err = cmd.Run()
+		if cmd.ProcessState != nil {
+			exitCode = cmd.ProcessState.ExitCode()
+		}
 	}
 	return runResult{
 		exitCode: exitCode, stdout: limit(stdout.String()), stderr: limit(stderr.String()),
@@ -573,11 +590,14 @@ func Expand(value string, vars map[string]string) string {
 // full. Returning the original input length is required by io.Writer and keeps
 // a noisy hook from seeing a short-write error or blocking on a full pipe.
 type cappedBuffer struct {
+	mu    sync.Mutex
 	buf   bytes.Buffer
 	limit int
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	written := len(p)
 	remaining := b.limit - b.buf.Len()
 	if remaining <= 0 {
@@ -591,10 +611,14 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 func (b *cappedBuffer) Len() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.buf.Len()
 }
 
 func (b *cappedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.buf.String()
 }
 

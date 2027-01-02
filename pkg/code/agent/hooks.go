@@ -45,7 +45,9 @@ func (s *sessionState) configureHooks() {
 			s.stashHookContext(parts)
 		}
 	})
-	hookOptions := external.BuildOptions{Source: globalHooksPath, Async: s.resources.hooks, MCP: ws.CallMCPTool, SpillDir: ws.ScratchPath}
+	hookOptions := external.BuildOptions{
+		Source: globalHooksPath, Interpreter: a.cfg.Interpreter, Async: s.resources.hooks, MCP: ws.CallMCPTool, SpillDir: ws.ScratchPath,
+	}
 	hookTrust := attendedTrust{TrustStore: ws.HookTrust(), session: s}
 
 	// Workspace hooks come with the repo, not the user — gate them behind a

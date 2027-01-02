@@ -14,7 +14,10 @@ const files = new Files();
 for (const path of ["/home/user", "/workspace", "/tmp"]) {
 	files.mkdirAll(path);
 }
-files.writeFile("/workspace/greeting.txt", new TextEncoder().encode("hello\nworld\n"));
+for (const [path, content] of Object.entries({ "/workspace/greeting.txt": "hello\nworld\n", ...workerData.files })) {
+	files.mkdirAll(path.slice(0, path.lastIndexOf("/")));
+	files.writeFile(path, new TextEncoder().encode(content));
+}
 const agent = await startAgent({
 	files,
 	shell: createShell(files, { home: "/home/user", cwd: "/workspace" }),

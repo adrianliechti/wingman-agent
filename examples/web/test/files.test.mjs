@@ -96,7 +96,7 @@ test("commands work on the same files", async () => {
 	const files = workspace();
 	const shell = createShell(files, { home: "/home/user", cwd: "/workspace" });
 	const run = async (command, signal) => {
-		const { stdout, stderr, exitCode } = await shell.run(command, "/workspace", {}, signal);
+		const { stdout, stderr, exitCode } = await shell.run(command, { dir: "/workspace", env: {}, signal });
 		return [text(stdout), text(stderr), exitCode];
 	};
 	assert.deepEqual(await run("sed s/one/1/ src/a.txt > out.txt; cat out.txt"), ["1\ntwo\n", "", 0]);

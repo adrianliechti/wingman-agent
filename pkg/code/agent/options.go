@@ -17,7 +17,7 @@ type Options struct {
 
 	DisableShell   bool
 	DisableSandbox bool
-	// Interpreter runs shell commands without starting programs, on the
+	// Interpreter runs shell commands and hooks without starting programs, on the
 	// filesystem that the workspace was opened with.
 	Interpreter    shell.Interpreter
 	SandboxNetwork bool

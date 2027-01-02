@@ -44,9 +44,9 @@ const use = (name, input) => ({ type: "function_call", call_id: `call_${++calls}
 // The output of the last tool call that a model request carries.
 const lastOutput = ({ input }) => JSON.stringify(input.findLast(({ type }) => type === "function_call_output").output);
 
-async function startAgent(t, script, handlers) {
+async function startAgent(t, script, handlers, files) {
 	const model = await scriptedModel(t, script);
-	const worker = new Worker(new URL("agent-thread.mjs", import.meta.url), { workerData: { env: { WINGMAN_URL: model.url, WINGMAN_MODEL: "scripted" } } });
+	const worker = new Worker(new URL("agent-thread.mjs", import.meta.url), { workerData: { files, env: { WINGMAN_URL: model.url, WINGMAN_MODEL: "scripted" } } });
 	t.after(() => worker.terminate());
 	const pending = new Map();
 	const updates = [];
@@ -196,4 +196,37 @@ test("a helper agent works in a Git worktree of its own", { timeout: 60_000 }, a
 	assert.equal(await agent.read("/workspace/notes/plan.txt"), "one\n2\n");
 	assert.equal(await agent.read("/workspace/notes/added.txt"), "new\n");
 	assert.equal(await agent.read("/workspace/greeting.txt"), null);
+});
+
+test("hooks run in the same shell", { timeout: 60_000 }, async (t) => {
+	const agent = await startAgent(
+		t,
+		[use("exec", { command: "echo größe > secret.txt" }), use("exec", { command: "echo fine > public.txt" }), say("Done.")],
+		{},
+		{
+			"/home/user/guard.sh": `#!/bin/bash
+input=$(cat)
+if jq -e '.tool_input.command | contains("größe > secret")' <<< "$input" > /dev/null; then
+	echo "secret.txt is off limits" >&2
+	exit 2
+fi
+jq -r '"\\(.hook_event_name) in \\(.cwd)"' <<< "$input" >> ~/seen.txt
+`,
+			"/home/user/.codex/hooks.json": JSON.stringify({
+				hooks: {
+					PreToolUse: [{ hooks: [{ type: "command", command: "bash ~/guard.sh" }] }],
+					UserPromptSubmit: [{ hooks: [{ type: "command", command: "echo Speak like a pirate." }] }],
+				},
+			}),
+		},
+	);
+	await agent.prompt("Write both.");
+
+	const [first, blocked, allowed] = agent.requests;
+	assert.match(JSON.stringify(first.input), /Speak like a pirate\./);
+	assert.match(lastOutput(blocked), /secret\.txt is off limits/);
+	assert.equal(await agent.read("/workspace/secret.txt"), null);
+	assert.match(lastOutput(allowed), /completed/);
+	assert.equal(await agent.read("/workspace/public.txt"), "fine\n");
+	assert.equal(await agent.read("/home/user/seen.txt"), "PreToolUse in /workspace\n");
 });
