@@ -33,7 +33,7 @@ func TestReadThroughAbsoluteInRootSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(ws)
+	root, err := vfs.FromDir(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestWriteAndEditThroughAbsoluteInRootSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(ws)
+	root, err := vfs.FromDir(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestEscapingSymlinkIsFollowedOnlyByUnconfinedReads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(ws)
+	root, err := vfs.FromDir(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestAllowedRootFileToolsRejectEscapingSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(ws)
+	root, err := vfs.FromDir(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestAllowedRootFileToolsAcceptAbsoluteInRootSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(ws)
+	root, err := vfs.FromDir(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestReadAcceptsAliasSpellingOfWorkspacePath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(real)
+	root, err := vfs.FromDir(real)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestGrepThroughAbsoluteInRootSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(ws)
+	root, err := vfs.FromDir(ws)
 	if err != nil {
 		t.Fatal(err)
 	}

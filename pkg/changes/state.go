@@ -10,7 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/go-git/go-git/v6"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
+
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/object"
 )
@@ -51,12 +52,12 @@ func (s State) Same(other State) bool {
 }
 
 // ReadState reads the state of the checkout that contains dir.
-func ReadState(dir string) (State, error) {
-	s, err := findCheckout(dir)
+func ReadState(fsys vfs.FS, dir string) (State, error) {
+	s, err := findCheckout(fsys, dir)
 	if err != nil {
 		return State{}, err
 	}
-	head, err := os.ReadFile(filepath.Join(s.GitDir, "HEAD"))
+	head, err := vfs.ReadFile(fsys, filepath.Join(s.GitDir, "HEAD"))
 	if err != nil {
 		return State{}, fmt.Errorf("read Git HEAD: %w", err)
 	}
@@ -68,7 +69,7 @@ func ReadState(dir string) (State, error) {
 			return State{}, errors.New("the repository's reference format is not supported")
 		}
 		s.Branch = strings.TrimPrefix(name, "refs/heads/")
-		if s.Head, err = readReference(s, name, 0); err != nil {
+		if s.Head, err = readReference(fsys, s, name, 0); err != nil {
 			return State{}, err
 		}
 	} else if plumbing.IsHash(value) {
@@ -76,14 +77,14 @@ func ReadState(dir string) (State, error) {
 	} else {
 		return State{}, fmt.Errorf("read Git HEAD: unexpected content")
 	}
-	s.Operation, s.Rebasing = readOperation(s.GitDir)
+	s.Operation, s.Rebasing = readOperation(fsys, s.GitDir)
 	return s, nil
 }
 
 // Stamp changes when HEAD, the current branch, the index or fetched references
 // do. It is empty outside a repository.
-func Stamp(dir string) string {
-	s, err := ReadState(dir)
+func Stamp(fsys vfs.FS, dir string) string {
+	s, err := ReadState(fsys, dir)
 	if err != nil {
 		return ""
 	}
@@ -96,38 +97,44 @@ func Stamp(dir string) string {
 	}
 	if s.Branch != "" {
 		// A push or fetch moves the remote-tracking branch.
-		remotes, _ := filepath.Glob(filepath.Join(s.CommonDir, "refs", "remotes", "*"))
+		dir := filepath.Join(s.CommonDir, "refs", "remotes")
+		remotes, _ := vfs.ReadDir(fsys, dir)
 		for _, remote := range remotes {
-			files = append(files, filepath.Join(remote, filepath.FromSlash(s.Branch)))
+			files = append(files, filepath.Join(dir, remote.Name(), filepath.FromSlash(s.Branch)))
 		}
 	}
 	for _, file := range files {
-		if info, err := os.Stat(file); err == nil {
+		if info, err := fsys.Stat(file); err == nil {
 			parts = append(parts, fmt.Sprintf("%s %d %d", file, info.Size(), info.ModTime().UnixNano()))
 		}
 	}
 	return strings.Join(parts, "\n")
 }
 
-func findCheckout(dir string) (State, error) {
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return State{}, err
-	}
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+func findCheckout(fsys vfs.FS, dir string) (State, error) {
+	if vfs.IsHost(fsys) {
+		absolute, err := filepath.Abs(dir)
+		if err != nil {
+			return State{}, err
+		}
+		dir = absolute
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+	} else if resolved, err := vfs.EvalSymlinks(fsys, dir); err == nil {
 		dir = resolved
 	}
 	for root := dir; ; root = filepath.Dir(root) {
 		dotGit := filepath.Join(root, ".git")
-		if info, err := os.Stat(dotGit); err == nil {
+		if info, err := fsys.Stat(dotGit); err == nil {
 			s := State{Root: root, GitDir: dotGit, CommonDir: dotGit}
 			if info.IsDir() {
-				if _, err := os.Stat(filepath.Join(dotGit, "HEAD")); err != nil {
+				if _, err := fsys.Stat(filepath.Join(dotGit, "HEAD")); err != nil {
 					return State{}, ErrNotGitRepository
 				}
 				return s, nil
 			}
-			data, err := os.ReadFile(dotGit)
+			data, err := vfs.ReadFile(fsys, dotGit)
 			if err != nil {
 				return State{}, err
 			}
@@ -137,7 +144,7 @@ func findCheckout(dir string) (State, error) {
 			}
 			s.GitDir = absoluteFrom(root, target)
 			s.CommonDir = s.GitDir
-			if data, err := os.ReadFile(filepath.Join(s.GitDir, "commondir")); err == nil {
+			if data, err := vfs.ReadFile(fsys, filepath.Join(s.GitDir, "commondir")); err == nil {
 				s.CommonDir = absoluteFrom(s.GitDir, string(data))
 			}
 			return s, nil
@@ -157,25 +164,25 @@ func absoluteFrom(base, path string) string {
 }
 
 // readReference returns the hash of name, or "" for a branch without commits.
-func readReference(s State, name string, depth int) (string, error) {
+func readReference(fsys vfs.FS, s State, name string, depth int) (string, error) {
 	if depth > 5 || !filepath.IsLocal(filepath.FromSlash(name)) {
 		return "", fmt.Errorf("read Git reference %s", name)
 	}
 	for _, dir := range slices.Compact([]string{s.GitDir, s.CommonDir}) {
-		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+		data, err := vfs.ReadFile(fsys, filepath.Join(dir, filepath.FromSlash(name)))
 		if err != nil {
 			continue
 		}
 		value := strings.TrimSpace(string(data))
 		if target, ok := strings.CutPrefix(value, "ref:"); ok {
-			return readReference(s, strings.TrimSpace(target), depth+1)
+			return readReference(fsys, s, strings.TrimSpace(target), depth+1)
 		}
 		if !plumbing.IsHash(value) {
 			return "", fmt.Errorf("read Git reference %s: unexpected content", name)
 		}
 		return value, nil
 	}
-	file, err := os.Open(filepath.Join(s.CommonDir, "packed-refs"))
+	file, err := fsys.OpenFile(filepath.Join(s.CommonDir, "packed-refs"), os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil
@@ -192,14 +199,14 @@ func readReference(s State, name string, depth int) (string, error) {
 	return "", scanner.Err()
 }
 
-func readOperation(gitDir string) (operation, branch string) {
+func readOperation(fsys vfs.FS, gitDir string) (operation, branch string) {
 	exists := func(name string) bool {
-		_, err := os.Stat(filepath.Join(gitDir, name))
+		_, err := fsys.Stat(filepath.Join(gitDir, name))
 		return err == nil
 	}
 	for _, dir := range []string{"rebase-merge", "rebase-apply"} {
 		if exists(dir) {
-			name, _ := os.ReadFile(filepath.Join(gitDir, dir, "head-name"))
+			name, _ := vfs.ReadFile(fsys, filepath.Join(gitDir, dir, "head-name"))
 			branch, _ := strings.CutPrefix(strings.TrimSpace(string(name)), "refs/heads/")
 			return "rebase", branch
 		}
@@ -233,8 +240,8 @@ type Move struct {
 }
 
 // DescribeMove compares two commits of the checkout that contains dir.
-func DescribeMove(ctx context.Context, dir, from, to string) (Move, error) {
-	repo, err := git.PlainOpenWithOptions(dir, &git.PlainOpenOptions{DetectDotGit: true})
+func DescribeMove(ctx context.Context, fsys vfs.FS, dir, from, to string) (Move, error) {
+	repo, err := OpenRepository(fsys, dir)
 	if err != nil {
 		return Move{}, err
 	}

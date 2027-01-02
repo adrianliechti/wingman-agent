@@ -45,11 +45,14 @@ func hostFile(file *os.File, err error) (File, error) {
 // HostRoot is a Root on a directory of the computer.
 type HostRoot struct{ *os.Root }
 
-// OpenHostRoot opens a directory of the computer.
-func OpenHostRoot(dir string) (HostRoot, error) {
+// FromDir opens a directory of the computer.
+func FromDir(dir string) (HostRoot, error) {
 	root, err := os.OpenRoot(dir)
 	return HostRoot{root}, err
 }
+
+// FromRoot is a Root on a directory of the computer that is open already.
+func FromRoot(root *os.Root) HostRoot { return HostRoot{root} }
 
 func (r HostRoot) System() FS { return Host }
 
@@ -58,7 +61,7 @@ func (r HostRoot) OpenRoot(name string) (Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	return HostRoot{root}, nil
+	return FromRoot(root), nil
 }
 
 func (r HostRoot) OpenFile(name string, flag int, perm fs.FileMode) (File, error) {

@@ -20,6 +20,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/task"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // scriptedAgent runs a step list for the lead and one per subagent, which the
@@ -411,7 +412,7 @@ func TestCommitInALinkedWorktreeE2E(t *testing.T) {
 	t.Setenv("WINGMAN_SANDBOX_TEMP", "false")
 	linked := filepath.Join(t.TempDir(), "linked")
 	testenv.Git(t, source.RootPath, "worktree", "add", "-q", "-b", "topic", linked)
-	ws, err := code.NewWorkspace(linked)
+	ws, err := code.NewWorkspace(vfs.Host, linked)
 	if err != nil {
 		t.Fatal(err)
 	}

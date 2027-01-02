@@ -13,6 +13,7 @@ import (
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
+	"github.com/go-git/go-git/v6/plumbing/client"
 )
 
 var ErrNotGitRepository = errors.New("workspace is not a Git repository")
@@ -301,15 +302,13 @@ func (m *Manager) Pull(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	auth, err := m.authForRemote(ctx, branchConfig.Remote)
-	if err != nil {
-		return "", fmt.Errorf("authenticate %s: %w", branchConfig.Remote, err)
-	}
-	err = m.worktree.PullContext(ctx, &git.PullOptions{
-		RemoteName:    branchConfig.Remote,
-		ReferenceName: branchConfig.Merge,
-		SingleBranch:  true,
-		ClientOptions: auth,
+	err = m.withLogin(ctx, branchConfig.Remote, func(auth []client.Option) error {
+		return m.worktree.PullContext(ctx, &git.PullOptions{
+			RemoteName:    branchConfig.Remote,
+			ReferenceName: branchConfig.Merge,
+			SingleBranch:  true,
+			ClientOptions: auth,
+		})
 	})
 	if errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return "Already up to date", nil
@@ -352,13 +351,11 @@ func (m *Manager) Push(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	auth, err := m.authForRemote(ctx, remoteName)
-	if err != nil {
-		return "", fmt.Errorf("authenticate %s: %w", remoteName, err)
-	}
 
 	refspec := config.RefSpec(head.Name().String() + ":" + remoteBranch.String())
-	err = m.repo.PushContext(ctx, &git.PushOptions{RemoteName: remoteName, RefSpecs: []config.RefSpec{refspec}, ClientOptions: auth})
+	err = m.withLogin(ctx, remoteName, func(auth []client.Option) error {
+		return m.repo.PushContext(ctx, &git.PushOptions{RemoteName: remoteName, RefSpecs: []config.RefSpec{refspec}, ClientOptions: auth})
+	})
 	if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 		return "", fmt.Errorf("push %s: %w", remoteName, err)
 	}
@@ -392,12 +389,9 @@ func (m *Manager) fetchAllLocked(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		auth, err := m.authForRemote(ctx, name)
-		if err != nil {
-			fetchErrors = append(fetchErrors, fmt.Errorf("refresh %s: %w", name, err))
-			continue
-		}
-		err = m.repo.FetchContext(ctx, &git.FetchOptions{RemoteName: name, ClientOptions: auth, Prune: true})
+		err := m.withLogin(ctx, name, func(auth []client.Option) error {
+			return m.repo.FetchContext(ctx, &git.FetchOptions{RemoteName: name, ClientOptions: auth, Prune: true})
+		})
 		if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
 			fetchErrors = append(fetchErrors, fmt.Errorf("refresh %s: %w", name, err))
 		}

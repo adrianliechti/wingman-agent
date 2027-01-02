@@ -24,8 +24,8 @@ const maxListedChanges = 40
 // linkedGitRoots lists what commands must be able to write so that Git works
 // in a linked worktree, whose metadata lies outside it. The configuration and
 // hooks all worktrees share stay read-only.
-func linkedGitRoots(dir string) []string {
-	state, err := changes.ReadState(dir)
+func linkedGitRoots(fsys vfs.FS, dir string) []string {
+	state, err := changes.ReadState(fsys, dir)
 	if err != nil || !state.Linked() {
 		return nil
 	}
@@ -63,7 +63,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 		checkout.Close()
 		return nil, err
 	}
-	root, err := vfs.OpenHostRoot(checkout.Dir)
+	root, err := vfs.FromDir(checkout.Dir)
 	if err != nil {
 		defer checkout.Close()
 		_, collectErr := checkout.Collect(context.WithoutCancel(ctx))
@@ -71,7 +71,7 @@ func (s *sessionState) isolate(ctx context.Context, agentID string) (*subagent.C
 	}
 
 	shellOpts := *s.scriptOptions.Shell
-	shellOpts.ExtraWritableRoots = append(slices.Clone(shellOpts.ExtraWritableRoots), linkedGitRoots(checkout.Dir)...)
+	shellOpts.ExtraWritableRoots = append(slices.Clone(shellOpts.ExtraWritableRoots), linkedGitRoots(vfs.Host, checkout.Dir)...)
 	manager := shell.NewExecManager(nil)
 	own := fs.Tools(root, &fs.Options{
 		AllowedReadRoots:  s.fileReadRoots,

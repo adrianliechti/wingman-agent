@@ -1210,7 +1210,7 @@ func (s *sessionState) workspaceInstructions(dir string, tools []tool.Tool, opts
 		Instructions:   s.instructions(),
 	}
 	if dir == ws.RootPath {
-		data.Git = promptGitState(dir)
+		data.Git = promptGitState(ws.System(), dir)
 	} else {
 		data.WorktreeOf = ws.RootPath
 	}

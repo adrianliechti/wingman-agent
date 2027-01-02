@@ -18,7 +18,7 @@ import (
 
 func grepReviewRoot(t *testing.T, files map[string]string) vfs.HostRoot {
 	t.Helper()
-	root, err := vfs.OpenHostRoot(t.TempDir())
+	root, err := vfs.FromDir(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

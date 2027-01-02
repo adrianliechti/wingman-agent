@@ -83,7 +83,7 @@ func TestNestedCallsCountInTheTurnReview(t *testing.T) {
 // An edit that runs its own check is reviewed as the edit followed by the check.
 func TestAnEditThatChecksItselfIsReviewedInOrder(t *testing.T) {
 	dir := t.TempDir()
-	root, err := vfs.OpenHostRoot(dir)
+	root, err := vfs.FromDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

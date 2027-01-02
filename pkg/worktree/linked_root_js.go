@@ -1,14 +1,15 @@
 package worktree
 
 import (
-	"errors"
 	"os"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs/gitfs"
 
 	"github.com/go-git/go-billy/v6"
 )
 
-// go-git keeps an in-memory filesystem of its own in a browser, which would
-// hide the files of the workspace.
-func rootFilesystem(*os.Root) (billy.Filesystem, error) {
-	return nil, errors.New("worktrees are not available in a browser")
+// osfs has no FromRoot in a browser, where it is a filesystem of its own.
+func rootFilesystem(root *os.Root) (billy.Filesystem, error) {
+	return gitfs.New(vfs.FromRoot(root)), nil
 }

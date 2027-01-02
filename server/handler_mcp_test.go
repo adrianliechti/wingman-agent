@@ -18,6 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestHandleMCPServersListsStateAndTools(t *testing.T) {
@@ -29,7 +30,7 @@ func TestHandleMCPServersListsStateAndTools(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workDir, "mcp.json"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := code.NewWorkspace(workDir)
+	workspace, err := code.NewWorkspace(vfs.Host, workDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +52,7 @@ func TestHandleMCPServersListsStateAndTools(t *testing.T) {
 		t.Fatalf("entries = %s", response.Body.String())
 	}
 
-	empty, err := code.NewWorkspace(t.TempDir())
+	empty, err := code.NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestHandlePluginsListsWhatEachPluginBrings(t *testing.T) {
@@ -29,7 +30,7 @@ func TestHandlePluginsListsWhatEachPluginBrings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bare, "plugin.json"), []byte(manifest), 0644); err != nil {
 		t.Fatal(err)
 	}
-	workspace, err := code.NewWorkspace(workDir)
+	workspace, err := code.NewWorkspace(vfs.Host, workDir)
 	if err != nil {
 		t.Fatal(err)
 	}

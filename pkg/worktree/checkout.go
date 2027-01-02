@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Checkout is the private working copy of one agent. It starts with the files
@@ -354,7 +355,7 @@ func removeCheckout(repo *repository, root string) error {
 	if _, err := os.Lstat(root); os.IsNotExist(err) {
 		return nil
 	}
-	state, err := changes.ReadState(root)
+	state, err := changes.ReadState(vfs.Host, root)
 	if err != nil || state.Root == repo.state.Root || !repo.owns(root, state) {
 		return fmt.Errorf("refusing to remove %s outside this repository's linked worktrees", root)
 	}

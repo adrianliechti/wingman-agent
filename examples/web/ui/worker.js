@@ -16,7 +16,8 @@ let receive = (message) => waiting.push(message);
 let store;
 
 function tree(path) {
-	return files.list(path).map(({ name, type, size }) => {
+	const shown = files.list(path).filter(({ name }) => name !== ".git");
+	return shown.map(({ name, type, size }) => {
 		const at = `${path}/${name}`;
 		return { name, path: at, type, size, entries: type === "directory" ? tree(at) : undefined };
 	});

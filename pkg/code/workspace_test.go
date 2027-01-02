@@ -22,13 +22,14 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/lsp"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestWarmUpCreatesLSPManagerOutsideGitRepository(t *testing.T) {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
 
-	w, err := NewWorkspace(t.TempDir())
+	w, err := NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ description: Personal specification workflow
 Use the personal workflow.`)
 
 	workDir := t.TempDir()
-	ws, err := NewWorkspace(workDir)
+	ws, err := NewWorkspace(vfs.Host, workDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +150,7 @@ description: Build an implementation plan
 ---
 Build the plan.`)
 
-	ws, err := NewWorkspace(workDir)
+	ws, err := NewWorkspace(vfs.Host, workDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestNewWorkspaceNormalizesRelativeRoot(t *testing.T) {
 	}
 	t.Chdir(parent)
 
-	w, err := NewWorkspace("project")
+	w, err := NewWorkspace(vfs.Host, "project")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -856,7 +857,7 @@ func TestInstallBundledSkillsToleratesConcurrentInstallers(t *testing.T) {
 func TestSystemSkillsSurviveWorkspaceScratchCleanup(t *testing.T) {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
-	ws, err := NewWorkspace(t.TempDir())
+	ws, err := NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -937,7 +938,7 @@ Summarize it.`)
   }
 }`)
 
-	ws, err := NewWorkspace(work)
+	ws, err := NewWorkspace(vfs.Host, work)
 	if err != nil {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
@@ -1004,7 +1005,7 @@ func TestNewWorkspaceProjectConfigOverridesPluginServer(t *testing.T) {
   }
 }`)
 
-	ws, err := NewWorkspace(work)
+	ws, err := NewWorkspace(vfs.Host, work)
 	if err != nil {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
@@ -1042,7 +1043,7 @@ func TestNewWorkspaceDedupesPluginServerMatchingProjectConfig(t *testing.T) {
   }
 }`)
 
-	ws, err := NewWorkspace(work)
+	ws, err := NewWorkspace(vfs.Host, work)
 	if err != nil {
 		t.Fatalf("NewWorkspace: %v", err)
 	}
@@ -1088,7 +1089,7 @@ func TestIsGitRepoDiscoversParent(t *testing.T) {
 	if err := os.MkdirAll(subdir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !isGitRepo(subdir) {
+	if !isGitRepo(vfs.Host, subdir) {
 		t.Fatal("repository subdirectory was not detected")
 	}
 }
@@ -1118,12 +1119,42 @@ func TestNewWorkspaceClosesTheSessionsOfEarlierVersions(t *testing.T) {
 	if err := os.MkdirAll(projects, 0755); err != nil {
 		t.Fatal(err)
 	}
-	w, err := NewWorkspace(t.TempDir())
+	w, err := NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
 	if info, err := os.Stat(projects); err != nil || info.Mode().Perm() != 0700 {
 		t.Fatalf("projects = %v, %v", info, err)
+	}
+}
+
+// The same path on the computer must not stand in for a workspace elsewhere.
+func TestChangesInMemory(t *testing.T) {
+	t.Setenv("WINGMAN_HOME", t.TempDir())
+	dir := t.TempDir()
+	testenv.InitRepository(t, dir)
+	fsys := vfs.NewMemory()
+	if err := vfs.WriteFile(fsys, filepath.Join(dir, "file"), []byte("content\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := NewWorkspace(fsys, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	ws.WarmUp()
+	if ws.IsGitRepo() || ws.HasChanges() {
+		t.Fatal("found the repository of the computer")
+	}
+	if err := ws.GitInit(); err != nil {
+		t.Fatal(err)
+	}
+	diffs, err := ws.Diffs(t.Context())
+	if err != nil || len(diffs) != 1 || diffs[0].Path != "file" {
+		t.Errorf("changes = %+v, %v", diffs, err)
+	}
+	if info, err := fsys.Stat(filepath.Join(dir, ".git", "HEAD")); err != nil || info.IsDir() {
+		t.Errorf("repository in memory = %v, %v", info, err)
 	}
 }

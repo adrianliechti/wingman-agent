@@ -15,6 +15,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/model"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestExecOptions(t *testing.T) {
@@ -478,7 +479,7 @@ func scriptWorkspace(t *testing.T, global, project string) *code.Workspace {
 			}
 		}
 	}
-	ws, err := code.NewWorkspace(dir)
+	ws, err := code.NewWorkspace(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

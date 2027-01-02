@@ -11,6 +11,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func newTestWorkspace(t *testing.T, path string) *code.Workspace {
@@ -18,7 +19,7 @@ func newTestWorkspace(t *testing.T, path string) *code.Workspace {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
 
-	workspace, err := code.NewWorkspace(path)
+	workspace, err := code.NewWorkspace(vfs.Host, path)
 	if err != nil {
 		t.Fatal(err)
 	}

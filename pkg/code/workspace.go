@@ -19,7 +19,6 @@ import (
 	"unicode"
 
 	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/google/uuid"
 	"go.yaml.in/yaml/v4"
 
@@ -126,19 +125,18 @@ type Workspace struct {
 	skillsPrompt  string
 }
 
-func NewWorkspace(workDir string) (*Workspace, error) {
-	workDir, err := filepath.Abs(workDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve workspace root: %w", err)
+// NewWorkspace opens a workspace whose files are in a directory of fsys.
+// Sessions, settings, skills and memory are still reached through package os,
+// which a browser build points at the same filesystem.
+func NewWorkspace(fsys vfs.FS, workDir string) (*Workspace, error) {
+	if vfs.IsHost(fsys) {
+		absolute, err := filepath.Abs(workDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve workspace root: %w", err)
+		}
+		workDir = absolute
 	}
-	return NewWorkspaceIn(vfs.Host, workDir)
-}
-
-// NewWorkspaceIn opens a workspace whose files are in fsys. Sessions, settings,
-// skills and memory are still reached through package os, which a browser build
-// points at the same filesystem.
-func NewWorkspaceIn(fsys vfs.FS, workDir string) (*Workspace, error) {
-	root, err := vfs.OpenRoot(fsys, workDir)
+	root, err := vfs.FromFS(fsys, workDir)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace root: %w", err)
 	}
@@ -339,8 +337,8 @@ func reportShadowedPluginSkills(skills []skill.Skill) {
 func (w *Workspace) WarmUp() {
 	w.warmupOnce.Do(func() {
 		var changesManager *changes.Manager
-		if isGitRepo(w.RootPath) {
-			changesManager = changes.New(w.RootPath)
+		if w.IsGitRepo() {
+			changesManager = changes.New(w.System(), w.RootPath)
 		}
 
 		servers, diagnostics := plugin.LanguageServers(w.Plugins, w.RootPath)
@@ -578,7 +576,15 @@ func (w *Workspace) Close() {
 	}
 }
 
-func (w *Workspace) IsGitRepo() bool { return isGitRepo(w.RootPath) }
+// System is the filesystem that holds the workspace.
+func (w *Workspace) System() vfs.FS {
+	if w.Files == nil {
+		return vfs.Host
+	}
+	return w.Files.System()
+}
+
+func (w *Workspace) IsGitRepo() bool { return isGitRepo(w.System(), w.RootPath) }
 
 func (w *Workspace) SyncProjectMode() {
 	w.mu.RLock()
@@ -589,8 +595,8 @@ func (w *Workspace) SyncProjectMode() {
 	}
 
 	var nextChanges *changes.Manager
-	if isGitRepo(w.RootPath) {
-		nextChanges = changes.New(w.RootPath)
+	if w.IsGitRepo() {
+		nextChanges = changes.New(w.System(), w.RootPath)
 	}
 
 	w.mu.Lock()
@@ -800,13 +806,13 @@ func (w *Workspace) RevertChange(ctx context.Context, path string) error {
 }
 
 func (w *Workspace) GitInit() error {
-	if isGitRepo(w.RootPath) {
+	if w.IsGitRepo() {
 		return errors.New("workspace is already a Git repository")
 	}
-	if err := removeDanglingGitPointer(w.RootPath); err != nil {
+	if err := removeDanglingGitPointer(w.System(), w.RootPath); err != nil {
 		return err
 	}
-	repo, err := git.PlainInit(w.RootPath, false, git.WithDefaultBranch(plumbing.Main))
+	repo, err := changes.CreateRepository(w.System(), w.RootPath)
 	if err != nil {
 		return fmt.Errorf("initialize Git repository: %w", err)
 	}
@@ -815,9 +821,9 @@ func (w *Workspace) GitInit() error {
 	return nil
 }
 
-func removeDanglingGitPointer(dir string) error {
+func removeDanglingGitPointer(fsys vfs.FS, dir string) error {
 	path := filepath.Join(dir, git.GitDirName)
-	info, err := os.Lstat(path)
+	info, err := fsys.Lstat(path)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -827,7 +833,7 @@ func removeDanglingGitPointer(dir string) error {
 	if info.IsDir() {
 		return nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := vfs.ReadFile(fsys, path)
 	if err != nil {
 		return fmt.Errorf("workspace contains an unusable .git file: %w", err)
 	}
@@ -839,10 +845,10 @@ func removeDanglingGitPointer(dir string) error {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(dir, target)
 	}
-	if _, err := os.Stat(target); err == nil {
+	if _, err := fsys.Stat(target); err == nil {
 		return errors.New("workspace .git file points to an existing external Git directory; remove it manually to reinitialize")
 	}
-	if err := os.Remove(path); err != nil {
+	if err := fsys.Remove(path); err != nil {
 		return fmt.Errorf("remove stale .git file: %w", err)
 	}
 	return nil
@@ -1107,10 +1113,8 @@ func (w *Workspace) ChangesFingerprint(ctx context.Context) uint64 {
 	return w.Changes.Fingerprint(ctx)
 }
 
-func isGitRepo(dir string) bool {
-	repo, err := git.PlainOpenWithOptions(dir, &git.PlainOpenOptions{
-		DetectDotGit: true,
-	})
+func isGitRepo(fsys vfs.FS, dir string) bool {
+	repo, err := changes.OpenRepository(fsys, dir)
 	if err != nil {
 		return false
 	}

@@ -10,12 +10,13 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/skill"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestTerminalSkillsKeepProjectDesign(t *testing.T) {
 	testenv.UserHome(t)
 	testenv.WingmanHome(t)
-	w, err := NewWorkspace(t.TempDir())
+	w, err := NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

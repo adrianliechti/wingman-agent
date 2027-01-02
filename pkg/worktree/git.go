@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/go-git/go-git/v6"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/filemode"
@@ -27,7 +28,7 @@ type repository struct {
 
 // Available reports whether dir is in a Git checkout.
 func Available(dir string) bool {
-	_, err := changes.ReadState(dir)
+	_, err := changes.ReadState(vfs.Host, dir)
 	return err == nil
 }
 
@@ -35,11 +36,11 @@ func openRepository(ctx context.Context, dir string) (*repository, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	state, err := changes.ReadState(dir)
+	state, err := changes.ReadState(vfs.Host, dir)
 	if err != nil {
 		return nil, err
 	}
-	repo, err := git.PlainOpen(state.Root)
+	repo, err := changes.OpenRepository(vfs.Host, state.Root)
 	if err != nil {
 		return nil, err
 	}

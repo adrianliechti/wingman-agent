@@ -176,7 +176,7 @@ func (s *sessionState) configureTools() error {
 		s.resources.tasks.Publish(execOutputEvent(e))
 	})
 	s.freshness = fs.NewFreshness(ws.Files)
-	s.git.start(ws.RootPath)
+	s.git.start(ws.System(), ws.RootPath)
 	s.schedules = schedule.NewFileStore(filepath.Join(artifactDir, "schedules"))
 
 	shellOpts := &shell.Options{
@@ -188,7 +188,7 @@ func (s *sessionState) configureTools() error {
 		SharedTemp:         a.cfg.SandboxTemp,
 		DisableLoopback:    a.cfg.DisableSandboxLoopback,
 		ReadCredentials:    a.cfg.SandboxCredentials,
-		ExtraWritableRoots: append([]string{ws.MemoryPath}, linkedGitRoots(ws.RootPath)...),
+		ExtraWritableRoots: append([]string{ws.MemoryPath}, linkedGitRoots(ws.System(), ws.RootPath)...),
 	}
 	if ws.MemoryPath != "" {
 		s.fileWriteRoots = append(s.fileWriteRoots, ws.MemoryPath)
@@ -225,7 +225,8 @@ func (s *sessionState) configureTools() error {
 		Custom:         subagent.Discover(ws.RootPath),
 		ParentMessages: s.harness.MessagesSnapshot,
 	}
-	if worktree.Available(ws.RootPath) {
+	// Checkouts lie outside the workspace, on the filesystem of the computer.
+	if ws.Root != nil && worktree.Available(ws.RootPath) {
 		options.Isolate = s.isolate
 		tools = append(tools, ws.WithLanguageSync([]tool.Tool{s.applyTool()})...)
 	}

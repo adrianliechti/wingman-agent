@@ -16,11 +16,16 @@ import (
 	"strings"
 	"sync"
 	"syscall/js"
+	"time"
 
 	"github.com/adrianliechti/wingman-agent/pkg/acp/server"
+	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/shell"
 	"github.com/adrianliechti/wingman-agent/pkg/vfs"
+
+	"github.com/go-git/go-git/v6"
+	"github.com/go-git/go-git/v6/plumbing/object"
 )
 
 func main() {
@@ -37,6 +42,9 @@ func run() error {
 		return err
 	}
 	cfg.Interpreter = workerShell{host.Get("shell")}
+	if err := startRepository(); err != nil {
+		fmt.Fprintln(os.Stderr, "wingman: start a Git repository:", err)
+	}
 
 	in := newInbox()
 	receive := js.FuncOf(func(_ js.Value, args []js.Value) any {
@@ -46,6 +54,35 @@ func run() error {
 	defer receive.Release()
 	host.Call("ready", receive)
 	return server.RunWithConfig(context.Background(), cfg, in, &outbox{send: host.Get("send")})
+}
+
+// startRepository makes the workspace a Git repository with an empty commit.
+// Helper agents can work in a checkout of their own only in one that has some.
+func startRepository() error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if state, err := changes.ReadState(vfs.Host, dir); err == nil && state.Head != "" {
+		return nil
+	}
+	repo, err := changes.OpenRepository(vfs.Host, dir)
+	if errors.Is(err, changes.ErrNotGitRepository) {
+		repo, err = changes.CreateRepository(vfs.Host, dir)
+	}
+	if err != nil {
+		return err
+	}
+	defer repo.Close()
+	worktree, err := repo.Worktree()
+	if err != nil {
+		return err
+	}
+	_, err = worktree.Commit("Start", &git.CommitOptions{
+		Author:            &object.Signature{Name: "Wingman", Email: "wingman@localhost", When: time.Now()},
+		AllowEmptyCommits: true,
+	})
+	return err
 }
 
 // inbox holds the messages of the page until the agent reads them. Adding one

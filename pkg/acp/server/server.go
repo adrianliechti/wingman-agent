@@ -29,6 +29,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/mcp"
 	"github.com/adrianliechti/wingman-agent/pkg/session"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func Run(ctx context.Context, in io.Reader, out io.Writer) error {
@@ -556,7 +557,7 @@ func (s *Server) acquireWorkspace(ctx context.Context, cwd string, requestedServ
 	}
 	s.mu.Unlock()
 
-	ws, err := code.NewWorkspace(cwd)
+	ws, err := code.NewWorkspace(vfs.Host, cwd)
 	if err != nil {
 		s.workspaceRefs.Done()
 		return nil, err

@@ -21,6 +21,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/harness/hook"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/computer"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
@@ -535,7 +536,7 @@ func TestComputerViewOnlyNeedsNoControlAccess(t *testing.T) {
 	p := &Project{host: h}
 	ch := &Chat{project: p, session: &Session{}}
 	h.chats[ch.chat.Resource] = ch
-	workspace, err := code.NewWorkspace(t.TempDir())
+	workspace, err := code.NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

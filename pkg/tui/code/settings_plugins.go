@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/layout"
 	"github.com/adrianliechti/wingman-agent/pkg/plugin"
 )
@@ -148,14 +148,8 @@ func fetchPlugin(ctx context.Context, source, root string, approve func(plugin.P
 	}
 	defer os.RemoveAll(temp)
 	clone := filepath.Join(temp, "plugin")
-	cmd := exec.CommandContext(ctx, "git", "clone", "--quiet", "--depth", "1", "--", source, clone)
-	// Git and SSH must not ask in the terminal, which the UI uses.
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	if os.Getenv("GIT_SSH_COMMAND") == "" {
-		cmd.Env = append(cmd.Env, "GIT_SSH_COMMAND=ssh -oBatchMode=yes")
-	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return none, fmt.Errorf("git clone: %w\n%s", err, strings.TrimSpace(string(out)))
+	if err := changes.Clone(ctx, source, clone); err != nil {
+		return none, fmt.Errorf("fetch the repository: %w", err)
 	}
 	p, problems, err := plugin.Load(clone, filepath.Join(temp, "data"))
 	if err != nil {

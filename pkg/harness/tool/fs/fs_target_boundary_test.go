@@ -27,7 +27,7 @@ func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			root, err := vfs.OpenHostRoot(workspace)
+			root, err := vfs.FromDir(workspace)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -88,7 +88,7 @@ func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
 
 func TestEditTransactionRefusesTargetAdmittedOnlyForReading(t *testing.T) {
 	workspace, outside := t.TempDir(), t.TempDir()
-	root, err := vfs.OpenHostRoot(workspace)
+	root, err := vfs.FromDir(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

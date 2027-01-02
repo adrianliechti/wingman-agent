@@ -13,6 +13,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func write(t *testing.T, dir, name, content string) {
@@ -341,7 +342,7 @@ func TestAppliedPathsLeaveTheRestPending(t *testing.T) {
 	if _, _, err := c.Merge(t.Context(), root, []string{"other.txt"}); err == nil {
 		t.Error("a path the agent did not change must fail")
 	}
-	history, err := changes.New(dir).HistoryLimit(t.Context(), 0)
+	history, err := changes.New(vfs.Host, dir).HistoryLimit(t.Context(), 0)
 	if err != nil || len(history) != 1 || history[0].Summary != "first" {
 		t.Errorf("snapshots must not show in the history: %+v, %v", history, err)
 	}
@@ -624,7 +625,7 @@ func TestSessionWorktree(t *testing.T) {
 func TestSessionFromDetachedHeadKeepsItsStartingCommit(t *testing.T) {
 	ctx := t.Context()
 	dir := testRepo(t)
-	state, err := changes.ReadState(dir)
+	state, err := changes.ReadState(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

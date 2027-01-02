@@ -289,7 +289,7 @@ func (c *Checkout) apply(ctx context.Context, root *os.Root, p *Pending, paths [
 		files = append(files, fs.Replacement(u))
 		result.Updated = append(result.Updated, u.Path)
 	}
-	result.Written, result.Complete, err = fs.ReplaceFiles(ctx, vfs.HostRoot{Root: root}, files)
+	result.Written, result.Complete, err = fs.ReplaceFiles(ctx, vfs.FromRoot(root), files)
 	if err != nil {
 		return nil, fmt.Errorf("nothing was applied: %w", err)
 	}

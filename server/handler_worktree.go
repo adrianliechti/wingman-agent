@@ -14,6 +14,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/changes"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/code/agent"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/adrianliechti/wingman-agent/pkg/worktree"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 )
@@ -46,7 +47,7 @@ func (s *Server) handleWorktrees(w http.ResponseWriter, r *http.Request) {
 		writeGitResult(w, nil, err)
 		return
 	}
-	state, err := changes.ReadState(p.dir)
+	state, err := changes.ReadState(vfs.Host, p.dir)
 	if err != nil {
 		writeGitResult(w, nil, err)
 		return
@@ -159,7 +160,7 @@ func (s *Server) startWorktreeProject(ctx context.Context, name string, create *
 			return nil, err
 		}
 		if create != nil {
-			state, err := changes.ReadState(c.Dir)
+			state, err := changes.ReadState(vfs.Host, c.Dir)
 			if err != nil {
 				return nil, err
 			}

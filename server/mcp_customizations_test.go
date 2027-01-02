@@ -13,6 +13,7 @@ import (
 
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/code"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	sdk "github.com/microsoft/agent-host-protocol/clients/go/ahp"
 	types "github.com/microsoft/agent-host-protocol/clients/go/ahptypes"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -145,7 +146,7 @@ func TestAHPSessionsPublishAndControlMCPServers(t *testing.T) {
 	waitStatus("open", "stopped")
 	// The decision outlives the window, for this project alone.
 	for dir, want := range map[string]string{root: "disabled", t.TempDir(): "pending"} {
-		workspace, err := code.NewWorkspace(dir)
+		workspace, err := code.NewWorkspace(vfs.Host, dir)
 		if err != nil {
 			t.Fatal(err)
 		}

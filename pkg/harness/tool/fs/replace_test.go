@@ -11,7 +11,7 @@ import (
 
 func TestReplaceFilesIsOneTransaction(t *testing.T) {
 	dir := t.TempDir()
-	root, err := vfs.OpenHostRoot(dir)
+	root, err := vfs.FromDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,7 +42,7 @@ func TestSkillDirectoryLinks(t *testing.T) {
 					if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
 						t.Fatal(err)
 					}
-					root, err := vfs.OpenHostRoot(workspace)
+					root, err := vfs.FromDir(workspace)
 					if err != nil {
 						t.Fatal(err)
 					}

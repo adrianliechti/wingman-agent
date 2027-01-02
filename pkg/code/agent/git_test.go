@@ -18,6 +18,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/code"
 	"github.com/adrianliechti/wingman-agent/pkg/harness"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func gitCommit(t *testing.T, dir, name, message string) {
@@ -33,7 +34,7 @@ func TestGitWatchReportsForeignMovesOnly(t *testing.T) {
 	dir := testenv.GitRepo(t)
 	gitCommit(t, dir, "a.txt", "first")
 	var w gitWatch
-	w.start(dir)
+	w.start(vfs.Host, dir)
 	expect := func(when string, want ...string) {
 		t.Helper()
 		got := strings.Join(w.current(t.Context()), "\n")
@@ -86,7 +87,7 @@ func TestGitWatchTellsTheLeadAboutBackgroundAgents(t *testing.T) {
 	dir := testenv.GitRepo(t)
 	gitCommit(t, dir, "a.txt", "first")
 	var w gitWatch
-	w.start(dir)
+	w.start(vfs.Host, dir)
 	tools := w.wrap([]tool.Tool{{Name: "exec", Execute: func(context.Context, map[string]any) (tool.Result, error) {
 		gitCommit(t, dir, "b.txt", "by a child")
 		return tool.Text(""), nil
@@ -103,7 +104,7 @@ func TestGitWatchSettles(t *testing.T) {
 	dir := testenv.GitRepo(t)
 	gitCommit(t, dir, "a.txt", "first")
 	var w gitWatch
-	w.start(dir)
+	w.start(vfs.Host, dir)
 	if got := w.settled(t.Context()); got != nil {
 		t.Fatalf("at rest: %q", got)
 	}
@@ -152,7 +153,7 @@ func TestForeignCheckoutReachesTheTurnE2E(t *testing.T) {
 	newOptionsTestWorkspace(t)
 	dir := testenv.GitRepo(t)
 	gitCommit(t, dir, "a.txt", "first")
-	ws, err := code.NewWorkspace(dir)
+	ws, err := code.NewWorkspace(vfs.Host, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

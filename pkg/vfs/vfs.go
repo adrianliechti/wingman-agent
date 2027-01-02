@@ -73,13 +73,16 @@ type Root interface {
 	RemoveDir(name string) error
 	Rename(oldname, newname string) error
 	Link(oldname, newname string) error
+	// Symlink does not check where the link leads; nothing follows it outside.
+	Symlink(oldname, newname string) error
+	Readlink(name string) (string, error)
 	Chmod(name string, mode fs.FileMode) error
 }
 
-// OpenRoot opens a directory of fsys.
-func OpenRoot(fsys FS, dir string) (Root, error) {
+// FromFS opens a directory of fsys.
+func FromFS(fsys FS, dir string) (Root, error) {
 	if IsHost(fsys) {
-		root, err := OpenHostRoot(dir)
+		root, err := FromDir(dir)
 		if err != nil {
 			return nil, err
 		}

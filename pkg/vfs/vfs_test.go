@@ -178,7 +178,7 @@ func TestRootConfinesLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		root, err := OpenRoot(fsys, at("in"))
+		root, err := FromFS(fsys, at("in"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -260,7 +260,7 @@ func TestRootIsAnFS(t *testing.T) {
 	fsys := NewMemory()
 	write(t, fsys, "/work/a/one.txt", "1")
 	write(t, fsys, "/work/two.txt", "22")
-	root, err := OpenRoot(fsys, "/work")
+	root, err := FromFS(fsys, "/work")
 	if err != nil {
 		t.Fatal(err)
 	}

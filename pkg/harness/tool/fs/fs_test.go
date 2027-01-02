@@ -16,7 +16,7 @@ func createTestRoot(t *testing.T) (vfs.Root, string, func()) {
 		t.Fatalf("failed to create temp dir: %v", err)
 	}
 
-	root, err := vfs.OpenHostRoot(tmpDir)
+	root, err := vfs.FromDir(tmpDir)
 
 	if err != nil {
 		os.RemoveAll(tmpDir)

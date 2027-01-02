@@ -13,6 +13,8 @@ import (
 	"github.com/go-git/go-git/v6/config"
 	"github.com/go-git/go-git/v6/plumbing"
 	"github.com/go-git/go-git/v6/plumbing/transport"
+
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 func TestNativeBranchesCreateCheckoutAndProtectChanges(t *testing.T) {
@@ -22,7 +24,7 @@ func TestNativeBranchesCreateCheckoutAndProtectChanges(t *testing.T) {
 	stage(t, repo, "file.txt")
 	commit(t, repo, "initial")
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	branches, warning, err := m.Branches(context.Background(), false)
 	if err != nil || warning != "" || len(branches) != 1 || !branches[0].Current {
@@ -81,7 +83,7 @@ func TestAheadBehindCachesTheCurrentReferencePair(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	if err := m.lock(context.Background()); err != nil {
 		t.Fatal(err)
@@ -129,7 +131,7 @@ func TestNativeBranchesFetchAndTrackRemoteBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	branches, warning, err := m.Branches(context.Background(), true)
 	if err != nil || warning != "" {
@@ -190,7 +192,7 @@ func TestRemoteCheckoutRejectsDivergentExistingLocalBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	m := New(dir)
+	m := New(vfs.Host, dir)
 	defer m.Close()
 	if _, _, err := m.Branches(context.Background(), true); err != nil {
 		t.Fatal(err)

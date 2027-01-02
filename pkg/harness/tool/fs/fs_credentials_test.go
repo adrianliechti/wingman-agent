@@ -34,7 +34,7 @@ func credentialStore(t *testing.T) (home, store string) {
 
 func openRoot(t *testing.T, dir string) vfs.HostRoot {
 	t.Helper()
-	root, err := vfs.OpenHostRoot(dir)
+	root, err := vfs.FromDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/internal/testenv"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool/fs"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 )
 
 // Runs the real edit tool against the gopls on PATH, as the agent does.
@@ -25,7 +26,7 @@ func TestEditReportsDiagnosticsFromInstalledGopls(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test\n\ngo 1.24\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	w, err := NewWorkspace(root)
+	w, err := NewWorkspace(vfs.Host, root)
 	if err != nil {
 		t.Fatal(err)
 	}

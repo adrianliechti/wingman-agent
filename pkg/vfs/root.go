@@ -190,6 +190,29 @@ func (r *root) pair(op, oldname, newname string, apply func(string, string) erro
 	return apply(oldpath, newpath)
 }
 
+func (r *root) Symlink(oldname, newname string) error {
+	path, err := r.path("symlinkat", newname, false)
+	if err != nil {
+		return err
+	}
+	if err := r.fsys.Symlink(oldname, path); err != nil {
+		return rename(err, "symlinkat", newname)
+	}
+	return nil
+}
+
+func (r *root) Readlink(name string) (string, error) {
+	path, err := r.path("readlinkat", name, false)
+	if err != nil {
+		return "", err
+	}
+	target, err := r.fsys.Readlink(path)
+	if err != nil {
+		return "", rename(err, "readlinkat", name)
+	}
+	return target, nil
+}
+
 func (r *root) Chmod(name string, mode fs.FileMode) error {
 	path, err := r.path("chmodat", name, true)
 	if err != nil {

@@ -29,7 +29,7 @@ func createWriteRootSetup(t *testing.T) (vfs.Root, string, string, func()) {
 		}
 	}
 
-	root, err := vfs.OpenHostRoot(workspaceDir)
+	root, err := vfs.FromDir(workspaceDir)
 	if err != nil {
 		os.RemoveAll(parent)
 		t.Fatalf("open root: %v", err)
@@ -154,7 +154,7 @@ func TestExpandHomeAcrossTools(t *testing.T) {
 	}
 	t.Cleanup(func() { os.RemoveAll(workspaceDir) })
 
-	root, err := vfs.OpenHostRoot(workspaceDir)
+	root, err := vfs.FromDir(workspaceDir)
 	if err != nil {
 		t.Fatalf("open root: %v", err)
 	}

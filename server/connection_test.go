@@ -22,6 +22,7 @@ import (
 	"github.com/adrianliechti/wingman-agent/pkg/fileuri"
 	"github.com/adrianliechti/wingman-agent/pkg/harness/tool"
 	"github.com/adrianliechti/wingman-agent/pkg/telemetry"
+	"github.com/adrianliechti/wingman-agent/pkg/vfs"
 	"github.com/adrianliechti/wingman-agent/server/ahp"
 	"github.com/coder/websocket"
 	sdk "github.com/microsoft/agent-host-protocol/clients/go/ahp"
@@ -217,7 +218,7 @@ func TestAHPRejectBusySendAndCancel(t *testing.T) {
 func TestAHPResourcesConfinedToWorkspace(t *testing.T) {
 	s, _, _, endpoint := protocolTestServer(t)
 	root := t.TempDir()
-	workspace, err := code.NewWorkspace(root)
+	workspace, err := code.NewWorkspace(vfs.Host, root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +449,7 @@ func TestAHPVSCodeDesktopHandshake(t *testing.T) {
 
 func TestAHPNotFoundErrors(t *testing.T) {
 	s, _, _, endpoint := protocolTestServer(t)
-	workspace, err := code.NewWorkspace(t.TempDir())
+	workspace, err := code.NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -592,7 +593,7 @@ func TestAHPTurnContinuesTheClientsTrace(t *testing.T) {
 	}
 
 	s, _, _, endpoint := protocolTestServer(t)
-	ws, err := code.NewWorkspace(t.TempDir())
+	ws, err := code.NewWorkspace(vfs.Host, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

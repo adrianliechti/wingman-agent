@@ -212,7 +212,7 @@ export function createShell(files, { home, cwd, commands = [] }) {
 	files.discard("/dev/null");
 	return {
 		description:
-			"bash, simulated in the browser on a virtual filesystem. It starts no programs, so there are no compilers, " +
+			"bash, simulated in the browser on a virtual filesystem. It starts no programs, so there are no git, compilers, " +
 			"language runtimes, package managers or background processes, and output arrives when a command ends. " +
 			`Besides shell builtins it has only: ${names.join(" ")}`,
 		async run(command, dir, env, signal) {

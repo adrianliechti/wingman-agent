@@ -23,7 +23,7 @@ async function scriptedModel(t, script) {
 			requests.push(body);
 			step = script.shift() ?? say("nothing left to say");
 		}
-		const next = typeof step === "function" ? step(body) : step;
+		const next = typeof step === "function" ? await step(body) : step;
 		const output = [next].flat().map((item, i) => ({ id: `item_${requests.length}_${i}`, status: "completed", ...item }));
 		response.setHeader("content-type", "text/event-stream");
 		const event = (data) => response.write(`data: ${JSON.stringify(data)}\n\n`);
@@ -162,4 +162,38 @@ test("a command outlives a stopped turn until it is killed", { timeout: 60_000 }
 	assert.match(lastOutput(agent.requests.at(-1)), /killed/);
 	await new Promise((resolve) => setTimeout(resolve, 3500));
 	assert.equal(await agent.read("/workspace/late.txt"), null);
+});
+
+test("a helper agent works in a Git worktree of its own", { timeout: 60_000 }, async (t) => {
+	let shared;
+	const agent = await startAgent(
+		t,
+		[
+			use("exec", { command: "mkdir notes; printf 'one\\ntwo\\n' > notes/plan.txt" }),
+			use("agent", { agent_type: "general-purpose", description: "Change the plan", prompt: "Change two to 2.", isolation: "worktree" }),
+			// The helper.
+			use("exec", { command: "pwd; sed -i s/two/2/ notes/plan.txt; rm greeting.txt; echo new > notes/added.txt" }),
+			async () => {
+				shared = await agent.read("/workspace/notes/plan.txt");
+				return say("Changed it.");
+			},
+			// The main agent again.
+			({ input }) => use("agent_apply", { id: /using id ([\w-]+)/.exec(JSON.stringify(input))[1] }),
+			say("Applied."),
+		],
+		{},
+	);
+	await agent.prompt("Let a helper do it.");
+
+	const [, , helper, done, reported, applied] = agent.requests;
+	assert.match(JSON.stringify(helper.input), /Change two to 2\./);
+	assert.match(lastOutput(done), /worktrees?\//);
+	assert.equal(shared, "one\ntwo\n");
+	for (const change of [/M notes\/plan\.txt/, /D greeting\.txt/, /A notes\/added\.txt/]) {
+		assert.match(lastOutput(reported), change);
+	}
+	assert.match(lastOutput(applied), /Applied the changes/);
+	assert.equal(await agent.read("/workspace/notes/plan.txt"), "one\n2\n");
+	assert.equal(await agent.read("/workspace/notes/added.txt"), "new\n");
+	assert.equal(await agent.read("/workspace/greeting.txt"), null);
 });

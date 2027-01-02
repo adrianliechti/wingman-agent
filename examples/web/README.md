@@ -37,18 +37,21 @@ worker     agent/main.go   the agent: pkg/acp/server with an Interpreter
 - `exec` passes its command to [just-bash](https://github.com/vercel-labs/just-bash),
   which works on the same tree. Add programs of your own with the `commands`
   option of `createShell`.
+- `/workspace` is a Git repository, so helper agents can work in a worktree of
+  their own. go-git keeps it in the same tree, through `pkg/vfs/gitfs`.
 - `/home/user` and `/workspace` are kept in the browser's origin private file
   system, and with them the chats. Only one tab at a time saves.
 
 To use another shell or other files, pass them to `startAgent` in
-`ui/agent.js`. An embedder in Go sets `Options.Interpreter` and opens the
-workspace with `code.NewWorkspaceIn`.
+`ui/agent.js`. An embedder in Go sets `Options.Interpreter` and passes its
+filesystem to `code.NewWorkspace`.
 
 ## What is missing
 
 - **Programs:** no git, compilers, package managers or language runtimes, only
   the commands of just-bash. Output appears when a command ends. `curl` reaches
   only sites that allow cross-origin requests.
-- **Tools:** no browser and computer use, local MCP servers, language servers,
-  worktrees or change review.
+- **Git:** there is no `git` command, so the agent cannot commit. The page does
+  not show which files changed since the last commit.
+- **Tools:** no browser and computer use, local MCP servers or language servers.
 - **Size:** the agent is about 132 MB, 26 MB as the dev server compresses it.

@@ -222,7 +222,7 @@ func fileTargetRoot(workspaceRoot vfs.Root, target fileTarget) (vfs.Root, string
 	if target.RootPath == "" {
 		return nil, target.AbsPath, nil, nil
 	}
-	r, err := vfs.OpenRoot(workspaceRoot.System(), target.RootPath)
+	r, err := vfs.FromFS(workspaceRoot.System(), target.RootPath)
 	if err != nil {
 		return nil, "", nil, err
 	}
@@ -379,7 +379,7 @@ func bindFileTarget(fsys vfs.FS, target fileTarget, pathArg, action string, guar
 	if target.RootPath != "" {
 		target.RootPath = resolveForCompare(fsys, target.RootPath)
 		target.AbsPath = filepath.Join(target.RootPath, target.RelPath)
-		r, err := vfs.OpenRoot(fsys, target.RootPath)
+		r, err := vfs.FromFS(fsys, target.RootPath)
 		if err != nil {
 			return fileTarget{}, fmt.Errorf("cannot %s: open allowed root %q: %w", action, target.RootPath, err)
 		}
@@ -472,7 +472,7 @@ func resolveSearchTarget(pathArg, workingDir string, workspaceRoot vfs.Root, rea
 		}
 	}
 
-	r, err := vfs.OpenRoot(fsys, rootClean)
+	r, err := vfs.FromFS(fsys, rootClean)
 	if err != nil {
 		return nil, fmt.Errorf("cannot %s: open search root %q: %w", action, rootClean, err)
 	}

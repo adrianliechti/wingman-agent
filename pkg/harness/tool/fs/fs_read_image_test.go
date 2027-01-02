@@ -22,7 +22,7 @@ func TestReadToolViewsImageByContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(dir)
+	root, err := vfs.FromDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestReadToolTreatsImageExtensionWithTextAsText(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(dir)
+	root, err := vfs.FromDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestReadToolResizesOversizedImage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := vfs.OpenHostRoot(dir)
+	root, err := vfs.FromDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestReadToolResizesOversizedImage(t *testing.T) {
 }
 
 func TestReadToolImageSourceLimitAndReadRoots(t *testing.T) {
-	root, err := vfs.OpenHostRoot(t.TempDir())
+	root, err := vfs.FromDir(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
