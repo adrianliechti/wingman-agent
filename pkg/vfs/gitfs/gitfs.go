@@ -35,7 +35,7 @@ type file struct {
 	name string
 }
 
-func (f *file) Name() string { return filepath.FromSlash(f.name) }
+func (f *file) Name() string { return f.name }
 
 // relative returns name as the root takes it. Names of go-git are relative to
 // the root, with or without a leading slash, or absolute and below it. ".."
@@ -44,7 +44,7 @@ func (f *filesystem) relative(name string) string {
 	name = filepath.FromSlash(name)
 	if vfs.IsAbs(name) {
 		if rel, err := filepath.Rel(f.root.Name(), name); err == nil && filepath.IsLocal(rel) {
-			return filepath.ToSlash(rel)
+			return rel
 		}
 	}
 	separator := string(filepath.Separator)
@@ -52,7 +52,7 @@ func (f *filesystem) relative(name string) string {
 	if name == "" {
 		return "."
 	}
-	return filepath.ToSlash(name)
+	return name
 }
 
 // created is relative for a file that an operation makes. go-git expects that
@@ -95,15 +95,15 @@ func (f *filesystem) TempFile(dir, prefix string) (billy.File, error) {
 }
 
 func (f *filesystem) Stat(name string) (fs.FileInfo, error) {
-	return f.root.Stat(f.relative(name))
+	return f.root.Stat(filepath.ToSlash(f.relative(name)))
 }
 
 func (f *filesystem) Lstat(name string) (fs.FileInfo, error) {
-	return f.root.Lstat(f.relative(name))
+	return f.root.Lstat(filepath.ToSlash(f.relative(name)))
 }
 
 func (f *filesystem) ReadDir(name string) ([]fs.DirEntry, error) {
-	return f.root.ReadDir(f.relative(name))
+	return f.root.ReadDir(filepath.ToSlash(f.relative(name)))
 }
 
 func (f *filesystem) MkdirAll(name string, perm fs.FileMode) error {
@@ -143,7 +143,7 @@ func (f *filesystem) Symlink(target, link string) error {
 }
 
 func (f *filesystem) Readlink(name string) (string, error) {
-	target, err := f.root.ReadLink(f.relative(name))
+	target, err := f.root.ReadLink(filepath.ToSlash(f.relative(name)))
 	return filepath.ToSlash(target), err
 }
 
