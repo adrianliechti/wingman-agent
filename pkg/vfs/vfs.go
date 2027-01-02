@@ -23,6 +23,8 @@ const ExclusiveCreateFlags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
 // System is a filesystem addressed by absolute path. Its methods follow the
 // functions of the same name in package os, including which of them follow a
 // symbolic link, and report errors that satisfy fs.ErrNotExist and fs.ErrExist.
+// To detect directory replacement, return native file information or implement
+// SameFile(fs.FileInfo) bool on the returned file information.
 type System interface {
 	OpenFile(name string, flag int, perm fs.FileMode) (File, error)
 	Stat(name string) (fs.FileInfo, error)

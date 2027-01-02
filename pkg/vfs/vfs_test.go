@@ -218,11 +218,13 @@ func TestRootConfinesLinks(t *testing.T) {
 		if err := root.MkdirAll(at("in/made"), 0o755); err == nil {
 			t.Error("made a directory by its absolute path")
 		}
-		if err := root.RemoveDir("dir"); err == nil {
-			t.Error("removed a link as a directory")
+		if err := root.Symlink("real/new/deep", "empty-link"); err != nil {
+			t.Fatal(err)
 		}
-		if err := root.RemoveDir("real/file"); err == nil {
-			t.Error("removed a file as a directory")
+		for _, name := range []string{"empty-link", "empty-link/", "real/file", "dir/.", ".."} {
+			if err := root.RemoveDir(name); err == nil {
+				t.Errorf("removed %q as an empty directory", name)
+			}
 		}
 		if err := root.RemoveDir("real/new/deep"); err != nil {
 			t.Error(err)
@@ -252,6 +254,36 @@ func TestRootConfinesLinks(t *testing.T) {
 		}
 		if _, err := ResolveExistingPrefix(fsys, at("in/dangling/file")); err == nil {
 			t.Error("resolved through a dangling link")
+		}
+	})
+}
+
+func TestRemoveDirResolvesParentLinksBeforeDotDot(t *testing.T) {
+	each(t, func(t *testing.T, fsys System, dir string) {
+		if runtime.GOOS == "windows" && IsHost(fsys) {
+			t.Skip("symbolic links need a privilege")
+		}
+		root, err := OpenRoot(fsys, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		for _, name := range []string{"real/child", "real/empty", "empty"} {
+			if err := root.MkdirAll(name, 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := root.Symlink("real/child", "link"); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.RemoveDir("link/../empty"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := root.Stat("real/empty"); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("resolved directory was not removed: %v", err)
+		}
+		if _, err := root.Stat("empty"); err != nil {
+			t.Errorf("removed the wrong directory: %v", err)
 		}
 	})
 }
@@ -537,4 +569,44 @@ func TestVirtualOpenRootRejectsRedirectedAncestor(t *testing.T) {
 	if _, err := files.Stat("/elsewhere/subdir/data"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("unexpected write outside the opened root: %v", err)
 	}
+}
+
+func TestPathRootRejectsReplacementDirectory(t *testing.T) {
+	each(t, func(t *testing.T, fsys System, dir string) {
+		if IsHost(fsys) && !pathOnlyHost {
+			// Exercise a path-based provider even on hosts with directory handles.
+			fsys = struct{ System }{fsys}
+		}
+		project := filepath.Join(dir, "project")
+		file := filepath.Join(project, "file")
+		empty := filepath.Join(project, "empty")
+		write(t, fsys, file, "original")
+		root, err := OpenRoot(fsys, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := fsys.Rename(project, filepath.Join(dir, "moved")); err != nil {
+			t.Fatal(err)
+		}
+		write(t, fsys, file, "replacement")
+		if err := fsys.Mkdir(empty, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := fs.ReadFile(root, "file"); err == nil || data != nil {
+			t.Errorf("read from replacement: %q, %v", data, err)
+		}
+		if err := root.WriteFile("file", []byte("changed"), 0644); err == nil {
+			t.Error("wrote to replacement")
+		}
+		if err := root.RemoveDir("empty"); err == nil {
+			t.Error("removed directory in replacement")
+		}
+		if data := content(t, fsys, file); data != "replacement" {
+			t.Errorf("replacement data = %q", data)
+		}
+		if _, err := fsys.Stat(empty); err != nil {
+			t.Errorf("replacement directory lost a child: %v", err)
+		}
+	})
 }

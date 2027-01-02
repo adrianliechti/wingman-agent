@@ -89,9 +89,10 @@ to a subdirectory. These methods accept relative operating system paths.
 Opening a virtual workspace without an interpreter disables shell commands.
 Native language servers, external coding CLIs and stdio MCP servers require
 native process support. An interpreter is responsible for its own isolation
-and cancellation. On custom filesystems the generic root checks symlinks
-before each operation. If untrusted code can replace directories between a
-check and the operation, isolate it in a separate filesystem.
+and cancellation. On WebAssembly and custom filesystems, a root checks
+symlinks and available directory identities before each operation. If the
+original directory moves, reopen the workspace at its new location. Isolate
+untrusted code that can replace directories between a check and an operation.
 
 ## What is missing
 

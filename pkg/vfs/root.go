@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -16,15 +17,16 @@ import (
 // slash-separated fs.ValidPath names. OpenRoot, OpenFile and mutations accept
 // relative operating system paths, as os.Root does.
 //
-// Host operations use os.Root. On other systems paths are checked before use,
-// so a system that allows concurrent symlink swaps must provide its own
-// protection against those races.
+// Native directory handles stay bound across renames. On js, plan9 and
+// virtual systems the directory is checked by path before each operation.
+// These systems must prevent concurrent symlink swaps during an operation.
 type Root struct {
-	fsys   System
-	name   string   // As opened.
-	native *os.Root // Host only.
-	dir    string   // Resolved directory on a virtual system.
-	closed atomic.Bool
+	fsys     System
+	name     string      // As opened.
+	native   *os.Root    // Host only.
+	dir      string      // Resolved directory on a path-based system.
+	identity fs.FileInfo // Original directory when identity is available.
+	closed   atomic.Bool
 }
 
 var (
@@ -35,30 +37,86 @@ var (
 	_ io.Closer     = (*Root)(nil)
 )
 
+// On js and plan9 os.Root remembers a pathname, not a directory handle.
+const pathOnlyHost = runtime.GOOS == "js" || runtime.GOOS == "plan9"
+
+func (r *Root) pinned() bool { return r.native != nil && !pathOnlyHost }
+
 // OpenRoot opens a directory of fsys. The caller must close the returned root.
 func OpenRoot(fsys System, name string) (*Root, error) {
 	if fsys == nil {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
 	}
-	if IsHost(fsys) {
+	if IsHost(fsys) && !pathOnlyHost {
 		dir, err := os.OpenRoot(name)
 		if err != nil {
 			return nil, err
 		}
 		return FromRoot(dir), nil
 	}
-	dir, err := EvalSymlinks(fsys, name)
-	if err != nil {
+	r := &Root{fsys: fsys, name: name}
+	if err := r.bind(); err != nil {
 		return nil, err
 	}
-	info, err := fsys.Stat(dir)
+	if IsHost(fsys) {
+		// Open the resolved path so changing an alias cannot redirect r.
+		dir, err := os.OpenRoot(r.dir)
+		if err != nil {
+			return nil, err
+		}
+		r.native = dir
+	}
+	return r, nil
+}
+
+// bind records the directory for systems without a pinned handle.
+func (r *Root) bind() error {
+	dir, err := EvalSymlinks(r.fsys, r.name)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	info, err := r.fsys.Stat(dir)
+	if err != nil {
+		return err
 	}
 	if !info.IsDir() {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: syscall.ENOTDIR}
+		return &fs.PathError{Op: "open", Path: r.name, Err: syscall.ENOTDIR}
 	}
-	return &Root{fsys: fsys, name: name, dir: dir}, nil
+	r.dir = dir
+	// A custom system can supply file information without stable IDs.
+	if SameFile(info, info) {
+		r.identity = info
+	}
+	return nil
+}
+
+// checkDir rejects a redirected ancestor or a new directory at the old path.
+func (r *Root) checkDir() error {
+	dir := r.dir
+	if r.native != nil {
+		dir = r.native.Name()
+	}
+	base, err := EvalSymlinks(r.fsys, dir)
+	if err != nil {
+		return err
+	}
+	if base != r.dir {
+		return errEscapes
+	}
+	var info fs.FileInfo
+	if r.native != nil {
+		// The caller may also have closed a handle passed to FromRoot.
+		info, err = r.native.Stat(".")
+	} else if r.identity != nil {
+		info, err = r.fsys.Stat(base)
+	}
+	if err != nil {
+		return err
+	}
+	if r.identity != nil && !SameFile(r.identity, info) {
+		return errEscapes
+	}
+	return nil
 }
 
 // System returns the filesystem containing the root, including paths outside it.
@@ -85,14 +143,8 @@ func (r *Root) path(op, name string, follow bool) (string, error) {
 	if filepath.VolumeName(name) != "" || IsAbs(name) {
 		return "", &fs.PathError{Op: op, Path: name, Err: errEscapes}
 	}
-	// The directory itself (or one of its parents) may have been replaced
-	// by a link since OpenRoot. Never resolve a new operation under that link.
-	base, err := EvalSymlinks(r.fsys, r.dir)
-	if err != nil {
+	if err := r.checkDir(); err != nil {
 		return "", rename(err, op, name)
-	}
-	if base != r.dir {
-		return "", &fs.PathError{Op: op, Path: name, Err: errEscapes}
 	}
 	path, err := resolve(r.fsys, r.dir, name, follow, true)
 	if err != nil {
@@ -111,7 +163,7 @@ func rename(err error, op, name string) error {
 
 // OpenRoot opens a directory within r and confines subsequent access to it.
 func (r *Root) OpenRoot(name string) (*Root, error) {
-	if r.native != nil {
+	if r.pinned() {
 		dir, err := r.native.OpenRoot(name)
 		if err != nil {
 			return nil, err
@@ -132,7 +184,7 @@ func (r *Root) OpenRoot(name string) (*Root, error) {
 
 // OpenFile opens or creates a file relative to r, as os.Root.OpenFile does.
 func (r *Root) OpenFile(name string, flag int, perm fs.FileMode) (File, error) {
-	if r.native != nil {
+	if r.pinned() {
 		return hostFile(r.native.OpenFile(name, flag, perm))
 	}
 	// An exclusive create fails on a link rather than follow it.
@@ -186,7 +238,7 @@ func (r *Root) Stat(name string) (fs.FileInfo, error) {
 	if err := validName("stat", name); err != nil {
 		return nil, err
 	}
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.Stat(name)
 	}
 	path, err := r.path("statat", name, true)
@@ -204,7 +256,7 @@ func (r *Root) Lstat(name string) (fs.FileInfo, error) {
 	if err := validName("lstat", name); err != nil {
 		return nil, err
 	}
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.Lstat(name)
 	}
 	return r.lstat(name)
@@ -223,7 +275,7 @@ func (r *Root) lstat(name string) (fs.FileInfo, error) {
 }
 
 func (r *Root) MkdirAll(name string, perm fs.FileMode) error {
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.MkdirAll(name, perm)
 	}
 	// Validate the original spelling before splitting it into relative
@@ -257,7 +309,7 @@ func (r *Root) entry(op, name string) (string, error) {
 }
 
 func (r *Root) Remove(name string) error {
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.Remove(name)
 	}
 	path, err := r.entry("unlinkat", name)
@@ -276,6 +328,11 @@ func (r *Root) Remove(name string) error {
 // RemoveDir removes an empty directory and never a file or symlink.
 func (r *Root) RemoveDir(name string) error {
 	if r.native != nil {
+		if pathOnlyHost {
+			if err := r.checkDir(); err != nil {
+				return rename(err, "rmdir", name)
+			}
+		}
 		return removeHostDir(r.native, name)
 	}
 	info, err := r.lstat(name)
@@ -289,14 +346,14 @@ func (r *Root) RemoveDir(name string) error {
 }
 
 func (r *Root) Rename(oldname, newname string) error {
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.Rename(oldname, newname)
 	}
 	return r.pair("renameat", oldname, newname, r.fsys.Rename)
 }
 
 func (r *Root) Link(oldname, newname string) error {
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.Link(oldname, newname)
 	}
 	return r.pair("linkat", oldname, newname, r.fsys.Link)
@@ -319,7 +376,7 @@ func (r *Root) pair(op, oldname, newname string, apply func(string, string) erro
 
 // Symlink stores oldname verbatim. Following the link is still confined to r.
 func (r *Root) Symlink(oldname, newname string) error {
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.Symlink(oldname, newname)
 	}
 	path, err := r.path("symlinkat", newname, false)
@@ -336,7 +393,7 @@ func (r *Root) ReadLink(name string) (string, error) {
 	if err := validName("readlink", name); err != nil {
 		return "", err
 	}
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.Readlink(name)
 	}
 	path, err := r.path("readlinkat", name, false)
@@ -351,7 +408,7 @@ func (r *Root) ReadLink(name string) (string, error) {
 }
 
 func (r *Root) Chmod(name string, mode fs.FileMode) error {
-	if r.native != nil {
+	if r.pinned() {
 		return r.native.Chmod(name, mode)
 	}
 	path, err := r.path("chmodat", name, true)

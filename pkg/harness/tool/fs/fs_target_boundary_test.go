@@ -79,7 +79,16 @@ func TestFileTargetRejectsReplacedAllowedRoot(t *testing.T) {
 			if pinned {
 				return
 			}
-			if data, err := search.Root.ReadFile("note.txt"); err != nil || string(data) != "allowed" {
+			data, err := search.Root.ReadFile("note.txt")
+			if runtime.GOOS == "js" || runtime.GOOS == "plan9" {
+				// These platforms only have a path. A moved directory must
+				// invalidate the search before it reads the replacement.
+				if err == nil || data != nil {
+					t.Errorf("search followed a replaced directory: %q, %v", data, err)
+				}
+				return
+			}
+			if err != nil || string(data) != "allowed" {
 				t.Errorf("search lost its original allowed root: %q, %v", data, err)
 			}
 		})

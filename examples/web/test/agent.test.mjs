@@ -140,6 +140,23 @@ test("the agent asks, edits files, runs commands and respects a refusal", { time
 	assert.ok(agent.updates.some(({ _meta }) => _meta?.["wingman/hint"] === "rm -rf ."));
 });
 
+test("deleting a file prunes empty directories and keeps their siblings", { timeout: 60_000 }, async (t) => {
+	const agent = await startAgent(
+		t,
+		[
+			use("read", { file_path: "docs/old/note.txt" }),
+			use("delete", { file_paths: ["docs/old/note.txt"] }),
+			use("exec", { command: "test ! -d docs/old && cat docs/keep.txt" }),
+			say("Done."),
+		],
+		{},
+		{ "/workspace/docs/old/note.txt": "discard", "/workspace/docs/keep.txt": "still here" },
+	);
+	await agent.prompt("Delete the obsolete note.");
+	assert.equal(await agent.read("/workspace/docs/old/note.txt"), null);
+	assert.match(lastOutput(agent.requests.at(-1)), /still here/);
+});
+
 test("a command outlives a stopped turn until it is killed", { timeout: 60_000 }, async (t) => {
 	const agent = await startAgent(
 		t,

@@ -40,7 +40,12 @@ func hostFile(file *os.File, err error) (File, error) {
 
 // FromRoot wraps an open native directory. Closing either handle closes both.
 func FromRoot(root *os.Root) *Root {
-	return &Root{fsys: Host, name: root.Name(), native: root}
+	r := &Root{fsys: Host, name: root.Name(), native: root}
+	if pathOnlyHost && r.bind() != nil {
+		// A supplied handle can already be closed or have lost its directory.
+		r.closed.Store(true)
+	}
+	return r
 }
 
 // NativeRoot returns the underlying handle for host-only integrations, or nil
@@ -50,10 +55,19 @@ func NativeRoot(root *Root) *os.Root { return root.native }
 // A separate unlink operation prevents a replacement file from being
 // removed if another process swaps it for the directory.
 func removeHostDir(root *os.Root, name string) error {
-	parent, err := root.OpenFile(filepath.Dir(name), ReadFlags, 0)
+	name, err := entryName(name, root.Lstat)
+	if err != nil {
+		return err
+	}
+	// Dir cleans away link/.. before Root has a chance to resolve the link.
+	dir, base := filepath.Split(name)
+	if dir == "" {
+		dir = "."
+	}
+	parent, err := root.OpenFile(trimSeparators(dir), ReadFlags, 0)
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
-	return removeEmptyDir(parent, filepath.Base(name))
+	return removeEmptyDir(parent, base)
 }
