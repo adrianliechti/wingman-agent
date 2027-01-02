@@ -41,7 +41,7 @@ func TestExecuteToolRendersTimeout(t *testing.T) {
 	}
 
 	timeout := 10 * time.Millisecond
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := withToolDeadline(context.Background(), timeout)
 	defer cancel()
 
 	got := a.executeTool(ctx, ToolCall{ID: "1", Name: "probe"}, tl, timeout, time.Now())
